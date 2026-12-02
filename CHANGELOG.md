@@ -6,6 +6,11 @@ versions follow [SemVer](https://semver.org/) — minor bumps for features, patc
 ## [Unreleased]
 
 ### Fixed
+- `finishJob` now runs post-commit GitHub check-run upserts and `AdvanceRun`
+  asynchronously under a 60s detached context, terminal run check-run sweeps fan
+  out up to 4 concurrent updates, and `Agent.executeJob` retries transient
+  `finishJob` errors with exponential backoff (treating retry `409` conflicts
+  as committed).
 - `ghCacheLookup`, `ghCacheReserve`, and `cacheRestore` self-heal dangling
   `cache_entries` rows whose backing blob is missing rather than failing saves
   with `409 cache_exists`; `ghCacheLookup` also records `prefix` vs `exact` hit
