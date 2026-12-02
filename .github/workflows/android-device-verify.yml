@@ -214,17 +214,23 @@ jobs:
             >"$OUT/emulator.log" 2>&1 &
           echo $! > "$OUT/emulator.pid"
           adb start-server >/dev/null 2>&1 || true
-          adb wait-for-device
           deadline=$(( $(date +%s) + TIMEOUT ))
+          serial=""
           while [ "$(date +%s)" -lt "$deadline" ]; do
-            booted=$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' || true)
-            if [ "$booted" = "1" ]; then
-              echo "Emulator booted: $AVD"
-              adb shell input keyevent 82 >/dev/null 2>&1 || true
-              adb shell settings put global window_animation_scale 0 >/dev/null 2>&1 || true
-              adb shell settings put global transition_animation_scale 0 >/dev/null 2>&1 || true
-              adb shell settings put global animator_duration_scale 0 >/dev/null 2>&1 || true
-              exit 0
+            if [ -z "$serial" ]; then
+              serial=$(adb devices | awk '/^emulator-[0-9]+[[:space:]]+device$/ { print $1; exit }' 2>/dev/null || true)
+            fi
+            if [ -n "$serial" ]; then
+              booted=$(adb -s "$serial" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' || true)
+              if [ "$booted" = "1" ]; then
+                echo "ANDROID_SERIAL=$serial" >> "$GITHUB_ENV"
+                echo "Emulator booted: $AVD ($serial)"
+                adb -s "$serial" shell input keyevent 82 >/dev/null 2>&1 || true
+                adb -s "$serial" shell settings put global window_animation_scale 0 >/dev/null 2>&1 || true
+                adb -s "$serial" shell settings put global transition_animation_scale 0 >/dev/null 2>&1 || true
+                adb -s "$serial" shell settings put global animator_duration_scale 0 >/dev/null 2>&1 || true
+                exit 0
+              fi
             fi
             sleep 2
           done
