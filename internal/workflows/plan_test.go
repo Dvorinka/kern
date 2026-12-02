@@ -372,7 +372,7 @@ jobs:
 	if err != nil {
 		t.Fatal(err)
 	}
-	var got map[string]int = map[string]int{}
+	got := map[string]int{}
 	for _, j := range res.Plan.Jobs {
 		got[j.JobID] = j.Priority
 	}

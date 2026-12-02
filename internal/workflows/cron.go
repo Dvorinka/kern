@@ -52,8 +52,8 @@ func parseCronField(f string, lo, hi, shift int, names map[string]int) (cronFiel
 			part = part[:i]
 		}
 		var lo2, hi2 int
-		switch {
-		case part == "*" || part == "":
+		switch part {
+		case "*", "":
 			lo2, hi2 = lo, hi
 		default:
 			if i := strings.IndexByte(part, '-'); i >= 0 {

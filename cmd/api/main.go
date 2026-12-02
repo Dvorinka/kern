@@ -27,8 +27,6 @@ import (
 	"github.com/dvorinka/kern/internal/workflows"
 )
 
-type exitCode struct{ n int }
-
 func main() {
 	if code := run(); code != 0 {
 		os.Exit(code)

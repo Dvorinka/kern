@@ -106,7 +106,7 @@ func TestCacheJobTokenExpiry(t *testing.T) {
 	jobID := uuid.New()
 	exp := time.Now().Add(-time.Hour).Unix()
 	mac := hmac.New(sha256.New, []byte(s.Cfg.SessionSecret))
-	mac.Write([]byte(fmt.Sprintf("ghcache|%s|%d", jobID, exp)))
+	_, _ = fmt.Fprintf(mac, "ghcache|%s|%d", jobID, exp)
 	token := fmt.Sprintf("kc1.%s.%d.%s", jobID, exp,
 		base64.RawURLEncoding.EncodeToString(mac.Sum(nil)))
 	if _, ok := s.parseCacheJobToken(token); ok {
@@ -177,6 +177,7 @@ func setupGHCacheTest(t *testing.T, projectMaxBytes int64) (*Server, *store.Stor
 	gin.SetMode(gin.TestMode)
 	r := gin.New()
 	g := r.Group("", s.requireCacheClient())
+	g.GET("/runners/jobs/:jobID/ghcache/_apis/artifactcache/cache", s.ghCacheLookup)
 	g.POST("/runners/jobs/:jobID/ghcache/_apis/artifactcache/caches", s.ghCacheReserve)
 	g.PATCH("/runners/jobs/:jobID/ghcache/_apis/artifactcache/caches/:cacheID", s.ghCacheUpload)
 	g.POST("/runners/jobs/:jobID/ghcache/_apis/artifactcache/caches/:cacheID", s.ghCacheCommit)
@@ -284,6 +285,70 @@ func TestGHCacheCommitEvictsOverflow(t *testing.T) {
 	got, _ := io.ReadAll(rc)
 	if string(got) != "67890" {
 		t.Fatalf("new blob content %q, want 67890", got)
+	}
+}
+
+func TestGHCacheLookupAndReserveHealMissingBlob(t *testing.T) {
+	ctx := context.Background()
+	s, st, p, job, r, base := setupGHCacheTest(t, 0)
+	tok := s.cacheJobToken(job.ID)
+	lookupURL := strings.TrimSuffix(base, "s") + "?keys=heal-key&version=v1"
+
+	lookup := func() *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodGet, lookupURL, nil)
+		req.Header.Set("Authorization", "Bearer "+tok)
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+		return w
+	}
+
+	commitGHCacheEntry(t, r, base, tok, "heal-key", "initial-payload")
+	if w := lookup(); w.Code != http.StatusOK {
+		t.Fatalf("lookup after commit = %d %s, want 200", w.Code, w.Body)
+	}
+	entry, err := st.CacheLookup(ctx, p.ID, "heal-key", "v1", nil, []string{"trusted"})
+	if err != nil {
+		t.Fatalf("store lookup: %v", err)
+	}
+
+	// Simulate an external or interrupted blob removal without deleting the row.
+	if err := s.Blobs.Delete(entry.BlobRef); err != nil {
+		t.Fatalf("delete blob: %v", err)
+	}
+	if w := lookup(); w.Code != http.StatusNoContent {
+		t.Fatalf("lookup with missing blob = %d %s, want 204", w.Code, w.Body)
+	}
+	if _, err := st.CacheLookup(ctx, p.ID, "heal-key", "v1", nil, []string{"trusted"}); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("expected pruned row after lookup miss, got %v", err)
+	}
+
+	// Subsequent save succeeds and restores lookup hits.
+	commitGHCacheEntry(t, r, base, tok, "heal-key", "rebuilt-payload")
+	if w := lookup(); w.Code != http.StatusOK {
+		t.Fatalf("lookup after rebuild = %d %s, want 200", w.Code, w.Body)
+	}
+
+	// Reserve path also heals directly without a prior lookup.
+	entry, err = st.CacheLookup(ctx, p.ID, "heal-key", "v1", nil, []string{"trusted"})
+	if err != nil {
+		t.Fatalf("second store lookup: %v", err)
+	}
+	if err := s.Blobs.Delete(entry.BlobRef); err != nil {
+		t.Fatalf("second delete blob: %v", err)
+	}
+	commitGHCacheEntry(t, r, base, tok, "heal-key", "direct-rebuild")
+	healed, err := st.CacheLookup(ctx, p.ID, "heal-key", "v1", nil, []string{"trusted"})
+	if err != nil {
+		t.Fatalf("healed store lookup: %v", err)
+	}
+	rc, _, err := s.Blobs.Open(healed.BlobRef)
+	if err != nil || rc == nil {
+		t.Fatalf("open healed blob: rc=%v err=%v", rc, err)
+	}
+	defer rc.Close()
+	got, _ := io.ReadAll(rc)
+	if string(got) != "direct-rebuild" {
+		t.Fatalf("healed blob content = %q, want direct-rebuild", got)
 	}
 }
 

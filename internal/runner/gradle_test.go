@@ -20,7 +20,7 @@ func TestGradleMirrorInitDoesNotShadowProjectRepos(t *testing.T) {
 	if eval < 0 || guard < 0 || inject < 0 {
 		t.Fatal("project repo injection must be deferred to afterEvaluate and gated on a non-empty handler")
 	}
-	if !(eval < guard && guard < inject) {
+	if eval >= guard || guard >= inject {
 		t.Fatal("addMirror(p.repositories) must run inside afterEvaluate behind the isEmpty check")
 	}
 	for _, keep := range []string{

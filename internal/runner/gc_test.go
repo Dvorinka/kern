@@ -411,3 +411,49 @@ func TestBuildxKeep(t *testing.T) {
 		t.Fatalf("keep = %q", got)
 	}
 }
+
+func TestSweepLegacyCacheDirsAt(t *testing.T) {
+	dir := t.TempDir()
+	link := filepath.Join(dir, "cache")
+
+	oldStamp := time.Now().Add(-10 * 24 * time.Hour).Unix()
+	recentStamp := time.Now().Add(-24 * time.Hour).Unix()
+
+	expiredDir := fmt.Sprintf("%s.legacy-%d", link, oldStamp)
+	recentDir := fmt.Sprintf("%s.legacy-%d", link, recentStamp)
+	targetDir := filepath.Join(dir, "real-target")
+	symlinkLegacy := fmt.Sprintf("%s.legacy-%d", link, oldStamp-100)
+
+	for _, d := range []string{expiredDir, recentDir, targetDir} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(expiredDir, "stale"), []byte("old"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(recentDir, "keep"), []byte("new"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(targetDir, "target"), []byte("keep"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(targetDir, symlinkLegacy); err != nil {
+		t.Fatal(err)
+	}
+
+	sweepLegacyCacheDirsAt(link, legacyCacheDirAge, zap.NewNop())
+
+	if _, err := os.Stat(expiredDir); !os.IsNotExist(err) {
+		t.Errorf("expired legacy dir %s should be removed", expiredDir)
+	}
+	if _, err := os.Stat(recentDir); err != nil {
+		t.Errorf("recent legacy dir %s should be kept: %v", recentDir, err)
+	}
+	if _, err := os.Lstat(symlinkLegacy); err != nil {
+		t.Errorf("symlink %s should not be removed: %v", symlinkLegacy, err)
+	}
+	if _, err := os.Stat(filepath.Join(targetDir, "target")); err != nil {
+		t.Errorf("symlink target should remain intact: %v", err)
+	}
+}

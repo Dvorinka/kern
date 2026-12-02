@@ -15,7 +15,9 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -154,6 +156,7 @@ func (a *Agent) pruneUnusedImages(ctx context.Context) {
 const (
 	diskSweepInterval = 15 * time.Minute
 	staleWorkspaceAge = 24 * time.Hour
+	legacyCacheDirAge = 7 * 24 * time.Hour
 )
 
 // diskGCLoop removes leftover per-job work dirs and, when free space on the
@@ -164,6 +167,7 @@ const (
 func (a *Agent) diskGCLoop(ctx context.Context) {
 	a.sweepWorkspaces()
 	a.sweepBoundedCache()
+	a.sweepLegacyCacheDirs()
 	a.sweepToolcacheIncomplete()
 	a.sweepOrphanServices(ctx)
 	a.sweepStaleWorkspaceContainers(ctx)
@@ -179,6 +183,7 @@ func (a *Agent) diskGCLoop(ctx context.Context) {
 		case <-t.C:
 			a.sweepWorkspaces()
 			a.sweepBoundedCache()
+			a.sweepLegacyCacheDirs()
 			a.sweepToolcacheIncomplete()
 			a.sweepOrphanServices(ctx)
 			a.sweepStaleWorkspaceContainers(ctx)
@@ -285,8 +290,8 @@ func (a *Agent) sweepOrphanServices(ctx context.Context) {
 			id, name, ok := strings.Cut(line, "|")
 			name = strings.TrimPrefix(strings.TrimSpace(name), "/")
 			if !ok || id == "" || a.jobActive(name) ||
-				!(strings.HasPrefix(name, "kern-svc-") || strings.HasPrefix(name, "kern-job-") ||
-					strings.HasPrefix(name, "kern-egro-") || strings.HasPrefix(name, "kern-action-")) {
+				(!strings.HasPrefix(name, "kern-svc-") && !strings.HasPrefix(name, "kern-job-") &&
+					!strings.HasPrefix(name, "kern-egro-") && !strings.HasPrefix(name, "kern-action-")) {
 				continue
 			}
 			rctx, cancel := context.WithTimeout(ctx, 30*time.Second)
@@ -304,7 +309,7 @@ func (a *Agent) sweepOrphanServices(ctx context.Context) {
 	}
 	for _, name := range strings.Fields(string(out)) {
 		if a.jobActive(name) ||
-			!(strings.HasPrefix(name, "kern-svc-") || strings.HasPrefix(name, "kern-ego-") || strings.HasPrefix(name, "kern-egro-")) {
+			(!strings.HasPrefix(name, "kern-svc-") && !strings.HasPrefix(name, "kern-ego-") && !strings.HasPrefix(name, "kern-egro-")) {
 			continue
 		}
 		rctx, cancel := context.WithTimeout(ctx, 30*time.Second)
@@ -509,6 +514,48 @@ func (a *Agent) sweepBoundedCacheTo(limit int64) {
 		a.log.Info("cache bound: evicted oldest entries",
 			zap.Int64("freed_bytes", freed), zap.Int64("remaining_bytes", total),
 			zap.Int64("cap_bytes", limit))
+	}
+}
+
+// sweepLegacyCacheDirs reclaims <containerCacheDir>.legacy-* directories left
+// behind by linkCachePath once they age past legacyCacheDirAge.
+func (a *Agent) sweepLegacyCacheDirs() {
+	if runtime.GOOS != "linux" || a.active.Load() > 0 {
+		return
+	}
+	sweepLegacyCacheDirsAt(containerCacheDir, legacyCacheDirAge, a.log)
+}
+
+func sweepLegacyCacheDirsAt(link string, maxAge time.Duration, log *zap.Logger) {
+	matches, err := filepath.Glob(link + ".legacy-*")
+	if err != nil {
+		return
+	}
+	cutoff := time.Now().Add(-maxAge)
+	prefix := link + ".legacy-"
+	for _, path := range matches {
+		fi, err := os.Lstat(path)
+		if err != nil || !fi.IsDir() {
+			continue
+		}
+		stamp := fi.ModTime()
+		if raw, ok := strings.CutPrefix(path, prefix); ok {
+			if sec, perr := strconv.ParseInt(raw, 10, 64); perr == nil && sec > 0 {
+				stamp = time.Unix(sec, 0)
+			}
+		}
+		if !stamp.Before(cutoff) {
+			continue
+		}
+		if err := os.RemoveAll(path); err != nil {
+			if log != nil {
+				log.Warn("legacy cache sweep: remove failed", zap.String("path", path), zap.Error(err))
+			}
+			continue
+		}
+		if log != nil {
+			log.Info("legacy cache sweep: removed stale dir", zap.String("path", path))
+		}
 	}
 }
 

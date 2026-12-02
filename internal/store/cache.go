@@ -159,6 +159,13 @@ func (s *Store) TouchCache(ctx context.Context, id uuid.UUID) {
 	_, _ = s.pool.Exec(ctx, `UPDATE cache_entries SET last_used_at = now() WHERE id = $1`, id)
 }
 
+// DeleteCacheEntryByID removes a cache_entries row unconditionally by primary
+// key. Used when lookup/reserve detects the backing blob is already missing.
+func (s *Store) DeleteCacheEntryByID(ctx context.Context, id uuid.UUID) error {
+	_, err := s.pool.Exec(ctx, `DELETE FROM cache_entries WHERE id = $1`, id)
+	return err
+}
+
 // DeleteCacheEntry removes an entry owned by the org and returns its blob
 // reference so the caller can drop the archive as well.
 func (s *Store) DeleteCacheEntry(ctx context.Context, orgID, id uuid.UUID) (string, error) {

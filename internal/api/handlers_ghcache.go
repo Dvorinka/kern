@@ -117,7 +117,7 @@ func (s *Server) parseKc1Token(parts []string) (uuid.UUID, bool) {
 		return uuid.Nil, false
 	}
 	mac := hmac.New(sha256.New, []byte(s.Cfg.SessionSecret))
-	mac.Write([]byte(fmt.Sprintf("ghcache|%s|%d", jobID, exp)))
+	_, _ = fmt.Fprintf(mac, "ghcache|%s|%d", jobID, exp)
 	want, err := base64.RawURLEncoding.DecodeString(parts[3])
 	if err != nil || !hmac.Equal(mac.Sum(nil), want) {
 		return uuid.Nil, false
@@ -168,7 +168,7 @@ func (s *Server) verifyCacheRef(token string) (string, bool) {
 		return "", false
 	}
 	mac := hmac.New(sha256.New, []byte(s.Cfg.SessionSecret))
-	mac.Write([]byte(fmt.Sprintf("v1|%s|%s", parts[0], string(ref))))
+	_, _ = fmt.Fprintf(mac, "v1|%s|%s", parts[0], string(ref))
 	want, err := base64.RawURLEncoding.DecodeString(parts[2])
 	if err != nil || !hmac.Equal(mac.Sum(nil), want) {
 		return "", false
@@ -244,8 +244,29 @@ func (s *Server) ghCacheLookup(c *gin.Context) {
 		s.internalError(c, err)
 		return
 	}
+	if s.Blobs != nil && entry.SizeBytes > 0 {
+		sz, berr := s.Blobs.Size(entry.BlobRef)
+		if berr != nil {
+			s.internalError(c, berr)
+			return
+		}
+		if sz == 0 {
+			if derr := s.Store.DeleteCacheEntryByID(c.Request.Context(), entry.ID); derr != nil && s.Log != nil {
+				s.Log.Warn("prune dangling ghcache entry", zap.String("ref", entry.BlobRef), zap.Error(derr))
+			}
+			if s.metrics != nil {
+				s.metrics.observeCache("miss")
+			}
+			c.Status(http.StatusNoContent)
+			return
+		}
+	}
 	if s.metrics != nil {
-		s.metrics.observeCache("exact")
+		hitKind := "prefix"
+		if entry.Key == keys[0] {
+			hitKind = "exact"
+		}
+		s.metrics.observeCache(hitKind)
 	}
 	s.Store.TouchCache(c.Request.Context(), entry.ID)
 	base := requestBaseURL(c, s.Cfg.PublicBaseURL)
@@ -308,10 +329,23 @@ func (s *Server) ghCacheReserve(c *gin.Context) {
 	scope := cacheScope(run)
 	// Caches are immutable per scope: an existing exact key means another job
 	// already saved it — 409 maps to the client's ReserveCacheError warning.
-	if _, err := s.Store.CacheLookup(c.Request.Context(), run.ProjectID, req.Key, req.Version,
+	// If the metadata row outlived its backing blob, prune it and let the save
+	// self-heal rather than permanently blocking the key.
+	if existing, err := s.Store.CacheLookup(c.Request.Context(), run.ProjectID, req.Key, req.Version,
 		nil, []string{scope}); err == nil {
-		fail(c, http.StatusConflict, "cache_exists", "a cache with this key already exists")
-		return
+		dangling := false
+		if s.Blobs != nil && existing.SizeBytes > 0 {
+			if sz, berr := s.Blobs.Size(existing.BlobRef); berr == nil && sz == 0 {
+				dangling = true
+				if derr := s.Store.DeleteCacheEntryByID(c.Request.Context(), existing.ID); derr != nil && s.Log != nil {
+					s.Log.Warn("prune dangling ghcache entry on reserve", zap.String("ref", existing.BlobRef), zap.Error(derr))
+				}
+			}
+		}
+		if !dangling {
+			fail(c, http.StatusConflict, "cache_exists", "a cache with this key already exists")
+			return
+		}
 	} else if !errors.Is(err, store.ErrNotFound) {
 		s.internalError(c, err)
 		return

@@ -29,8 +29,8 @@ func TestParseSSHArgs(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unexpected err: %v", err)
 	}
-	if target != "abc-123" || cmd != "curl --json {}" {
-		t.Fatalf("terminator broken: target=%q cmd=%q", target, cmd)
+	if target != "abc-123" || job != "" || cmd != "curl --json {}" {
+		t.Fatalf("terminator broken: target=%q job=%q cmd=%q", target, job, cmd)
 	}
 
 	if _, _, _, err := parseSSHArgs([]string{"abc-123", "-c"}); err == nil {

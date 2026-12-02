@@ -514,7 +514,7 @@ func (p *parser) parsePostfix(base node) (node, error) {
 			if err != nil {
 				return nil, err
 			}
-			if end := p.take(); !(end.kind == tokPunct && end.text == "]") {
+			if end := p.take(); end.kind != tokPunct || end.text != "]" {
 				return nil, fmt.Errorf("expected ']' in index access")
 			}
 			base = &accessNode{base: base, key: key}
@@ -551,7 +551,7 @@ func (p *parser) parsePrimary() (node, error) {
 		if p.peek().kind == tokPunct && p.peek().text == "(" {
 			p.take()
 			var args []node
-			if !(p.peek().kind == tokPunct && p.peek().text == ")") {
+			if p.peek().kind != tokPunct || p.peek().text != ")" {
 				for {
 					arg, err := p.parseExpression()
 					if err != nil {
@@ -565,7 +565,7 @@ func (p *parser) parsePrimary() (node, error) {
 					break
 				}
 			}
-			if end := p.take(); !(end.kind == tokPunct && end.text == ")") {
+			if end := p.take(); end.kind != tokPunct || end.text != ")" {
 				return nil, fmt.Errorf("expected ')' after arguments to %s", t.text)
 			}
 			return &callNode{name: t.text, args: args}, nil
@@ -577,7 +577,7 @@ func (p *parser) parsePrimary() (node, error) {
 			if err != nil {
 				return nil, err
 			}
-			if end := p.take(); !(end.kind == tokPunct && end.text == ")") {
+			if end := p.take(); end.kind != tokPunct || end.text != ")" {
 				return nil, fmt.Errorf("expected ')'")
 			}
 			return inner, nil

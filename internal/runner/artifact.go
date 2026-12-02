@@ -8,9 +8,9 @@ import (
 	"archive/tar"
 	"compress/gzip"
 
-	"github.com/klauspost/compress/zstd"
 	"context"
 	"fmt"
+	"github.com/klauspost/compress/zstd"
 	"io"
 	"os"
 	"path/filepath"
@@ -35,7 +35,7 @@ func (e *executor) artifactUpload(step StepSpec) (string, int) {
 		if i := strings.IndexAny(p, "*?["); i >= 0 {
 			literal = p[:i]
 		}
-		root := filepath.Clean(literal)
+		var root string
 		if info, err := os.Stat(filepath.Join(ws, literal)); err == nil && info.IsDir() {
 			root = filepath.Clean(literal)
 		} else if i := strings.LastIndex(literal, "/"); i >= 0 {
@@ -87,7 +87,7 @@ func (e *executor) artifactDownload(step StepSpec) (string, int) {
 	if strings.HasPrefix(filepath.Clean(dest), "..") {
 		return "failure", 1
 	}
-	names := []string{}
+	var names []string
 	if name != "" {
 		names = []string{name}
 	} else {
@@ -174,7 +174,7 @@ func tarCompressed(files []artifactEntry, out, codec string) error {
 		return err
 	}
 	defer fh.Close()
-	var cw io.Writer = fh
+	var cw io.Writer
 	var closeCodec func() error
 	if codec == "zstd" {
 		zw, zerr := zstd.NewWriter(fh)
@@ -251,7 +251,7 @@ func untarAuto(archive, dest string) error {
 	if _, err := fh.Seek(0, io.SeekStart); err != nil {
 		return err
 	}
-	var cr io.Reader = fh
+	var cr io.Reader
 	var gz *gzip.Reader
 	var zd *zstd.Decoder
 	if magic == [4]byte{0x28, 0xB5, 0x2F, 0xFD} {
