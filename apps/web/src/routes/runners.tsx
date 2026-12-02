@@ -584,7 +584,7 @@ function EnrollCard({ onDone }: { onDone: () => void }) {
 		.filter(Boolean)
 		.join(" ");
 	const dockerCmd = minted
-		? `docker run -d --name kern-runner --restart always -e KERN_CONTROL_URL=${window.location.origin} -e KERN_RUNNER_JOIN_TOKEN=${minted.token} ${minted.autoUpdate ? "-e KERN_RUNNER_UPDATE=1 " : ""}-e KERN_WORK_ROOT=/opt/kern/work -e HOME=/root ${envFlags} -v /var/run/docker.sock:/var/run/docker.sock -v /opt/kern/work:/opt/kern/work ghcr.io/dvorinka/kern-runner`
+		? `docker run -d --name kern-runner --restart always -e KERN_CONTROL_URL=${window.location.origin} -e KERN_RUNNER_JOIN_TOKEN=${minted.token} ${minted.autoUpdate ? "-e KERN_RUNNER_UPDATE=1 " : ""}-e KERN_WORK_ROOT=/opt/kern/work -e HOME=/root -e DOCKER_CONFIG=/opt/kern/work/home/.docker ${envFlags} -v /var/run/docker.sock:/var/run/docker.sock -v /opt/kern/work:/opt/kern/work -v /opt/kern/work/_cache:/kern/cache ghcr.io/dvorinka/kern-runner`
 		: "";
 
 	return (

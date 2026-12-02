@@ -57,6 +57,10 @@ Important detail: job bind mounts are resolved by the *host* docker daemon,
 so the runner's work root must be the same path inside and outside its
 container. The compose file already mounts `${KERN_RUNNER_WORK:-/opt/kern/work}`
 at `/opt/kern/work` for exactly this reason — keep the two paths identical.
+Containerized runners should additionally mount `<work-root>/_cache` at
+`/kern/cache` rather than relying on the runner's symlink fallback, and keep
+Docker CLI state persistent with `DOCKER_CONFIG=<work-root>/home/.docker` (the
+one-liners printed by `kern runners enroll` and the web UI include both).
 
 Verify: `curl -s localhost:8080/healthz` and log in at the web UI with the
 bootstrap admin.

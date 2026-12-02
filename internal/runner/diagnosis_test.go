@@ -46,6 +46,7 @@ func TestDiagnose(t *testing.T) {
 		{"git index lock", 128, "fatal: Unable to create '/github/workspace/.git/index.lock': File exists.\nAnother git process seems to be running in this repository\n", "", "stale_lock", true},
 		{"dpkg interrupted", 100, "E: dpkg was interrupted, you must manually run 'sudo dpkg --configure -a' to correct the problem.\n", "", "pkg_lock", true},
 		{"npm integrity corrupt", 1, "npm ERR! code EINTEGRITY\nnpm ERR! sha512-abc integrity checksum failed\n", "", "npm_cache", true},
+		{"windows archive lock", 1, "error: failed to build archive: failed to remove temporary directory: The process cannot access the file because it is being used by another process. (os error 32)\n", "", "windows_file_lock", false},
 	}
 	for _, tc := range cases {
 		d := diagnose(StepSpec{}, tc.code, tc.tail, tc.stepErr, "6g", func() bool { return true })

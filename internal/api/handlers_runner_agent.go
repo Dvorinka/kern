@@ -510,7 +510,9 @@ func missingConfigRefs(content string, definedSecrets, definedVars map[string]bo
 	for _, m := range configRefRe.FindAllStringSubmatch(content, -1) {
 		kind, name := m[1], m[2]
 		if kind == "secrets" {
-			if !checkSecrets || definedSecrets[name] {
+			// GITHUB_TOKEN is built in and minted per run; it never needs a
+			// stored project secret of the same name.
+			if name == "GITHUB_TOKEN" || !checkSecrets || definedSecrets[name] {
 				continue
 			}
 		} else if definedVars[name] {
@@ -798,6 +800,8 @@ var transientRetryKinds = map[string]bool{
 	// build_killed is getployz/build@v1's internal 60s execution kill —
 	// cold-runner flake, not a script error; the requeue usually passes.
 	"build_killed": true,
+	// Windows AV/search-indexer archive locks are the same class of flake.
+	"windows_file_lock": true,
 }
 
 // maybeRequeueTransient puts a failed job back on the queue when every
