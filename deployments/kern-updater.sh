@@ -124,6 +124,8 @@ while true; do
 		sleep 30
 		continue
 	fi
+	docker builder prune -f >/dev/null 2>&1 || true
+	docker image prune -f >/dev/null 2>&1 || true
 	report_idle "$ver"
 	sleep 30
 done

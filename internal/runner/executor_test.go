@@ -2,7 +2,9 @@ package runner
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"net/http"
 	"os"
 	"os/exec"
@@ -828,5 +830,95 @@ func TestClearMirrorAuth(t *testing.T) {
 	out, _ := exec.Command("git", "-C", mirror, "config", "--get-regexp", `^http\..*extraheader$`).Output()
 	if strings.TrimSpace(string(out)) != "" {
 		t.Fatalf("extraheader keys survived: %q", out)
+	}
+}
+
+func TestMirrorWorktreeArgsIncludesAuth(t *testing.T) {
+	withTok := mirrorWorktreeArgs("/tmp/mirror.git", "ghs_secret", "/tmp/ws")
+	wantHeader := "http.extraHeader=Authorization: Basic " + base64.StdEncoding.EncodeToString([]byte("x-access-token:ghs_secret"))
+	joined := strings.Join(withTok, " ")
+	if !strings.Contains(joined, wantHeader) {
+		t.Fatalf("mirrorWorktreeArgs missing auth header: %v", withTok)
+	}
+
+	noTok := mirrorWorktreeArgs("/tmp/mirror.git", "", "/tmp/ws")
+	if strings.Contains(strings.Join(noTok, " "), "extraHeader") {
+		t.Fatalf("mirrorWorktreeArgs unexpectedly added auth header: %v", noTok)
+	}
+}
+
+func TestPersistGitPushAuthWorktreeIsolation(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not in PATH")
+	}
+	root := t.TempDir()
+	origin := filepath.Join(root, "origin.git")
+	src := filepath.Join(root, "src")
+
+	gitRun := func(dir string, args ...string) string {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Dir = dir
+		cmd.Env = append(os.Environ(),
+			"GIT_AUTHOR_NAME=test", "GIT_AUTHOR_EMAIL=test@example.com",
+			"GIT_COMMITTER_NAME=test", "GIT_COMMITTER_EMAIL=test@example.com",
+		)
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v: %v (%s)", args, err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+
+	if err := os.MkdirAll(src, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	gitRun(root, "init", "--bare", "--quiet", origin)
+	gitRun(src, "init", "--quiet")
+	gitRun(src, "remote", "add", "origin", origin)
+	if err := os.WriteFile(filepath.Join(src, "a.txt"), []byte("one\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gitRun(src, "add", "a.txt")
+	gitRun(src, "commit", "-q", "-m", "first")
+	sha := gitRun(src, "rev-parse", "HEAD")
+	gitRun(src, "push", "-q", "origin", "HEAD:refs/heads/master")
+
+	workDir := filepath.Join(root, "work")
+	e := &executor{
+		cfg:  Config{WorkRoot: workDir},
+		host: true,
+		log:  zap.NewNop(),
+	}
+	ws1 := filepath.Join(root, "ws1")
+	if err := e.checkoutViaMirror(context.Background(), ClaimRun{RepoURL: origin, Ref: "refs/heads/master", SHA: sha}, ws1); err != nil {
+		t.Fatalf("checkoutViaMirror ws1: %v", err)
+	}
+	ws2 := filepath.Join(root, "ws2")
+	if err := e.checkoutViaMirror(context.Background(), ClaimRun{RepoURL: origin, Ref: "refs/heads/master", SHA: sha}, ws2); err != nil {
+		t.Fatalf("checkoutViaMirror ws2: %v", err)
+	}
+
+	e.claim = &Claim{Run: ClaimRun{RepoURL: "https://github.com/o/r.git", GitHubToken: "ghs_tok1"}}
+	e.persistGitPushAuth(context.Background(), ws1)
+
+	e.claim = &Claim{Run: ClaimRun{RepoURL: "https://github.com/o/r.git", GitHubToken: "ghs_tok2"}}
+	e.persistGitPushAuth(context.Background(), ws2)
+
+	sum := sha256.Sum256([]byte(origin))
+	mirror := filepath.Join(cacheDir(workDir), "_repos", hex.EncodeToString(sum[:8])+".git")
+	if out, _ := exec.Command("git", "-C", mirror, "config", "--get-regexp", `^http\..*extraheader$`).Output(); strings.TrimSpace(string(out)) != "" {
+		t.Fatalf("shared mirror config polluted with extraheader: %q", out)
+	}
+
+	want1 := "AUTHORIZATION: basic " + base64.StdEncoding.EncodeToString([]byte("x-access-token:ghs_tok1"))
+	want2 := "AUTHORIZATION: basic " + base64.StdEncoding.EncodeToString([]byte("x-access-token:ghs_tok2"))
+	got1 := gitRun(ws1, "config", "--get", "http.https://github.com/.extraheader")
+	got2 := gitRun(ws2, "config", "--get", "http.https://github.com/.extraheader")
+	if got1 != want1 {
+		t.Fatalf("ws1 extraheader = %q, want %q", got1, want1)
+	}
+	if got2 != want2 {
+		t.Fatalf("ws2 extraheader = %q, want %q", got2, want2)
 	}
 }

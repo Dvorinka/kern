@@ -275,6 +275,81 @@ func TestWebhookDeliveryIsIdempotent(t *testing.T) {
 	}
 }
 
+func TestClaimStaleGithubDeliveries(t *testing.T) {
+	s, ctx := testStore(t)
+	suffix := uuid.NewString()
+	freshID := "fresh-" + suffix
+	staleID := "stale-" + suffix
+	oldID := "expired-" + suffix
+
+	for _, id := range []string{freshID, staleID, oldID} {
+		if _, err := s.SaveWebhookDelivery(ctx, "github", id, "push", []byte(`{"ok":true}`), nil); err != nil {
+			t.Fatalf("save %s: %v", id, err)
+		}
+	}
+	if _, err := s.pool.Exec(ctx, `UPDATE webhook_deliveries SET received_at = now() - interval '10 minutes' WHERE delivery_id = $1`, staleID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.pool.Exec(ctx, `UPDATE webhook_deliveries SET received_at = now() - interval '25 hours' WHERE delivery_id = $1`, oldID); err != nil {
+		t.Fatal(err)
+	}
+
+	// Only staleID (>30s and <24h) should be claimed.
+	tasks, err := s.ClaimStaleGithubDeliveries(ctx, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(tasks) != 1 || tasks[0].DeliveryID != staleID {
+		t.Fatalf("first claim = %+v, want only %s", tasks, staleID)
+	}
+	var status string
+	var claimedAt *time.Time
+	if err := s.pool.QueryRow(ctx, `SELECT status, claimed_at FROM webhook_deliveries WHERE delivery_id = $1`, staleID).Scan(&status, &claimedAt); err != nil {
+		t.Fatal(err)
+	}
+	if status != "processing" || claimedAt == nil {
+		t.Fatalf("claimed row status=%q claimed_at=%v, want processing + non-nil", status, claimedAt)
+	}
+
+	// Immediate second claim must NOT double-claim staleID even though received_at is >5m old.
+	again, err := s.ClaimStaleGithubDeliveries(ctx, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(again) != 0 {
+		t.Fatalf("immediate second claim = %+v, want empty", again)
+	}
+
+	// Expiring claimed_at (>5m) allows reclaiming the stuck processing delivery.
+	if _, err := s.pool.Exec(ctx, `UPDATE webhook_deliveries SET claimed_at = now() - interval '6 minutes' WHERE delivery_id = $1`, staleID); err != nil {
+		t.Fatal(err)
+	}
+	reclaimed, err := s.ClaimStaleGithubDeliveries(ctx, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(reclaimed) != 1 || reclaimed[0].DeliveryID != staleID {
+		t.Fatalf("reclaim after expired lease = %+v, want %s", reclaimed, staleID)
+	}
+
+	// AbandonExpiredGithubDeliveries closes >24h unprocessed rows so they never replay.
+	n, err := s.AbandonExpiredGithubDeliveries(ctx, 24*time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n != 1 {
+		t.Fatalf("abandoned rows = %d, want 1", n)
+	}
+	var oldErr string
+	var oldProcessed *time.Time
+	if err := s.pool.QueryRow(ctx, `SELECT status, error, processed_at FROM webhook_deliveries WHERE delivery_id = $1`, oldID).Scan(&status, &oldErr, &oldProcessed); err != nil {
+		t.Fatal(err)
+	}
+	if status != "failed" || oldProcessed == nil || oldErr == "" {
+		t.Fatalf("abandoned row = status:%q err:%q processed:%v", status, oldErr, oldProcessed)
+	}
+}
+
 // Token-mode runners never re-register, so version and disk capacity must
 // ride the heartbeat or they report enroll-time values forever — a stale
 // version made the auto-update offer loop on the same binary.

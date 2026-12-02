@@ -237,6 +237,11 @@ func (s *Server) sweepStaleWebhooks() {
 	tick := time.NewTicker(60 * time.Second)
 	defer tick.Stop()
 	for range tick.C {
+		if n, err := s.Store.AbandonExpiredGithubDeliveries(context.Background(), 24*time.Hour); err != nil {
+			s.Log.Warn("webhook abandon", zap.Error(err))
+		} else if n > 0 {
+			s.Log.Info("abandoned stale github webhooks", zap.Int64("rows", n))
+		}
 		tasks, err := s.Store.ClaimStaleGithubDeliveries(context.Background(), 32)
 		if err != nil {
 			s.Log.Warn("webhook sweep", zap.Error(err))

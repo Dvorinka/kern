@@ -39,16 +39,18 @@ type WebhookTask struct {
 
 // ClaimStaleGithubDeliveries atomically marks stuck deliveries 'processing'
 // and returns them. FOR UPDATE SKIP LOCKED keeps HA replicas from claiming
-// the same row; rows already 'processing' for over five minutes are reclaimed
-// in case the previous owner died mid-flight.
+// the same row; rows already 'processing' past a five-minute claim lease are
+// reclaimed in case the previous owner died mid-flight. Deliveries older than
+// 24 hours are left for AbandonExpiredGithubDeliveries instead of replaying.
 func (s *Store) ClaimStaleGithubDeliveries(ctx context.Context, limit int) ([]WebhookTask, error) {
 	rows, err := s.pool.Query(ctx, `
-		UPDATE webhook_deliveries SET status = 'processing'
+		UPDATE webhook_deliveries SET status = 'processing', claimed_at = now()
 		WHERE id IN (
 			SELECT id FROM webhook_deliveries
 			WHERE provider = 'github' AND processed_at IS NULL
 			  AND received_at < now() - interval '30 seconds'
-			  AND (status <> 'processing' OR received_at < now() - interval '5 minutes')
+			  AND received_at >= now() - interval '24 hours'
+			  AND (status <> 'processing' OR claimed_at IS NULL OR claimed_at < now() - interval '5 minutes')
 			ORDER BY received_at
 			LIMIT $1
 			FOR UPDATE SKIP LOCKED
@@ -67,6 +69,24 @@ func (s *Store) ClaimStaleGithubDeliveries(ctx context.Context, limit int) ([]We
 		out = append(out, t)
 	}
 	return out, rows.Err()
+}
+
+// AbandonExpiredGithubDeliveries closes unprocessed GitHub deliveries older
+// than maxAge so ancient stranded events do not replay after an outage or
+// deploy.
+func (s *Store) AbandonExpiredGithubDeliveries(ctx context.Context, maxAge time.Duration) (int64, error) {
+	tag, err := s.pool.Exec(ctx, `
+		UPDATE webhook_deliveries
+		SET status = 'failed',
+		    error = 'abandoned: unprocessed past recovery window',
+		    processed_at = now()
+		WHERE provider = 'github' AND processed_at IS NULL
+		  AND received_at < now() - make_interval(secs => $1)`,
+		int64(maxAge.Seconds()))
+	if err != nil {
+		return 0, err
+	}
+	return tag.RowsAffected(), nil
 }
 
 // SetWebhookDeliveryOrg stamps the owning org once the payload's repository

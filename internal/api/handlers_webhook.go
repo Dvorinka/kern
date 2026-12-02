@@ -241,6 +241,7 @@ func parsePushTrigger(body []byte) (*ghTrigger, string, string) {
 		Before     string `json:"before"`
 		After      string `json:"after"`
 		HeadCommit struct {
+			ID      string `json:"id"`
 			Message string `json:"message"`
 		} `json:"head_commit"`
 		Pusher struct {
@@ -260,14 +261,21 @@ func parsePushTrigger(body []byte) (*ghTrigger, string, string) {
 	if p.After == "" || p.After == "0000000000000000000000000000000000000000" {
 		return nil, "ignored", "branch deleted; nothing to run"
 	}
+	// Annotated tag pushes carry the tag-object SHA in `after`, which GitHub's
+	// Checks and Statuses APIs reject with 422 "No commit found for SHA".
+	// `head_commit.id` holds the underlying commit SHA.
+	sha := p.After
+	if strings.HasPrefix(p.Ref, "refs/tags/") && p.HeadCommit.ID != "" {
+		sha = p.HeadCommit.ID
+	}
 	actor := p.Pusher.Name
 	if actor == "" {
 		actor = p.Sender.Login
 	}
 	tr := &ghTrigger{
 		event: "push", repoName: p.Repository.FullName, cloneURL: p.Repository.CloneURL,
-		sha: p.After, ref: p.Ref, message: p.HeadCommit.Message, actor: actor, trust: "trusted",
-		pushBefore: p.Before, pushAfter: p.After,
+		sha: sha, ref: p.Ref, message: p.HeadCommit.Message, actor: actor, trust: "trusted",
+		pushBefore: p.Before, pushAfter: sha,
 		extra: map[string]any{"before": p.Before},
 	}
 	tr.matches = func(ctx context.Context, plan *workflows.Plan) (bool, string) {
