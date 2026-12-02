@@ -1212,13 +1212,12 @@ func (e *executor) checkoutViaMirror(ctx context.Context, run ClaimRun, ws strin
 	// Those tokens expire and then even public fetches fail, so reusable
 	// mirrors never keep auth headers: the current token rides -c below.
 	clearMirrorAuth(ctx, mirror)
+	// Enable per-worktree config so persistGitPushAuth isolates per-run tokens
+	// from the shared bare mirror.
+	_ = exec.CommandContext(ctx, "git", "-C", mirror, "config", "core.repositoryFormatVersion", "1").Run()
+	_ = exec.CommandContext(ctx, "git", "-C", mirror, "config", "extensions.worktreeConfig", "true").Run()
 
-	fetch := []string{"-C", mirror}
-	if run.CloneToken != "" {
-		// Same header scheme as cloneArgs — never written to config.
-		basic := base64.StdEncoding.EncodeToString([]byte("x-access-token:" + run.CloneToken))
-		fetch = append(fetch, "-c", "http.extraHeader=Authorization: Basic "+basic)
-	}
+	fetch := append([]string{"-C", mirror}, gitAuthArgs(run.CloneToken)...)
 	// --tags --force mirrors git clone's tag visibility so release tools
 	// (GoReleaser, git describe) see current and re-tagged refs in worktrees.
 	fetch = append(fetch, "fetch", "--filter=blob:none", "--prune", "--tags", "--force", "origin", target)
@@ -1240,7 +1239,7 @@ func (e *executor) checkoutViaMirror(ctx context.Context, run ClaimRun, ws strin
 		return fmt.Errorf("mirror pin: %w (%s)", err, tailStr(string(out), 300))
 	}
 	_ = exec.CommandContext(ctx, "git", "-C", mirror, "worktree", "prune").Run()
-	if out, err := exec.CommandContext(ctx, "git", "-C", mirror, "worktree", "add", "--detach", ws, "refs/mirror/head").CombinedOutput(); err != nil {
+	if out, err := exec.CommandContext(ctx, "git", mirrorWorktreeArgs(mirror, run.CloneToken, ws)...).CombinedOutput(); err != nil {
 		return fmt.Errorf("mirror worktree: %w (%s)", err, tailStr(string(out), 400))
 	}
 	// The worktree's origin is the local mirror path — restore the real
@@ -1309,11 +1308,26 @@ func rewriteWorktreeGitdir(gitdirFile, mirror, containerCache string, log *zap.L
 	}
 }
 
+func gitAuthArgs(token string) []string {
+	if token == "" {
+		return nil
+	}
+	// GitHub's git endpoint wants Basic auth: x-access-token:<token>.
+	basic := base64.StdEncoding.EncodeToString([]byte("x-access-token:" + token))
+	return []string{"-c", "http.extraHeader=Authorization: Basic " + basic}
+}
+
+func mirrorWorktreeArgs(mirror, token, ws string) []string {
+	args := append([]string{"-C", mirror}, gitAuthArgs(token)...)
+	return append(args, "worktree", "add", "--detach", ws, "refs/mirror/head")
+}
+
 // persistGitPushAuth mirrors actions/checkout: on trust tiers that receive a
 // GITHUB_TOKEN, the per-run token is written to the clone's http.extraheader
-// so `git push` authenticates like on GitHub-hosted runners. Fork and
-// pull_request runs never get a GitHubToken, so nothing is persisted for
-// them — untrusted work cannot push even if it tries.
+// so `git push` authenticates like on GitHub-hosted runners. Linked worktrees
+// write into --worktree config so tokens never leak into the shared mirror.
+// Fork and pull_request runs never get a GitHubToken, so nothing is persisted
+// for them — untrusted work cannot push even if it tries.
 func (e *executor) persistGitPushAuth(ctx context.Context, ws string) {
 	run := e.claim.Run
 	if run.GitHubToken == "" || run.RepoURL == "" {
@@ -1325,18 +1339,19 @@ func (e *executor) persistGitPushAuth(ctx context.Context, ws string) {
 	}
 	basic := base64.StdEncoding.EncodeToString([]byte("x-access-token:" + run.GitHubToken))
 	key := "http." + u.Scheme + "://" + u.Host + "/.extraheader"
-	_ = exec.CommandContext(ctx, "git", "-C", ws, "config", key, "AUTHORIZATION: basic "+basic).Run()
+	val := "AUTHORIZATION: basic " + basic
+	if fi, serr := os.Stat(filepath.Join(ws, ".git")); serr == nil && !fi.IsDir() {
+		if err := exec.CommandContext(ctx, "git", "-C", ws, "config", "--worktree", key, val).Run(); err == nil {
+			return
+		}
+	}
+	_ = exec.CommandContext(ctx, "git", "-C", ws, "config", key, val).Run()
 }
 
 // cloneArgs builds the git command line. A clone token rides an extra header
 // so it never lands in .git/config or in clone error output.
 func cloneArgs(run ClaimRun, ws string) []string {
-	var args []string
-	if run.CloneToken != "" {
-		// GitHub's git endpoint wants Basic auth: x-access-token:<token>.
-		basic := base64.StdEncoding.EncodeToString([]byte("x-access-token:" + run.CloneToken))
-		args = append(args, "-c", "http.extraHeader=Authorization: Basic "+basic)
-	}
+	args := gitAuthArgs(run.CloneToken)
 	if run.SHA != "" {
 		// A SHA checkout needs history, so no --depth.
 		return append(args, "clone", "--quiet", "--", run.RepoURL, ws)
@@ -1386,13 +1401,13 @@ func (e *executor) leaseHeartbeat() {
 			abort, failures = leaseRenewAbort(err, cancelled, failures)
 			if abort {
 				if err != nil {
-					e.log.Warn("lease lost; aborting local job", zap.String("job_id", e.jobID), zap.Error(err))
+					e.log.Warn("lease lost; aborting local job", zap.Error(err))
 				}
 				e.markCancelled()
 				return
 			}
 			if err != nil {
-				e.log.Warn("lease renewal failed", zap.String("job_id", e.jobID), zap.Error(err))
+				e.log.Warn("lease renewal failed", zap.Error(err))
 			}
 		}
 	}

@@ -5,12 +5,7 @@ versions follow [SemVer](https://semver.org/) — minor bumps for features, patc
 
 ## [Unreleased]
 
-### Added
-- Source-bundle reclamation: the hourly retention sweep now drops uploaded
-  workspace bundles (`sources/`) no run created within
-  `KERN_SOURCE_RETENTION` (default 30 days) still references. Bundles are
-  re-uploadable content-addressed cache — worst case is one re-upload.
-  Previously they accumulated forever.
+## [0.21.2] - 2026-12-02
 
 ### Fixed
 - Cache storage is now bounded per project: `KERN_CACHE_PROJECT_MAX_BYTES`
@@ -21,6 +16,24 @@ versions follow [SemVer](https://semver.org/) — minor bumps for features, patc
   vars through `deployments/docker-compose.yml`. Unbounded cache growth could
   otherwise fill the control-plane blob volume and wedge Postgres (2026-12-02
   production incident).
+- Stale-webhook recovery sweeper (`sweepStaleWebhooks`): widened the
+  `webhook_deliveries_status_check` constraint to permit `'processing'`, added a
+  `claimed_at` lease timestamp (migration `0044`) so active claims are not
+  re-claimed by `received_at`, and abandoned unprocessed deliveries older than
+  24 hours instead of replaying weeks-old events.
+- Annotated tag pushes (`refs/tags/*`) now resolve `head_commit.id` (the commit
+  SHA) instead of the tag-object SHA in `after`, fixing `422 No commit found
+  for SHA` errors when posting GitHub check runs and commit statuses.
+- Private-repo mirror checkouts pass `CloneToken` to `git worktree add` (fixing
+  lazy promisor fetches on `--filter=blob:none` mirrors) and isolate
+  `persistGitPushAuth` via `git config --worktree` so per-run tokens never
+  leak into shared mirror config. Removed duplicate `job_id` fields in
+  `leaseHeartbeat` logs.
+- `finishJob` detaches post-commit cleanup (`postJobCheck`, `FailExecsForJob`,
+  `Orch.AdvanceRun`) from `c.Request.Context()` so a runner disconnecting right
+  after the request cannot cancel run advancement.
+- `deployments/kern-updater.sh` prunes dangling Docker images and legacy build
+  cache after recreates.
 - Runner reliability sweep: `runs list --status failure|success|skipped`
   now matches the conclusion values the CLI renders, built-in
   `secrets.GITHUB_TOKEN` no longer appears as an undefined secret reference,
@@ -29,6 +42,19 @@ versions follow [SemVer](https://semver.org/) — minor bumps for features, patc
   persistent Docker config dir, and Windows cargo/rustc `os error 32`
   archive-lock failures classify as transient with a Defender/indexer
   exclusion hint.
+
+## [0.21.1] - 2026-11-26
+
+### Added
+- Source-bundle reclamation: the hourly retention sweep now drops uploaded
+  workspace bundles (`sources/`) no run created within
+  `KERN_SOURCE_RETENTION` (default 30 days) still references. Bundles are
+  re-uploadable content-addressed cache - worst case is one re-upload.
+  Previously they accumulated forever.
+
+### Fixed
+- Runner self-update preserves host configuration and accurately reports update
+  failures across the rolling fleet upgrade chain.
 
 ## [0.21.0] - 2026-11-25
 

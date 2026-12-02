@@ -321,6 +321,44 @@ func TestParsePushTrigger(t *testing.T) {
 	}
 }
 
+func TestParsePushTriggerAnnotatedTag(t *testing.T) {
+	annotated := []byte(`{
+		"ref": "refs/tags/v1.24.0", "before": "0000000000000000000000000000000000000000", "after": "tagobj111",
+		"head_commit": {"id": "commit222", "message": "release v1.24.0"},
+		"pusher": {"name": "tdv"},
+		"repository": {"full_name": "o/r", "clone_url": "https://github.com/o/r.git"}
+	}`)
+	tr, status, _ := parsePushTrigger(annotated)
+	if tr == nil {
+		t.Fatalf("annotated tag push rejected: %s", status)
+	}
+	if tr.sha != "commit222" || tr.pushAfter != "commit222" {
+		t.Fatalf("annotated tag sha/pushAfter = %q / %q, want commit222", tr.sha, tr.pushAfter)
+	}
+
+	lightweight := []byte(`{
+		"ref": "refs/tags/v1.24.1", "before": "0000000000000000000000000000000000000000", "after": "commit333",
+		"head_commit": {"message": "lightweight"},
+		"pusher": {"name": "tdv"},
+		"repository": {"full_name": "o/r", "clone_url": "https://github.com/o/r.git"}
+	}`)
+	tr, _, _ = parsePushTrigger(lightweight)
+	if tr == nil || tr.sha != "commit333" || tr.pushAfter != "commit333" {
+		t.Fatalf("lightweight tag fallback = %+v, want commit333", tr)
+	}
+
+	branch := []byte(`{
+		"ref": "refs/heads/main", "before": "aaa111", "after": "branch444",
+		"head_commit": {"id": "other555", "message": "tip"},
+		"pusher": {"name": "tdv"},
+		"repository": {"full_name": "o/r", "clone_url": "https://github.com/o/r.git"}
+	}`)
+	tr, _, _ = parsePushTrigger(branch)
+	if tr == nil || tr.sha != "branch444" || tr.pushAfter != "branch444" {
+		t.Fatalf("branch push should use after, got %+v", tr)
+	}
+}
+
 func TestDeliveryEventsSynthesizesPullRequestTarget(t *testing.T) {
 	got := deliveryEvents("pull_request")
 	if len(got) != 2 || got[0] != "pull_request" || got[1] != "pull_request_target" {

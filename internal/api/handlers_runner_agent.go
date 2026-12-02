@@ -773,16 +773,21 @@ func (s *Server) finishJob(c *gin.Context) {
 		fail(c, http.StatusConflict, "lease_lost", "job is no longer leased to this runner")
 		return
 	}
-	if run, rerr := s.Store.Run(c.Request.Context(), job.RunID); rerr == nil {
+	// FinishJob has already committed the job's terminal state; detach from the
+	// HTTP request context so a client disconnect right after receiving or
+	// closing the request never cancels FailExecsForJob or AdvanceRun.
+	postCtx, postCancel := context.WithTimeout(context.WithoutCancel(c.Request.Context()), 15*time.Second)
+	defer postCancel()
+	if run, rerr := s.Store.Run(postCtx, job.RunID); rerr == nil {
 		job.Conclusion = req.Conclusion
-		s.postJobCheck(c.Request.Context(), run, job, "completed")
+		s.postJobCheck(postCtx, run, job, "completed")
 	}
 	if s.metrics != nil {
 		s.metrics.observeJobFinish(req.Conclusion, classification)
 	}
 	// A finished job's container is going away; no exec session may outlive it.
-	_ = s.Store.FailExecsForJob(c.Request.Context(), job.ID, "job finished")
-	if err := s.Orch.AdvanceRun(c.Request.Context(), job.RunID); err != nil {
+	_ = s.Store.FailExecsForJob(postCtx, job.ID, "job finished")
+	if err := s.Orch.AdvanceRun(postCtx, job.RunID); err != nil {
 		s.Log.Error("advance after job finish", zap.Error(err))
 	}
 	c.JSON(http.StatusOK, gin.H{"ok": true})
