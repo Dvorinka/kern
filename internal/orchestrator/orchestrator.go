@@ -34,6 +34,9 @@ type Orchestrator struct {
 	// CacheMaxAge evicts cache entries untouched for this long (GitHub: 7 days).
 	// Zero disables the sweep.
 	CacheMaxAge time.Duration
+	// CacheProjectMaxBytes caps total actions/cache bytes per project
+	// (KERN_CACHE_PROJECT_MAX_BYTES). Zero disables the sweep.
+	CacheProjectMaxBytes int64
 	// LogRetention drops step log and summary blobs of runs completed longer
 	// ago than this (KERN_LOG_RETENTION). Zero disables pruning.
 	LogRetention time.Duration
@@ -332,8 +335,20 @@ func (o *Orchestrator) Tick(ctx context.Context) {
 	// and the webhook prune, checked second, never ran while log retention
 	// was enabled (the default).
 	if time.Since(o.lastRetentionSweep) > time.Hour &&
-		(o.LogRetention > 0 || o.WebhookRetention > 0 || o.AuditRetention > 0 || o.NotifyRetention > 0 || o.SourceRetention > 0) {
+		(o.LogRetention > 0 || o.WebhookRetention > 0 || o.AuditRetention > 0 || o.NotifyRetention > 0 || o.SourceRetention > 0 || o.CacheProjectMaxBytes > 0) {
 		o.lastRetentionSweep = time.Now()
+		if o.Blobs != nil && o.CacheProjectMaxBytes > 0 {
+			if refs, err := o.Store.DeleteAllProjectCacheOverflow(ctx, o.CacheProjectMaxBytes); err != nil {
+				o.Log.Error("prune project cache overflow", zap.Error(err))
+			} else {
+				for _, ref := range refs {
+					_ = o.Blobs.Delete(ref)
+				}
+				if len(refs) > 0 {
+					o.Log.Info("cache overflow sweep evicted entries", zap.Int("entries", len(refs)))
+				}
+			}
+		}
 		if o.Blobs != nil && o.LogRetention > 0 {
 			if refs, err := o.Store.PruneStepBlobs(ctx, o.LogRetention); err != nil {
 				o.Log.Error("prune step blobs", zap.Error(err))

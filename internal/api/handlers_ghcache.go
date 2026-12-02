@@ -463,9 +463,9 @@ func (s *Server) ghCacheCommit(c *gin.Context) {
 	}
 	if _, err := s.Store.SaveCacheEntry(c.Request.Context(), run.ProjectID,
 		up.Key, up.Version, up.Scope, up.BlobRef, written); err != nil {
+		_ = s.Blobs.Delete(up.BlobRef)
 		if errors.Is(err, store.ErrExists) {
 			// A sibling won the key race — our blob is redundant.
-			_ = s.Blobs.Delete(up.BlobRef)
 			c.Status(http.StatusOK)
 			cleanup()
 			return
@@ -475,6 +475,7 @@ func (s *Server) ghCacheCommit(c *gin.Context) {
 		return
 	}
 	cleanup()
+	s.evictCacheOverflow(c.Request.Context(), run.ProjectID)
 	if s.metrics != nil {
 		s.metrics.observeCache("save")
 	}

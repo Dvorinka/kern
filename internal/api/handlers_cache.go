@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -172,6 +173,29 @@ func (s *Server) deleteCache(c *gin.Context) {
 	c.Status(http.StatusNoContent)
 }
 
+// evictCacheOverflow enforces the per-project cache storage budget after a
+// successful save. Rows are deleted first, as with the retention sweep; a
+// missing blob on a later restore is already treated as a cache miss.
+func (s *Server) evictCacheOverflow(ctx context.Context, projectID uuid.UUID) {
+	if s.Cfg == nil || s.Blobs == nil || s.Cfg.CacheProjectMaxBytes <= 0 {
+		return
+	}
+	max := s.Cfg.CacheProjectMaxBytes
+	refs, err := s.Store.DeleteProjectCacheOverflow(ctx, projectID, max)
+	if err != nil {
+		s.Log.Error("evict cache overflow", zap.String("project", projectID.String()), zap.Error(err))
+		return
+	}
+	for _, ref := range refs {
+		if err := s.Blobs.Delete(ref); err != nil {
+			s.Log.Error("delete overflow cache blob", zap.String("ref", ref), zap.Error(err))
+		}
+	}
+	if len(refs) > 0 {
+		s.Log.Info("cache overflow evicted entries", zap.String("project", projectID.String()), zap.Int("entries", len(refs)))
+	}
+}
+
 // cacheSave stores an archive under (project, key, version, scope). Caches are
 // immutable: an existing key answers 409, which the runner reports as a warning,
 // the same way GitHub treats a concurrent save.
@@ -231,6 +255,7 @@ func (s *Server) cacheSave(c *gin.Context) {
 		s.internalError(c, err)
 		return
 	}
+	s.evictCacheOverflow(c.Request.Context(), run.ProjectID)
 	c.JSON(http.StatusCreated, gin.H{"key": key, "size": size})
 }
 
@@ -322,5 +347,6 @@ func (s *Server) cacheCommitUpload(c *gin.Context) {
 		s.internalError(c, err)
 		return
 	}
+	s.evictCacheOverflow(c.Request.Context(), run.ProjectID)
 	c.Status(http.StatusOK)
 }

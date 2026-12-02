@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -26,7 +27,7 @@ import (
 
 func testGHCacheServer() *Server {
 	return &Server{
-		Cfg:     &config.Config{SessionSecret: "test-session-secret-0123456789abcdef"},
+		Cfg: &config.Config{SessionSecret: "test-session-secret-0123456789abcdef"},
 	}
 }
 
@@ -113,10 +114,8 @@ func TestCacheJobTokenExpiry(t *testing.T) {
 	}
 }
 
-// TestGHCacheReserveUploadCommitCycle drives the real reserve→chunk→commit
-// path end to end. Regression: the upload temp file was opened O_WRONLY, so
-// commit's Blobs.Put read failed EBADF and every save returned 500.
-func TestGHCacheReserveUploadCommitCycle(t *testing.T) {
+func setupGHCacheTest(t *testing.T, projectMaxBytes int64) (*Server, *store.Store, store.Project, store.Job, *gin.Engine, string) {
+	t.Helper()
 	dsn := os.Getenv("KERN_TEST_DATABASE_URL")
 	if dsn == "" {
 		t.Skip("KERN_TEST_DATABASE_URL not set")
@@ -170,6 +169,7 @@ func TestGHCacheReserveUploadCommitCycle(t *testing.T) {
 		t.Fatalf("blobs: %v", err)
 	}
 	s := testGHCacheServer()
+	s.Cfg.CacheProjectMaxBytes = projectMaxBytes
 	s.Store = st
 	s.Blobs = bs
 	s.Log = zap.NewNop()
@@ -181,44 +181,57 @@ func TestGHCacheReserveUploadCommitCycle(t *testing.T) {
 	g.PATCH("/runners/jobs/:jobID/ghcache/_apis/artifactcache/caches/:cacheID", s.ghCacheUpload)
 	g.POST("/runners/jobs/:jobID/ghcache/_apis/artifactcache/caches/:cacheID", s.ghCacheCommit)
 
-	tok := s.cacheJobToken(job.ID)
 	base := fmt.Sprintf("/runners/jobs/%s/ghcache/_apis/artifactcache/caches", job.ID)
-	do := func(method, url, body string) *httptest.ResponseRecorder {
-		req := httptest.NewRequest(method, url, strings.NewReader(body))
+	return s, st, p, job, r, base
+}
+
+func commitGHCacheEntry(t *testing.T, r *gin.Engine, base, tok, key, body string) {
+	t.Helper()
+	do := func(method, url, payload string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, url, strings.NewReader(payload))
 		req.Header.Set("Authorization", "Bearer "+tok)
 		req.Header.Set("Content-Type", "application/json")
 		w := httptest.NewRecorder()
 		r.ServeHTTP(w, req)
 		return w
 	}
-
-	w := do(http.MethodPost, base, `{"key":"it-key","version":"v1","cacheSize":5}`)
+	resBody := fmt.Sprintf(`{"key":%q,"version":"v1","cacheSize":%d}`, key, len(body))
+	w := do(http.MethodPost, base, resBody)
 	if w.Code != http.StatusOK {
-		t.Fatalf("reserve: %d %s", w.Code, w.Body)
+		t.Fatalf("reserve %s: %d %s", key, w.Code, w.Body)
 	}
 	var res struct {
 		CacheID int64 `json:"cacheId"`
 	}
 	if err := json.Unmarshal(w.Body.Bytes(), &res); err != nil || res.CacheID == 0 {
-		t.Fatalf("reserve body: %v %s", err, w.Body)
+		t.Fatalf("reserve body %s: %v %s", key, err, w.Body)
 	}
 	upload := base + "/" + fmt.Sprint(res.CacheID)
 
-	req := httptest.NewRequest(http.MethodPatch, upload, strings.NewReader("hello"))
+	req := httptest.NewRequest(http.MethodPatch, upload, strings.NewReader(body))
 	req.Header.Set("Authorization", "Bearer "+tok)
-	req.Header.Set("Content-Range", "bytes 0-4/5")
+	req.Header.Set("Content-Range", fmt.Sprintf("bytes 0-%d/%d", len(body)-1, len(body)))
 	w = httptest.NewRecorder()
 	r.ServeHTTP(w, req)
 	if w.Code != http.StatusOK {
-		t.Fatalf("upload: %d %s", w.Code, w.Body)
+		t.Fatalf("upload %s: %d %s", key, w.Code, w.Body)
 	}
 
-	w = do(http.MethodPost, upload, `{"size":5}`)
+	w = do(http.MethodPost, upload, fmt.Sprintf(`{"size":%d}`, len(body)))
 	if w.Code != http.StatusOK {
-		t.Fatalf("commit: %d %s", w.Code, w.Body)
+		t.Fatalf("commit %s: %d %s", key, w.Code, w.Body)
 	}
+}
 
-	entry, err := st.CacheLookup(ctx, p.ID, "it-key", "", nil, []string{"trusted"})
+// TestGHCacheReserveUploadCommitCycle drives the real reserve→chunk→commit
+// path end to end. Regression: the upload temp file was opened O_WRONLY, so
+// commit's Blobs.Put read failed EBADF and every save returned 500.
+func TestGHCacheReserveUploadCommitCycle(t *testing.T) {
+	s, st, p, job, r, base := setupGHCacheTest(t, 0)
+	tok := s.cacheJobToken(job.ID)
+	commitGHCacheEntry(t, r, base, tok, "it-key", "hello")
+
+	entry, err := st.CacheLookup(context.Background(), p.ID, "it-key", "", nil, []string{"trusted"})
 	if err != nil {
 		t.Fatalf("lookup: %v", err)
 	}
@@ -230,6 +243,47 @@ func TestGHCacheReserveUploadCommitCycle(t *testing.T) {
 	got, _ := io.ReadAll(rc)
 	if string(got) != "hello" {
 		t.Fatalf("blob content %q", got)
+	}
+}
+
+func TestGHCacheCommitEvictsOverflow(t *testing.T) {
+	ctx := context.Background()
+	s, st, p, job, r, base := setupGHCacheTest(t, 8)
+	tok := s.cacheJobToken(job.ID)
+
+	commitGHCacheEntry(t, r, base, tok, "old-key", "12345")
+	oldEntry, err := st.CacheLookup(ctx, p.ID, "old-key", "", nil, []string{"trusted"})
+	if err != nil {
+		t.Fatalf("old lookup: %v", err)
+	}
+	if _, err := st.Pool().Exec(ctx, `UPDATE cache_entries SET last_used_at = now() - interval '1 hour' WHERE id = $1`, oldEntry.ID); err != nil {
+		t.Fatalf("backdate old entry: %v", err)
+	}
+
+	commitGHCacheEntry(t, r, base, tok, "new-key", "67890")
+
+	if _, err := st.CacheLookup(ctx, p.ID, "old-key", "", nil, []string{"trusted"}); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("old-key lookup = %v, want ErrNotFound", err)
+	}
+	if rc, _, err := s.Blobs.Open(oldEntry.BlobRef); err != nil || rc != nil {
+		if rc != nil {
+			rc.Close()
+		}
+		t.Fatalf("old blob %s should be removed (rc=%v, err=%v)", oldEntry.BlobRef, rc, err)
+	}
+
+	newEntry, err := st.CacheLookup(ctx, p.ID, "new-key", "", nil, []string{"trusted"})
+	if err != nil {
+		t.Fatalf("new lookup: %v", err)
+	}
+	rc, _, err := s.Blobs.Open(newEntry.BlobRef)
+	if err != nil || rc == nil {
+		t.Fatalf("new blob open: rc=%v err=%v", rc, err)
+	}
+	defer rc.Close()
+	got, _ := io.ReadAll(rc)
+	if string(got) != "67890" {
+		t.Fatalf("new blob content %q, want 67890", got)
 	}
 }
 

@@ -155,7 +155,9 @@ commit status on the pushed SHA.
   `Authorization: Bearer <api token>` (a `read`-scoped token is enough).
   `/healthz`/`/readyz` stay open for probes.
 - Retention: `KERN_LOG_RETENTION` sweeps step logs/summaries,
-  `KERN_CACHE_MAX_AGE` evicts actions/cache entries,
+  `KERN_CACHE_MAX_AGE` evicts stale actions/cache entries,
+  `KERN_CACHE_PROJECT_MAX_BYTES` bounds total actions/cache storage per project
+  with least-recently-used eviction after saves,
   `KERN_WEBHOOK_RETENTION` prunes `webhook_deliveries` rows, artifacts expire after
   90 days, `KERN_RUNNER_IMAGE_MAX_AGE` GCs pulled job images on the runner.
 - Runner disk hygiene: stale per-job dirs under `KERN_RUNNER_WORK` are swept,
