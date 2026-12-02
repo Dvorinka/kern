@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
@@ -385,14 +386,28 @@ func (s *Server) runnerUpdateStatusReport(c *gin.Context) {
 		fail(c, http.StatusBadRequest, "invalid_body", "state must be failed or applied")
 		return
 	}
-	if len(body.Error) > 300 {
-		body.Error = body.Error[:300]
-	}
+	body.Error = tailError(body.Error, 300)
 	s.Store.AuditMeta(c.Request.Context(), runner.OrgID, nil, "runner.update_"+body.State, runner.Name, map[string]any{
 		"runner_id": runner.ID.String(), "version": body.Version, "error": body.Error,
 		"os": runner.OS, "arch": runner.Arch, "executor": runner.Executor,
 	})
 	c.JSON(http.StatusOK, gin.H{"ok": true})
+}
+
+// tailError trims long multi-line error messages from the front so the actual
+// failure line at the end survives audit truncation in kern doctor.
+func tailError(s string, max int) string {
+	if len(s) <= max || max <= 0 {
+		return s
+	}
+	if max <= 3 {
+		return s[len(s)-max:]
+	}
+	tail := s[len(s)-(max-3):]
+	for len(tail) > 0 && !utf8.RuneStart(tail[0]) {
+		tail = tail[1:]
+	}
+	return "..." + tail
 }
 
 // autoUpdateEnabled resolves the org auto_update setting, with KERN_AUTO_UPDATE

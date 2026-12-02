@@ -8,6 +8,10 @@ versions follow [SemVer](https://semver.org/) — minor bumps for features, patc
 ## [0.21.3] - 2026-12-02
 
 ### Fixed
+- `applySelfUpdate` now retries transient `docker pull` failures (3 attempts,
+  2s/4s backoff), and both `dockerOutput` and `runnerUpdateStatusReport`
+  preserve the tail of long error output so `kern doctor` surfaces the actual
+  failure line instead of layer-download progress headers.
 - `finishJob` now runs post-commit GitHub check-run upserts and `AdvanceRun`
   asynchronously under a 60s detached context, terminal run check-run sweeps fan
   out up to 4 concurrent updates, and `Agent.executeJob` retries transient
