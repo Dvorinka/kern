@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 func TestApplyBlock(t *testing.T) {
@@ -90,5 +91,21 @@ func TestAutoUpdateEnabled(t *testing.T) {
 	t.Setenv("KERN_AUTO_UPDATE", "off")
 	if autoUpdateEnabled(on) {
 		t.Fatal("env off should override setting on")
+	}
+}
+
+func TestTailError(t *testing.T) {
+	if got := tailError("short failure", 300); got != "short failure" {
+		t.Fatalf("short string mutated: %q", got)
+	}
+	long := strings.Repeat("Pulling fs layer\n", 30) + "failed commit: no such file or directory"
+	got := tailError(long, 300)
+	if len(got) > 300 || !strings.HasPrefix(got, "...") || !strings.HasSuffix(got, "failed commit: no such file or directory") {
+		t.Fatalf("unexpected tail truncation len=%d: %q", len(got), got)
+	}
+	multiByte := strings.Repeat("é", 200)
+	gotMB := tailError(multiByte, 300)
+	if len(gotMB) > 300 || !utf8.ValidString(gotMB) || !strings.HasPrefix(gotMB, "...") {
+		t.Fatalf("invalid utf-8 tail truncation len=%d valid=%v", len(gotMB), utf8.ValidString(gotMB))
 	}
 }

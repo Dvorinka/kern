@@ -236,7 +236,9 @@ func applySelfUpdate(ctx context.Context, image string, busy func() bool) error 
 	if busy != nil && busy() {
 		return fmt.Errorf("a job is running")
 	}
-	if err := dockerCombined(ctx, "pull", image); err != nil {
+	if err := pullImageWithRetry(ctx, 3, 2*time.Second, sleepCtx, func(c context.Context) error {
+		return dockerCombined(c, "pull", image)
+	}); err != nil {
 		return err
 	}
 	if busy != nil && busy() {
@@ -277,6 +279,34 @@ func applySelfUpdate(ctx context.Context, image string, busy func() bool) error 
 	return nil
 }
 
+// pullImageWithRetry retries transient container-image pull errors (such as
+// containerd ingest races or registry blips) with exponential backoff unless the
+// parent context is cancelled.
+func pullImageWithRetry(ctx context.Context, attempts int, baseDelay time.Duration, sleep func(context.Context, time.Duration), pull func(context.Context) error) error {
+	if attempts < 1 {
+		attempts = 1
+	}
+	if sleep == nil {
+		sleep = sleepCtx
+	}
+	var err error
+	for attempt := 1; attempt <= attempts; attempt++ {
+		err = pull(ctx)
+		if err == nil {
+			return nil
+		}
+		if attempt == attempts || ctx.Err() != nil {
+			return err
+		}
+		delay := baseDelay << (attempt - 1)
+		sleep(ctx, delay)
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+	}
+	return err
+}
+
 func dockerCombined(ctx context.Context, args ...string) error {
 	_, err := dockerOutput(ctx, args...)
 	return err
@@ -290,7 +320,7 @@ func dockerOutput(ctx context.Context, args ...string) ([]byte, error) {
 		if msg == "" {
 			msg = err.Error()
 		}
-		return out, fmt.Errorf("docker %s: %s", args[0], msg)
+		return out, fmt.Errorf("docker %s: %s", args[0], tailStr(msg, 300))
 	}
 	return out, nil
 }
