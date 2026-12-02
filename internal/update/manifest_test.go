@@ -141,6 +141,49 @@ func TestLeaseRelease(t *testing.T) {
 	}
 }
 
+func TestLeaseFail(t *testing.T) {
+	now := time.Unix(1_700_000_000, 0)
+	l := &Lease{Now: func() time.Time { return now }}
+	if !l.Allow("r1", 15*time.Minute) {
+		t.Fatal("r1 should acquire initial lease")
+	}
+
+	// Non-holder Fail must not disturb the active holder.
+	l.Fail("other", 15*time.Minute)
+	if l.Allow("r2", 15*time.Minute) {
+		t.Fatal("non-holder Fail must not evict r1")
+	}
+
+	// Holder Fail releases the slot immediately for healthy runners.
+	l.Fail("r1", 15*time.Minute)
+	if !l.Allow("r2", 15*time.Minute) {
+		t.Fatal("r2 should acquire immediately after r1 fails")
+	}
+
+	// Even once r2 releases, r1 stays in cooldown so it cannot re-steal.
+	l.Release("r2")
+	if l.Allow("r1", 15*time.Minute) {
+		t.Fatal("r1 should be blocked during cooldown")
+	}
+
+	// Cooldown expires after 15 minutes.
+	now = now.Add(15 * time.Minute)
+	if !l.Allow("r1", 15*time.Minute) {
+		t.Fatal("r1 should reacquire once cooldown expires")
+	}
+
+	// Release clears any active cooldown for that ID.
+	l.Release("r1")
+	l.Fail("r3", 15*time.Minute)
+	if l.Allow("r3", 15*time.Minute) {
+		t.Fatal("r3 should be blocked while in cooldown")
+	}
+	l.Release("r3")
+	if !l.Allow("r3", 15*time.Minute) {
+		t.Fatal("Release should clear r3 cooldown")
+	}
+}
+
 func TestManifestBinaries(t *testing.T) {
 	raw := []byte(`{"version":"v0.4.0","git_sha":"0123456789abcdef0123456789abcdef01234567","runner_image":"ghcr.io/dvorinka/kern-runner","runner_digest":"sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","binaries":{"darwin-amd64":{"url":"https://github.com/x/releases/download/v0.4.0/kern-v0.4.0-darwin-amd64.tar.gz","sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}}`)
 	m, err := Parse(raw)

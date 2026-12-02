@@ -12,6 +12,9 @@ versions follow [SemVer](https://semver.org/) — minor bumps for features, patc
   2s/4s backoff), and both `dockerOutput` and `runnerUpdateStatusReport`
   preserve the tail of long error output so `kern doctor` surfaces the actual
   failure line instead of layer-download progress headers.
+- `runnerUpdateStatusReport` now releases the fleet-wide `runnerOffer` lease on
+  failure with a per-runner cooldown (`Lease.Fail`) so one failing runner no
+  longer stalls other idle runners for 15 minutes.
 - `finishJob` now runs post-commit GitHub check-run upserts and `AdvanceRun`
   asynchronously under a 60s detached context, terminal run check-run sweeps fan
   out up to 4 concurrent updates, and `Agent.executeJob` retries transient

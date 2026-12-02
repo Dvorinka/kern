@@ -387,6 +387,12 @@ func (s *Server) runnerUpdateStatusReport(c *gin.Context) {
 		return
 	}
 	body.Error = tailError(body.Error, 300)
+	switch body.State {
+	case "failed":
+		runnerOffer.Fail(runner.ID.String(), runnerOfferHold)
+	case "applied":
+		runnerOffer.Release(runner.ID.String())
+	}
 	s.Store.AuditMeta(c.Request.Context(), runner.OrgID, nil, "runner.update_"+body.State, runner.Name, map[string]any{
 		"runner_id": runner.ID.String(), "version": body.Version, "error": body.Error,
 		"os": runner.OS, "arch": runner.Arch, "executor": runner.Executor,
