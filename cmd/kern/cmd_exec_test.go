@@ -99,9 +99,9 @@ func TestBundleTreeKernIgnoreInsideGitWorktree(t *testing.T) {
 func TestIgnorePatternOrdering(t *testing.T) {
 	var patterns []ignorePattern
 	for _, line := range []string{"*.apk", "!keep.apk", "build/"} {
-		p, ok := parseIgnorePattern(line)
-		if !ok {
-			t.Fatalf("pattern %q did not parse", line)
+		p, ok, err := parseIgnorePattern(line)
+		if err != nil || !ok {
+			t.Fatalf("pattern %q did not parse: %v", line, err)
 		}
 		patterns = append(patterns, p)
 	}
@@ -113,6 +113,13 @@ func TestIgnorePatternOrdering(t *testing.T) {
 	}
 	if !ignoredByPatterns(patterns, "app/build/outputs/apk/debug/app.apk") {
 		t.Fatal("build directory rule should exclude descendants")
+	}
+	nested, ok, err := parseIgnorePattern("landing/*.apk")
+	if err != nil || !ok {
+		t.Fatalf("nested pathspec did not parse: %v", err)
+	}
+	if !ignoredByPatterns([]ignorePattern{nested}, "landing/fdroid/repo/app.apk") {
+		t.Fatal("git pathspec * should cross directory boundaries")
 	}
 }
 

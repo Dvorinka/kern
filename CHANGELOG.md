@@ -8,7 +8,7 @@ versions follow [SemVer](https://semver.org/) — minor bumps for features, patc
 ### Added
 
 - `kern exec` now supports repeatable `--exclude` rules and root `.kernignore`
-  files using gitignore-style semantics before content-addressed bundling.
+  files using git pathspec wildcard semantics before content-addressed bundling.
 - Source upload preflight now reads the server-advertised byte limit and fails
   locally with the largest included paths instead of uploading into a raw edge
   `413`; `/meta` exposes `source_max_bytes` and `KERN_SOURCE_MAX_BYTES`

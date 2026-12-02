@@ -57,8 +57,10 @@ hit; `PUT ?sha256=` stores under the digest key so the server dedupes too.
 Git worktrees ship tracked files plus untracked files not excluded by
 `.gitignore`; non-git directories ship everything except `.git`. Filter that
 set with repeatable `--exclude` or a `.kernignore` file at the bundle root.
-Both use gitignore-style path rules: shell globs including `**`, `#` comments,
-trailing `/` for directory trees, slash-free patterns at any depth, ordered
+Both use git pathspec wildcard rules: `*` and `?` match across directory
+boundaries, so `landing/*.apk` also matches `landing/fdroid/repo/app.apk`.
+`.kernignore` adds the familiar file conveniences: `#` comments, trailing `/`
+for directory trees, slash-free patterns at any depth, ordered
 last-match-wins, and `!pattern` re-inclusion. `--exclude` rules are appended
 after `.kernignore`, so they can override it:
 

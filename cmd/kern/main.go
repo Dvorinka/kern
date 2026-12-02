@@ -239,8 +239,9 @@ Workflow selection:
 Source bundle:
   --dir DIR                        tree to ship (default: current directory)
   --exclude GLOB                   exclude paths; repeat for several rules
-  .kernignore                      root file with gitignore-style rules; later
-                                   rules win and !pattern re-includes a path
+  .kernignore                      root file with git pathspec rules; * and ?
+                                   cross directories, later rules win, and
+                                   !pattern re-includes a path
   Git checkouts ship tracked + untracked nonignored files; other directories
   ship everything except .git. Uploads are content-addressed, so an unchanged
   tree is reused without another upload. Before uploading, kern refuses

@@ -4,25 +4,27 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
-
-	"github.com/bmatcuk/doublestar/v4"
 )
 
-// ignorePattern is one .kernignore/--exclude rule. The syntax intentionally
-// follows .gitignore: comments, ! negation, trailing / for directories,
-// slash-free patterns matching at any depth, and ordered last-match-wins.
+// ignorePattern is one .kernignore/--exclude rule. The syntax follows git
+// pathspecs for the wildcard match itself (* and ? cross directory boundaries,
+// as in git ls-files), with .gitignore-style file conveniences around it:
+// comments, ! negation, trailing / for directories, slash-free patterns
+// matching at any depth, and ordered last-match-wins.
 type ignorePattern struct {
 	pattern  string
+	re       *regexp.Regexp
 	negated  bool
 	dirOnly  bool
 	basename bool
 }
 
-func parseIgnorePattern(line string) (ignorePattern, bool) {
+func parseIgnorePattern(line string) (ignorePattern, bool, error) {
 	line = strings.TrimSuffix(line, "\r")
 	if line == "" || strings.HasPrefix(line, "#") {
-		return ignorePattern{}, false
+		return ignorePattern{}, false, nil
 	}
 	p := ignorePattern{}
 	if strings.HasPrefix(line, "!") {
@@ -35,11 +37,78 @@ func parseIgnorePattern(line string) (ignorePattern, bool) {
 	}
 	line = strings.TrimPrefix(line, "/")
 	if line == "" {
-		return ignorePattern{}, false
+		return ignorePattern{}, false, nil
 	}
 	p.pattern = filepath.ToSlash(line)
 	p.basename = !strings.Contains(p.pattern, "/")
-	return p, true
+	re, err := compilePathspec(p.pattern)
+	if err != nil {
+		return ignorePattern{}, false, err
+	}
+	p.re = re
+	return p, true, nil
+}
+
+// compilePathspec converts git's pathspec wildcard form to a regexp. Unlike
+// shell pathname matching, git pathspec * and ? match path separators too;
+// `a/*.apk` therefore matches `a/b/c.apk` just as `git ls-files` does.
+func compilePathspec(pattern string) (*regexp.Regexp, error) {
+	var b strings.Builder
+	b.WriteByte('^')
+	for i := 0; i < len(pattern); i++ {
+		switch pattern[i] {
+		case '*', '?':
+			if pattern[i] == '*' {
+				b.WriteString(".*")
+			} else {
+				b.WriteByte('.')
+			}
+		case '\\':
+			i++
+			if i >= len(pattern) {
+				return nil, fmt.Errorf("trailing escape")
+			}
+			b.WriteString(regexp.QuoteMeta(string(pattern[i])))
+		case '[':
+			end := i + 1
+			if end < len(pattern) && (pattern[end] == '!' || pattern[end] == '^') {
+				end++
+			}
+			if end < len(pattern) && pattern[end] == ']' {
+				end++
+			}
+			for end < len(pattern) && pattern[end] != ']' {
+				end++
+			}
+			if end >= len(pattern) {
+				return nil, fmt.Errorf("unclosed character class")
+			}
+			class := pattern[i+1 : end]
+			negated := strings.HasPrefix(class, "!") || strings.HasPrefix(class, "^")
+			if negated {
+				class = class[1:]
+			}
+			var chars strings.Builder
+			for j := 0; j < len(class); j++ {
+				switch class[j] {
+				case '\\', ']', '[', '^':
+					chars.WriteByte('\\')
+				}
+				chars.WriteByte(class[j])
+			}
+			b.WriteByte('[')
+			if negated {
+				b.WriteByte('^')
+			}
+			b.WriteString(chars.String())
+			b.WriteByte(']')
+			i = end
+		default:
+			b.WriteString(regexp.QuoteMeta(string(pattern[i])))
+		}
+	}
+	b.WriteByte('$')
+	return regexp.Compile(b.String())
 }
 
 func readKernIgnore(dir string) ([]ignorePattern, error) {
@@ -51,8 +120,12 @@ func readKernIgnore(dir string) ([]ignorePattern, error) {
 		return nil, err
 	}
 	var out []ignorePattern
-	for _, line := range strings.Split(string(b), "\n") {
-		if p, ok := parseIgnorePattern(line); ok {
+	for i, line := range strings.Split(string(b), "\n") {
+		p, ok, err := parseIgnorePattern(line)
+		if err != nil {
+			return nil, fmt.Errorf("line %d: %w", i+1, err)
+		}
+		if ok {
 			out = append(out, p)
 		}
 	}
@@ -89,9 +162,11 @@ func excludePatterns(dir string, cliValues []string) ([]ignorePattern, error) {
 		return nil, fmt.Errorf(".kernignore: %w", err)
 	}
 	for _, line := range cliValues {
-		if p, ok := parseIgnorePattern(line); ok {
-			patterns = append(patterns, p)
+		p, _, err := parseIgnorePattern(line)
+		if err != nil {
+			return nil, fmt.Errorf("--exclude %q: %w", line, err)
 		}
+		patterns = append(patterns, p)
 	}
 	return patterns, nil
 }
@@ -118,19 +193,19 @@ func matchIgnorePattern(p ignorePattern, rel string) bool {
 			start = len(parts) - 2
 		}
 		for i := 0; i <= start; i++ {
-			if ok, _ := doublestar.Match(p.pattern, parts[i]); ok {
+			if p.re.MatchString(parts[i]) {
 				return true
 			}
 		}
 		return false
 	}
-	if ok, _ := doublestar.Match(p.pattern, rel); ok {
+	if p.re.MatchString(rel) {
 		return !p.dirOnly
 	}
 	// A slash-bearing directory rule excludes everything below that directory.
 	parts := strings.Split(rel, "/")
 	for i := 1; i < len(parts); i++ {
-		if ok, _ := doublestar.Match(p.pattern, strings.Join(parts[:i], "/")); ok {
+		if p.re.MatchString(strings.Join(parts[:i], "/")) {
 			return true
 		}
 	}
