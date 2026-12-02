@@ -39,7 +39,11 @@ type Config struct {
 	// CacheMaxBytes caps a single actions/cache archive (KERN_CACHE_MAX_BYTES),
 	// enforced at save time; oversized uploads are refused. The 10 GiB default
 	// avoids rejecting legitimate large rust-cache saves (#290). 0 disables the cap.
-	CacheMaxBytes    int64
+	CacheMaxBytes int64
+	// SourceMaxBytes caps one kern exec workspace upload (KERN_SOURCE_MAX_BYTES).
+	// The 100 MB decimal default matches the common Cloudflare edge upload
+	// ceiling; 0 disables the server-side cap.
+	SourceMaxBytes   int64
 	WebhookRetention time.Duration
 	AuditRetention   time.Duration
 	NotifyRetention  time.Duration
@@ -112,6 +116,7 @@ func Load() (*Config, error) {
 		CacheMaxAge:          duration("KERN_CACHE_MAX_AGE", 7*24*time.Hour),
 		CacheProjectMaxBytes: int64Env("KERN_CACHE_PROJECT_MAX_BYTES", 10<<30),
 		CacheMaxBytes:        int64Env("KERN_CACHE_MAX_BYTES", 10<<30),
+		SourceMaxBytes:       int64Env("KERN_SOURCE_MAX_BYTES", 100_000_000),
 		WebhookRetention:     duration("KERN_WEBHOOK_RETENTION", 30*24*time.Hour),
 		AuditRetention:       duration("KERN_AUDIT_RETENTION", 365*24*time.Hour),
 		NotifyRetention:      duration("KERN_NOTIFY_RETENTION", 30*24*time.Hour),

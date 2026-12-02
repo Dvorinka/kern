@@ -1,0 +1,310 @@
+name: Android device verify
+
+on:
+  workflow_call:
+    inputs:
+      apk_path:
+        description: APK path relative to the caller workspace, or an absolute host path
+        required: true
+        type: string
+      package_name:
+        description: Android application id to install and launch
+        required: true
+        type: string
+      activity:
+        description: Fully qualified activity class; empty uses the package launcher activity
+        required: false
+        type: string
+        default: ""
+      avd_name:
+        description: Emulator AVD name to create or reuse
+        required: false
+        type: string
+        default: kern-ci
+      system_image:
+        description: sdkmanager system image used when creating the AVD
+        required: false
+        type: string
+        default: system-images;android-35;google_apis;x86_64
+      boot_timeout_seconds:
+        description: Maximum emulator boot wait
+        required: false
+        type: string
+        default: "180"
+      verify_command:
+        description: Optional bash command run after install and launch; adb is on PATH
+        required: false
+        type: string
+        default: ""
+      artifact_prefix:
+        description: Artifact name prefix
+        required: false
+        type: string
+        default: android-device-verify
+      apk_artifact:
+        description: Optional build artifact containing apk_path; downloaded before validation
+        required: false
+        type: string
+        default: ""
+      device_serial:
+        description: Optional physical/prebooted adb device serial; empty boots the emulator AVD
+        required: false
+        type: string
+        default: ""
+
+jobs:
+  verify:
+    runs-on: [self-hosted, android]
+    steps:
+      - name: Download APK artifact
+        if: ${{ inputs.apk_artifact != '' }}
+        uses: actions/download-artifact@v8
+        with:
+          name: ${{ inputs.apk_artifact }}
+          path: .android-verify-input
+
+      - name: Validate input
+        shell: bash
+        env:
+          APK_PATH: ${{ inputs.apk_path }}
+        run: |
+          set -euo pipefail
+          APK="$APK_PATH"
+          if [ ! -f "$APK" ]; then
+            echo "APK not found: $APK" >&2
+            echo "Build the APK in an earlier job, download it as an artifact, then pass its workspace path as apk_path." >&2
+            exit 1
+          fi
+
+      - name: Acquire shared device lock
+        shell: bash
+        run: |
+          set -euo pipefail
+          LOCK="${ANDROID_DEVICE_LOCK_DIR:-$GITHUB_WORKSPACE/../../_android-device.lock}"
+          LOCK="${LOCK%/}"
+          acquired=""
+          for _ in $(seq 1 180); do
+            if mkdir "$LOCK" 2>/dev/null; then
+              echo "$GITHUB_RUN_ID:$GITHUB_JOB" > "$LOCK/owner"
+              date +%s > "$LOCK/heartbeat"
+              (while :; do date +%s > "$LOCK/heartbeat" 2>/dev/null; sleep 30; done) &
+              echo $! > "$LOCK/heartbeat.pid"
+              acquired=1
+              break
+            fi
+            heartbeat="$LOCK/heartbeat"
+            if [ ! -f "$heartbeat" ]; then
+              heartbeat="$LOCK/owner"
+            fi
+            if [ -f "$heartbeat" ]; then
+              case "$heartbeat" in
+                */heartbeat) mtime=$(cat "$heartbeat" 2>/dev/null || echo 0) ;;
+                *) mtime=$(stat -c %Y "$heartbeat" 2>/dev/null || stat -f %m "$heartbeat" 2>/dev/null || echo 0) ;;
+              esac
+            else
+              mtime=$(stat -c %Y "$LOCK" 2>/dev/null || stat -f %m "$LOCK" 2>/dev/null || echo 0)
+            fi
+            now=$(date +%s)
+            if [ "$mtime" -gt 0 ] && [ $((now-mtime)) -gt 3600 ]; then
+              echo "Removing stale android device lock: $LOCK"
+              rm -f "$LOCK/owner" "$LOCK/heartbeat" "$LOCK/heartbeat.pid"
+              rmdir "$LOCK" 2>/dev/null || true
+              continue
+            fi
+            echo "Waiting for android device lock: $LOCK"
+            sleep 5
+          done
+          if [ -z "$acquired" ]; then
+            echo "Timed out waiting for android device lock" >&2
+            exit 1
+          fi
+          echo "ANDROID_DEVICE_LOCK_DIR=$LOCK" >> "$GITHUB_ENV"
+          echo "Locked android device lane: $LOCK"
+
+      - name: Resolve Android SDK
+        shell: bash
+        run: |
+          set -euo pipefail
+          SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+          for candidate in "$HOME/Android/Sdk" "/opt/android-sdk" "/opt/kern/work/_android-sdk" "${LOCALAPPDATA:-}/Android/Sdk"; do
+            if [ -z "$SDK" ] && [ -n "$candidate" ] && [ -d "$candidate/platform-tools" ]; then
+              SDK="$candidate"
+            fi
+          done
+          if [ -z "$SDK" ] || [ ! -d "$SDK/platform-tools" ]; then
+            echo "Android SDK platform-tools not found." >&2
+            echo "Set ANDROID_HOME or ANDROID_SDK_ROOT in the runner environment, or provision an SDK under one of the documented lane paths." >&2
+            exit 1
+          fi
+          export ANDROID_HOME="$SDK"
+          export ANDROID_SDK_ROOT="$SDK"
+          export PATH="$SDK/platform-tools:$SDK/emulator:$PATH"
+          echo "ANDROID_HOME=$SDK" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK" >> "$GITHUB_ENV"
+          echo "$SDK/platform-tools" >> "$GITHUB_PATH"
+          echo "$SDK/emulator" >> "$GITHUB_PATH"
+          adb version | head -2
+          emulator -version | head -2
+
+      - name: Select existing device
+        if: ${{ inputs.device_serial != '' }}
+        shell: bash
+        env:
+          DEVICE_SERIAL: ${{ inputs.device_serial }}
+        run: |
+          set -euo pipefail
+          echo "ANDROID_SERIAL=$DEVICE_SERIAL" >> "$GITHUB_ENV"
+          adb -s "$DEVICE_SERIAL" wait-for-device
+          state=$(adb -s "$DEVICE_SERIAL" get-state | tr -d '\r')
+          if [ "$state" != "device" ]; then
+            echo "adb device $DEVICE_SERIAL is in state $state" >&2
+            exit 1
+          fi
+          echo "Using existing adb device $DEVICE_SERIAL"
+
+      - name: Ensure AVD
+        if: ${{ inputs.device_serial == '' }}
+        shell: bash
+        env:
+          AVD_NAME: ${{ inputs.avd_name }}
+          SYSTEM_IMAGE: ${{ inputs.system_image }}
+        run: |
+          set -euo pipefail
+          AVD="$AVD_NAME"
+          IMAGE="$SYSTEM_IMAGE"
+          if emulator -list-avds | tr -d '\r' | grep -Fxq "$AVD"; then
+            echo "Reusing AVD $AVD"
+            exit 0
+          fi
+          tool() {
+            name="$1"; shift
+            for base in cmdline-tools/latest/bin cmdline-tools/bin tools/bin; do
+              if [ -x "$ANDROID_HOME/$base/$name" ]; then
+                "$ANDROID_HOME/$base/$name" "$@"
+                return
+              fi
+              if [ -f "$ANDROID_HOME/$base/$name.bat" ] && command -v cygpath >/dev/null 2>&1; then
+                cmd.exe /c "$(cygpath -w "$ANDROID_HOME/$base/$name.bat")" "$@"
+                return
+              fi
+            done
+            if command -v "$name" >/dev/null 2>&1; then
+              "$name" "$@"
+              return
+            fi
+            echo "$name not found; install Android cmdline-tools or pre-create AVD $AVD" >&2
+            return 1
+          }
+          echo "Creating AVD $AVD from $IMAGE"
+          echo no | tool avdmanager create avd --force --name "$AVD" --package "$IMAGE" --device pixel_6
+
+      - name: Boot emulator
+        if: ${{ inputs.device_serial == '' }}
+        shell: bash
+        env:
+          AVD_NAME: ${{ inputs.avd_name }}
+          BOOT_TIMEOUT: ${{ inputs.boot_timeout_seconds }}
+        run: |
+          set -euo pipefail
+          AVD="$AVD_NAME"
+          TIMEOUT="$BOOT_TIMEOUT"
+          OUT="$GITHUB_WORKSPACE/android-device-verify"
+          mkdir -p "$OUT"
+          emulator -avd "$AVD" -no-window -no-audio -no-snapshot-save -wipe-data \
+            >"$OUT/emulator.log" 2>&1 &
+          echo $! > "$OUT/emulator.pid"
+          adb start-server >/dev/null 2>&1 || true
+          adb wait-for-device
+          deadline=$(( $(date +%s) + TIMEOUT ))
+          while [ "$(date +%s)" -lt "$deadline" ]; do
+            booted=$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' || true)
+            if [ "$booted" = "1" ]; then
+              echo "Emulator booted: $AVD"
+              adb shell input keyevent 82 >/dev/null 2>&1 || true
+              adb shell settings put global window_animation_scale 0 >/dev/null 2>&1 || true
+              adb shell settings put global transition_animation_scale 0 >/dev/null 2>&1 || true
+              adb shell settings put global animator_duration_scale 0 >/dev/null 2>&1 || true
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "Emulator did not boot within ${TIMEOUT}s; see emulator.log artifact" >&2
+          exit 1
+
+      - name: Install and launch APK
+        shell: bash
+        env:
+          APK_PATH: ${{ inputs.apk_path }}
+          PACKAGE_NAME: ${{ inputs.package_name }}
+          LAUNCH_ACTIVITY: ${{ inputs.activity }}
+        run: |
+          set -euo pipefail
+          APK="$APK_PATH"
+          PKG="$PACKAGE_NAME"
+          ACTIVITY="$LAUNCH_ACTIVITY"
+          adb install -r "$APK"
+          if [ -n "$ACTIVITY" ]; then
+            case "$ACTIVITY" in
+              */*) COMPONENT="$ACTIVITY" ;;
+              *) COMPONENT="$PKG/$ACTIVITY" ;;
+            esac
+            adb shell am start -W -n "$COMPONENT"
+          else
+            adb shell monkey -p "$PKG" -c android.intent.category.LAUNCHER 1 >/dev/null
+          fi
+          sleep 3
+          adb shell ps -A 2>/dev/null | grep -F "$PKG" >/dev/null || adb shell ps | grep -F "$PKG" >/dev/null
+
+      - name: Run verification command
+        if: ${{ inputs.verify_command != '' }}
+        shell: bash
+        env:
+          VERIFY_COMMAND: ${{ inputs.verify_command }}
+        run: |
+          set -euo pipefail
+          bash -euo pipefail -c "$VERIFY_COMMAND"
+
+      - name: Collect screenshots and device state
+        if: always()
+        shell: bash
+        run: |
+          set -uo pipefail
+          OUT="$GITHUB_WORKSPACE/android-device-verify"
+          mkdir -p "$OUT"
+          adb exec-out screencap -p > "$OUT/screen.png" 2>"$OUT/screencap.err" || true
+          adb logcat -d > "$OUT/logcat.txt" 2>&1 || true
+          adb shell dumpsys activity processes > "$OUT/processes.txt" 2>&1 || true
+          ls -lh "$OUT"
+
+      - name: Upload verification artifacts
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ inputs.artifact_prefix }}
+          path: android-device-verify/**
+          if-no-files-found: warn
+
+      - name: Stop emulator and release lock
+        if: always()
+        shell: bash
+        env:
+          DEVICE_SERIAL_INPUT: ${{ inputs.device_serial }}
+        run: |
+          set -uo pipefail
+          OUT="$GITHUB_WORKSPACE/android-device-verify"
+          if [ -z "$DEVICE_SERIAL_INPUT" ]; then
+            adb emu kill >/dev/null 2>&1 || true
+          fi
+          if [ -f "$OUT/emulator.pid" ]; then
+            kill "$(cat "$OUT/emulator.pid")" >/dev/null 2>&1 || true
+          fi
+          LOCK="${ANDROID_DEVICE_LOCK_DIR:-}"
+          if [ -n "$LOCK" ] && [ -d "$LOCK" ]; then
+            if [ -f "$LOCK/heartbeat.pid" ]; then
+              kill "$(cat "$LOCK/heartbeat.pid")" >/dev/null 2>&1 || true
+              sleep 1
+            fi
+            rm -f "$LOCK/owner" "$LOCK/heartbeat" "$LOCK/heartbeat.pid"
+            rmdir "$LOCK" 2>/dev/null || true
+            echo "Released android device lane lock"
+          fi

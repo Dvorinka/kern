@@ -37,7 +37,7 @@ paths:
     get:
       tags: [meta]
       security: []
-      summary: Instance metadata (version, env)
+      summary: Instance metadata (version, env, source_max_bytes)
       responses:
         "200": { description: Metadata object }
   /healthz:
@@ -413,10 +413,14 @@ paths:
   /projects/{project}/source:
     put:
       tags: [projects]
-      summary: Upload a source bundle for a local_path project (write)
-      parameters: [{ $ref: "#/components/parameters/Project" }]
+      summary: Upload a content-addressed kern exec source bundle (write)
+      parameters:
+        - { $ref: "#/components/parameters/Project" }
+        - { name: sha256, in: query, required: false, schema: { type: string, pattern: "^[0-9a-f]{64}$" }, description: Content digest used as the dedupe key }
       responses:
-        "200": { description: Uploaded }
+        "200": { description: Existing content deduplicated }
+        "201": { description: Uploaded }
+        "413": { description: Source bundle exceeds KERN_SOURCE_MAX_BYTES }
   /projects/{project}/source/resolve:
     get:
       tags: [projects]

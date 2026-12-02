@@ -154,6 +154,10 @@ commit status on the pushed SHA.
 - `/api/v1/metrics` exposes Prometheus text format behind auth — scrape with
   `Authorization: Bearer <api token>` (a `read`-scoped token is enough).
   `/healthz`/`/readyz` stay open for probes.
+- `kern exec` source uploads are capped by `KERN_SOURCE_MAX_BYTES` (default
+  `100000000` bytes, `0` unlimited). Keep it at or below any reverse-proxy
+  upload ceiling; Cloudflare-proxied installs commonly cannot raise it above
+  100 MB without changing the edge plan/configuration.
 - Retention: `KERN_LOG_RETENTION` sweeps step logs/summaries,
   `KERN_CACHE_MAX_AGE` evicts stale actions/cache entries,
   `KERN_CACHE_PROJECT_MAX_BYTES` bounds total actions/cache storage per project

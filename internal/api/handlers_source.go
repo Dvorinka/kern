@@ -10,6 +10,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
+	"go.uber.org/zap"
 )
 
 var bundleDigestRe = regexp.MustCompile(`^[0-9a-f]{64}$`)
@@ -49,9 +50,27 @@ func (s *Server) uploadSource(c *gin.Context) {
 			return
 		}
 	}
-	size, sha, err := s.Blobs.Put(ref, io.LimitReader(c.Request.Body, 1<<30))
+	max := s.Cfg.SourceMaxBytes
+	if max > 0 && c.Request.ContentLength > max {
+		fail(c, http.StatusRequestEntityTooLarge, "source_too_large",
+			"source bundle exceeds KERN_SOURCE_MAX_BYTES")
+		return
+	}
+	limit := int64(1 << 30)
+	if max > 0 {
+		limit = max + 1
+	}
+	size, sha, err := s.Blobs.Put(ref, io.LimitReader(c.Request.Body, limit))
 	if err != nil {
 		s.internalError(c, err)
+		return
+	}
+	if max > 0 && size > max {
+		if derr := s.Blobs.Delete(ref); derr != nil {
+			s.Log.Error("delete oversized source blob", zap.String("ref", ref), zap.Error(derr))
+		}
+		fail(c, http.StatusRequestEntityTooLarge, "source_too_large",
+			"source bundle exceeds KERN_SOURCE_MAX_BYTES")
 		return
 	}
 	s.Store.Audit(c.Request.Context(), user.OrgID, &user.ID, "source.upload", ref)

@@ -553,8 +553,9 @@ func (s *Server) ready(c *gin.Context) {
 
 func (s *Server) meta(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{
-		"name":    "KERN",
-		"version": version.Version,
-		"env":     s.Cfg.Env,
+		"name":             "KERN",
+		"version":          version.Version,
+		"env":              s.Cfg.Env,
+		"source_max_bytes": s.Cfg.SourceMaxBytes,
 	})
 }

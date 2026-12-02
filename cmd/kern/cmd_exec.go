@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -25,7 +26,11 @@ func (c *cli) cmdExec(ctx context.Context, args []string) error {
 	if err := c.requireAuth(); err != nil {
 		return err
 	}
-	opts, pos := parseFlags(args, "workflow", "workflow-file", "dir", "pull", "event", "ref", "sha")
+	excludes, rest, err := parseCLIExcludes(args)
+	if err != nil {
+		return err
+	}
+	opts, pos := parseFlags(rest, "workflow", "workflow-file", "dir", "pull", "event", "ref", "sha")
 	wf := opts["workflow"]
 	if wf == "" && len(pos) > 0 {
 		wf = pos[0]
@@ -58,7 +63,7 @@ func (c *cli) cmdExec(ctx context.Context, args []string) error {
 		}
 	}
 	if wf == "" && wfYAML == "" {
-		return fmt.Errorf("usage: kern exec <workflow> [--workflow-file F] [--dir DIR] [--pull DIR] [--ref R] [--sha S]")
+		return fmt.Errorf("usage: kern exec <workflow> [--workflow-file F] [--dir DIR] [--pull DIR] [--ref R] [--sha S] [--exclude GLOB repeated]")
 	}
 	dir, err := filepath.Abs(first(opts["dir"], "."))
 	if err != nil {
@@ -74,13 +79,17 @@ func (c *cli) cmdExec(ctx context.Context, args []string) error {
 		w = os.Stderr // keep stdout for the final JSON result
 	}
 
-	bundle, files, digest, err := bundleDir(dir)
+	bundled, err := bundleTree(dir, excludes)
 	if err != nil {
 		return fmt.Errorf("bundle: %w", err)
 	}
+	bundle, digest := bundled.Path, bundled.Digest
 	defer os.Remove(bundle)
-	binfo, _ := os.Stat(bundle)
-	fmt.Fprintf(w, "bundled %d files from %s (%s)\n", files, dir, humanBytes(binfo.Size()))
+	excludedNote := ""
+	if bundled.Excluded > 0 {
+		excludedNote = fmt.Sprintf(", %d excluded", bundled.Excluded)
+	}
+	fmt.Fprintf(w, "bundled %d files from %s (%s%s)\n", bundled.Files, dir, humanBytes(bundled.Size), excludedNote)
 
 	// Content-addressed dedupe: an identical tree already uploaded is reused
 	// without re-sending the archive.
@@ -95,6 +104,9 @@ func (c *cli) cmdExec(ctx context.Context, args []string) error {
 	case resolveErr == nil:
 		fmt.Fprintf(w, "reusing %s (content already uploaded)\n", up.BundleRef)
 	case isStatus(resolveErr, 404):
+		if err := c.checkSourceBundleSize(ctx, bundled); err != nil {
+			return err
+		}
 		fh, err := os.Open(bundle)
 		if err != nil {
 			return err
@@ -102,6 +114,9 @@ func (c *cli) cmdExec(ctx context.Context, args []string) error {
 		err = c.api().putFile(ctx, "/projects/"+slug+"/source?sha256="+digest, fh, &up)
 		fh.Close()
 		if err != nil {
+			if isStatus(err, 413) {
+				return fmt.Errorf("source upload rejected as too large before reaching KERN (often the Cloudflare edge). Reduce the bundle with .kernignore or repeated --exclude patterns; largest included paths:\n%s", formatLargestBundleFiles(bundled.Largest))
+			}
 			return err
 		}
 		fmt.Fprintf(w, "uploaded %s\n", up.BundleRef)
@@ -255,26 +270,64 @@ func (c *cli) pullArtifacts(ctx context.Context, w io.Writer, runID, dir string)
 	return nil
 }
 
-// bundleDir packs dir into a gzipped tar and returns its path, the file count
-// and a content digest of the tree. Inside a git worktree it ships tracked +
-// untracked-nonignored files (git ls-files --exclude-standard); elsewhere it
-// walks the tree, always excluding .git.
-//
-// The digest covers each entry's path and content (or symlink target), so it
-// is stable across runs even though tar metadata like mtimes is not.
+type bundleResult struct {
+	Path     string
+	Files    int
+	Excluded int
+	Digest   string
+	Size     int64
+	Largest  []bundleLargeFile
+}
+
+type bundleLargeFile struct {
+	Path string
+	Size int64
+}
+
+// bundleDir preserves the original unfiltered packing contract for testbox.
 func bundleDir(dir string) (bundlePath string, fileCount int, digestHex string, err error) {
+	b, err := bundleTree(dir, nil)
+	return b.Path, b.Files, b.Digest, err
+}
+
+// bundleTree packs dir into a gzipped tar after applying .kernignore and the
+// CLI excludes. Inside a git worktree it starts from tracked + untracked-
+// nonignored files (git ls-files --exclude-standard); elsewhere it walks the
+// tree, always excluding .git.
+//
+// The digest covers each included entry's path and content (or symlink
+// target), so it is stable across runs even though tar metadata like mtimes
+// is not.
+func bundleTree(dir string, cliExcludes []string) (bundleResult, error) {
+	var result bundleResult
 	entries, err := listBundleFiles(dir)
 	if err != nil {
-		return "", 0, "", err
+		return result, err
+	}
+	patterns, err := excludePatterns(dir, cliExcludes)
+	if err != nil {
+		return result, err
+	}
+	if len(patterns) > 0 {
+		filtered := entries[:0]
+		for _, rel := range entries {
+			if ignoredByPatterns(patterns, rel) {
+				result.Excluded++
+				continue
+			}
+			filtered = append(filtered, rel)
+		}
+		entries = filtered
 	}
 	tmp, err := os.CreateTemp("", "kern-exec-*.tar.gz")
 	if err != nil {
-		return "", 0, "", err
+		return result, err
 	}
 	// Error returns never hand the path to the caller — don't leak the
 	// temp archive on pack failures.
+	ok := false
 	defer func() {
-		if err != nil {
+		if !ok {
 			os.Remove(tmp.Name())
 		}
 	}()
@@ -300,7 +353,7 @@ func bundleDir(dir string) (bundlePath string, fileCount int, digestHex string, 
 		hdr.Name = filepath.ToSlash(rel)
 		if err := tw.WriteHeader(hdr); err != nil {
 			tmp.Close()
-			return "", 0, "", err
+			return result, err
 		}
 		fmt.Fprintf(digest, "%s\x00", hdr.Name)
 		if fi.Mode()&os.ModeSymlink != 0 {
@@ -312,31 +365,81 @@ func bundleDir(dir string) (bundlePath string, fileCount int, digestHex string, 
 			src, err := os.Open(full)
 			if err != nil {
 				tmp.Close()
-				return "", 0, "", err
+				return result, err
 			}
 			_, copyErr := io.Copy(tw, io.TeeReader(src, fh))
 			src.Close()
 			if copyErr != nil {
 				tmp.Close()
-				return "", 0, "", copyErr
+				return result, copyErr
 			}
 			fmt.Fprintf(digest, "file:%x\x00", fh.Sum(nil))
+			result.Largest = addLargestBundleFile(result.Largest, bundleLargeFile{Path: hdr.Name, Size: fi.Size()})
 			continue
 		}
 		fmt.Fprintf(digest, "mode:%v\x00", fi.Mode())
 	}
 	if err := tw.Close(); err != nil {
 		tmp.Close()
-		return "", 0, "", err
+		return result, err
 	}
 	if err := gz.Close(); err != nil {
 		tmp.Close()
-		return "", 0, "", err
+		return result, err
 	}
 	if err := tmp.Close(); err != nil {
-		return "", 0, "", err
+		return result, err
 	}
-	return tmp.Name(), len(entries), hex.EncodeToString(digest.Sum(nil)), nil
+	st, err := os.Stat(tmp.Name())
+	if err != nil {
+		return result, err
+	}
+	result.Path = tmp.Name()
+	result.Files = len(entries)
+	result.Digest = hex.EncodeToString(digest.Sum(nil))
+	result.Size = st.Size()
+	ok = true
+	return result, nil
+}
+
+func addLargestBundleFile(list []bundleLargeFile, f bundleLargeFile) []bundleLargeFile {
+	if !strings.HasSuffix(f.Path, "/") {
+		list = append(list, f)
+	}
+	sort.Slice(list, func(i, j int) bool { return list[i].Size > list[j].Size })
+	if len(list) > 5 {
+		list = list[:5]
+	}
+	return list
+}
+
+func formatLargestBundleFiles(files []bundleLargeFile) string {
+	if len(files) == 0 {
+		return "  (no regular files in bundle)"
+	}
+	var b strings.Builder
+	for _, f := range files {
+		fmt.Fprintf(&b, "  %8s  %s\n", humanBytes(f.Size), f.Path)
+	}
+	return strings.TrimSuffix(b.String(), "\n")
+}
+
+// checkSourceBundleSize refuses an upload before bytes hit the edge. The
+// server advertises its practical limit in /meta; older servers get the same
+// conservative default because most public KERN installs sit behind a 100 MB
+// Cloudflare upload ceiling.
+func (c *cli) checkSourceBundleSize(ctx context.Context, bundled bundleResult) error {
+	limit := int64(100_000_000)
+	var meta struct {
+		SourceMaxBytes *int64 `json:"source_max_bytes"`
+	}
+	if err := c.api().get(ctx, "/meta", nil, &meta); err == nil && meta.SourceMaxBytes != nil {
+		limit = *meta.SourceMaxBytes
+	}
+	if limit <= 0 || bundled.Size <= limit {
+		return nil
+	}
+	return fmt.Errorf("source bundle is %s, exceeding the server upload limit of %s (KERN_SOURCE_MAX_BYTES). Largest included paths:\n%s\nReduce the bundle with .kernignore or repeated --exclude patterns, or raise KERN_SOURCE_MAX_BYTES when your edge allows larger uploads", humanBytes(bundled.Size), humanBytes(limit), formatLargestBundleFiles(bundled.Largest))
 }
 
 // isStatus reports whether err is an apiError with the given HTTP status.

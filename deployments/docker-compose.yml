@@ -59,6 +59,7 @@ services:
       KERN_CACHE_MAX_AGE: ${KERN_CACHE_MAX_AGE:-}
       KERN_CACHE_PROJECT_MAX_BYTES: ${KERN_CACHE_PROJECT_MAX_BYTES:-}
       KERN_CACHE_MAX_BYTES: ${KERN_CACHE_MAX_BYTES:-}
+      KERN_SOURCE_MAX_BYTES: ${KERN_SOURCE_MAX_BYTES:-}
     depends_on:
       postgres:
         condition: service_healthy
