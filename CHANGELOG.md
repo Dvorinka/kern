@@ -5,6 +5,8 @@ versions follow [SemVer](https://semver.org/) — minor bumps for features, patc
 
 ## [Unreleased]
 
+## [0.22.0] - 2026-12-02
+
 ### Added
 
 - `kern exec` now supports repeatable `--exclude` rules and root `.kernignore`
