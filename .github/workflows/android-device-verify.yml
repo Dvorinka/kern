@@ -125,8 +125,16 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+          posix_path() {
+            if printf '%s' "$1" | grep -Eq '^[A-Za-z]:[\\/]' && command -v cygpath >/dev/null 2>&1; then
+              cygpath "$1"
+            else
+              printf '%s\n' "$1"
+            fi
+          }
+          SDK="$(posix_path "${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}")"
           for candidate in "$HOME/Android/Sdk" "/opt/android-sdk" "/opt/kern/work/_android-sdk" "${LOCALAPPDATA:-}/Android/Sdk"; do
+            candidate="$(posix_path "$candidate")"
             if [ -z "$SDK" ] && [ -n "$candidate" ] && [ -d "$candidate/platform-tools" ]; then
               SDK="$candidate"
             fi
