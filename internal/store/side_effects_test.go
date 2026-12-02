@@ -138,6 +138,127 @@ func TestCacheLookupAndEviction(t *testing.T) {
 	}
 }
 
+func TestCacheOverflowEviction(t *testing.T) {
+	s, ctx := testStore(t)
+	pid, _, _ := fixture(t, ctx, s)
+	oldest, err := s.SaveCacheEntry(ctx, pid, "oldest", "v1", "trusted", "blob-oldest", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	middle, err := s.SaveCacheEntry(ctx, pid, "middle", "v1", "trusted", "blob-middle", 6)
+	if err != nil {
+		t.Fatal(err)
+	}
+	newest, err := s.SaveCacheEntry(ctx, pid, "newest", "v1", "trusted", "blob-newest", 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for id, hours := range map[uuid.UUID]int{oldest.ID: 3, middle.ID: 2, newest.ID: 1} {
+		if _, err := s.pool.Exec(ctx, `
+			UPDATE cache_entries SET last_used_at = now() - make_interval(hours => $2)
+			WHERE id = $1`, id, hours); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// A second project over the same limit is not part of this eviction scan.
+	org, err := s.FirstOrg(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p2, err := s.CreateProject(ctx, org.ID, "it-overflow-"+uuid.NewString()[:8], "it", "", "it/other", "", "main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{"other-a", "other-b"} {
+		if _, err := s.SaveCacheEntry(ctx, p2.ID, key, "v1", "trusted", "blob-"+key, 6); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	refs, err := s.DeleteProjectCacheOverflow(ctx, pid, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(refs) != 1 || refs[0] != "blob-oldest" {
+		t.Fatalf("evicted refs = %v, want only blob-oldest", refs)
+	}
+	if _, err := s.CacheLookup(ctx, pid, "oldest", "", nil, []string{"trusted"}); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("oldest lookup = %v, want not found", err)
+	}
+	for _, key := range []string{"middle", "newest"} {
+		if _, err := s.CacheLookup(ctx, pid, key, "", nil, []string{"trusted"}); err != nil {
+			t.Fatalf("%s should fit exactly under the cap: %v", key, err)
+		}
+	}
+	for _, key := range []string{"other-a", "other-b"} {
+		if _, err := s.CacheLookup(ctx, p2.ID, key, "", nil, []string{"trusted"}); err != nil {
+			t.Fatalf("other project entry %s evicted by wrong project scan: %v", key, err)
+		}
+	}
+
+	// Fleet-wide sweep enforces the per-project cap independently across all projects.
+	if _, err := s.pool.Exec(ctx, `
+		UPDATE cache_entries SET last_used_at = now() - interval '2 hours'
+		WHERE project_id = $1 AND key = 'other-a'`, p2.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.pool.Exec(ctx, `
+		UPDATE cache_entries SET last_used_at = now() - interval '1 hour'
+		WHERE project_id = $1 AND key = 'other-b'`, p2.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.SaveCacheEntry(ctx, pid, "extra", "v1", "trusted", "blob-extra", 5); err != nil {
+		t.Fatal(err)
+	}
+	p3, err := s.CreateProject(ctx, org.ID, "it-undercap-"+uuid.NewString()[:8], "it", "", "it/under", "", "main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{"under-a", "under-b"} {
+		if _, err := s.SaveCacheEntry(ctx, p3.ID, key, "v1", "trusted", "blob-"+key, 4); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	allRefs, err := s.DeleteAllProjectCacheOverflow(ctx, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	evicted := map[string]bool{}
+	for _, ref := range allRefs {
+		evicted[ref] = true
+	}
+	if len(allRefs) != 2 || !evicted["blob-middle"] || !evicted["blob-other-a"] {
+		t.Fatalf("DeleteAllProjectCacheOverflow refs = %v, want [blob-middle blob-other-a]", allRefs)
+	}
+	for _, gone := range []struct {
+		pid uuid.UUID
+		key string
+	}{
+		{pid, "middle"},
+		{p2.ID, "other-a"},
+	} {
+		if _, err := s.CacheLookup(ctx, gone.pid, gone.key, "", nil, []string{"trusted"}); !errors.Is(err, ErrNotFound) {
+			t.Fatalf("%s lookup = %v, want not found", gone.key, err)
+		}
+	}
+	for _, kept := range []struct {
+		pid uuid.UUID
+		key string
+	}{
+		{pid, "newest"},
+		{pid, "extra"},
+		{p2.ID, "other-b"},
+		{p3.ID, "under-a"},
+		{p3.ID, "under-b"},
+	} {
+		if _, err := s.CacheLookup(ctx, kept.pid, kept.key, "", nil, []string{"trusted"}); err != nil {
+			t.Fatalf("%s should remain under cap: %v", kept.key, err)
+		}
+	}
+}
+
 func TestWebhookDeliveryIsIdempotent(t *testing.T) {
 	s, ctx := testStore(t)
 	id := "delivery-" + uuid.NewString()

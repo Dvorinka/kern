@@ -91,11 +91,54 @@ func (s *Store) SaveCacheEntry(ctx context.Context, projectID uuid.UUID, key, ve
 // for maxAge (GitHub evicts after 7 days without a hit) or past an explicit
 // expires_at. Returns blob references so the caller can drop the archives.
 func (s *Store) DeleteStaleCacheEntries(ctx context.Context, maxAge time.Duration) ([]string, error) {
-	rows, err := s.pool.Query(ctx, `
+	return s.deleteCacheRefs(ctx, `
 		DELETE FROM cache_entries
 		WHERE last_used_at < now() - make_interval(secs => $1)
 		   OR (expires_at IS NOT NULL AND expires_at < now())
 		RETURNING blob_ref`, int64(maxAge.Seconds()))
+}
+
+// DeleteProjectCacheOverflow evicts least-recently-used entries until one
+// project's total cache size fits maxBytes. Returns blob references so the
+// caller can drop the archives. The cumulative window makes the boundary
+// exact: entries are kept newest-first while their running total is <= maxBytes.
+func (s *Store) DeleteProjectCacheOverflow(ctx context.Context, projectID uuid.UUID, maxBytes int64) ([]string, error) {
+	return s.deleteCacheRefs(ctx, `
+		WITH ranked AS (
+			SELECT id, blob_ref,
+			       sum(size_bytes) OVER (
+			           ORDER BY last_used_at DESC, created_at DESC, id
+			       ) AS running_bytes
+			FROM cache_entries
+			WHERE project_id = $1
+		)
+		DELETE FROM cache_entries c
+		USING ranked r
+		WHERE c.id = r.id AND r.running_bytes > $2
+		RETURNING c.blob_ref`, projectID, maxBytes)
+}
+
+// DeleteAllProjectCacheOverflow evicts least-recently-used entries across every
+// project whose total cache size exceeds maxBytes. Runs in the retention sweep
+// to bound pre-existing overflow and enforce configured budget reductions.
+func (s *Store) DeleteAllProjectCacheOverflow(ctx context.Context, maxBytes int64) ([]string, error) {
+	return s.deleteCacheRefs(ctx, `
+		WITH ranked AS (
+			SELECT id, blob_ref,
+			       sum(size_bytes) OVER (
+			           PARTITION BY project_id
+			           ORDER BY last_used_at DESC, created_at DESC, id
+			       ) AS running_bytes
+			FROM cache_entries
+		)
+		DELETE FROM cache_entries c
+		USING ranked r
+		WHERE c.id = r.id AND r.running_bytes > $1
+		RETURNING c.blob_ref`, maxBytes)
+}
+
+func (s *Store) deleteCacheRefs(ctx context.Context, query string, args ...any) ([]string, error) {
+	rows, err := s.pool.Query(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}

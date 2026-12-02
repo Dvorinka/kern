@@ -31,10 +31,14 @@ type Config struct {
 	LogRetention    time.Duration
 	SourceRetention time.Duration
 	CacheMaxAge     time.Duration
+	// CacheProjectMaxBytes caps the total actions/cache storage per project
+	// (KERN_CACHE_PROJECT_MAX_BYTES). When a save pushes the project over the
+	// cap, least-recently-used entries are evicted until it fits — GitHub's
+	// 10 GiB per-repository policy. 0 disables the cap.
+	CacheProjectMaxBytes int64
 	// CacheMaxBytes caps a single actions/cache archive (KERN_CACHE_MAX_BYTES),
-	// enforced at save time; oversized uploads are refused. The default
-	// matches GitHub's own per-entry ceiling — a 1 GiB cap rejected real
-	// rust-cache saves (#290). 0 disables the cap.
+	// enforced at save time; oversized uploads are refused. The 10 GiB default
+	// avoids rejecting legitimate large rust-cache saves (#290). 0 disables the cap.
 	CacheMaxBytes    int64
 	WebhookRetention time.Duration
 	AuditRetention   time.Duration
@@ -97,25 +101,26 @@ func Load() (*Config, error) {
 			APIBaseURL:    env("KERN_GITHUB_API_URL", "https://api.github.com"),
 			StatusToken:   env("KERN_GITHUB_TOKEN", ""),
 		},
-		RunnerJoinToken:  env("KERN_RUNNER_JOIN_TOKEN", "kern-runner-join"),
-		RunnerTokenTTL:   duration("KERN_RUNNER_TOKEN_TTL", 24*time.Hour),
-		SessionTTL:       duration("KERN_SESSION_TTL", 14*24*time.Hour),
-		SchedulerTick:    duration("KERN_SCHEDULER_TICK", 2*time.Second),
-		JobLease:         duration("KERN_JOB_LEASE", 90*time.Second),
-		MaxJobAttempts:   integer("KERN_MAX_JOB_ATTEMPTS", 3),
-		LogRetention:     duration("KERN_LOG_RETENTION", 30*24*time.Hour),
-		SourceRetention:  duration("KERN_SOURCE_RETENTION", 30*24*time.Hour),
-		CacheMaxAge:      duration("KERN_CACHE_MAX_AGE", 7*24*time.Hour),
-		CacheMaxBytes:    int64(integer("KERN_CACHE_MAX_BYTES", 10<<30)),
-		WebhookRetention: duration("KERN_WEBHOOK_RETENTION", 30*24*time.Hour),
-		AuditRetention:   duration("KERN_AUDIT_RETENTION", 365*24*time.Hour),
-		NotifyRetention:  duration("KERN_NOTIFY_RETENTION", 30*24*time.Hour),
-		AllowedOrigins:   splitList(env("KERN_ALLOWED_ORIGINS", "http://localhost:5173,http://localhost:8081")),
-		DefaultImage:     env("KERN_DEFAULT_IMAGE", "ubuntu:24.04"),
-		Arm64Image:       env("KERN_ARM64_IMAGE", ""),
-		WebDir:           env("KERN_WEB_DIR", ""),
-		ReleaseRepo:      env("KERN_RELEASE_REPO", "Dvorinka/kern"),
-		GeoIPURL:         env("KERN_GEOIP_URL", "https://ipwho.is/{ip}"),
+		RunnerJoinToken:      env("KERN_RUNNER_JOIN_TOKEN", "kern-runner-join"),
+		RunnerTokenTTL:       duration("KERN_RUNNER_TOKEN_TTL", 24*time.Hour),
+		SessionTTL:           duration("KERN_SESSION_TTL", 14*24*time.Hour),
+		SchedulerTick:        duration("KERN_SCHEDULER_TICK", 2*time.Second),
+		JobLease:             duration("KERN_JOB_LEASE", 90*time.Second),
+		MaxJobAttempts:       integer("KERN_MAX_JOB_ATTEMPTS", 3),
+		LogRetention:         duration("KERN_LOG_RETENTION", 30*24*time.Hour),
+		SourceRetention:      duration("KERN_SOURCE_RETENTION", 30*24*time.Hour),
+		CacheMaxAge:          duration("KERN_CACHE_MAX_AGE", 7*24*time.Hour),
+		CacheProjectMaxBytes: int64Env("KERN_CACHE_PROJECT_MAX_BYTES", 10<<30),
+		CacheMaxBytes:        int64Env("KERN_CACHE_MAX_BYTES", 10<<30),
+		WebhookRetention:     duration("KERN_WEBHOOK_RETENTION", 30*24*time.Hour),
+		AuditRetention:       duration("KERN_AUDIT_RETENTION", 365*24*time.Hour),
+		NotifyRetention:      duration("KERN_NOTIFY_RETENTION", 30*24*time.Hour),
+		AllowedOrigins:       splitList(env("KERN_ALLOWED_ORIGINS", "http://localhost:5173,http://localhost:8081")),
+		DefaultImage:         env("KERN_DEFAULT_IMAGE", "ubuntu:24.04"),
+		Arm64Image:           env("KERN_ARM64_IMAGE", ""),
+		WebDir:               env("KERN_WEB_DIR", ""),
+		ReleaseRepo:          env("KERN_RELEASE_REPO", "Dvorinka/kern"),
+		GeoIPURL:             env("KERN_GEOIP_URL", "https://ipwho.is/{ip}"),
 	}
 	cfg.BlobS3.Endpoint = env("KERN_BLOB_S3_ENDPOINT", "")
 	cfg.BlobS3.Region = env("KERN_BLOB_S3_REGION", "us-east-1")
@@ -171,6 +176,15 @@ func duration(key string, def time.Duration) time.Duration {
 	if v, ok := os.LookupEnv(key); ok && v != "" {
 		if d, err := time.ParseDuration(v); err == nil {
 			return d
+		}
+	}
+	return def
+}
+
+func int64Env(key string, def int64) int64 {
+	if v, ok := os.LookupEnv(key); ok && v != "" {
+		if n, err := strconv.ParseInt(v, 10, 64); err == nil {
+			return n
 		}
 	}
 	return def

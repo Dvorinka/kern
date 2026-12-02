@@ -13,6 +13,14 @@ versions follow [SemVer](https://semver.org/) — minor bumps for features, patc
   Previously they accumulated forever.
 
 ### Fixed
+- Cache storage is now bounded per project: `KERN_CACHE_PROJECT_MAX_BYTES`
+  (default 10 GiB) evicts least-recently-used `actions/cache` entries after
+  saves and during the hourly retention sweep (including on startup), matching
+  GitHub's repository cache policy. Also deletes concatenated cache blobs when
+  `ghCacheCommit` fails to persist the DB row, and passes cache retention env
+  vars through `deployments/docker-compose.yml`. Unbounded cache growth could
+  otherwise fill the control-plane blob volume and wedge Postgres (2026-12-02
+  production incident).
 - Runner reliability sweep: `runs list --status failure|success|skipped`
   now matches the conclusion values the CLI renders, built-in
   `secrets.GITHUB_TOKEN` no longer appears as an undefined secret reference,
