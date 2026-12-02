@@ -188,9 +188,20 @@ func (s *Server) wireCommitStatus() {
 		// skips before seeding completed) still land a terminal per-job
 		// check on the commit. Upsert makes re-posts idempotent.
 		if status == "completed" {
+			const maxConcurrentChecks = 4
+			sem := make(chan struct{}, maxConcurrentChecks)
+			var wg sync.WaitGroup
 			for _, job := range jobs {
-				s.postJobCheck(ctx, run, job, job.Status)
+				job := job
+				sem <- struct{}{}
+				wg.Add(1)
+				go func() {
+					defer wg.Done()
+					defer func() { <-sem }()
+					s.postJobCheck(ctx, run, job, job.Status)
+				}()
 			}
+			wg.Wait()
 		}
 	}
 	s.Orch.PostJobStatus = func(ctx context.Context, run store.Run, job store.Job, state string) {

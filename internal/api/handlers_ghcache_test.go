@@ -131,7 +131,9 @@ func setupGHCacheTest(t *testing.T, projectMaxBytes int64) (*Server, *store.Stor
 	}
 	t.Cleanup(st.Close)
 
-	user, err := st.Bootstrap(ctx, "it-ghc", "IT GHC", "ghc@kern.local", "IT", "x")
+	// Reuse the store suite's org slug: FirstOrg picks the earliest org, so a
+	// distinct slug here hijacks internal/store tests on a fresh DB.
+	user, err := st.Bootstrap(ctx, "it-org", "IT Org", "it@kern.local", "IT", "x")
 	if err != nil {
 		t.Fatalf("bootstrap: %v", err)
 	}

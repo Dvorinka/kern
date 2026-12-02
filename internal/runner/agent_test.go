@@ -1,7 +1,12 @@
 package runner
 
 import (
+	"context"
+	"errors"
+	"net/http"
+	"slices"
 	"testing"
+	"time"
 
 	"go.uber.org/zap"
 )
@@ -72,4 +77,100 @@ func TestOverLoadedUsesVisibleCPUs(t *testing.T) {
 	if a.overLoaded() {
 		t.Fatal("load 30 under 2x20=40 should not gate")
 	}
+}
+
+func TestFinishJobWithRetry(t *testing.T) {
+	t.Run("transient errors succeed on third attempt with backoff", func(t *testing.T) {
+		var calls int
+		var delays []time.Duration
+		err := finishJobWithRetry(3, time.Second, 2*time.Second, func(d time.Duration) {
+			delays = append(delays, d)
+		}, zap.NewNop(), func(ctx context.Context) error {
+			calls++
+			switch calls {
+			case 1:
+				return &APIError{Status: http.StatusInternalServerError, Body: "boom"}
+			case 2:
+				return context.DeadlineExceeded
+			default:
+				return nil
+			}
+		})
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if calls != 3 {
+			t.Fatalf("calls = %d, want 3", calls)
+		}
+		wantDelays := []time.Duration{2 * time.Second, 4 * time.Second}
+		if !slices.Equal(delays, wantDelays) {
+			t.Fatalf("delays = %v, want %v", delays, wantDelays)
+		}
+	})
+
+	t.Run("409 on first attempt fails immediately", func(t *testing.T) {
+		var calls int
+		err := finishJobWithRetry(3, time.Second, 2*time.Second, func(time.Duration) {
+			t.Fatal("should not sleep on non-retryable 409")
+		}, zap.NewNop(), func(context.Context) error {
+			calls++
+			return &APIError{Status: http.StatusConflict, Body: "lease_lost"}
+		})
+		var apiErr *APIError
+		if !errors.As(err, &apiErr) || apiErr.Status != http.StatusConflict {
+			t.Fatalf("got err=%v, want 409 APIError", err)
+		}
+		if calls != 1 {
+			t.Fatalf("calls = %d, want 1", calls)
+		}
+	})
+
+	t.Run("timeout followed by 409 treats prior attempt as committed", func(t *testing.T) {
+		var calls int
+		err := finishJobWithRetry(3, time.Second, 2*time.Second, func(time.Duration) {}, zap.NewNop(), func(context.Context) error {
+			calls++
+			if calls == 1 {
+				return context.DeadlineExceeded
+			}
+			return &APIError{Status: http.StatusConflict, Body: "lease_lost"}
+		})
+		if err != nil {
+			t.Fatalf("expected idempotent success on retry 409, got %v", err)
+		}
+		if calls != 2 {
+			t.Fatalf("calls = %d, want 2", calls)
+		}
+	})
+
+	t.Run("400 fails immediately without retry", func(t *testing.T) {
+		var calls int
+		err := finishJobWithRetry(3, time.Second, 2*time.Second, func(time.Duration) {
+			t.Fatal("should not sleep on 400")
+		}, zap.NewNop(), func(context.Context) error {
+			calls++
+			return &APIError{Status: http.StatusBadRequest, Body: "bad request"}
+		})
+		var apiErr *APIError
+		if !errors.As(err, &apiErr) || apiErr.Status != http.StatusBadRequest {
+			t.Fatalf("got err=%v, want 400 APIError", err)
+		}
+		if calls != 1 {
+			t.Fatalf("calls = %d, want 1", calls)
+		}
+	})
+
+	t.Run("exhausted 503 returns last error after 3 attempts", func(t *testing.T) {
+		var calls int
+		err := finishJobWithRetry(3, time.Second, 2*time.Second, func(time.Duration) {}, zap.NewNop(), func(context.Context) error {
+			calls++
+			return &APIError{Status: http.StatusServiceUnavailable, Body: "unavailable"}
+		})
+		var apiErr *APIError
+		if !errors.As(err, &apiErr) || apiErr.Status != http.StatusServiceUnavailable {
+			t.Fatalf("got err=%v, want 503 APIError", err)
+		}
+		if calls != 3 {
+			t.Fatalf("calls = %d, want 3", calls)
+		}
+	})
 }

@@ -774,22 +774,26 @@ func (s *Server) finishJob(c *gin.Context) {
 		return
 	}
 	// FinishJob has already committed the job's terminal state; detach from the
-	// HTTP request context so a client disconnect right after receiving or
-	// closing the request never cancels FailExecsForJob or AdvanceRun.
-	postCtx, postCancel := context.WithTimeout(context.WithoutCancel(c.Request.Context()), 15*time.Second)
-	defer postCancel()
-	if run, rerr := s.Store.Run(postCtx, job.RunID); rerr == nil {
-		job.Conclusion = req.Conclusion
-		s.postJobCheck(postCtx, run, job, "completed")
-	}
+	// HTTP request context and run GitHub check-run upserts + run advancement
+	// asynchronously so slow GitHub calls never stall /finish or trip runner timeouts.
+	postCtx, postCancel := context.WithTimeout(context.WithoutCancel(c.Request.Context()), 60*time.Second)
+	job.Conclusion = req.Conclusion
 	if s.metrics != nil {
 		s.metrics.observeJobFinish(req.Conclusion, classification)
 	}
 	// A finished job's container is going away; no exec session may outlive it.
 	_ = s.Store.FailExecsForJob(postCtx, job.ID, "job finished")
-	if err := s.Orch.AdvanceRun(postCtx, job.RunID); err != nil {
-		s.Log.Error("advance after job finish", zap.Error(err))
-	}
+	go func(job store.Job) {
+		defer postCancel()
+		if run, rerr := s.Store.Run(postCtx, job.RunID); rerr == nil {
+			s.postJobCheck(postCtx, run, job, "completed")
+		}
+		if s.Orch != nil {
+			if err := s.Orch.AdvanceRun(postCtx, job.RunID); err != nil && s.Log != nil {
+				s.Log.Error("advance after job finish", zap.Error(err))
+			}
+		}
+	}(job)
 	c.JSON(http.StatusOK, gin.H{"ok": true})
 }
 

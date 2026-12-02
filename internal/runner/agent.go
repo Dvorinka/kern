@@ -6,7 +6,9 @@ package runner
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"os/exec"
 	"runtime"
@@ -885,11 +887,11 @@ func (a *Agent) executeJob(ctx context.Context, claim *Claim) {
 			conclusion = "failure"
 			log.Error("panic while executing job", zap.Any("panic", r))
 		}
-		fctx, fcancel := context.WithTimeout(context.Background(), 15*time.Second)
-		if err := a.c.finishJob(fctx, claim.Job.ID, conclusion, outputs, errMsg, metrics); err != nil {
+		if err := finishJobWithRetry(3, 30*time.Second, 2*time.Second, time.Sleep, log, func(fctx context.Context) error {
+			return a.c.finishJob(fctx, claim.Job.ID, conclusion, outputs, errMsg, metrics)
+		}); err != nil {
 			log.Error("finish job", zap.Error(err))
 		}
-		fcancel()
 	}()
 
 	result, outs, met, err := a.runSteps(jobCtx, log, claim)
@@ -910,6 +912,48 @@ func (a *Agent) executeJob(ctx context.Context, claim *Claim) {
 		return
 	}
 	conclusion = result
+}
+
+// finishJobWithRetry retries transient /finish failures with exponential backoff
+// and treats a 409 Conflict on retries as idempotent success when an earlier
+// timed-out request committed on the control plane.
+func finishJobWithRetry(attempts int, perAttempt, baseDelay time.Duration, sleep func(time.Duration), log *zap.Logger, fn func(context.Context) error) error {
+	if attempts < 1 {
+		attempts = 1
+	}
+	if sleep == nil {
+		sleep = time.Sleep
+	}
+	var err error
+	for attempt := 1; attempt <= attempts; attempt++ {
+		ctx, cancel := context.WithTimeout(context.Background(), perAttempt)
+		err = fn(ctx)
+		cancel()
+		if err == nil {
+			return nil
+		}
+		var apiErr *APIError
+		if errors.As(err, &apiErr) {
+			if attempt > 1 && apiErr.Status == http.StatusConflict {
+				if log != nil {
+					log.Info("finish job retry saw 409; previous attempt likely committed", zap.Int("attempt", attempt))
+				}
+				return nil
+			}
+			if apiErr.Status >= 400 && apiErr.Status < 500 && apiErr.Status != http.StatusTooManyRequests {
+				return err
+			}
+		}
+		if attempt == attempts {
+			return err
+		}
+		delay := baseDelay << (attempt - 1)
+		if log != nil {
+			log.Warn("finish job attempt failed; retrying", zap.Int("attempt", attempt), zap.Duration("delay", delay), zap.Error(err))
+		}
+		sleep(delay)
+	}
+	return err
 }
 
 // runSteps executes the compiled step list and returns the conclusion plus job outputs.
