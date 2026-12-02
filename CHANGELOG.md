@@ -5,6 +5,8 @@ versions follow [SemVer](https://semver.org/) — minor bumps for features, patc
 
 ## [Unreleased]
 
+## [0.21.3] - 2026-12-02
+
 ### Fixed
 - `finishJob` now runs post-commit GitHub check-run upserts and `AdvanceRun`
   asynchronously under a 60s detached context, terminal run check-run sweeps fan
@@ -17,6 +19,8 @@ versions follow [SemVer](https://semver.org/) — minor bumps for features, patc
   metrics accurately.
 - Runner disk GC reclaims expired `/kern/cache.legacy-*` directories left by
   cache symlink migration after 7 days (non-symlink directories only, idle-gated).
+- `deployments/kern-updater.sh` uses positional arguments for `docker compose`
+  invocations instead of unquoted `$PROF`/`$UP` expansion (SC2086).
 
 ## [0.21.2] - 2026-12-02
 
