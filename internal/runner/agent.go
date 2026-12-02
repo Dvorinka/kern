@@ -104,7 +104,7 @@ type Config struct {
 	Executor string
 	// CacheMaxBytes caps the persistent _cache tree (language caches,
 	// _toolcache, _actions). When the tree exceeds it, the oldest files are
-	// evicted until it fits (KERN_RUNNER_CACHE_MAX_BYTES, default 8 GiB).
+	// evicted until it fits (KERN_RUNNER_CACHE_MAX_BYTES, default 20 GiB).
 	// Zero disables the bound; eviction never runs while a job is active.
 	CacheMaxBytes int64
 	// JobDiskBytes is the runner-wide ceiling on a job's work-root usage
@@ -392,9 +392,10 @@ func (a *Agent) labelsFor(goos, arch string) []string {
 	switch goos {
 	case "linux":
 		base = append(base, "linux", "linux-"+arch)
-		if arch == "amd64" {
+		switch arch {
+		case "amd64":
 			base = append(base, "linux-x64", "ubuntu-latest", "ubuntu-24.04")
-		} else if arch == "arm64" {
+		case "arm64":
 			base = append(base, "linux-arm64")
 		}
 	case "darwin":

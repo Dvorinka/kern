@@ -292,6 +292,3 @@ func (s *Server) jitRunner(c *gin.Context) {
 		"expires_hint": "runner self-deregisters when idle; delete the row to revoke immediately",
 	})
 }
-
-// runnersOnlineWindow is how long after the last heartbeat a runner is considered online.
-const runnersOnlineWindow = 45 * time.Second

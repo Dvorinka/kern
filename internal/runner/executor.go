@@ -153,9 +153,8 @@ func caEnv() []string {
 }
 
 var (
-	imageRe     = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._/:@-]*$`)
-	nonIDRe     = regexp.MustCompile(`[^a-zA-Z0-9_-]`)
-	stepTimeout = 1 * time.Hour
+	imageRe = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._/:@-]*$`)
+	nonIDRe = regexp.MustCompile(`[^a-zA-Z0-9_-]`)
 )
 
 type executor struct {

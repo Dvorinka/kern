@@ -216,7 +216,7 @@ func (c *Client) ListWorkflowFiles(ctx context.Context, repo, ref string) ([]Wor
 		}
 		name := strings.TrimPrefix(e.Path, ".github/workflows/")
 		if strings.Contains(name, "/") ||
-			!(strings.HasSuffix(name, ".yml") || strings.HasSuffix(name, ".yaml")) {
+			(!strings.HasSuffix(name, ".yml") && !strings.HasSuffix(name, ".yaml")) {
 			continue
 		}
 		files = append(files, WorkflowFile{Path: e.Path, Name: name})

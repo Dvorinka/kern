@@ -117,7 +117,11 @@ func (s *Server) cacheRestore(c *gin.Context) {
 		return
 	}
 	if rc == nil {
-		// Row exists but the archive is gone — the runner sees a miss either way.
+		// Row exists but the archive is gone — prune the dangling row so future
+		// saves self-heal while this caller sees a normal cache miss.
+		if derr := s.Store.DeleteCacheEntryByID(c.Request.Context(), entry.ID); derr != nil && s.Log != nil {
+			s.Log.Warn("prune dangling cache entry", zap.String("ref", entry.BlobRef), zap.Error(derr))
+		}
 		if s.metrics != nil {
 			s.metrics.observeCache("miss")
 		}

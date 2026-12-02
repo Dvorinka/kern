@@ -270,7 +270,6 @@ type cli struct {
 	token   string
 	project string
 	json    bool
-	out     *client
 }
 
 // extractGlobals pulls global flags out of argv wherever they appear and

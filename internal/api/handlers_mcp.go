@@ -206,14 +206,6 @@ func (s *Server) mcpHandle(c *gin.Context, req rpcRequest) *rpcResponse {
 	return &resp
 }
 
-// mcpMethodNotAllowed answers GET and DELETE on /mcp. GET would open an SSE
-// stream under the streamable transport — this server is stateless and
-// offers none, so 405 is the spec-compliant answer. DELETE tears down a
-// session this server never mints.
-func (s *Server) mcpMethodNotAllowed(c *gin.Context) {
-	c.AbortWithStatus(http.StatusMethodNotAllowed)
-}
-
 func props(defs map[string]map[string]any) map[string]any {
 	return map[string]any{"type": "object", "properties": defs}
 }
@@ -1950,4 +1942,3 @@ func (s *Server) mcpProgressFn(c *gin.Context, req rpcRequest) func(total, done 
 		})
 	}
 }
-

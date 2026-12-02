@@ -5,6 +5,14 @@ versions follow [SemVer](https://semver.org/) — minor bumps for features, patc
 
 ## [Unreleased]
 
+### Fixed
+- `ghCacheLookup`, `ghCacheReserve`, and `cacheRestore` self-heal dangling
+  `cache_entries` rows whose backing blob is missing rather than failing saves
+  with `409 cache_exists`; `ghCacheLookup` also records `prefix` vs `exact` hit
+  metrics accurately.
+- Runner disk GC reclaims expired `/kern/cache.legacy-*` directories left by
+  cache symlink migration after 7 days (non-symlink directories only, idle-gated).
+
 ## [0.21.2] - 2026-12-02
 
 ### Fixed

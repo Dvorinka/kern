@@ -489,13 +489,3 @@ func (s *Store) SetJobWaitingApproval(ctx context.Context, jobID uuid.UUID) erro
 		UPDATE jobs SET status = 'waiting_approval' WHERE id = $1 AND status = 'waiting'`, jobID)
 	return err
 }
-
-// failDeploymentsForJobs closes open deployments of cancelled or failed jobs.
-func (s *Store) failDeploymentsForJobs(ctx context.Context, jobIDs []uuid.UUID) {
-	if len(jobIDs) == 0 {
-		return
-	}
-	_, _ = s.pool.Exec(ctx, `
-		UPDATE deployments SET status = 'failure', completed_at = now()
-		WHERE job_id = ANY($1) AND status IN ('queued', 'in_progress')`, jobIDs)
-}
