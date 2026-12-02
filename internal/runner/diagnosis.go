@@ -163,6 +163,13 @@ func diagnose(step StepSpec, exitCode int, logTail, stepErr, jobMemory string, d
 		d.Fixable = true
 		d.Remediation = &remediation{Fix: []string{"npm cache clean --force"}}
 		return d
+	case strings.Contains(lower, "os error 32") ||
+		(strings.Contains(lower, "being used by another process") && strings.Contains(lower, "failed to remove temporary directory")):
+		// Cargo/rustc briefly hold archive temp files on Windows while Defender
+		// or the search indexer scans them. The same job often passes on rerun.
+		return fail("windows_file_lock",
+			"A Windows file lock interrupted cargo/rustc archive cleanup — transient AV/indexer contention",
+			"retry usually resolves it; exclude the kern work root and cargo/rustup caches from Defender and Windows Search indexing if it repeats")
 	case strings.Contains(lower, "permission denied"):
 		return fail("permission_denied", "A file or operation returned permission denied",
 			"check file ownership in the workspace or run the command with the right user")

@@ -1208,6 +1208,11 @@ func (e *executor) checkoutViaMirror(ctx context.Context, run ClaimRun, ws strin
 			return fmt.Errorf("mirror remote: %w (%s)", err, tailStr(string(out), 300))
 		}
 	}
+	// Older runners persisted a per-run CloneToken into the mirror config.
+	// Those tokens expire and then even public fetches fail, so reusable
+	// mirrors never keep auth headers: the current token rides -c below.
+	clearMirrorAuth(ctx, mirror)
+
 	fetch := []string{"-C", mirror}
 	if run.CloneToken != "" {
 		// Same header scheme as cloneArgs — never written to config.
@@ -1243,6 +1248,24 @@ func (e *executor) checkoutViaMirror(ctx context.Context, run ClaimRun, ws strin
 	_ = exec.CommandContext(ctx, "git", "-C", ws, "remote", "set-url", "origin", run.RepoURL).Run()
 	e.fixWorktreeGitdir(ws, mirror)
 	return nil
+}
+
+// clearMirrorAuth removes every persisted http.*extraheader from a reusable
+// mirror. Missing keys and a config without matches are normal; git exits 1
+// for both, so failures are deliberately ignored.
+func clearMirrorAuth(ctx context.Context, mirror string) {
+	keys := map[string]bool{"http.extraheader": true}
+	if out, err := exec.CommandContext(ctx, "git", "-C", mirror, "config", "--get-regexp", `^http\..*extraheader$`).Output(); err == nil {
+		for _, line := range strings.Split(string(out), "\n") {
+			key, _, _ := strings.Cut(line, " ")
+			if key != "" {
+				keys[key] = true
+			}
+		}
+	}
+	for key := range keys {
+		_ = exec.CommandContext(ctx, "git", "-C", mirror, "config", "--unset-all", key).Run()
+	}
 }
 
 // fixWorktreeGitdir rewrites the worktree's .git pointer to the path the

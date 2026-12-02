@@ -80,6 +80,7 @@ services:
     image: kern-runner:local
     environment:
       KERN_RUNNER_JOIN_TOKEN: ${KERN_RUNNER_JOIN_TOKEN:?set KERN_RUNNER_JOIN_TOKEN}
+      DOCKER_CONFIG: /opt/kern/work/home/.docker
       KERN_RUNNER_CONCURRENCY: ${KERN_RUNNER_CONCURRENCY:-1}
       KERN_RUNNER_LOAD_GATE: ${KERN_RUNNER_LOAD_GATE:-0}
       KERN_RUNNER_IMAGE_MAX_AGE: ${KERN_RUNNER_IMAGE_MAX_AGE:-168h}
@@ -103,6 +104,9 @@ services:
       # Job bind mounts are resolved by the host docker daemon, so the work
       # root must be the same path inside and outside this container.
       - ${KERN_RUNNER_WORK:-/opt/kern/work}:/opt/kern/work
+      # A real cache mount beats the startup symlink fallback: mirror worktree
+      # pointers are valid inside both this agent and the job containers.
+      - ${KERN_RUNNER_WORK:-/opt/kern/work}/_cache:/kern/cache
       # docker-compose `./` volumes in privileged jobs resolve client-side to
       # /github/workspace; this host dir carries the per-job workspace symlink.
       - /github:/github

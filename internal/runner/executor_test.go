@@ -810,3 +810,23 @@ func TestCheckoutViaMirrorFetchesTags(t *testing.T) {
 		t.Fatalf("re-tagged describe = %q, want v1.0.0", got)
 	}
 }
+
+func TestClearMirrorAuth(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not in PATH")
+	}
+	mirror := t.TempDir()
+	if out, err := exec.Command("git", "init", "--bare", "--quiet", mirror).CombinedOutput(); err != nil {
+		t.Fatalf("git init: %v %s", err, out)
+	}
+	for _, key := range []string{"http.extraheader", "http.https://github.com/.extraheader"} {
+		if out, err := exec.Command("git", "-C", mirror, "config", key, "AUTHORIZATION: basic stale").CombinedOutput(); err != nil {
+			t.Fatalf("seed %s: %v %s", key, err, out)
+		}
+	}
+	clearMirrorAuth(context.Background(), mirror)
+	out, _ := exec.Command("git", "-C", mirror, "config", "--get-regexp", `^http\..*extraheader$`).Output()
+	if strings.TrimSpace(string(out)) != "" {
+		t.Fatalf("extraheader keys survived: %q", out)
+	}
+}

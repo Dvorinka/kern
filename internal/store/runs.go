@@ -377,7 +377,7 @@ func (s *Store) Runs(ctx context.Context, f RunFilter) ([]Run, int, error) {
 	}
 	rows, err := s.pool.Query(ctx, runSelect+`
 		WHERE ($1::uuid IS NULL OR r.project_id = $1)
-		  AND ($2::text[] IS NULL OR r.status = ANY($2))
+		  AND ($2::text[] IS NULL OR r.status = ANY($2) OR r.conclusion = ANY($2))
 		  AND ($3 = '' OR r.conclusion = $3)
 		  AND ($4::bool OR r.cleared_at IS NULL)
 		  AND ($7 = '' OR r.ref = $7 OR r.ref = 'refs/heads/' || $7)
@@ -409,7 +409,7 @@ func (s *Store) Runs(ctx context.Context, f RunFilter) ([]Run, int, error) {
 		SELECT count(*) FROM workflow_runs r
 		JOIN workflows w ON w.id = r.workflow_id
 		WHERE ($1::uuid IS NULL OR r.project_id = $1)
-		  AND ($2::text[] IS NULL OR r.status = ANY($2))
+		  AND ($2::text[] IS NULL OR r.status = ANY($2) OR r.conclusion = ANY($2))
 		  AND ($3 = '' OR r.conclusion = $3)
 		  AND ($4::bool OR r.cleared_at IS NULL)
 		  AND ($5 = '' OR r.ref = $5 OR r.ref = 'refs/heads/' || $5)

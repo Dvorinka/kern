@@ -90,6 +90,16 @@ func TestRunFiltersAndCounts(t *testing.T) {
 	if err != nil || total != 1 || runs[0].ID != failed.ID {
 		t.Fatalf("conclusion filter: n=%d total=%d err=%v", len(runs), total, err)
 	}
+	// The CLI renders conclusion in its STATUS column, so conclusion words are
+	// accepted by the status filter as well as lifecycle states (#425).
+	runs, total, err = s.Runs(ctx, RunFilter{ProjectID: &pid, Status: "failure"})
+	if err != nil || total != 1 || runs[0].ID != failed.ID {
+		t.Fatalf("status-as-conclusion filter: n=%d total=%d err=%v", len(runs), total, err)
+	}
+	runs, total, err = s.Runs(ctx, RunFilter{ProjectID: &pid, Status: "queued,failure"})
+	if err != nil || total != 2 {
+		t.Fatalf("mixed status/conclusion filter: n=%d total=%d err=%v", len(runs), total, err)
+	}
 	_ = queued
 
 	org, _ := s.FirstOrg(ctx)

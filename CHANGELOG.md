@@ -12,6 +12,16 @@ versions follow [SemVer](https://semver.org/) — minor bumps for features, patc
   re-uploadable content-addressed cache — worst case is one re-upload.
   Previously they accumulated forever.
 
+### Fixed
+- Runner reliability sweep: `runs list --status failure|success|skipped`
+  now matches the conclusion values the CLI renders, built-in
+  `secrets.GITHUB_TOKEN` no longer appears as an undefined secret reference,
+  reusable git mirrors strip stale persisted CloneToken auth headers before
+  fetching, containerized-runner provisioning mounts `/kern/cache` and uses a
+  persistent Docker config dir, and Windows cargo/rustc `os error 32`
+  archive-lock failures classify as transient with a Defender/indexer
+  exclusion hint.
+
 ## [0.21.0] - 2026-11-25
 
 ### Added
