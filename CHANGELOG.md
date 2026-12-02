@@ -5,6 +5,22 @@ versions follow [SemVer](https://semver.org/) — minor bumps for features, patc
 
 ## [Unreleased]
 
+### Added
+
+- `kern exec` now supports repeatable `--exclude` rules and root `.kernignore`
+  files using git pathspec wildcard semantics before content-addressed bundling.
+- Source upload preflight now reads the server-advertised byte limit and fails
+  locally with the largest included paths instead of uploading into a raw edge
+  `413`; `/meta` exposes `source_max_bytes` and `KERN_SOURCE_MAX_BYTES`
+  (default 100 MB decimal, `0` unlimited) is enforced server-side without
+  silently truncating oversized archives.
+- Added reusable `workflow_call` lane
+  `.github/workflows/android-device-verify.yml` plus operator documentation for
+  serialized Android emulator verification, APK install/launch, screenshots,
+  logcat artifacts, and cleanup.
+- Completed `kern exec --help` with workflow selection, filtering, dedupe,
+  project inference, artifact pull, and Ctrl-C cancellation semantics.
+
 ## [0.21.3] - 2026-12-02
 
 ### Fixed

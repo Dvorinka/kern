@@ -51,7 +51,7 @@ Runs:
   diagnose <run-id> [--tail N] [--job K] [-i]  pasteable failure bundle
 
 Remote offload:
-  exec <workflow> [--dir DIR] [--pull DIR] [--ref R] [--sha S]
+  exec <workflow> [--dir DIR] [--pull DIR] [--exclude GLOB] [--ref R] [--sha S]
                         bundle the working tree, run on the fleet, stream logs
   ssh <job-id|run-id> [--job KEY] [-c CMD]
                         live shell into a running job's container
@@ -226,7 +226,41 @@ Project keys: self_heal (inherit|off|auto|approve), auto_concurrency (inherit|on
   deployments approve|reject <job-id>
 `
 	case "exec":
-		return `kern exec <workflow> [--dir DIR] — run a workflow on the fleet from a local tree
+		return `kern exec — run a workflow on the fleet from a local tree
+
+  exec <workflow> [--workflow W] [--workflow-file FILE] [--dir DIR]
+                  [--event E] [--ref R] [--sha S] [--pull DIR]
+                  [--exclude GLOB]...
+
+Workflow selection:
+  <workflow> or --workflow W       registered workflow name, id, or path
+  --workflow-file FILE             ad-hoc YAML file; need not exist in the repo
+
+Source bundle:
+  --dir DIR                        tree to ship (default: current directory)
+  --exclude GLOB                   exclude paths; repeat for several rules
+  .kernignore                      root file with git pathspec rules; * and ?
+                                   cross directories, later rules win, and
+                                   !pattern re-includes a path
+  Git checkouts ship tracked + untracked nonignored files; other directories
+  ship everything except .git. Uploads are content-addressed, so an unchanged
+  tree is reused without another upload. Before uploading, kern refuses
+  bundles over the server-advertised KERN_SOURCE_MAX_BYTES limit and prints
+  the largest included paths instead of surfacing a raw edge 413.
+
+Run control:
+  --event E                        event name (default: workflow_dispatch)
+  --ref R, --sha S                 git ref / commit metadata for the run
+  --pull DIR                       download all run artifacts into DIR
+  Ctrl-C                           cancels the remote run; use runs trigger
+                                   instead for fire-and-forget execution
+
+Project inference: inside a clone, the git remote is matched to a KERN project
+when neither --project nor config project is set. Exit code follows the run
+conclusion. Examples:
+  kern exec ci --dir .
+  kern exec --workflow-file /tmp/android.yml --dir . \
+    --exclude 'landing/fdroid/repo/*.apk' --pull build/out
 `
 	case "ssh":
 		return `kern ssh <job-id|run-id> [--job KEY] [-c CMD] — live shell into a running job's container

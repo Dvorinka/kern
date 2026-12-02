@@ -1,8 +1,14 @@
 package main
 
 import (
+	"context"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -35,6 +41,107 @@ func TestBundleDigestStable(t *testing.T) {
 	}
 	if d3 == d1 {
 		t.Fatal("digest did not change when file content changed")
+	}
+}
+
+func TestBundleTreeKernIgnoreAndCLIExcludes(t *testing.T) {
+	dir := t.TempDir()
+	writeFile(t, dir, ".kernignore", "landing/fdroid/repo/*.apk\n!keep.apk\nbuild/\n")
+	writeFile(t, dir, "src/main.go", "package main\n")
+	writeFile(t, dir, "landing/fdroid/repo/drop.apk", strings.Repeat("d", 100))
+	writeFile(t, dir, "landing/fdroid/repo/keep.apk", strings.Repeat("k", 20))
+	writeFile(t, dir, "build/output.bin", strings.Repeat("b", 50))
+	writeFile(t, dir, "note.tmp", strings.Repeat("t", 10))
+
+	b, err := bundleTree(dir, []string{"*.tmp"})
+	if err != nil {
+		t.Fatalf("bundleTree: %v", err)
+	}
+	defer os.Remove(b.Path)
+	if b.Files != 3 || b.Excluded != 3 {
+		t.Fatalf("files=%d excluded=%d, want 3/3", b.Files, b.Excluded)
+	}
+	foundKeep := false
+	for _, f := range b.Largest {
+		foundKeep = foundKeep || f.Path == "landing/fdroid/repo/keep.apk"
+		if f.Path == "landing/fdroid/repo/drop.apk" || f.Path == "build/output.bin" || f.Path == "note.tmp" {
+			t.Fatalf("excluded file in largest: %+v", b.Largest)
+		}
+	}
+	if !foundKeep {
+		t.Fatalf("keep.apk missing from largest: %+v", b.Largest)
+	}
+}
+
+func TestBundleTreeKernIgnoreInsideGitWorktree(t *testing.T) {
+	dir := t.TempDir()
+	writeFile(t, dir, ".gitignore", "ignored.txt\n")
+	writeFile(t, dir, ".kernignore", "heavy/*.apk\n")
+	writeFile(t, dir, "src.txt", "source")
+	writeFile(t, dir, "heavy/release.apk", "large")
+	writeFile(t, dir, "ignored.txt", "ignored")
+	for _, args := range [][]string{{"init"}, {"add", ".gitignore", "src.txt"}} {
+		if out, err := exec.Command("git", append([]string{"-C", dir}, args...)...).CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+
+	b, err := bundleTree(dir, nil)
+	if err != nil {
+		t.Fatalf("bundleTree: %v", err)
+	}
+	defer os.Remove(b.Path)
+	if b.Files != 3 || b.Excluded != 1 {
+		t.Fatalf("files=%d excluded=%d, want 3/1", b.Files, b.Excluded)
+	}
+}
+
+func TestIgnorePatternOrdering(t *testing.T) {
+	var patterns []ignorePattern
+	for _, line := range []string{"*.apk", "!keep.apk", "build/"} {
+		p, ok, err := parseIgnorePattern(line)
+		if err != nil || !ok {
+			t.Fatalf("pattern %q did not parse: %v", line, err)
+		}
+		patterns = append(patterns, p)
+	}
+	if !ignoredByPatterns(patterns, "landing/fdroid/repo/drop.apk") {
+		t.Fatal("drop.apk should be excluded")
+	}
+	if ignoredByPatterns(patterns, "landing/fdroid/repo/keep.apk") {
+		t.Fatal("later negation should re-include keep.apk")
+	}
+	if !ignoredByPatterns(patterns, "app/build/outputs/apk/debug/app.apk") {
+		t.Fatal("build directory rule should exclude descendants")
+	}
+	nested, ok, err := parseIgnorePattern("landing/*.apk")
+	if err != nil || !ok {
+		t.Fatalf("nested pathspec did not parse: %v", err)
+	}
+	if !ignoredByPatterns([]ignorePattern{nested}, "landing/fdroid/repo/app.apk") {
+		t.Fatal("git pathspec * should cross directory boundaries")
+	}
+}
+
+func TestCheckSourceBundleSizePreflight(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v1/meta" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		fmt.Fprint(w, `{"source_max_bytes":100}`)
+	}))
+	defer srv.Close()
+	c := &cli{server: srv.URL}
+	err := c.checkSourceBundleSize(context.Background(), bundleResult{
+		Size:    101,
+		Largest: []bundleLargeFile{{Path: "landing/fdroid/repo/app.apk", Size: 90}},
+	})
+	if err == nil || !strings.Contains(err.Error(), "KERN_SOURCE_MAX_BYTES") || !strings.Contains(err.Error(), "app.apk") {
+		t.Fatalf("preflight error missing limit or largest path: %v", err)
+	}
+	if err := c.checkSourceBundleSize(context.Background(), bundleResult{Size: 100}); err != nil {
+		t.Fatalf("exact-limit bundle refused: %v", err)
 	}
 }
 
