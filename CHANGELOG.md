@@ -5,6 +5,8 @@ versions follow [SemVer](https://semver.org/) — minor bumps for features, patc
 
 ## [Unreleased]
 
+## [0.22.1] - 2026-12-03
+
 ### Fixed
 
 - Kotlin/Java compilation failures now classify as deterministic `compile_error`
