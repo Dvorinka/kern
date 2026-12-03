@@ -259,6 +259,18 @@ func diagnose(step StepSpec, exitCode int, logTail, stepErr, jobMemory string, d
 			d.Remediation = &remediation{Fix: installCommands(pkg)}
 		}
 		return d
+	case strings.Contains(lower, "compilationerrorexception") ||
+		strings.Contains(lower, "compilation error. see log") ||
+		strings.Contains(lower, "unresolved reference") ||
+		strings.Contains(lower, "cannot find symbol") ||
+		strings.Contains(lower, "compilation failed"):
+		// Compiler and test-compile errors are deterministic source/config
+		// failures. They must win even when the same Gradle log contains
+		// registry/status noise, otherwise the user is told to retry a build
+		// that cannot pass until the code or test dependencies change.
+		return fail("compile_error",
+			"Compilation failed in the step",
+			"fix the compiler diagnostics or missing test dependencies; retry alone will not resolve this")
 	case strings.Contains(lower, "could not resolve host") ||
 		strings.Contains(lower, "connection refused") ||
 		strings.Contains(lower, "network is unreachable") ||
