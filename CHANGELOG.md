@@ -5,6 +5,12 @@ versions follow [SemVer](https://semver.org/) — minor bumps for features, patc
 
 ## [Unreleased]
 
+### Fixed
+
+- Kotlin/Java compilation failures now classify as deterministic `compile_error`
+  even when the same Gradle log contains registry or network noise, preventing
+  incorrect transient-retry remediation advice.
+
 ## [0.22.0] - 2026-12-02
 
 ### Added

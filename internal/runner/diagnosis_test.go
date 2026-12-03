@@ -34,6 +34,7 @@ func TestDiagnose(t *testing.T) {
 		{"registry 502", 1, "Get \"https://registry-1.docker.io/v2/\": received status code 502\n", "", "network", false},
 		{"conn reset", 1, "read tcp 10.0.0.5:443: read: connection reset by peer\n", "", "network", false},
 		{"npm socket timeout", 1, "npm ERR! network request to https://registry.npmjs.org failed, reason: ESOCKETTIMEDOUT\n", "", "network", false},
+		{"kotlin compile beats network noise", 1, "Could not GET 'https://repo.maven.apache.org/maven2/x/y.pom'. Received status code 502 from server: Bad Gateway\ne: file:///workspace/engine-core/src/test/java/dev/example/SolarCalculatorTest.kt:8:12 Unresolved reference 'Assert'\ne: file:///workspace/engine-core/src/test/java/dev/example/SolarCalculatorTest.kt:21:4 Unresolved reference 'assertEquals'\norg.gradle.api.tasks.compile.CompilationErrorException: Compilation error. See log for more details\n", "", "compile_error", false},
 		{"generic", 2, "make: *** [all] Error 1\n", "", "script_failure", false},
 		{"gh curated fix", 127, "bash: line 4: gh: command not found\n", "", "missing_binary", true},
 		{"minisign curated fix", 127, "sh: minisign: not found\n", "", "missing_binary", true},
@@ -59,6 +60,19 @@ func TestDiagnose(t *testing.T) {
 		if d.AgentPrompt == "" || d.Suggestion == "" {
 			t.Errorf("%s: diagnosis missing agent prompt or suggestion", tc.name)
 		}
+	}
+}
+
+func TestDiagnoseKotlinCompileDoesNotRecommendRetry(t *testing.T) {
+	tail := "Could not GET 'https://repo.maven.apache.org/maven2/x/y.pom'. Received status code 502 from server: Bad Gateway\n" +
+		"e: file:///workspace/engine-core/src/test/java/dev/example/SolarCalculatorTest.kt:8:12 Unresolved reference 'Assert'\n" +
+		"org.gradle.api.tasks.compile.CompilationErrorException: Compilation error. See log for more details\n"
+	d := diagnose(StepSpec{}, 1, tail, "", "6g", func() bool { return true })
+	if d.Kind != "compile_error" {
+		t.Fatalf("kind = %q, want compile_error", d.Kind)
+	}
+	if strings.Contains(strings.ToLower(d.Suggestion), "retry usually") || strings.Contains(strings.ToLower(d.AgentPrompt), "retry usually") {
+		t.Fatalf("compile_error must not prescribe a transient retry: %+v", d)
 	}
 }
 

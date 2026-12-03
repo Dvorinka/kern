@@ -25,6 +25,7 @@ const TABS: { key: Tab; label: string; status?: string; conclusion?: string }[] 
 ];
 
 const CLASSIFICATIONS = [
+	"compile_error",
 	"missing_binary",
 	"oom",
 	"disk_full",

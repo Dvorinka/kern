@@ -232,8 +232,8 @@ func TestLooksTransientError(t *testing.T) {
 	}
 	if !transientRetryKinds["network"] || !transientRetryKinds["oom"] ||
 		!transientRetryKinds["daemon_gone"] || !transientRetryKinds["disk_full"] ||
-		!transientRetryKinds["disk_quota"] || transientRetryKinds["script_failure"] {
-		t.Error("transientRetryKinds must cover network+oom+daemon_gone+disk_full+disk_quota and exclude script_failure")
+		!transientRetryKinds["disk_quota"] || transientRetryKinds["script_failure"] || transientRetryKinds["compile_error"] {
+		t.Error("transientRetryKinds must cover network+oom+daemon_gone+disk_full+disk_quota and exclude script_failure/compile_error")
 	}
 	// Prepare-phase disk deaths carry no step diagnosis: they must classify
 	// (and therefore retry) as disk_full, not fall into the network branch.
