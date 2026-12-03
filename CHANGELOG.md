@@ -5,6 +5,8 @@ versions follow [SemVer](https://semver.org/) — minor bumps for features, patc
 
 ## [Unreleased]
 
+## [0.23.0] - 2026-12-03
+
 ### Added
 
 - Release migration preflight: `GET /projects/:project/workflows/:id/readiness`
