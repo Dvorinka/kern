@@ -35,7 +35,7 @@ Auth shortcuts (aliases):
   config list|get|set|unset|path local CLI config (~/.config/kern/config.json)
 
 Projects:
-  projects list|show|create|sync|workflows
+  projects list|show|create|sync|workflows|readiness
   migrate <owner/name|github-url>        import workflows into a new/existing project
 
 Runs:
@@ -178,6 +178,7 @@ Project keys: self_heal (inherit|off|auto|approve), auto_concurrency (inherit|on
   projects create <owner/name|github-url>
   projects sync <slug>                re-read workflows from the repo
   projects workflows <slug>           list discovered workflows
+  projects readiness <slug> <wf>      release/tag cutover preflight
   migrate <owner/name|github-url>     import workflows into a project
 `
 	case "runners":

@@ -271,6 +271,7 @@ func (s *Server) buildRouter() *gin.Engine {
 		write.PUT("/projects/:project/source", s.uploadSource)
 		auth.GET("/projects/:project/source/resolve", s.resolveSource)
 		auth.GET("/projects/:project/workflows", s.listWorkflows)
+		auth.GET("/projects/:project/workflows/:workflowID/readiness", s.workflowReadiness)
 		write.POST("/projects/:project/workflows/:workflowID/runs", s.triggerRun)
 		write.POST("/projects/:project/runs", s.triggerRunByPath)
 		write.PATCH("/projects/:project/workflows/:workflowID", s.setWorkflowDisabled)

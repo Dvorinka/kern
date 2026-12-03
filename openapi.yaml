@@ -466,6 +466,54 @@ paths:
                 type: object
                 properties:
                   workflows: { type: array, items: { $ref: "#/components/schemas/Workflow" } }
+  /projects/{project}/workflows/{workflowID}/readiness:
+    get:
+      tags: [projects]
+      summary: Release/tag migration readiness preflight
+      description: >-
+        Reports whether the latest synced workflow version is ready to own tag
+        releases on KERN: disabled state, v* tag-trigger matching, exact
+        runs-on runner coverage, missing config references, and the GHCR
+        GitHub App token failure mode. Blockers are release-blocking; warnings
+        require operator judgement because some secrets are optional.
+      parameters:
+        - { $ref: "#/components/parameters/Project" }
+        - { name: workflowID, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "200":
+          description: Readiness report
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  workflow: { type: object }
+                  ready: { type: boolean }
+                  tag_triggered: { type: boolean }
+                  blockers:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        code: { type: string }
+                        message: { type: string }
+                  warnings:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        code: { type: string }
+                        message: { type: string }
+                  jobs:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        key: { type: string }
+                        runs_on: { type: array, items: { type: string } }
+                        matching_runners: { type: integer }
+                        runner_names: { type: array, items: { type: string } }
+        "404": { $ref: "#/components/responses/Error" }
   /projects/{project}/workflows/{workflowID}/runs:
     post:
       tags: [runs]

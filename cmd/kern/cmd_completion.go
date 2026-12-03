@@ -27,7 +27,7 @@ var subCommands = map[string][]string{
 	"open":         {"runs", "projects", "runners", "usage", "secrets", "cache", "artifacts", "environments", "webhooks", "settings"},
 	"runs":         {"list", "show", "wait", "watch", "trigger", "cancel", "approve", "rerun", "logs", "remediate"},
 	"logs":         {}, // alias for `runs logs` — completes run ids only
-	"projects":     {"list", "show", "create", "sync", "workflows"},
+	"projects":     {"list", "show", "create", "sync", "workflows", "readiness"},
 	"token":        {"list", "create", "delete"},
 	"config":       {"list", "get", "set", "unset", "path"},
 	"secrets":      {"list", "set", "delete"},

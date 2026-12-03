@@ -61,11 +61,22 @@ jobs:
       - uses: actions/checkout@v7
       - uses: docker/setup-qemu-action@v4
       - uses: docker/setup-buildx-action@v4
+      - name: verify GHCR credentials on KERN
+        env:
+          GHCR_TOKEN: ${{ secrets.GHCR_TOKEN }}
+        run: |
+          # KERN sets KERN_CACHE_DIR for every job; GitHub's legacy runner does
+          # not. Keep the GitHub fallback intact while failing KERN early with
+          # the exact migration action instead of after two image builds.
+          if [ -n "${KERN_CACHE_DIR:-}" ] && [ -z "$GHCR_TOKEN" ]; then
+            echo "GHCR_TOKEN is required on KERN: create a GitHub PAT with write:packages and store it as a project secret" >&2
+            exit 1
+          fi
       - uses: docker/login-action@v4
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
+          password: ${{ secrets.GHCR_TOKEN || secrets.GITHUB_TOKEN }}
       - uses: docker/build-push-action@v7
         with:
           context: .

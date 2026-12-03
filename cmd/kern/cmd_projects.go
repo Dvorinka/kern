@@ -15,7 +15,7 @@ import (
 
 func (c *cli) cmdProjects(ctx context.Context, args []string) error {
 	if len(args) == 0 {
-		return fmt.Errorf("usage: kern projects list|show|create|sync|workflows")
+		return fmt.Errorf("usage: kern projects list|show|create|sync|workflows|readiness")
 	}
 	if err := c.requireAuth(); err != nil {
 		return err
@@ -144,6 +144,79 @@ func (c *cli) cmdProjects(ctx context.Context, args []string) error {
 			}
 			table([]string{"ID", "NAME", "PATH"}, rows)
 		})
+	case "readiness":
+		var slug, wf string
+		switch len(rest) {
+		case 1:
+			slug, wf = c.project, rest[0]
+		case 2:
+			slug, wf = rest[0], rest[1]
+		default:
+			return fmt.Errorf("usage: kern projects readiness [<project>] <workflow>")
+		}
+		if slug == "" {
+			return fmt.Errorf("project required — positional arg, -p/--project, or `kern config set project <slug>`")
+		}
+		workflowID, err := c.resolveWorkflow(ctx, slug, wf)
+		if err != nil {
+			return err
+		}
+		var out struct {
+			Ready        bool `json:"ready"`
+			TagTriggered bool `json:"tag_triggered"`
+			Workflow     struct {
+				Name     string `json:"name"`
+				Path     string `json:"path"`
+				Disabled bool   `json:"disabled"`
+			} `json:"workflow"`
+			Blockers []struct {
+				Code    string `json:"code"`
+				Message string `json:"message"`
+			} `json:"blockers"`
+			Warnings []struct {
+				Code    string `json:"code"`
+				Message string `json:"message"`
+			} `json:"warnings"`
+			Jobs []struct {
+				Key             string   `json:"key"`
+				RunsOn          []string `json:"runs_on"`
+				MatchingRunners int      `json:"matching_runners"`
+				RunnerNames     []string `json:"runner_names"`
+			} `json:"jobs"`
+		}
+		if err := c.api().get(ctx, "/projects/"+slug+"/workflows/"+workflowID+"/readiness", nil, &out); err != nil {
+			return err
+		}
+		if c.json {
+			printJSON(out)
+			if !out.Ready {
+				return fmt.Errorf("workflow is not release-ready")
+			}
+			return nil
+		}
+		state := styleStatus("success")
+		if !out.Ready {
+			state = styleStatus("failure")
+		}
+		fmt.Printf("%s %s (%s) — tag pushes: %v\n", state, out.Workflow.Name, out.Workflow.Path, out.TagTriggered)
+		for _, b := range out.Blockers {
+			fmt.Printf("BLOCKER %-18s %s\n", b.Code, b.Message)
+		}
+		for _, w := range out.Warnings {
+			fmt.Printf("warning %-18s %s\n", w.Code, w.Message)
+		}
+		rows := make([][]string, 0, len(out.Jobs))
+		for _, j := range out.Jobs {
+			names := strings.Join(j.RunnerNames, ",")
+			if names == "" {
+				names = "-"
+			}
+			rows = append(rows, []string{j.Key, strings.Join(j.RunsOn, ","), fmt.Sprintf("%d", j.MatchingRunners), names})
+		}
+		table([]string{"JOB", "RUNS-ON", "MATCHING", "RUNNERS"}, rows)
+		if !out.Ready {
+			return fmt.Errorf("workflow is not release-ready")
+		}
 	default:
 		return fmt.Errorf("unknown projects subcommand %q", sub)
 	}
