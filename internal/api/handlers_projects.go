@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"os"
@@ -605,6 +606,176 @@ func gitHead(dir string) string {
 		return "local"
 	}
 	return strings.TrimSpace(string(out))
+}
+
+type readinessIssue struct {
+	Code    string `json:"code"`
+	Message string `json:"message"`
+}
+
+type readinessJob struct {
+	Key             string   `json:"key"`
+	RunsOn          []string `json:"runs_on"`
+	MatchingRunners int      `json:"matching_runners"`
+	RunnerNames     []string `json:"runner_names,omitempty"`
+}
+
+// workflowReadiness is the release-migration preflight the webhook cannot
+// perform on its own: a syntactically valid workflow can still be disabled,
+// have no runner covering its labels, or carry a GHCR credential pattern that
+// is guaranteed to fail under KERN's GitHub App token. Blockers are explicit;
+// missing secrets are warnings because workflows sometimes treat them as
+// optional and GitHub expands them to empty strings too.
+func (s *Server) workflowReadiness(c *gin.Context) {
+	user, _ := currentUser(c)
+	ctx := c.Request.Context()
+	p, err := s.Store.Project(ctx, user.OrgID, c.Param("project"))
+	if err != nil {
+		s.internalError(c, err)
+		return
+	}
+	workflowID, err := uuid.Parse(c.Param("workflowID"))
+	if err != nil {
+		fail(c, http.StatusBadRequest, "invalid_id", "workflow id must be a uuid")
+		return
+	}
+	row, err := s.Store.WorkflowByID(ctx, workflowID)
+	if err != nil || row.ProjectID != p.ID {
+		fail(c, http.StatusNotFound, "not_found", "workflow not found in this project")
+		return
+	}
+	_, version, err := s.Store.LatestWorkflowVersion(ctx, p.ID, row.Path)
+	if err != nil {
+		s.internalError(c, err)
+		return
+	}
+	wf := row
+
+	blockers := []readinessIssue{}
+	warnings := []readinessIssue{}
+	if wf.Disabled {
+		blockers = append(blockers, readinessIssue{"workflow_disabled",
+			"workflow is disabled in KERN; enable it before relying on tag pushes"})
+	}
+	if !version.Valid {
+		blockers = append(blockers, readinessIssue{"workflow_invalid",
+			"latest synced workflow version is invalid; fix diagnostics and sync again"})
+	}
+	var plan workflows.Plan
+	if len(version.Parsed) > 0 {
+		_ = json.Unmarshal(version.Parsed, &plan)
+	}
+	if len(plan.Jobs) == 0 {
+		blockers = append(blockers, readinessIssue{"workflow_empty", "workflow has no schedulable jobs"})
+	}
+	tagTriggered := false
+	if len(plan.Events) > 0 {
+		tagTriggered, _ = pushMatchesPlan(ctx, &plan, "refs/tags/v0", nil)
+	}
+	if !tagTriggered {
+		blockers = append(blockers, readinessIssue{"tag_not_triggered",
+			"workflow does not subscribe to tag pushes, or its tags filters exclude v* tags"})
+	}
+
+	secretRows, err := s.Store.SecretsForProject(ctx, p.OrgID, p.ID)
+	if err != nil {
+		s.internalError(c, err)
+		return
+	}
+	definedSecrets := map[string]bool{}
+	for _, sec := range secretRows {
+		definedSecrets[sec.Name] = true
+	}
+	// Environment secrets count for jobs that name those environments.
+	envs := map[string]bool{}
+	for _, j := range plan.Jobs {
+		if j.Environment != "" {
+			envs[j.Environment] = true
+		}
+	}
+	for env := range envs {
+		if rows, err := s.Store.SecretsForEnvironment(ctx, p.ID, env); err == nil {
+			for _, sec := range rows {
+				definedSecrets[sec.Name] = true
+			}
+		}
+	}
+	definedVars := map[string]bool{}
+	if rows, err := s.Store.VarsForProject(ctx, p.ID); err == nil {
+		for _, v := range rows {
+			definedVars[v.Name] = true
+		}
+	}
+	for _, missing := range missingConfigRefs(version.Content, definedSecrets, definedVars, true) {
+		warnings = append(warnings, readinessIssue{"missing_config_ref",
+			missing + " is referenced but not defined; it expands empty unless the workflow treats it as optional"})
+	}
+
+	ghcrWarn := false
+	var diags []struct {
+		Code    string `json:"code"`
+		Message string `json:"message"`
+	}
+	_ = json.Unmarshal(version.Diagnostics, &diags)
+	for _, d := range diags {
+		if d.Code == "ghcr-token" {
+			ghcrWarn = true
+		}
+	}
+	if ghcrWarn && (!definedSecrets["GHCR_TOKEN"] || !strings.Contains(version.Content, "secrets.GHCR_TOKEN")) {
+		blockers = append(blockers, readinessIssue{"ghcr_token",
+			"GHCR publishing references GITHUB_TOKEN, which KERN cannot use for package writes; define GHCR_TOKEN as a PAT with write:packages and reference it in the login step"})
+	}
+
+	runners, err := s.Store.Runners(ctx, user.OrgID)
+	if err != nil {
+		s.internalError(c, err)
+		return
+	}
+	jobs := []readinessJob{}
+	seen := map[string]bool{}
+	for _, jp := range plan.Jobs {
+		sig := jp.Key + "\x00" + strings.Join(jp.RunsOn, "\x00")
+		if seen[sig] {
+			continue
+		}
+		seen[sig] = true
+		names := []string{}
+		for _, r := range runners {
+			if r.Status != "online" || r.Draining || r.ClaimsPaused != "" {
+				continue
+			}
+			eff := append(append([]string{}, r.Labels...), "self-hosted", "kern", r.Name)
+			if labelsCover(eff, jp.RunsOn) {
+				names = append(names, r.Name)
+			}
+		}
+		sort.Strings(names)
+		jobs = append(jobs, readinessJob{Key: jp.Key, RunsOn: jp.RunsOn, MatchingRunners: len(names), RunnerNames: names})
+		if len(names) == 0 {
+			blockers = append(blockers, readinessIssue{"no_matching_runner",
+				"job " + jp.Key + " has no online runner covering runs-on [" + strings.Join(jp.RunsOn, ", ") + "]"})
+		}
+	}
+	ready := len(blockers) == 0
+	c.JSON(http.StatusOK, gin.H{
+		"workflow": gin.H{"id": wf.ID, "name": wf.Name, "path": wf.Path, "disabled": wf.Disabled},
+		"ready":    ready, "tag_triggered": tagTriggered,
+		"blockers": blockers, "warnings": warnings, "jobs": jobs,
+	})
+}
+
+func labelsCover(have, want []string) bool {
+	set := map[string]bool{}
+	for _, l := range have {
+		set[l] = true
+	}
+	for _, l := range want {
+		if !set[l] {
+			return false
+		}
+	}
+	return true
 }
 
 // setWorkflowDisabled toggles the per-workflow run gate. Disabled workflows

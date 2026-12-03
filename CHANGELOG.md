@@ -5,6 +5,22 @@ versions follow [SemVer](https://semver.org/) — minor bumps for features, patc
 
 ## [Unreleased]
 
+### Added
+
+- Release migration preflight: `GET /projects/:project/workflows/:id/readiness`
+  and `kern projects readiness` now report disabled workflows, tag-trigger
+  mismatches, exact runner-label coverage, missing config references, and the
+  GHCR/GitHub-token failure mode before a tag is cut; the runner action cache
+  now preseeds the v4/v7 Docker actions used by current release workflows.
+- Documented the tag-release migration path in `docs/release-migration.md`,
+  including dual GitHub/KERN GHCR credentials and safe cutover ordering.
+
+### Fixed
+
+- KERN's own release workflow now fails fast on KERN when `GHCR_TOKEN` is
+  absent and otherwise prefers that PAT over the GitHub App token while keeping
+  the legacy GitHub `GITHUB_TOKEN` fallback intact.
+
 ## [0.22.1] - 2026-12-03
 
 ### Fixed
