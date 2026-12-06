@@ -4,8 +4,10 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/signal"
 	"strings"
@@ -27,7 +29,10 @@ Setup & Navigation:
   context list|use|current|set-url|rm   manage multiple KERN servers/profiles (alias: ctx)
   open [runs|runners|projects|settings] open active KERN web UI in your browser (alias: web)
   status [--watch]      control-plane dashboard: meta, queue, runner counts
+  top [--interval 2s]   live top view of runners, load, and active jobs
   doctor                control-plane + fleet health check
+  upgrade               self-update kern from the latest GitHub release
+  version               print the CLI version
 
 Auth shortcuts (aliases):
   login | logout | whoami | install
@@ -36,6 +41,8 @@ Auth shortcuts (aliases):
 
 Projects:
   projects list|show|create|sync|workflows|readiness
+  init [--slug S] [--name N] [--branch B] [--no-sync]
+                        bootstrap a project in KERN for the current git repo
   migrate <owner/name|github-url>        import workflows into a new/existing project
 
 Runs:
@@ -293,6 +300,24 @@ conclusion. Examples:
 	case "completion":
 		return `kern completion <bash|zsh|fish> — print a shell completion script
 `
+	case "whoami":
+		return `kern whoami — print the authenticated user for the active context
+`
+	case "diagnose":
+		return `kern diagnose <run-id> [--tail N] [--job K] [-i|--interactive] — pasteable failure bundle for a run
+`
+	case "init":
+		return `kern init [--slug S] [--name N] [--branch B] [--no-sync] — register and sync the current repo as a KERN project
+`
+	case "top":
+		return `kern top [--interval D] — live runner and active-job dashboard (default interval: 2s)
+`
+	case "upgrade":
+		return `kern upgrade — download and install the latest kern CLI release from GitHub
+`
+	case "version", "--version", "-v":
+		return `kern version — print the kern CLI version (` + "`kern version --json`" + ` for structured output)
+`
 	}
 	return usage
 }
@@ -305,6 +330,28 @@ type cli struct {
 	token   string
 	project string
 	json    bool
+	errOut  io.Writer
+}
+
+func (c *cli) errWriter() io.Writer {
+	if c != nil && c.errOut != nil {
+		return c.errOut
+	}
+	return os.Stderr
+}
+
+func (c *cli) emitError(code int, msg string) {
+	if msg == "" {
+		return
+	}
+	if c != nil && c.json {
+		_ = json.NewEncoder(c.errWriter()).Encode(map[string]any{
+			"error": msg,
+			"code":  code,
+		})
+		return
+	}
+	fmt.Fprintln(c.errWriter(), "kern:", msg)
 }
 
 // extractGlobals pulls global flags out of argv wherever they appear and
@@ -342,7 +389,8 @@ func extractGlobals(args []string, c *cli) []string {
 				continue
 			}
 			if i+1 >= len(args) {
-				fatalf("kern: %s requires a value", a)
+				c.emitError(2, fmt.Sprintf("%s requires a value", a))
+				os.Exit(2)
 			}
 			i++
 			takesValue[longKey](args[i])
@@ -363,7 +411,8 @@ func extractGlobals(args []string, c *cli) []string {
 			continue
 		}
 		if i+1 >= len(args) {
-			fatalf("kern: --%s requires a value", key)
+			c.emitError(2, fmt.Sprintf("--%s requires a value", key))
+			os.Exit(2)
 		}
 		i++
 		set(args[i])
@@ -516,14 +565,14 @@ func dispatch(c *cli, args []string) int {
 	}
 	if err != nil {
 		var ec exitCodeError
+		code := 1
+		msg := err.Error()
 		if errors.As(err, &ec) {
-			if ec.msg != "" {
-				fmt.Fprintln(os.Stderr, "kern:", ec.msg)
-			}
-			return ec.code
+			code = ec.code
+			msg = ec.msg
 		}
-		fmt.Fprintln(os.Stderr, "kern:", err)
-		return 1
+		c.emitError(code, msg)
+		return code
 	}
 	return 0
 }
