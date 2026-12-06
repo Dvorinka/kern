@@ -126,7 +126,12 @@ type Config struct {
 	// twice the interval it kills the step, classifying the failure as a
 	// hang rather than a wall-clock timeout. Zero disables the watchdog.
 	StepSilenceSeconds int
+	// HeartbeatTimeout bounds each POST /api/v1/runners/heartbeat request.
+	// Zero uses defaultHeartbeatTimeout (20s).
+	HeartbeatTimeout time.Duration
 }
+
+const defaultHeartbeatTimeout = 20 * time.Second
 
 type Agent struct {
 	cfg        Config
@@ -514,21 +519,7 @@ func (a *Agent) heartbeatLoop(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			hctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-			sample := a.sampler.sample(a.cfg.WorkRoot, int(a.active.Load()))
-			sample.SelfUpdate = a.cfg.SelfUpdate
-			sample.Deregister = a.retire.Load()
-			sample.ClaimsPaused = a.claimsPaused()
-			sample.Labels = a.labels()
-			sample.Concurrency = a.cfg.Concurrency
-			a.toolsetTicks++
-			if a.toolsetTicks >= 30 {
-				a.toolsetTicks = 0
-				a.sweepToolset(ctx)
-			}
-			sample.MissingTools = a.missingToolsReport()
-			resp, err := a.c.heartbeat(hctx, sample)
-			cancel()
+			resp, err := a.sendHeartbeat(ctx)
 			if err != nil {
 				failures++
 				if failures%6 == 1 {
@@ -568,6 +559,31 @@ func (a *Agent) heartbeatLoop(ctx context.Context) {
 			}
 		}
 	}
+}
+
+func (a *Agent) heartbeatTimeout() time.Duration {
+	if a.cfg.HeartbeatTimeout > 0 {
+		return a.cfg.HeartbeatTimeout
+	}
+	return defaultHeartbeatTimeout
+}
+
+func (a *Agent) sendHeartbeat(ctx context.Context) (heartbeatResponse, error) {
+	hctx, cancel := context.WithTimeout(ctx, a.heartbeatTimeout())
+	defer cancel()
+	sample := a.sampler.sample(a.cfg.WorkRoot, int(a.active.Load()))
+	sample.SelfUpdate = a.cfg.SelfUpdate
+	sample.Deregister = a.retire.Load()
+	sample.ClaimsPaused = a.claimsPaused()
+	sample.Labels = a.labels()
+	sample.Concurrency = a.cfg.Concurrency
+	a.toolsetTicks++
+	if a.toolsetTicks >= 30 {
+		a.toolsetTicks = 0
+		a.sweepToolset(ctx)
+	}
+	sample.MissingTools = a.missingToolsReport()
+	return a.c.heartbeat(hctx, sample)
 }
 
 func (a *Agent) maybeSelfUpdate(ctx context.Context, offer *updateOffer) {

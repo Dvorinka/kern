@@ -1,9 +1,34 @@
 package api
 
 import (
+	"context"
+	"net/http"
+	"net/http/httptest"
 	"slices"
 	"testing"
+
+	"github.com/gin-gonic/gin"
 )
+
+func TestIsClientCanceledHeartbeat(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	w := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(w)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	c.Request = httptest.NewRequest(http.MethodPost, "/api/v1/runners/heartbeat", nil).WithContext(ctx)
+
+	if !isClientCanceled(c, context.Canceled) {
+		t.Fatal("expected isClientCanceled=true when request context and store error are both canceled")
+	}
+
+	c2, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c2.Request = httptest.NewRequest(http.MethodPost, "/api/v1/runners/heartbeat", nil)
+	if isClientCanceled(c2, context.Canceled) {
+		t.Fatal("expected isClientCanceled=false when request context is still active")
+	}
+}
 
 func TestMissingConfigRefsSkipsBuiltinGitHubToken(t *testing.T) {
 	got := missingConfigRefs(`
