@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"math"
@@ -169,6 +170,12 @@ func (s *Server) primeNewRunner(r store.Runner) {
 	}
 }
 
+// isClientCanceled reports whether both the store error and request context
+// indicate the caller disconnected or timed out before the server responded.
+func isClientCanceled(c *gin.Context, err error) bool {
+	return errors.Is(err, context.Canceled) && c.Request.Context().Err() != nil
+}
+
 func (s *Server) runnerHeartbeat(c *gin.Context) {
 	runner, _ := currentRunner(c)
 	var body struct {
@@ -185,6 +192,10 @@ func (s *Server) runnerHeartbeat(c *gin.Context) {
 		return
 	}
 	if err := s.Store.Heartbeat(c.Request.Context(), runner.ID, body.HostMetrics); err != nil {
+		if isClientCanceled(c, err) {
+			c.Status(499)
+			return
+		}
 		s.internalError(c, err)
 		return
 	}
