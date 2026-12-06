@@ -1,12 +1,18 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 
 	"github.com/dvorinka/kern/internal/store"
@@ -121,4 +127,98 @@ func TestMCPResolveWorkflow(t *testing.T) {
 	if _, err := s.mcpResolveWorkflow(ctx, p.ID, "nope"); err == nil {
 		t.Fatal("unknown workflow should fail")
 	}
+}
+
+func TestMCPSessionOwnership(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	s := &Server{}
+	userA := uuid.New()
+	userB := uuid.New()
+	sess := &mcpSession{
+		id:      "sess-a",
+		userID:  userA,
+		created: time.Now(),
+		notify:  make(chan []byte, 4),
+	}
+	s.mcpSessions.Store(sess.id, sess)
+
+	newCtx := func(method, sid string, uid *uuid.UUID) (*gin.Context, *httptest.ResponseRecorder) {
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		c.Request = httptest.NewRequest(method, "/api/v1/mcp", nil)
+		if sid != "" {
+			c.Request.Header.Set("Mcp-Session-Id", sid)
+		}
+		if uid != nil {
+			c.Set(ctxUser, store.User{ID: *uid})
+		}
+		return c, w
+	}
+
+	cB, _ := newCtx(http.MethodPost, sess.id, &userB)
+	if got, ok := s.mcpSessionFor(cB); ok || got != nil {
+		t.Fatalf("expected foreign user lookup to fail, got (%v, %v)", got, ok)
+	}
+
+	cAnon, _ := newCtx(http.MethodPost, sess.id, nil)
+	if got, ok := s.mcpSessionFor(cAnon); ok || got != nil {
+		t.Fatalf("expected unauthenticated lookup to fail, got (%v, %v)", got, ok)
+	}
+
+	cA, _ := newCtx(http.MethodPost, sess.id, &userA)
+	if got, ok := s.mcpSessionFor(cA); !ok || got != sess {
+		t.Fatalf("expected owner lookup to succeed, got (%v, %v)", got, ok)
+	}
+
+	cDelB, wDelB := newCtx(http.MethodDelete, sess.id, &userB)
+	s.mcpCloseSession(cDelB)
+	if wDelB.Code != http.StatusNotFound {
+		t.Fatalf("cross-user DELETE status = %d, want %d", wDelB.Code, http.StatusNotFound)
+	}
+	if _, stillPresent := s.mcpSessions.Load(sess.id); !stillPresent {
+		t.Fatal("cross-user DELETE removed owner's session")
+	}
+
+	cDelA, wDelA := newCtx(http.MethodDelete, sess.id, &userA)
+	s.mcpCloseSession(cDelA)
+	if wDelA.Code != http.StatusOK {
+		t.Fatalf("owner DELETE status = %d, want %d", wDelA.Code, http.StatusOK)
+	}
+	if _, stillPresent := s.mcpSessions.Load(sess.id); stillPresent {
+		t.Fatal("owner DELETE left session present")
+	}
+}
+
+type failingReader struct{ err error }
+
+func (f failingReader) Read([]byte) (int, error) { return 0, f.err }
+func (f failingReader) Close() error             { return nil }
+
+func TestMCPBodyReadErrors(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	s := &Server{}
+
+	t.Run("oversized body returns 413", func(t *testing.T) {
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		big := bytes.Repeat([]byte("a"), (4<<20)+64)
+		c.Request = httptest.NewRequest(http.MethodPost, "/api/v1/mcp", bytes.NewReader(big))
+		s.mcp(c)
+		if w.Code != http.StatusRequestEntityTooLarge {
+			t.Fatalf("status = %d, want %d", w.Code, http.StatusRequestEntityTooLarge)
+		}
+	})
+
+	t.Run("read failure returns 400", func(t *testing.T) {
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		c.Request = httptest.NewRequest(http.MethodPost, "/api/v1/mcp", failingReader{err: errors.New("boom")})
+		s.mcp(c)
+		if w.Code != http.StatusBadRequest {
+			t.Fatalf("status = %d, want %d", w.Code, http.StatusBadRequest)
+		}
+		if !strings.Contains(w.Body.String(), "failed to read request body") {
+			t.Fatalf("unexpected body: %s", w.Body.String())
+		}
+	})
 }
