@@ -11,12 +11,12 @@ import (
 
 // topLevelCommands are the dispatch names in main.go, minus help aliases.
 var topLevelCommands = []string{
-	"auth", "context", "open", "install", "status", "login", "logout", "whoami",
-	"token", "config", "projects", "migrate",
+	"auth", "context", "open", "install", "status", "top", "login", "logout", "whoami",
+	"token", "config", "projects", "init", "migrate",
 	"runs", "logs", "diagnose", "doctor", "exec", "ssh", "testbox",
 	"settings", "runners", "artifacts", "cache",
 	"secrets", "vars", "environments", "deployments",
-	"split", "optimize", "lint", "hooks", "completion", "version",
+	"split", "optimize", "lint", "hooks", "completion", "upgrade", "version",
 }
 
 // subCommands maps a top-level command to its subcommand tree (one level —
@@ -51,6 +51,9 @@ var subCommands = map[string][]string{
 	"logout":       {},
 	"whoami":       {},
 	"install":      {},
+	"init":         {},
+	"top":          {},
+	"upgrade":      {},
 	"split":        {},
 	"optimize":     {},
 	"lint":         {},
