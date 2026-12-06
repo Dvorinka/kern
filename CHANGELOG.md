@@ -5,6 +5,22 @@ versions follow [SemVer](https://semver.org/) — minor bumps for features, patc
 
 ## [Unreleased]
 
+## [0.23.1] - 2026-12-06
+
+### Fixed
+
+- MCP HTTP transport now binds sessions to their authenticated project,
+  classifies body read errors as client errors instead of internal errors, and
+  aligns MCP documentation with the implemented tools.
+- CLI `commandUsage` metadata now covers all subcommands and emits structured
+  JSON errors consistently when `--json` is requested.
+- Runner heartbeat timeouts are raised to 20s and client cancellation is
+  handled cleanly without spurious failure reporting.
+
+### Dependencies
+
+- Updated `pnpm` to v12.24.0 and `lucide-react` to v1.84.0 in the web UI.
+
 ## [0.23.0] - 2026-12-03
 
 ### Added
