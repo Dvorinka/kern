@@ -66,7 +66,7 @@ edit at all — `ubuntu-latest` already resolves to a live runner.
 
 ## MCP (agents)
 
-`POST /api/v1/mcp` speaks the Model Context Protocol (streamable HTTP, stateless). Any MCP-capable agent connects with an API token — create one under Settings → API tokens or `kern login`.
+`/api/v1/mcp` speaks the Model Context Protocol (`2025-06-18` / `2025-03-26` streamable HTTP): `POST` handles JSON-RPC requests (stateless or session-bound via `Mcp-Session-Id`), `GET` opens the session's SSE notification stream, and `DELETE` closes the session. Any MCP-capable agent connects with an API token — create one under Settings → API tokens or `kern login`.
 
 Client config:
 
@@ -81,19 +81,20 @@ Client config:
 }
 ```
 
-Tools cover the console's read surface plus the run lifecycle:
+Tools cover project inspection, the run/job lifecycle, logs, runners, diagnostics, and scoped agent token minting:
 
 | Domain | Tools |
 | --- | --- |
-| Projects | `kern_list_projects`, `kern_get_project` |
-| Runs | `kern_list_runs`, `kern_get_run`, `kern_trigger_run`, `kern_rerun_run`, `kern_approve_run`, `kern_cancel_run` |
-| Logs | `kern_step_log` (tail by default, `offset` to page) |
-| Runners | `kern_list_runners`, `kern_set_runner_drain` |
-| Secrets | `kern_list_secrets` — names and scopes only, never values |
+| Projects | `kern_list_projects`, `kern_get_project`, `kern_sync_project`, `kern_optimize_project` |
+| Runs | `kern_list_runs`, `kern_get_run`, `kern_trigger_run`, `kern_rerun_run`, `kern_approve_run`, `kern_cancel_run`, `kern_diagnose_run`, `kern_wait_run`, `kern_predict_run` |
+| Jobs & Deployments | `kern_remediate_job`, `kern_approve_deployment`, `kern_exec_job` |
+| Logs & Artifacts | `kern_step_log` (tail by default, `offset` to page), `kern_search_logs`, `kern_list_artifacts` |
+| Runners & Health | `kern_list_runners`, `kern_set_runner_drain`, `kern_doctor` |
+| Secrets & Tokens | `kern_list_secrets` (names and scopes only, never values), `kern_mint_agent_token` |
 
-Write actions are audited under the token owner's identity. Secrets and raw logs stay masked server-side — the endpoint exposes nothing the console doesn't. Artifacts, cache, environments, deployments, settings, members and audit export remain HTTP-only for now.
+Write actions are audited under the token owner's identity. Secrets and raw logs stay masked server-side — the endpoint exposes nothing the console doesn't. Cache, environments, webhooks, settings, members and audit export remain HTTP-only for now.
 
-Scopes apply: list/get/log/secret tools need `read`, `kern_trigger_run`/`kern_rerun_run`/`kern_cancel_run` need `write`, `kern_approve_run`/`kern_set_runner_drain` need `admin` plus the admin org role — the same gates as the HTTP routes they mirror.
+Scopes apply: read/list/search/wait/diagnose tools need `read`, run triggers/reruns/cancellations/sync/remediation/deployment approval need `write`, and `kern_approve_run`/`kern_set_runner_drain`/`kern_exec_job` need `admin` plus the admin org role — matching the HTTP routes they mirror.
 
 ## Shared runner pools and tenant tokens
 

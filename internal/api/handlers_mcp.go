@@ -103,7 +103,12 @@ func (s *Server) mcp(c *gin.Context) {
 	}
 	body, err := io.ReadAll(http.MaxBytesReader(c.Writer, c.Request.Body, 4<<20))
 	if err != nil {
-		c.JSON(http.StatusRequestEntityTooLarge, rpcErr(nil, -32700, "request too large"))
+		var maxErr *http.MaxBytesError
+		if errors.As(err, &maxErr) {
+			c.JSON(http.StatusRequestEntityTooLarge, rpcErr(nil, -32700, "request too large"))
+			return
+		}
+		c.JSON(http.StatusBadRequest, rpcErr(nil, -32700, "failed to read request body"))
 		return
 	}
 	trim := bytes.TrimSpace(body)
@@ -1837,7 +1842,11 @@ func (s *Server) mcpSessionFor(c *gin.Context) (*mcpSession, bool) {
 	}
 	sess := v.(*mcpSession)
 	if time.Since(sess.created) > mcpSessionTTL {
-		s.mcpSessions.Delete(sid)
+		s.mcpSessions.CompareAndDelete(sid, sess)
+		return nil, false
+	}
+	user, ok := currentUser(c)
+	if !ok || sess.userID != user.ID {
 		return nil, false
 	}
 	return sess, true
@@ -1902,7 +1911,18 @@ func (s *Server) mcpCloseSession(c *gin.Context) {
 		fail(c, http.StatusBadRequest, "session_required", "DELETE requires Mcp-Session-Id")
 		return
 	}
-	if _, ok := s.mcpSessions.LoadAndDelete(sid); !ok {
+	v, ok := s.mcpSessions.Load(sid)
+	if !ok {
+		fail(c, http.StatusNotFound, "unknown_session", "unknown or expired Mcp-Session-Id")
+		return
+	}
+	sess := v.(*mcpSession)
+	user, ok := currentUser(c)
+	if !ok || sess.userID != user.ID {
+		fail(c, http.StatusNotFound, "unknown_session", "unknown or expired Mcp-Session-Id")
+		return
+	}
+	if !s.mcpSessions.CompareAndDelete(sid, sess) {
 		fail(c, http.StatusNotFound, "unknown_session", "unknown or expired Mcp-Session-Id")
 		return
 	}
