@@ -11,6 +11,11 @@ versions follow [SemVer](https://semver.org/) — minor bumps for features, patc
   `actions/setup-node` when the job uses the runner's persistent cache dirs,
   removing a redundant 1-1.5 GB tar/upload/restore per job and the matching
   control-plane cache bloat. `KERN_SETUP_CACHE=1` keeps the action cache.
+- Claim ordering gains a starvation guard: a job queued longer than 10
+  minutes drops out of longest-pole-first ordering and claims FIFO ahead of
+  fresher work, so short jobs from small projects no longer wait behind a
+  steady stream of long builds (fleet data: 40-60s jobs waited a median
+  18-19 minutes).
 
 ## [0.23.1] - 2026-12-06
 
