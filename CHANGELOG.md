@@ -5,6 +5,11 @@ versions follow [SemVer](https://semver.org/) — minor bumps for features, patc
 
 ## [Unreleased]
 
+### Fixed
+
+- Corrected reversed macOS amd64/arm64 checksums in the `osv-scanner` toolset
+  self-heal plan; both values now match the upstream v2.7.1 SHA256SUMS.
+
 ## [0.23.6] - 2026-12-08
 
 ### Fixed
