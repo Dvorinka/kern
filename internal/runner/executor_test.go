@@ -947,3 +947,23 @@ func TestRenderScriptInterpolatesWorkingDirectory(t *testing.T) {
 		t.Fatalf("raw expression remained in wrapper:\n%s", data)
 	}
 }
+
+func TestJobCacheDirUntrustedIsWritableByJobUser(t *testing.T) {
+	cfg := Config{WorkRoot: t.TempDir()}
+	claim := &Claim{}
+	claim.Job.Image = "ubuntu:24.04"
+	claim.Job.ID = "test-untrusted-cache"
+	claim.Run.TrustLevel = "fork"
+	e, err := newJobExecutor(cfg, &client{}, claim, nil, nil, zap.NewNop())
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := e.jobCacheDir()
+	st, err := os.Stat(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := st.Mode().Perm(); got != 0o777 {
+		t.Fatalf("untrusted job cache mode = %o, want 777", got)
+	}
+}
