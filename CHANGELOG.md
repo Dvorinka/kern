@@ -17,6 +17,13 @@ versions follow [SemVer](https://semver.org/) — minor bumps for features, patc
   steady stream of long builds (fleet data: 40-60s jobs waited a median
   18-19 minutes).
 
+### Fixed
+
+- Runner self-update now preserves `--cgroupns host` when it replaces its
+  container. Dropping it silently turned `KERN_RUNNER_PSI_GATE` into a probe
+  of the agent's own idle cgroup. The `kern runners enroll` docker hint now
+  includes `--cgroupns host`.
+
 ## [0.23.1] - 2026-12-06
 
 ### Fixed

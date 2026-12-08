@@ -271,7 +271,7 @@ func (c *cli) cmdRunners(ctx context.Context, args []string) error {
 		}
 		fmt.Printf("enrollment token (shown once, expires %s):\n%s\n\n", out.Record.ExpiresAt, out.Token)
 		fmt.Printf("on the runner host:\n  kern-runner join --control %s --token %s\n\n", c.server, out.Token)
-		fmt.Printf("or one container, everything included:\n  docker run -d --name kern-runner --restart always \\\n    -e KERN_CONTROL_URL=%s -e KERN_RUNNER_JOIN_TOKEN=%s \\\n    -e KERN_RUNNER_UPDATE=1 -e KERN_RUNNER_CONCURRENCY=1 \\\n    -e KERN_WORK_ROOT=/opt/kern/work -e HOME=/root -e DOCKER_CONFIG=/opt/kern/work/home/.docker \\\n    -v /var/run/docker.sock:/var/run/docker.sock -v /opt/kern/work:/opt/kern/work \\\n    -v /opt/kern/work/_cache:/kern/cache \\\n    ghcr.io/dvorinka/kern-runner:latest\n", c.server, out.Token)
+		fmt.Printf("or one container, everything included:\n  docker run -d --name kern-runner --restart always --cgroupns host \\\n    -e KERN_CONTROL_URL=%s -e KERN_RUNNER_JOIN_TOKEN=%s \\\n    -e KERN_RUNNER_UPDATE=1 -e KERN_RUNNER_CONCURRENCY=1 \\\n    -e KERN_WORK_ROOT=/opt/kern/work -e HOME=/root -e DOCKER_CONFIG=/opt/kern/work/home/.docker \\\n    -v /var/run/docker.sock:/var/run/docker.sock -v /opt/kern/work:/opt/kern/work \\\n    -v /opt/kern/work/_cache:/kern/cache \\\n    ghcr.io/dvorinka/kern-runner:latest\n", c.server, out.Token)
 	default:
 		return fmt.Errorf("unknown runners subcommand %q", sub)
 	}

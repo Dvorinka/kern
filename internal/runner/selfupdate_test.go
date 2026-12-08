@@ -25,6 +25,7 @@ func TestPlanReplace(t *testing.T) {
 		"HostConfig": {
 			"Binds": ["/var/run/docker.sock:/var/run/docker.sock", "/opt/kern/work:/opt/kern/work"],
 			"NetworkMode": "bridge",
+			"CgroupnsMode": "host",
 			"Privileged": false,
 			"RestartPolicy": {"Name": "unless-stopped", "MaximumRetryCount": 0}
 		}
@@ -41,6 +42,7 @@ func TestPlanReplace(t *testing.T) {
 		"run\n-d\n--name\nkern-runner",
 		"--restart\nunless-stopped",
 		"--network\nbridge",
+		"--cgroupns\nhost",
 		"-v\n/var/run/docker.sock:/var/run/docker.sock",
 		"-e\nKERN_RUNNER_JOIN_TOKEN=secret",
 		"--entrypoint\nkern-runner",

@@ -57,11 +57,15 @@ func planReplace(inspectJSON []byte, image string) (args []string, name, prev st
 				} `json:"BindOptions"`
 			} `json:"Mounts"`
 			NetworkMode string `json:"NetworkMode"`
-			Privileged  bool   `json:"Privileged"`
-			Memory      int64  `json:"Memory"`
-			NanoCPUs    int64  `json:"NanoCPUs"`
-			NanoCpus    int64  `json:"NanoCpus"`
-			Devices     []struct {
+			// CgroupnsMode "host" gives the agent the LXC/VM-wide cgroup view
+			// the PSI claim gate needs; dropping it on replace would silently
+			// turn that gate into a probe of the agent's own idle cgroup.
+			CgroupnsMode string `json:"CgroupnsMode"`
+			Privileged   bool   `json:"Privileged"`
+			Memory       int64  `json:"Memory"`
+			NanoCPUs     int64  `json:"NanoCPUs"`
+			NanoCpus     int64  `json:"NanoCpus"`
+			Devices      []struct {
 				PathOnHost        string `json:"PathOnHost"`
 				PathInContainer   string `json:"PathInContainer"`
 				CgroupPermissions string `json:"CgroupPermissions"`
@@ -109,6 +113,9 @@ func planReplace(inspectJSON []byte, image string) (args []string, name, prev st
 	}
 	if net := in.HostConfig.NetworkMode; net != "" && net != "default" {
 		args = append(args, "--network", net)
+	}
+	if in.HostConfig.CgroupnsMode == "host" {
+		args = append(args, "--cgroupns", "host")
 	}
 	if in.Config.User != "" {
 		args = append(args, "--user", in.Config.User)
