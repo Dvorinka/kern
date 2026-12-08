@@ -320,6 +320,56 @@ func inputKey(name string) string {
 	return "INPUT_" + strings.ToUpper(strings.ReplaceAll(name, " ", "_"))
 }
 
+// setupCacheOff lists setup-* actions whose built-in cache duplicates the
+// runner's persistent _cache. jobEnv already pins GOMODCACHE/GOCACHE and the
+// npm/pnpm/yarn stores there, so the action's own cache tars that warm tree,
+// uploads it to the control plane in the post hook (1-1.5 GB per entry) and
+// restores it over itself on the next run. A job that repoints any listed env
+// key manages its own cache dirs and keeps the action cache; so does
+// KERN_SETUP_CACHE=1 in job or step env.
+var setupCacheOff = map[string]struct {
+	inputs map[string]string
+	env    []string
+}{
+	"actions/setup-go": {
+		inputs: map[string]string{"cache": "false"},
+		env:    []string{"GOCACHE", "GOMODCACHE"},
+	},
+	"actions/setup-node": {
+		inputs: map[string]string{"cache": "", "package-manager-cache": "false"},
+		env:    []string{"npm_config_cache", "pnpm_config_store_dir", "YARN_CACHE_FOLDER"},
+	},
+}
+
+// setupCacheOverride returns the INPUT_* values that switch off a setup-*
+// action's redundant cache, or nil when the step should keep it.
+func (e *executor) setupCacheOverride(step StepSpec) map[string]string {
+	spec, ok := setupCacheOff[strings.ToLower(strings.SplitN(step.Uses, "@", 2)[0])]
+	if !ok {
+		return nil
+	}
+	var jobEnv map[string]string
+	if e.claim != nil {
+		jobEnv = e.claim.Job.Env
+	}
+	if step.Env["KERN_SETUP_CACHE"] == "1" || jobEnv["KERN_SETUP_CACHE"] == "1" {
+		return nil
+	}
+	for _, k := range spec.env {
+		if _, set := step.Env[k]; set {
+			return nil
+		}
+		if _, set := jobEnv[k]; set {
+			return nil
+		}
+	}
+	out := make(map[string]string, len(spec.inputs))
+	for in, v := range spec.inputs {
+		out[inputKey(in)] = v
+	}
+	return out
+}
+
 // nodeActionEnv builds the env shared by an action's pre/main/post scripts:
 // step env, GITHUB_ACTION_PATH, INPUT_* and any saved STATE_* values.
 func (e *executor) nodeActionEnv(step StepSpec, meta *actions.Meta, actionPath string, state map[string]string) map[string]string {
@@ -329,6 +379,9 @@ func (e *executor) nodeActionEnv(step StepSpec, meta *actions.Meta, actionPath s
 	}
 	env["GITHUB_ACTION_PATH"] = actionPath
 	for k, v := range inputEnv(meta, step.With, e.runnerContext()) {
+		env[k] = v
+	}
+	for k, v := range e.setupCacheOverride(step) {
 		env[k] = v
 	}
 	for k, v := range state {
@@ -373,6 +426,9 @@ func (e *executor) runNodeAction(ctx context.Context, step StepSpec, meta *actio
 	}
 	if meta.Runs.Using != "node20" {
 		e.logStep(step, fmt.Sprintf("KERN: runs.using %s executes on the bundled %s runtime", meta.Runs.Using, nodeReleaseFor(meta.Runs.Using)))
+	}
+	if e.setupCacheOverride(step) != nil {
+		e.logStep(step, "KERN: "+step.Uses+" cache off - the runner's persistent cache already holds it (KERN_SETUP_CACHE=1 keeps it)")
 	}
 	if !e.runNestedPre(ctx, step, meta, actionPath, "") {
 		return "failure", 1
