@@ -96,8 +96,13 @@ func (e *executor) artifactDownload(step StepSpec) (string, int) {
 			e.logStep(step, "KERN: no artifacts in this run to download")
 			return "success", 0
 		}
-		names = list
+		names = selectArtifactNames(list, withString(step, "pattern", ""))
+		if len(names) == 0 {
+			e.logStep(step, "KERN: no artifacts match pattern "+withString(step, "pattern", ""))
+			return "success", 0
+		}
 	}
+	mergeMultiple := withBool(step, "merge-multiple", false)
 	for _, n := range names {
 		tmp := filepath.Join(e.workRoot(), "dl-"+n+".tar.gz")
 		if err := e.c.downloadArtifact(context.Background(), e.jobID, n, tmp); err != nil {
@@ -105,8 +110,8 @@ func (e *executor) artifactDownload(step StepSpec) (string, int) {
 			return "failure", 1
 		}
 		dir := target
-		if name == "" {
-			dir = filepath.Join(target, n) // GitHub: unnamed download extracts each into <name>/
+		if name == "" && !mergeMultiple {
+			dir = filepath.Join(target, n) // GitHub: unnamed non-merged download extracts each into <name>/
 		}
 		if err := untarGz(tmp, dir); err != nil {
 			e.logStep(step, "KERN: extract artifact: "+err.Error())
@@ -121,6 +126,37 @@ func (e *executor) artifactDownload(step StepSpec) (string, int) {
 
 func (e *executor) logStep(step StepSpec, msg string) {
 	_ = e.c.appendLog(context.Background(), e.jobID, step.Number, []byte(msg+"\n"))
+}
+
+// selectArtifactNames implements actions/download-artifact's glob pattern
+// filter. Empty pattern selects every artifact in the run.
+func selectArtifactNames(all []string, pattern string) []string {
+	if strings.TrimSpace(pattern) == "" {
+		return all
+	}
+	var out []string
+	for _, name := range all {
+		if ok, err := doublestar.Match(pattern, name); err == nil && ok {
+			out = append(out, name)
+		}
+	}
+	return out
+}
+
+func withBool(s StepSpec, key string, def bool) bool {
+	v, ok := s.With[key]
+	if !ok {
+		return def
+	}
+	switch t := v.(type) {
+	case bool:
+		return t
+	case string:
+		if b, err := strconv.ParseBool(t); err == nil {
+			return b
+		}
+	}
+	return def
 }
 
 func withString(s StepSpec, key, def string) string {
