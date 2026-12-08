@@ -16,6 +16,9 @@ versions follow [SemVer](https://semver.org/) — minor bumps for features, patc
 - Shell step working directories now interpolate expressions before script
   execution, so valid matrix defaults such as `${{ matrix.app }}` no longer
   become literal directory names.
+- Per-job caches for untrusted pull-request runs are now explicitly writable
+  by the job user, fixing setup actions such as `setup-python` that failed
+  before installing their toolcache.
 
 ## [0.23.2] - 2026-12-08
 
