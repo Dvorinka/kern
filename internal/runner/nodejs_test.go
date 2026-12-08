@@ -89,3 +89,49 @@ func TestShimProbe(t *testing.T) {
 		t.Fatal("bin/yarn not detected")
 	}
 }
+
+func TestSetupCacheOverride(t *testing.T) {
+	e := &executor{claim: &Claim{}}
+	got := e.setupCacheOverride(StepSpec{Uses: "actions/setup-go@v6"})
+	if got["INPUT_CACHE"] != "false" {
+		t.Fatalf("setup-go cache should be off: %v", got)
+	}
+	got = e.setupCacheOverride(StepSpec{Uses: "Actions/Setup-Node@v5", With: map[string]any{"cache": "pnpm"}})
+	if v, ok := got["INPUT_CACHE"]; !ok || v != "" || got["INPUT_PACKAGE-MANAGER-CACHE"] != "false" {
+		t.Fatalf("setup-node cache should be off: %v", got)
+	}
+	if got := e.setupCacheOverride(StepSpec{Uses: "actions/setup-java@v4"}); got != nil {
+		t.Fatalf("unlisted action must keep its inputs: %v", got)
+	}
+	// A repointed cache dir means the job manages its own cache.
+	if got := e.setupCacheOverride(StepSpec{Uses: "actions/setup-go@v6", Env: map[string]string{"GOCACHE": "/tmp/x"}}); got != nil {
+		t.Fatalf("step-level GOCACHE must keep the action cache: %v", got)
+	}
+	e.claim.Job.Env = map[string]string{"GOMODCACHE": "/tmp/m"}
+	if got := e.setupCacheOverride(StepSpec{Uses: "actions/setup-go@v6"}); got != nil {
+		t.Fatalf("job-level GOMODCACHE must keep the action cache: %v", got)
+	}
+	e.claim.Job.Env = map[string]string{"KERN_SETUP_CACHE": "1"}
+	if got := e.setupCacheOverride(StepSpec{Uses: "actions/setup-node@v5"}); got != nil {
+		t.Fatalf("KERN_SETUP_CACHE=1 must keep the action cache: %v", got)
+	}
+}
+
+func TestNodeActionEnvDisablesSetupCache(t *testing.T) {
+	m, err := actions.ParseMeta([]byte(`
+inputs:
+  cache:
+    default: true
+runs:
+  using: node20
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	claim := &Claim{}
+	e := &executor{claim: claim, enc: newEnvBuilder(claim, nil)}
+	env := e.nodeActionEnv(StepSpec{Uses: "actions/setup-go@v6", With: map[string]any{"cache": true}}, m, "/a", nil)
+	if env["INPUT_CACHE"] != "false" {
+		t.Fatalf("explicit cache: true should be overridden: %v", env["INPUT_CACHE"])
+	}
+}

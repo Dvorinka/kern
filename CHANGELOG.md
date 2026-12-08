@@ -5,6 +5,13 @@ versions follow [SemVer](https://semver.org/) — minor bumps for features, patc
 
 ## [Unreleased]
 
+### Changed
+
+- Runner forces off the built-in cache of `actions/setup-go` and
+  `actions/setup-node` when the job uses the runner's persistent cache dirs,
+  removing a redundant 1-1.5 GB tar/upload/restore per job and the matching
+  control-plane cache bloat. `KERN_SETUP_CACHE=1` keeps the action cache.
+
 ## [0.23.1] - 2026-12-06
 
 ### Fixed
