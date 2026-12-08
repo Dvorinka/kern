@@ -87,7 +87,7 @@ func TestCompositeCtxMergesSteps(t *testing.T) {
 	internal := map[string]*stepOutcome{
 		"inner": {Conclusion: "success", Outcome: "success", Outputs: map[string]string{"v": "1"}},
 	}
-	ctx := compositeCtx(evalCtx, map[string]any{"who": "x"}, internal, "")
+	ctx := compositeCtx(evalCtx, map[string]any{"who": "x"}, internal, "", "/kern/actions/hexu")
 	steps := ctx["steps"].(map[string]any)
 	if steps["outer"] == nil || steps["inner"] == nil {
 		t.Fatalf("steps not merged: %v", steps)
@@ -98,6 +98,12 @@ func TestCompositeCtxMergesSteps(t *testing.T) {
 	}
 	if ctx["inputs"].(map[string]any)["who"] != "x" {
 		t.Error("inputs context missing")
+	}
+	if got := ctx["github"].(map[string]any)["action_path"]; got != "/kern/actions/hexu" {
+		t.Errorf("github.action_path = %v", got)
+	}
+	if _, ok := evalCtx["github"].(map[string]any)["action_path"]; ok {
+		t.Error("caller github context was mutated")
 	}
 	if _, ok := evalCtx["inputs"]; ok {
 		t.Error("caller context was mutated")
