@@ -16,6 +16,12 @@ import (
 // point sample; without a margin two saturated runners would trade claims.
 const claimCPUMarginPct = 15.0
 
+// claimStarveAfterSeconds is the queue age past which a job stops yielding to
+// longer-estimate work: longest-pole-first ordering (#372) minimises a run's
+// makespan, but under a steady stream of long builds a 40s lint job never
+// reaches the head. Past this age jobs claim FIFO ahead of fresher work.
+const claimStarveAfterSeconds = 600
+
 // ClaimedJob is everything a runner needs to execute a job. It deliberately excludes
 // anything the runner must not know (secrets are delivered separately, per job).
 type ClaimedJob struct {
@@ -210,7 +216,12 @@ func (s *Store) ClaimJob(ctx context.Context, runnerID uuid.UUID, lease time.Dur
 			-- Longest-pole first within equal priority (#372): jobs whose
 			-- steps historically take longest claim earliest, shrinking the
 			-- run's makespan tail; zero-estimate jobs keep FIFO order.
-			ORDER BY j.priority DESC, j.est_seconds DESC, j.queued_at
+			-- Starvation guard: a job queued longer than $4 seconds drops
+			-- out of longest-first and claims FIFO ahead of fresher work.
+			ORDER BY j.priority DESC,
+				(j.queued_at < now() - make_interval(secs => $4)) DESC,
+				CASE WHEN j.queued_at < now() - make_interval(secs => $4) THEN 0 ELSE j.est_seconds END DESC,
+				j.queued_at
 			FOR UPDATE OF j SKIP LOCKED
 			LIMIT 1
 		), claimed AS (
@@ -231,7 +242,7 @@ func (s *Store) ClaimJob(ctx context.Context, runnerID uuid.UUID, lease time.Dur
 		)
 		INSERT INTO job_leases (job_id, runner_id, expires_at)
 		SELECT id, $1, now() + make_interval(secs => $2) FROM claimed
-		RETURNING job_id`, runnerID, leaseSeconds, claimCPUMarginPct).Scan(&jobID)
+		RETURNING job_id`, runnerID, leaseSeconds, claimCPUMarginPct, claimStarveAfterSeconds).Scan(&jobID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
