@@ -15,6 +15,9 @@ versions follow [SemVer](https://semver.org/) — minor bumps for features, patc
 - Release binary builds disable Go VCS stamping explicitly; release versions
   already come from ldflags, and stamping must not make runner checkout bugs
   release-blocking.
+- Composite-action expression contexts now populate `github.action_path`, so
+  actions that build tooling from their own checkout — including HEXU — no
+  longer compile from a `null` directory.
 
 ## [0.23.4] - 2026-12-08
 
