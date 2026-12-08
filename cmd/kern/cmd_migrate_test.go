@@ -79,3 +79,16 @@ func TestParseFlagsExBoolKnown(t *testing.T) {
 		t.Fatalf("opts = %v", opts)
 	}
 }
+
+func TestParseLSRemoteDefaultBranch(t *testing.T) {
+	out := "ref: refs/heads/master\tHEAD\nabc123\tHEAD\n"
+	if got := parseLSRemoteDefaultBranch(out); got != "master" {
+		t.Fatalf("got %q", got)
+	}
+}
+
+func TestParseLSRemoteDefaultBranchMissing(t *testing.T) {
+	if got := parseLSRemoteDefaultBranch("abc123\tHEAD\n"); got != "" {
+		t.Fatalf("got %q", got)
+	}
+}
