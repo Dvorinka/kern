@@ -5,6 +5,21 @@ versions follow [SemVer](https://semver.org/) — minor bumps for features, patc
 
 ## [Unreleased]
 
+## [0.23.3] - 2026-12-08
+
+### Fixed
+
+- `kern migrate` now resolves the remote repository's symbolic default branch
+  instead of silently writing `main` when `--branch` is omitted. Repositories
+  still using `master` no longer fail their first sync before workflow
+  discovery.
+- Shell step working directories now interpolate expressions before script
+  execution, so valid matrix defaults such as `${{ matrix.app }}` no longer
+  become literal directory names.
+- Per-job caches for untrusted pull-request runs are now explicitly writable
+  by the job user, fixing setup actions such as `setup-python` that failed
+  before installing their toolcache.
+
 ## [0.23.2] - 2026-12-08
 
 ### Changed
