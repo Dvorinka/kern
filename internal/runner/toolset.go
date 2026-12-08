@@ -139,8 +139,8 @@ const osvScannerInstall = `os=$(uname -s) && case "$os" in ` +
 	` && echo "$s  $tmp/osv-scanner.exe" | sha256sum -c -` +
 	` && install -m0755 "$tmp/osv-scanner.exe" "$dest/osv-scanner.exe" && rm -rf "$tmp" && "$dest/osv-scanner.exe" --version;; ` +
 	`Darwin) arch=$(uname -m) && case "$arch" in ` +
-	`arm64) f=osv-scanner_darwin_arm64; s=b8420d5485ba792626315f1bf9a5a2046e971d38eea75bf9090c38852dbc3b1b;; ` +
-	`x86_64) f=osv-scanner_darwin_amd64; s=b22c02877a811c8f78956e8643efa554932b7378f590d13f8e97d4e9448a29f3;; ` +
+	`arm64) f=osv-scanner_darwin_arm64; s=b22c02877a811c8f78956e8643efa554932b7378f590d13f8e97d4e9448a29f3;; ` +
+	`x86_64) f=osv-scanner_darwin_amd64; s=b8420d5485ba792626315f1bf9a5a2046e971d38eea75bf9090c38852dbc3b1b;; ` +
 	`*) echo "unsupported arch $arch" >&2; exit 1;; esac` +
 	` && dest=/usr/local/bin && { [ -w "$dest" ] || dest=/opt/homebrew/bin; } && [ -w "$dest" ] || { echo "no writable PATH dir for tool install" >&2; exit 1; }` +
 	` && case ":$PATH:" in *":$dest:"*) ;; *) echo "$dest not on PATH" >&2; exit 1;; esac` +
