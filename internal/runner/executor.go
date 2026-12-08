@@ -1243,6 +1243,12 @@ func (e *executor) checkoutViaMirror(ctx context.Context, run ClaimRun, ws strin
 	if out, err := exec.CommandContext(ctx, "git", mirrorWorktreeArgs(mirror, run.CloneToken, ws)...).CombinedOutput(); err != nil {
 		return fmt.Errorf("mirror worktree: %w (%s)", err, tailStr(string(out), 400))
 	}
+	// A bare mirror's shared config says core.bare=true. Without a
+	// worktree-local override, in-job git commands treat the checkout as
+	// bare and Go builds fail while collecting VCS stamping metadata.
+	if out, err := exec.CommandContext(ctx, "git", "-C", ws, "config", "--worktree", "core.bare", "false").CombinedOutput(); err != nil {
+		return fmt.Errorf("mirror worktree config: %w (%s)", err, tailStr(string(out), 300))
+	}
 	// The worktree's origin is the local mirror path — restore the real
 	// remote so step git ops and push auth behave like a normal clone.
 	_ = exec.CommandContext(ctx, "git", "-C", ws, "remote", "set-url", "origin", run.RepoURL).Run()
