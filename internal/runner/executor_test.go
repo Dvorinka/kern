@@ -922,3 +922,28 @@ func TestPersistGitPushAuthWorktreeIsolation(t *testing.T) {
 		t.Fatalf("ws2 extraheader = %q, want %q", got2, want2)
 	}
 }
+
+func TestRenderScriptInterpolatesWorkingDirectory(t *testing.T) {
+	cfg := Config{WorkRoot: t.TempDir()}
+	claim := &Claim{}
+	claim.Job.Image = "ubuntu:24.04"
+	claim.Job.ID = "test-workdir-interpolation"
+	claim.Job.Matrix = map[string]any{"app": "apps/backend"}
+	e, err := newJobExecutor(cfg, &client{}, claim, nil, nil, zap.NewNop())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := e.renderScript(StepSpec{Number: 1, Run: "go test ./...", WorkingDirectory: "${{ matrix.app }}"}); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(filepath.Join(e.workRoot(), "scripts", "step-1-1.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), "cd 'apps/backend'\n") {
+		t.Fatalf("working directory not interpolated:\n%s", data)
+	}
+	if strings.Contains(string(data), "${{ matrix.app }}") {
+		t.Fatalf("raw expression remained in wrapper:\n%s", data)
+	}
+}

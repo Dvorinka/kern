@@ -436,6 +436,10 @@ func (e *executor) renderScript(step StepSpec) (string, string, error) {
 	if filepath.Base(shell) != "bash" {
 		pipefail = "set -e\n" // pipefail is a bashism
 	}
+	ctx := e.exprCtx
+	if ctx == nil {
+		ctx = e.runnerContext()
+	}
 	cmdEnv, scriptBase := e.cmdEnvPath(), e.scriptDirPath()
 	if e.host && runtime.GOOS == "windows" {
 		// Windows paths carry backslashes that POSIX shells collapse inside
@@ -456,7 +460,11 @@ func (e *executor) renderScript(step StepSpec) (string, string, error) {
 		"export GITHUB_STATE=" + shellQuote(cmdEnv+"/GITHUB_STATE") + "\n" +
 		"cd " + shellQuote(e.wsPath()) + "\n"
 	if wd := strings.TrimSpace(step.WorkingDirectory); wd != "" {
-		wrapper += "cd " + shellQuote(wd) + "\n"
+		resolved, err := expressions.Interpolate(wd, ctx)
+		if err != nil {
+			return "", "", fmt.Errorf("interpolate working directory: %w", err)
+		}
+		wrapper += "cd " + shellQuote(resolved) + "\n"
 	}
 	// The body is a new shell, so the wrapper's pipefail does not cover it.
 	// Without it, `gofmt | test` stays green when gofmt is missing.
@@ -467,10 +475,6 @@ func (e *executor) renderScript(step StepSpec) (string, string, error) {
 	wrapper += shell + bodyFlags + shellQuote(filepath.Join(scriptBase, body)) + "\n"
 	if err := os.WriteFile(filepath.Join(dir, name), []byte(wrapper), 0o755); err != nil {
 		return "", "", err
-	}
-	ctx := e.exprCtx
-	if ctx == nil {
-		ctx = e.runnerContext()
 	}
 	bodyText, err := expressions.Interpolate(step.Run, ctx)
 	if err != nil {
