@@ -5,6 +5,16 @@ versions follow [SemVer](https://semver.org/) — minor bumps for features, patc
 
 ## [Unreleased]
 
+## [0.23.4] - 2026-12-08
+
+### Fixed
+
+- Mirror-checkout worktrees now rewrite the reciprocal admin `gitdir` pointer
+  for job containers, restoring in-job `git status` and Go VCS stamping.
+- The shared buildx builder is registered through `BUILDX_CONFIG` in the
+  persistent cache, so privileged image builds can resolve `BUILDX_BUILDER=kern`
+  without sharing registry credentials.
+
 ## [0.23.3] - 2026-12-08
 
 ### Fixed
