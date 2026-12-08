@@ -5,6 +5,15 @@ versions follow [SemVer](https://semver.org/) — minor bumps for features, patc
 
 ## [Unreleased]
 
+## [0.23.6] - 2026-12-08
+
+### Fixed
+
+- `actions/download-artifact` compatibility now implements the `pattern` and
+  `merge-multiple` inputs. Filtered merged downloads — including release
+  artifact collection — extract matching artifacts into the requested directory
+  instead of always creating one subdirectory per artifact.
+
 ## [0.23.5] - 2026-12-08
 
 ### Fixed
