@@ -5,6 +5,8 @@ versions follow [SemVer](https://semver.org/) — minor bumps for features, patc
 
 ## [Unreleased]
 
+## [0.23.2] - 2026-12-08
+
 ### Changed
 
 - Runner forces off the built-in cache of `actions/setup-go` and
