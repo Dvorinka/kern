@@ -58,6 +58,7 @@ func (e *executor) jobCacheDir() string {
 	if !e.privileged() {
 		dir := filepath.Join(e.cfg.WorkRoot, e.jobID, "cache")
 		_ = os.MkdirAll(dir, 0o777)
+		_ = os.Chmod(dir, 0o777) // MkdirAll honours umask; actions run as jobUID.
 		return dir
 	}
 	return cacheDir(e.cfg.WorkRoot)
