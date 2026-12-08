@@ -5,6 +5,8 @@ versions follow [SemVer](https://semver.org/) — minor bumps for features, patc
 
 ## [Unreleased]
 
+## [0.23.5] - 2026-12-08
+
 ### Fixed
 
 - Mirror-checkout worktrees override the bare mirror's `core.bare=true` in
