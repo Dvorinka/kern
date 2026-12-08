@@ -789,6 +789,9 @@ func TestCheckoutViaMirrorFetchesTags(t *testing.T) {
 	if got := gitRun(ws1, "describe", "--tags", "--exact-match"); got != "v1.0.0" {
 		t.Fatalf("tag = %q, want v1.0.0", got)
 	}
+	if got := gitRun(ws1, "rev-parse", "--is-inside-work-tree"); got != "true" {
+		t.Fatalf("worktree = %q, want true", got)
+	}
 
 	// Moving an existing tag on origin must update cleanly (--force) rather
 	// than failing with "would clobber existing tag".

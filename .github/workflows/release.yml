@@ -30,7 +30,7 @@ jobs:
           mkdir -p dist
           ext=""; [ "$GOOS" = windows ] && ext=".exe"
           for cmd in kern kern-api kern-runner kern-migrate; do
-            CGO_ENABLED=0 go build -trimpath \
+            CGO_ENABLED=0 go build -trimpath -buildvcs=false \
               -ldflags "-s -w -X github.com/dvorinka/kern/internal/version.Version=$TAG" \
               -o dist/$cmd$ext ./cmd/${cmd#kern-}
           done

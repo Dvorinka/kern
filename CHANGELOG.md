@@ -5,6 +5,15 @@ versions follow [SemVer](https://semver.org/) — minor bumps for features, patc
 
 ## [Unreleased]
 
+### Fixed
+
+- Mirror-checkout worktrees override the bare mirror's `core.bare=true` in
+  worktree-local config, so in-job Git commands and Go VCS stamping see a real
+  worktree.
+- Release binary builds disable Go VCS stamping explicitly; release versions
+  already come from ldflags, and stamping must not make runner checkout bugs
+  release-blocking.
+
 ## [0.23.4] - 2026-12-08
 
 ### Fixed
