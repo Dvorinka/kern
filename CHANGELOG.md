@@ -5,6 +5,13 @@ versions follow [SemVer](https://semver.org/) — minor bumps for features, patc
 
 ## [Unreleased]
 
+### Fixed
+
+- The signed update manifest lists only the full `kern-<tag>-<os>-<arch>`
+  bundles. v0.24.0 also listed the CLI-only archives under keys like
+  `kern-cli-v0.24.0-linux-amd64`, which manifest verification rejects, so
+  v0.24.0 could not self-update the control plane or runners.
+
 ## [0.24.0] - 2026-12-11
 
 ### Added
