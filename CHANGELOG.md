@@ -24,6 +24,8 @@ versions follow [SemVer](https://semver.org/) — minor bumps for features, patc
 
 ### Security
 
+- Bump `golang.org/x/net` to v0.64.0 (GO-2026-7051 IDNA CPU exhaustion,
+  GO-2026-7052 HTTP/2 trailer CPU exhaustion).
 - MCP `kern_exec_job` now enforces the same admin scope and admin role as
   `POST /jobs/:id/exec`, and is refused to project-scoped tokens.
 
