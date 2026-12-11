@@ -134,7 +134,7 @@ func (e *executor) runDockerAction(ctx context.Context, step StepSpec, meta *act
 		e.logStep(step, "KERN: "+ierr.Error())
 		return "failure", 1
 	}
-	argsCtx := compositeCtx(evalCtx, inputs, nil, e.jobStatusSoFar())
+	argsCtx := compositeCtx(evalCtx, inputs, nil, e.jobStatusSoFar(), actionPath)
 	var args []string
 	for _, a := range meta.Runs.Args {
 		s, err := expressions.Interpolate(a, argsCtx)

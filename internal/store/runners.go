@@ -184,7 +184,7 @@ func (s *Store) Runners(ctx context.Context, orgID uuid.UUID) ([]Runner, error) 
 }
 
 // SetRunnerEnv replaces the operator-managed env override map delivered to
-// the runner on heartbeat and merged into every job's base env.
+// the runner on heartbeat and merged into unrestricted jobs' base env.
 func (s *Store) SetRunnerEnv(ctx context.Context, orgID, id uuid.UUID, env map[string]string) error {
 	if env == nil {
 		env = map[string]string{}

@@ -17,6 +17,7 @@ tags:
   - name: meta
   - name: auth
   - name: projects
+  - name: invites
   - name: runs
   - name: runners
   - name: secrets
@@ -745,6 +746,88 @@ paths:
       responses:
         "200": { description: Public run view }
         "404": { $ref: "#/components/responses/Error" }
+
+  /projects/{project}/invites:
+    get:
+      tags: [invites]
+      summary: List contributor invites for a project
+      parameters: [{ name: project, in: path, required: true, schema: { type: string } }]
+      responses:
+        "200": { description: "{invites: [...]} with state pending|claimed|revoked|expired" }
+    post:
+      tags: [invites]
+      summary: Invite one GitHub account to a project or one pull request
+      description: >-
+        Returns a single-use link whose secret is in the URL fragment. The claim
+        must also prove the invited GitHub account through the device flow, so a
+        leaked link is useless to anyone else. With pull_request set and
+        github_login omitted, the login defaults to the PR author. The
+        contributor profile requires pull_request; maintainer requires the admin
+        role and admin token scope. Not available to PR-scoped or runner-pool tokens.
+      parameters: [{ name: project, in: path, required: true, schema: { type: string } }]
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                profile: { type: string, enum: [viewer, contributor, maintainer], default: contributor }
+                pull_request: { type: integer }
+                github_login: { type: string }
+                token_ttl: { type: string, description: "Go duration, default 72h, max 720h" }
+                invite_ttl: { type: string, description: "Go duration, default 168h, max 720h" }
+                max_concurrent_jobs: { type: integer, minimum: 1, maximum: 8, default: 1 }
+      responses:
+        "201": { description: "{invite, url, accept_command, device_flow}" }
+        "400": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+  /projects/{project}/invites/{id}:
+    delete:
+      tags: [invites]
+      summary: Revoke an invite and delete any token it issued
+      parameters:
+        - { name: project, in: path, required: true, schema: { type: string } }
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "200": { description: Revoked }
+        "404": { $ref: "#/components/responses/Error" }
+  /invites/{id}/start:
+    post:
+      tags: [invites]
+      security: []
+      summary: Start the GitHub device flow for an invite
+      parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+      requestBody:
+        content:
+          application/json:
+            schema: { type: object, properties: { secret: { type: string } } }
+      responses:
+        "200": { description: "{device_code, user_code, verification_uri, interval, expires_in, github_login, project, pull_request, profile}" }
+        "404": { $ref: "#/components/responses/Error" }
+        "503": { description: KERN_GITHUB_CLIENT_ID is not configured }
+  /invites/{id}/claim:
+    post:
+      tags: [invites]
+      security: []
+      summary: Finish the device flow; issues the token when the invited GitHub account approved
+      parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+      requestBody:
+        content:
+          application/json:
+            schema: { type: object, properties: { secret: { type: string }, device_code: { type: string } } }
+      responses:
+        "201": { description: "{token, record, invite}; the token is shown once" }
+        "202": { description: "{status: authorization_pending|slow_down}" }
+        "403": { description: The approving GitHub account is not the invited one }
+        "404": { $ref: "#/components/responses/Error" }
+  /invite/{id}:
+    get:
+      tags: [invites]
+      security: []
+      summary: Human landing page for an invite link (outside /api/v1)
+      parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
+      responses:
+        "200": { description: HTML telling the reader to run kern invite accept }
 
   /runners:
     get:

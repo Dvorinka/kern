@@ -51,12 +51,17 @@ func (s *Server) listRuns(c *gin.Context) {
 		s.internalError(c, err)
 		return
 	}
+	if tokenPR(c) > 0 {
+		// Project-wide counts would describe other PRs' runs.
+		c.JSON(http.StatusOK, gin.H{"runs": guestRuns(c, runs), "total": total, "counts": gin.H{}})
+		return
+	}
 	counts, err := s.Store.RunCounts(c.Request.Context(), user.OrgID, filter.ProjectID, filter.IncludeCleared)
 	if err != nil {
 		s.internalError(c, err)
 		return
 	}
-	c.JSON(http.StatusOK, gin.H{"runs": runs, "total": total, "counts": counts})
+	c.JSON(http.StatusOK, gin.H{"runs": guestRuns(c, runs), "total": total, "counts": counts})
 }
 
 // runsJobs returns jobs grouped by run id for up to 200 runs — the list
@@ -344,7 +349,7 @@ func (s *Server) getRun(c *gin.Context) {
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{
-		"run":         run,
+		"run":         guestRuns(c, []store.Run{run})[0],
 		"jobs":        jobs,
 		"plan":        plan,
 		"deployments": deployments,
@@ -371,7 +376,7 @@ func (s *Server) cancelRun(c *gin.Context) {
 		s.internalError(c, err)
 		return
 	}
-	s.Store.Audit(c.Request.Context(), user.OrgID, &user.ID, "run.cancel", run.ID.String())
+	s.auditAs(c.Request.Context(), c, user, "run.cancel", run.ID.String())
 	c.JSON(http.StatusOK, gin.H{"run": run})
 }
 
@@ -430,12 +435,12 @@ func (s *Server) rerunRun(c *gin.Context) {
 		return
 	}
 	if req.Failed || len(req.Jobs) > 0 {
-		n, err := s.Store.RerunJobs(c.Request.Context(), orig.ID, req.Jobs)
+		n, err := s.Store.RerunJobs(c.Request.Context(), orig.ID, req.Jobs, dispatchTokenID(c))
 		if err != nil {
 			fail(c, http.StatusConflict, "rerun_failed", err.Error())
 			return
 		}
-		s.Store.Audit(c.Request.Context(), user.OrgID, &user.ID, "run.rerun_jobs", orig.ID.String())
+		s.auditAs(c.Request.Context(), c, user, "run.rerun_jobs", orig.ID.String())
 		run, err := s.Store.Run(c.Request.Context(), orig.ID)
 		if err != nil {
 			s.internalError(c, err)
@@ -454,7 +459,7 @@ func (s *Server) rerunRun(c *gin.Context) {
 		Ref:               orig.Ref,
 		SHA:               orig.SHA,
 		CommitMessage:     orig.CommitMessage,
-		Actor:             user.Email,
+		Actor:             actorFor(c, user),
 		TrustLevel:        orig.TrustLevel,
 		Source:            source,
 		ConcurrencyGroup:  orig.ConcurrencyGroup,
@@ -469,7 +474,7 @@ func (s *Server) rerunRun(c *gin.Context) {
 	if orig.Status == "cancelled" || orig.Conclusion == "cancelled" {
 		_, _ = s.Store.ClearRun(c.Request.Context(), orig.ID)
 	}
-	s.Store.Audit(c.Request.Context(), user.OrgID, &user.ID, "run.rerun", orig.ID.String())
+	s.auditAs(c.Request.Context(), c, user, "run.rerun", orig.ID.String())
 	c.JSON(http.StatusCreated, gin.H{"run": run})
 }
 

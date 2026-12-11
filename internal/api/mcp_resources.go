@@ -43,16 +43,23 @@ type mcpPromptArg struct {
 }
 
 // mcpResourceList serves resources/list and resources/templates/list.
+// Both lists advertise only what mcpResourceRead would serve to this token.
 func (s *Server) mcpResources(c *gin.Context, req rpcRequest) *rpcResponse {
-	r := rpcOK(req.ID, map[string]any{"resources": []mcpResource{
-		{URI: "kern://fleet/status", Name: "Fleet status",
+	res := []mcpResource{}
+	if len(tokenProjects(c)) == 0 {
+		res = append(res, mcpResource{URI: "kern://fleet/status", Name: "Fleet status",
 			Description: "Runners with load, labels and active jobs.",
-			MimeType:    "application/json"},
-	}})
+			MimeType:    "application/json"})
+	}
+	r := rpcOK(req.ID, map[string]any{"resources": res})
 	return &r
 }
 
 func (s *Server) mcpResourceTemplates(c *gin.Context, req rpcRequest) *rpcResponse {
+	if tokenPR(c) > 0 {
+		r := rpcOK(req.ID, map[string]any{"resourceTemplates": []mcpResourceTemplate{}})
+		return &r
+	}
 	r := rpcOK(req.ID, map[string]any{"resourceTemplates": []mcpResourceTemplate{
 		{URITemplate: "kern://projects/{slug}/workflows", Name: "Project workflows",
 			Description: "Compiled workflow inventory for a project.",
@@ -112,6 +119,11 @@ func (s *Server) mcpResourceRead(c *gin.Context, req rpcRequest) *rpcResponse {
 	text := func(v any) (string, error) {
 		b, err := json.Marshal(v)
 		return string(b), err
+	}
+	if tokenPR(c) > 0 {
+		// Resources address runs and projects without the PR check the
+		// tools apply; contributor tokens use the tools instead.
+		return failRes("resources are not available to a token limited to one pull request")
 	}
 	uri := p.URI
 	switch {

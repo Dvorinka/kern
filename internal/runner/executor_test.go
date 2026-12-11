@@ -789,6 +789,9 @@ func TestCheckoutViaMirrorFetchesTags(t *testing.T) {
 	if got := gitRun(ws1, "describe", "--tags", "--exact-match"); got != "v1.0.0" {
 		t.Fatalf("tag = %q, want v1.0.0", got)
 	}
+	if got := gitRun(ws1, "rev-parse", "--is-inside-work-tree"); got != "true" {
+		t.Fatalf("worktree = %q, want true", got)
+	}
 
 	// Moving an existing tag on origin must update cleanly (--force) rather
 	// than failing with "would clobber existing tag".
@@ -920,5 +923,71 @@ func TestPersistGitPushAuthWorktreeIsolation(t *testing.T) {
 	}
 	if got2 != want2 {
 		t.Fatalf("ws2 extraheader = %q, want %q", got2, want2)
+	}
+}
+
+func TestRenderScriptInterpolatesWorkingDirectory(t *testing.T) {
+	cfg := Config{WorkRoot: t.TempDir()}
+	claim := &Claim{}
+	claim.Job.Image = "ubuntu:24.04"
+	claim.Job.ID = "test-workdir-interpolation"
+	claim.Job.Matrix = map[string]any{"app": "apps/backend"}
+	e, err := newJobExecutor(cfg, &client{}, claim, nil, nil, zap.NewNop())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := e.renderScript(StepSpec{Number: 1, Run: "go test ./...", WorkingDirectory: "${{ matrix.app }}"}); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(filepath.Join(e.workRoot(), "scripts", "step-1-1.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), "cd 'apps/backend'\n") {
+		t.Fatalf("working directory not interpolated:\n%s", data)
+	}
+	if strings.Contains(string(data), "${{ matrix.app }}") {
+		t.Fatalf("raw expression remained in wrapper:\n%s", data)
+	}
+}
+
+func TestJobCacheDirUntrustedIsWritableByJobUser(t *testing.T) {
+	cfg := Config{WorkRoot: t.TempDir()}
+	claim := &Claim{}
+	claim.Job.Image = "ubuntu:24.04"
+	claim.Job.ID = "test-untrusted-cache"
+	claim.Run.TrustLevel = "fork"
+	e, err := newJobExecutor(cfg, &client{}, claim, nil, nil, zap.NewNop())
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := e.jobCacheDir()
+	st, err := os.Stat(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := st.Mode().Perm(); got != 0o777 {
+		t.Fatalf("untrusted job cache mode = %o, want 777", got)
+	}
+}
+
+// Fork jobs are hostile and sit behind the egress-allowlist proxy. Operator
+// runner env (private mirrors, internal endpoints, credentials) must not
+// cross into that sandbox; trusted jobs keep the documented env overrides.
+func TestJobEnvRunnerEnvTrustBoundary(t *testing.T) {
+	e := &executor{
+		cfg:       Config{WorkRoot: t.TempDir(), Name: "test"},
+		c:         &client{},
+		claim:     &Claim{Run: ClaimRun{TrustLevel: "fork"}},
+		runnerEnv: map[string]string{"GOPROXY": "https://goproxy.internal", "AOSP_HOME": "/opt/android"},
+	}
+	for _, key := range []string{"GOPROXY", "AOSP_HOME"} {
+		if got, ok := e.jobEnv()[key]; ok {
+			t.Fatalf("fork job inherited runner env %s=%q", key, got)
+		}
+	}
+	e.claim.Run.TrustLevel = "trusted"
+	if got := e.jobEnv()["GOPROXY"]; got != "https://goproxy.internal" {
+		t.Fatalf("trusted job lost runner env, GOPROXY=%q", got)
 	}
 }

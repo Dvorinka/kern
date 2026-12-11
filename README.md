@@ -37,6 +37,27 @@ feature matrix is [docs/compatibility.md](docs/compatibility.md).
 | --- | --- |
 | ![Runners](docs/screenshots/runners.png) | ![Run detail](docs/screenshots/run-detail.png) |
 
+## Install the CLI
+
+The `kern` CLI talks to a KERN server over HTTP and MCP; it needs no Docker
+or Go. Every release ships a CLI-only archive for Linux, macOS and Windows on
+amd64 and arm64, verified against the release `SHA256SUMS`.
+
+```sh
+# Linux / macOS
+curl -fsSL https://raw.githubusercontent.com/Dvorinka/kern/master/install.sh | sh
+# Homebrew
+brew install dvorinka/tap/kern
+```
+
+```powershell
+# Windows (PowerShell)
+irm https://raw.githubusercontent.com/Dvorinka/kern/master/install.ps1 | iex
+```
+
+`KERN_VERSION` pins a release and `KERN_INSTALL_DIR` picks the target
+directory. `kern upgrade` updates an installed CLI in place.
+
 ## Quickstart
 
 Requires Go 1.27+, Docker, PostgreSQL 16, and [`just`](https://github.com/casey/just).
@@ -108,6 +129,7 @@ Production-style deployment: `docker compose -f deployments/docker-compose.yml u
 | [docs/backups.md](docs/backups.md) | Backup + restore runbook |
 | [docs/runbook.md](docs/runbook.md) | Operations runbook — symptom → check → fix |
 | [docs/remote-exec.md](docs/remote-exec.md) | `kern exec` remote execution offload |
+| [docs/contributor-access.md](docs/contributor-access.md) | GitHub-verified invites: scoped CLI/MCP access to one project or PR |
 | [docs/production.md](docs/production.md) | Remaining gaps for enterprise readiness |
 | [plan.md](plan.md) | Milestone ledger |
 | [project.md](project.md) | Product specification |

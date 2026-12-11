@@ -15,6 +15,8 @@ jobs:
         include:
           - goos: windows
             goarch: amd64
+          - goos: windows
+            goarch: arm64
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v7
@@ -30,16 +32,25 @@ jobs:
           mkdir -p dist
           ext=""; [ "$GOOS" = windows ] && ext=".exe"
           for cmd in kern kern-api kern-runner kern-migrate; do
-            CGO_ENABLED=0 go build -trimpath \
+            CGO_ENABLED=0 go build -trimpath -buildvcs=false \
               -ldflags "-s -w -X github.com/dvorinka/kern/internal/version.Version=$TAG" \
               -o dist/$cmd$ext ./cmd/${cmd#kern-}
           done
-          tar czf kern-$TAG-${{ matrix.goos }}-${{ matrix.goarch }}.tar.gz -C dist .
-          mv kern-*.tar.gz dist/
+          # Full bundle: what runner self-update and the signed manifest use.
+          name="$TAG-$GOOS-$GOARCH"
+          tar czf "kern-$name.tar.gz" -C dist .
+          # CLI-only archive for contributors: zip on Windows, tar.gz elsewhere.
+          if [ "$GOOS" = windows ]; then
+            (cd dist && python3 -m zipfile -c "../kern-cli-$name.zip" kern.exe)
+          else
+            tar czf "kern-cli-$name.tar.gz" -C dist kern
+          fi
+          mkdir -p out
+          mv kern-*"$name".* out/
       - uses: actions/upload-artifact@v7
         with:
           name: bins-${{ matrix.goos }}-${{ matrix.goarch }}
-          path: dist/*.tar.gz
+          path: out/*
   release:
     needs: binaries
     runs-on: [self-hosted, linux, x64]
@@ -50,7 +61,7 @@ jobs:
           pattern: bins-*
           merge-multiple: true
           path: dist
-      - run: cd dist && sha256sum *.tar.gz > SHA256SUMS
+      - run: cd dist && sha256sum -- *.tar.gz *.zip > SHA256SUMS
       - uses: softprops/action-gh-release@v3
         with:
           files: dist/*
@@ -206,9 +217,11 @@ jobs:
           binaries = {}
           for line in sums.strip().splitlines():
               sha, fn = line.split(None, 1)
-              key = fn.removeprefix(f"kern-{tag}-").removesuffix(".tar.gz")
-              if key == fn:
+              # Only the full bundles feed self-update; kern-cli-* archives
+              # would otherwise slip in under keys like "kern-cli-<tag>-linux-amd64".
+              if not (fn.startswith(f"kern-{tag}-") and fn.endswith(".tar.gz")):
                   continue
+              key = fn.removeprefix(f"kern-{tag}-").removesuffix(".tar.gz")
               binaries[key] = {"url": f"{base}/{fn}", "sha256": sha}
           doc = {
               "version": tag,

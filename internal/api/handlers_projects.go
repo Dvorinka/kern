@@ -362,6 +362,7 @@ func (s *Server) triggerRun(c *gin.Context) {
 					source["head_ref"] = pr.Head.Ref
 					source["head_sha"] = pr.Head.SHA
 					source["head_repo"] = pr.Head.RepoFullName
+					source["head_repo_fork"] = pr.Head.RepoFork
 					source["base_ref"] = pr.Base.Ref
 					source["base_sha"] = pr.Base.SHA
 				} else {

@@ -804,7 +804,9 @@ func rerunSeed(jobs []rerunJob, keys []string) map[uuid.UUID]bool {
 // and flips the run back to 'in_progress'. keys empty means "everything that
 // did not succeed" (gh rerun --failed); otherwise the named job keys plus
 // their dependents (gh rerun --job). Returns the number of jobs reset.
-func (s *Store) RerunJobs(ctx context.Context, runID uuid.UUID, keys []string) (int, error) {
+// dispatchToken, when set, becomes the run's dispatch token so the rerun
+// counts against that token's max_concurrent_jobs like a fresh dispatch.
+func (s *Store) RerunJobs(ctx context.Context, runID uuid.UUID, keys []string, dispatchToken uuid.UUID) (int, error) {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return 0, err
@@ -816,8 +818,9 @@ func (s *Store) RerunJobs(ctx context.Context, runID uuid.UUID, keys []string) (
 			status = CASE WHEN concurrency_group <> '' THEN 'queued' ELSE 'in_progress' END,
 			conclusion = '',
 			completed_at = NULL,
-			started_at = CASE WHEN concurrency_group <> '' THEN NULL ELSE COALESCE(started_at, now()) END
-		WHERE id = $1 AND status IN ('completed', 'cancelled')`, runID)
+			started_at = CASE WHEN concurrency_group <> '' THEN NULL ELSE COALESCE(started_at, now()) END,
+			dispatch_token_id = COALESCE($2, dispatch_token_id)
+		WHERE id = $1 AND status IN ('completed', 'cancelled')`, runID, nullUUID(dispatchToken))
 	if err != nil {
 		return 0, err
 	}
@@ -1156,4 +1159,12 @@ func (s *Store) QueuedJobs(ctx context.Context, orgID uuid.UUID, limit int) ([]Q
 		out = append(out, q)
 	}
 	return out, rows.Err()
+}
+
+// nullUUID maps uuid.Nil to SQL NULL.
+func nullUUID(id uuid.UUID) *uuid.UUID {
+	if id == uuid.Nil {
+		return nil
+	}
+	return &id
 }

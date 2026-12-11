@@ -372,10 +372,20 @@ type APIToken struct {
 	Labels   []string  `json:"labels"`
 	// MaxConcurrentJobs caps in-progress jobs this token's dispatches may
 	// hold at once. 0 is uncapped.
-	MaxConcurrentJobs int        `json:"max_concurrent_jobs"`
-	LastUsedAt        *time.Time `json:"last_used_at"`
-	ExpiresAt         *time.Time `json:"expires_at"`
-	CreatedAt         time.Time  `json:"created_at"`
+	MaxConcurrentJobs int `json:"max_concurrent_jobs"`
+	// PullRequest narrows a project-scoped token to one PR's runs; 0 is none.
+	PullRequest int `json:"pull_request"`
+	// GitHubLogin is the verified account a contributor invite was claimed by.
+	GitHubLogin string     `json:"github_login"`
+	LastUsedAt  *time.Time `json:"last_used_at"`
+	ExpiresAt   *time.Time `json:"expires_at"`
+	CreatedAt   time.Time  `json:"created_at"`
+}
+
+const apiTokenCols = `id, name, prefix, scopes, projects, labels, max_concurrent_jobs, pull_request, github_login, last_used_at, expires_at, created_at`
+
+func (t *APIToken) scanDest() []any {
+	return []any{&t.ID, &t.Name, &t.Prefix, &t.Scopes, &t.Projects, &t.Labels, &t.MaxConcurrentJobs, &t.PullRequest, &t.GitHubLogin, &t.LastUsedAt, &t.ExpiresAt, &t.CreatedAt}
 }
 
 // textArray stores an empty slice as '{}' so a NOT NULL text[] never sees NULL.
@@ -391,15 +401,15 @@ func (s *Store) CreateAPIToken(ctx context.Context, userID uuid.UUID, name, pref
 	err := s.pool.QueryRow(ctx, `
 		INSERT INTO api_tokens (user_id, name, prefix, token_hash, scopes, expires_at, projects, labels, max_concurrent_jobs)
 		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
-		RETURNING id, name, prefix, scopes, projects, labels, max_concurrent_jobs, last_used_at, expires_at, created_at`,
+		RETURNING `+apiTokenCols,
 		userID, name, prefix, hash, scopes, expiresAt, textArray(projects), textArray(labels), maxConcurrent).
-		Scan(&t.ID, &t.Name, &t.Prefix, &t.Scopes, &t.Projects, &t.Labels, &t.MaxConcurrentJobs, &t.LastUsedAt, &t.ExpiresAt, &t.CreatedAt)
+		Scan(t.scanDest()...)
 	return t, err
 }
 
 func (s *Store) ListAPITokens(ctx context.Context, userID uuid.UUID) ([]APIToken, error) {
 	rows, err := s.pool.Query(ctx, `
-		SELECT id, name, prefix, scopes, projects, labels, max_concurrent_jobs, last_used_at, expires_at, created_at
+		SELECT `+apiTokenCols+`
 		FROM api_tokens WHERE user_id = $1 ORDER BY created_at DESC`, userID)
 	if err != nil {
 		return nil, err
@@ -408,7 +418,7 @@ func (s *Store) ListAPITokens(ctx context.Context, userID uuid.UUID) ([]APIToken
 	out := []APIToken{}
 	for rows.Next() {
 		var t APIToken
-		if err := rows.Scan(&t.ID, &t.Name, &t.Prefix, &t.Scopes, &t.Projects, &t.Labels, &t.MaxConcurrentJobs, &t.LastUsedAt, &t.ExpiresAt, &t.CreatedAt); err != nil {
+		if err := rows.Scan(t.scanDest()...); err != nil {
 			return nil, err
 		}
 		out = append(out, t)
@@ -429,6 +439,9 @@ type TokenGrant struct {
 	Projects      []string
 	Labels        []string
 	MaxConcurrent int
+	// PullRequest > 0 limits the token to that PR's runs inside Projects.
+	PullRequest int
+	GitHubLogin string
 }
 
 func (s *Store) UserByAPIToken(ctx context.Context, hash string) (User, TokenGrant, error) {
@@ -437,14 +450,15 @@ func (s *Store) UserByAPIToken(ctx context.Context, hash string) (User, TokenGra
 	err := s.pool.QueryRow(ctx, `
 		SELECT t.id, u.id, u.email, u.name, u.password_hash, u.created_at,
 		       COALESCE(m.org_id, '00000000-0000-0000-0000-000000000000'::uuid),
-		       COALESCE(m.role, 'member'), t.scopes, t.projects, t.labels, t.max_concurrent_jobs
+		       COALESCE(m.role, 'member'), t.scopes, t.projects, t.labels, t.max_concurrent_jobs,
+		       t.pull_request, t.github_login
 		FROM api_tokens t
 		JOIN users u ON u.id = t.user_id
 		LEFT JOIN org_members m ON m.user_id = u.id
 		WHERE t.token_hash = $1 AND (t.expires_at IS NULL OR t.expires_at > now())
 		ORDER BY m.created_at
 		LIMIT 1`, hash).
-		Scan(&g.ID, &u.ID, &u.Email, &u.Name, &u.PasswordHash, &u.CreatedAt, &u.OrgID, &u.Role, &g.Scopes, &g.Projects, &g.Labels, &g.MaxConcurrent)
+		Scan(&g.ID, &u.ID, &u.Email, &u.Name, &u.PasswordHash, &u.CreatedAt, &u.OrgID, &u.Role, &g.Scopes, &g.Projects, &g.Labels, &g.MaxConcurrent, &g.PullRequest, &g.GitHubLogin)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return User{}, TokenGrant{}, ErrNotFound
 	}

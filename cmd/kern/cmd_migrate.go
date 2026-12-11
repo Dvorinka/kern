@@ -8,7 +8,9 @@ package main
 import (
 	"context"
 	"fmt"
+	"os/exec"
 	"strings"
+	"time"
 )
 
 func (c *cli) cmdMigrate(ctx context.Context, args []string) error {
@@ -46,13 +48,21 @@ func (c *cli) cmdMigrate(ctx context.Context, args []string) error {
 	}
 	created := false
 	if p.ID == "" {
+		branch := opts["branch"]
+		if branch == "" {
+			var err error
+			branch, err = gitDefaultBranch(ctx, repoURL)
+			if err != nil {
+				return fmt.Errorf("resolve default branch for %s (or pass --branch): %w", fullName, err)
+			}
+		}
 		var out struct {
 			Project project `json:"project"`
 		}
 		dispName := first(opts["name"], name)
 		if err := c.api().post(ctx, "/projects", map[string]any{
 			"slug": slug, "name": dispName, "repo_url": repoURL,
-			"repo_full_name": fullName, "default_branch": opts["branch"],
+			"repo_full_name": fullName, "default_branch": branch,
 		}, &out); err != nil {
 			return err
 		}
@@ -101,6 +111,34 @@ func (c *cli) cmdMigrate(ctx context.Context, args []string) error {
 	table([]string{"PATH", "NAME", "STATUS", "DIAGS"}, rows)
 	fmt.Println("note: GitHub secrets are write-only — recreate them with `kern secrets set NAME --project " + slug + "`")
 	return nil
+}
+
+// gitDefaultBranch reads the remote's symbolic HEAD so migration does not
+// silently invent "main" for repositories whose default branch is master or
+// another trunk name.
+func gitDefaultBranch(ctx context.Context, repoURL string) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, "git", "ls-remote", "--symref", repoURL, "HEAD").Output()
+	if err != nil {
+		return "", err
+	}
+	if branch := parseLSRemoteDefaultBranch(string(out)); branch != "" {
+		return branch, nil
+	}
+	return "", fmt.Errorf("no symbolic HEAD in ls-remote output")
+}
+
+func parseLSRemoteDefaultBranch(out string) string {
+	for _, line := range strings.Split(out, "\n") {
+		fields := strings.Fields(line)
+		if len(fields) == 3 && fields[0] == "ref:" && fields[2] == "HEAD" {
+			if branch, ok := strings.CutPrefix(fields[1], "refs/heads/"); ok {
+				return branch
+			}
+		}
+	}
+	return ""
 }
 
 // parseGitHubRepo accepts owner/name, https://github.com/owner/name[.git],

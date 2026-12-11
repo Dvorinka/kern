@@ -83,6 +83,9 @@ type GitHubConfig struct {
 	// StatusToken is a PAT used for the token-based (M4-lite) integration:
 	// commit statuses and, for private repos, workflow discovery.
 	StatusToken string
+	// ClientID is a GitHub App (or OAuth App) client id with device flow
+	// enabled. Contributor invites use it to prove the claimant's account.
+	ClientID string
 }
 
 // Load reads configuration and validates the required values.
@@ -104,6 +107,7 @@ func Load() (*Config, error) {
 			WebhookSecret: env("KERN_GITHUB_WEBHOOK_SECRET", ""),
 			APIBaseURL:    env("KERN_GITHUB_API_URL", "https://api.github.com"),
 			StatusToken:   env("KERN_GITHUB_TOKEN", ""),
+			ClientID:      env("KERN_GITHUB_CLIENT_ID", ""),
 		},
 		RunnerJoinToken:      env("KERN_RUNNER_JOIN_TOKEN", "kern-runner-join"),
 		RunnerTokenTTL:       duration("KERN_RUNNER_TOKEN_TTL", 24*time.Hour),

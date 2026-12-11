@@ -219,7 +219,7 @@ type updateOffer struct {
 
 type heartbeatResponse struct {
 	Update *updateOffer `json:"update"`
-	// Env carries operator-managed env overrides merged into every job's
+	// Env carries operator-managed env overrides merged into unrestricted jobs'
 	// base env — app-set values win over container defaults.
 	Env map[string]string `json:"env"`
 	// Deregistered confirms the control plane deleted this runner's row; the

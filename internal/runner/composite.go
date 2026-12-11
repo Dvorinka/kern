@@ -733,7 +733,7 @@ func resolveInputs(meta *actions.Meta, with map[string]any, ctx map[string]any) 
 // compositeCtx builds the expression context for steps inside a composite
 // action: the caller's context plus inputs and a steps map that merges outer
 // step results with the composite's own.
-func compositeCtx(evalCtx map[string]any, inputs map[string]any, internal map[string]*stepOutcome, status string) map[string]any {
+func compositeCtx(evalCtx map[string]any, inputs map[string]any, internal map[string]*stepOutcome, status, actionPath string) map[string]any {
 	steps := map[string]any{}
 	if outer, ok := evalCtx["steps"].(map[string]any); ok {
 		for k, v := range outer {
@@ -754,6 +754,19 @@ func compositeCtx(evalCtx map[string]any, inputs map[string]any, internal map[st
 	ctx["inputs"] = inputs
 	ctx["steps"] = steps
 	ctx["__job_status"] = status
+	// Composite actions use github.action_path to build their own binaries or
+	// locate bundled files. Copy the github map before adding the action-local
+	// value; nested actions must not overwrite the caller's context.
+	if actionPath != "" {
+		github := map[string]any{}
+		if outer, ok := evalCtx["github"].(map[string]any); ok {
+			for k, v := range outer {
+				github[k] = v
+			}
+		}
+		github["action_path"] = actionPath
+		ctx["github"] = github
+	}
 	return ctx
 }
 
@@ -811,7 +824,7 @@ func (e *executor) runComposite(ctx context.Context, step StepSpec, meta *action
 		if subid == "" {
 			subid = "__composite_" + strconv.Itoa(i)
 		}
-		cctx := compositeCtx(evalCtx, inputs, internal, status)
+		cctx := compositeCtx(evalCtx, inputs, internal, status, actionPath)
 		label := cs.Name
 		if label == "" {
 			label = cs.Uses
@@ -904,7 +917,7 @@ func (e *executor) runComposite(ctx context.Context, step StepSpec, meta *action
 			e.logStep(step, "KERN: warning: output '"+name+"' has no value mapping")
 			continue
 		}
-		v, err := expressions.Interpolate(out.Value, compositeCtx(evalCtx, inputs, internal, status))
+		v, err := expressions.Interpolate(out.Value, compositeCtx(evalCtx, inputs, internal, status, actionPath))
 		if err != nil {
 			e.logStep(step, "KERN: warning: output '"+name+"': "+err.Error())
 			continue

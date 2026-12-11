@@ -5,6 +5,117 @@ versions follow [SemVer](https://semver.org/) — minor bumps for features, patc
 
 ## [Unreleased]
 
+### Fixed
+
+- MCP `resources/list` and `resources/templates/list` advertise only what the
+  token can read. A token limited to one pull request saw the fleet-status
+  resource and the run and project templates, then got an error reading them.
+
+## [0.24.1] - 2026-12-11
+
+### Fixed
+
+- The signed update manifest lists only the full `kern-<tag>-<os>-<arch>`
+  bundles. v0.24.0 also listed the CLI-only archives under keys like
+  `kern-cli-v0.24.0-linux-amd64`, which manifest verification rejects, so
+  v0.24.0 could not self-update the control plane or runners.
+
+## [0.24.0] - 2026-12-11
+
+### Added
+
+- CLI-only release archives (`kern-cli-<tag>-<os>-<arch>`): `.tar.gz` for
+  Linux and macOS, `.zip` for Windows. Windows arm64 joins the release matrix.
+- `install.sh` (Linux/macOS) and `install.ps1` (Windows) install the CLI from
+  the latest or a pinned release and verify it against `SHA256SUMS`.
+- Contributor invites (`kern invite create|list|revoke|accept`,
+  `/projects/{project}/invites`). An invite gives one GitHub account a
+  scoped token for a project or a single pull request. Claiming requires
+  approving GitHub's device flow as that account, so a link that leaks into
+  PR history cannot be used by anyone else. PR-scoped tokens can read, rerun
+  and cancel only their PR's runs, over REST and MCP. MCP `tools/list` only
+  advertises tools the token can call. Needs `KERN_GITHUB_CLIENT_ID` with
+  device flow enabled. See `docs/contributor-access.md`.
+- `GET /auth/me` returns the token's grant (scopes, projects, PR, GitHub
+  login); `kern whoami` prints it.
+
+### Security
+
+- Bump `golang.org/x/net` to v0.64.0 (GO-2026-7051 IDNA CPU exhaustion,
+  GO-2026-7052 HTTP/2 trailer CPU exhaustion).
+- MCP `kern_exec_job` now enforces the same admin scope and admin role as
+  `POST /jobs/:id/exec`, and is refused to project-scoped tokens.
+
+### Fixed
+
+- `kern upgrade` never found a release asset: it looked for
+  `kern-<os>-<arch>` while releases ship `kern-<tag>-<os>-<arch>.tar.gz`, it
+  would have written the archive itself over the binary, and it ignored
+  `SHA256SUMS`. It now picks the CLI archive (falling back to the full
+  bundle), requires a matching `SHA256SUMS` entry, extracts the binary, and
+  on Windows moves the running `kern.exe` aside before replacing it.
+- Egress-restricted fork jobs no longer inherit operator runner env
+  overrides. Private package mirrors (`GOPROXY`, npm registry) pointed fork
+  jobs at hosts the allowlist proxy cannot reach, so dependency installs
+  failed before project code ran.
+- Docker failures in untrusted pull-request jobs diagnose as
+  `docker_unavailable` with an accurate suggestion; committed merge-conflict
+  markers diagnose as `conflict_markers`.
+- Fork jobs refused by the egress allowlist proxy diagnose as
+  `egress_blocked`, naming the blocked host, instead of a generic
+  `script_failure`. The class is not retried.
+- `pull_request` event payloads include `head.repo.fork`.
+- Corrected reversed macOS amd64/arm64 checksums in the `osv-scanner` toolset
+  self-heal plan; both values now match the upstream v2.7.1 SHA256SUMS.
+
+## [0.23.6] - 2026-12-08
+
+### Fixed
+
+- `actions/download-artifact` compatibility now implements the `pattern` and
+  `merge-multiple` inputs. Filtered merged downloads — including release
+  artifact collection — extract matching artifacts into the requested directory
+  instead of always creating one subdirectory per artifact.
+
+## [0.23.5] - 2026-12-08
+
+### Fixed
+
+- Mirror-checkout worktrees override the bare mirror's `core.bare=true` in
+  worktree-local config, so in-job Git commands and Go VCS stamping see a real
+  worktree.
+- Release binary builds disable Go VCS stamping explicitly; release versions
+  already come from ldflags, and stamping must not make runner checkout bugs
+  release-blocking.
+- Composite-action expression contexts now populate `github.action_path`, so
+  actions that build tooling from their own checkout — including HEXU — no
+  longer compile from a `null` directory.
+
+## [0.23.4] - 2026-12-08
+
+### Fixed
+
+- Mirror-checkout worktrees now rewrite the reciprocal admin `gitdir` pointer
+  for job containers, restoring in-job `git status` and Go VCS stamping.
+- The shared buildx builder is registered through `BUILDX_CONFIG` in the
+  persistent cache, so privileged image builds can resolve `BUILDX_BUILDER=kern`
+  without sharing registry credentials.
+
+## [0.23.3] - 2026-12-08
+
+### Fixed
+
+- `kern migrate` now resolves the remote repository's symbolic default branch
+  instead of silently writing `main` when `--branch` is omitted. Repositories
+  still using `master` no longer fail their first sync before workflow
+  discovery.
+- Shell step working directories now interpolate expressions before script
+  execution, so valid matrix defaults such as `${{ matrix.app }}` no longer
+  become literal directory names.
+- Per-job caches for untrusted pull-request runs are now explicitly writable
+  by the job user, fixing setup actions such as `setup-python` that failed
+  before installing their toolcache.
+
 ## [0.23.2] - 2026-12-08
 
 ### Changed

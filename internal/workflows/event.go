@@ -49,7 +49,11 @@ func EventPayload(event, ref, sha, actor, commitMessage, repoFullName, repoURL, 
 			"sha": srcString(source, "head_sha"),
 		}
 		if repo := srcString(source, "head_repo"); repo != "" {
-			head["repo"] = map[string]any{"full_name": repo}
+			headRepo := map[string]any{"full_name": repo}
+			if fork, ok := source["head_repo_fork"].(bool); ok {
+				headRepo["fork"] = fork
+			}
+			head["repo"] = headRepo
 		}
 		payload["action"] = srcString(source, "action")
 		payload["number"] = source["pr_number"]

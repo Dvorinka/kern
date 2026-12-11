@@ -58,6 +58,7 @@ func (e *executor) jobCacheDir() string {
 	if !e.privileged() {
 		dir := filepath.Join(e.cfg.WorkRoot, e.jobID, "cache")
 		_ = os.MkdirAll(dir, 0o777)
+		_ = os.Chmod(dir, 0o777) // MkdirAll honours umask; actions run as jobUID.
 		return dir
 	}
 	return cacheDir(e.cfg.WorkRoot)
@@ -1000,6 +1001,7 @@ func (e *executor) jobEnv() map[string]string {
 		// variables can reach.
 		env["DOCKER_BUILDKIT"] = "1"
 		env["BUILDX_BUILDER"] = "kern"
+		env["BUILDX_CONFIG"] = e.cachePath() + "/buildx"
 	}
 	// Host steps inherit os.Environ (hostStepCmd) plus PATH_LINES; a fixed
 	// PATH here would drop toolchain dirs the runner image doesn't control
@@ -1010,10 +1012,15 @@ func (e *executor) jobEnv() map[string]string {
 	// Operator-managed runner env fills keys the system env doesn't own —
 	// app values beat container/env-file defaults (jobEnv goes out as docker
 	// -e, which wins over --env-file) but never the GITHUB_*/RUNNER_*
-	// contract keys above.
-	for k, v := range e.runnerEnv {
-		if _, taken := env[k]; !taken {
-			env[k] = v
+	// contract keys above. Egress-restricted fork jobs are hostile and must
+	// not inherit operator environment at all: mirror endpoints, internal
+	// hosts, credentials and other fleet configuration are both private and
+	// usually unreachable through the allowlist proxy.
+	if !e.egressRestricted() {
+		for k, v := range e.runnerEnv {
+			if _, taken := env[k]; !taken {
+				env[k] = v
+			}
 		}
 	}
 	if b, _ := e.claim.Run.Source["base_ref"].(string); b != "" {
@@ -1241,6 +1248,12 @@ func (e *executor) checkoutViaMirror(ctx context.Context, run ClaimRun, ws strin
 	if out, err := exec.CommandContext(ctx, "git", mirrorWorktreeArgs(mirror, run.CloneToken, ws)...).CombinedOutput(); err != nil {
 		return fmt.Errorf("mirror worktree: %w (%s)", err, tailStr(string(out), 400))
 	}
+	// A bare mirror's shared config says core.bare=true. Without a
+	// worktree-local override, in-job git commands treat the checkout as
+	// bare and Go builds fail while collecting VCS stamping metadata.
+	if out, err := exec.CommandContext(ctx, "git", "-C", ws, "config", "--worktree", "core.bare", "false").CombinedOutput(); err != nil {
+		return fmt.Errorf("mirror worktree config: %w (%s)", err, tailStr(string(out), 300))
+	}
 	// The worktree's origin is the local mirror path — restore the real
 	// remote so step git ops and push auth behave like a normal clone.
 	_ = exec.CommandContext(ctx, "git", "-C", ws, "remote", "set-url", "origin", run.RepoURL).Run()
@@ -1275,36 +1288,43 @@ func clearMirrorAuth(ctx context.Context, mirror string) {
 // become the container path; agent-side git still resolves it through the
 // same link.
 func (e *executor) fixWorktreeGitdir(ws, mirror string) {
-	rewriteWorktreeGitdir(filepath.Join(ws, ".git"), mirror, e.cachePath(), e.log)
+	admin := rewriteWorktreeGitdir(filepath.Join(ws, ".git"), mirror, e.cachePath(), e.log)
+	if e.host || admin == "" {
+		return
+	}
+	// Git worktrees validate both directions; the admin gitdir still points
+	// at the host workspace, invisible inside the job container.
+	_ = os.WriteFile(filepath.Join(admin, "gitdir"), []byte(e.wsContainer()+"/.git\n"), 0o644)
 }
 
-func rewriteWorktreeGitdir(gitdirFile, mirror, containerCache string, log *zap.Logger) {
+func rewriteWorktreeGitdir(gitdirFile, mirror, containerCache string, log *zap.Logger) string {
 	raw, err := os.ReadFile(gitdirFile)
 	if err != nil {
-		return
+		return ""
 	}
 	line := strings.TrimSpace(string(raw))
 	if !strings.HasPrefix(line, "gitdir: ") {
-		return
+		return ""
 	}
 	recorded := strings.TrimSpace(strings.TrimPrefix(line, "gitdir: "))
 	resolved, err := filepath.EvalSymlinks(mirror)
 	if err != nil {
-		return
+		return ""
 	}
 	rel, err := filepath.Rel(resolved, recorded)
 	if err != nil || strings.HasPrefix(rel, "..") {
-		return
+		return ""
 	}
 	fixed := filepath.Join(containerCache, "_repos", filepath.Base(mirror), rel)
-	if fixed == recorded {
-		return
-	}
-	if err := os.WriteFile(gitdirFile, []byte("gitdir: "+fixed+"\n"), 0o644); err != nil {
-		if log != nil {
-			log.Warn("worktree gitdir rewrite failed", zap.String("path", gitdirFile), zap.Error(err))
+	if fixed != recorded {
+		if err := os.WriteFile(gitdirFile, []byte("gitdir: "+fixed+"\n"), 0o644); err != nil {
+			if log != nil {
+				log.Warn("worktree gitdir rewrite failed", zap.String("path", gitdirFile), zap.Error(err))
+			}
+			return ""
 		}
 	}
+	return fixed
 }
 
 func gitAuthArgs(token string) []string {
@@ -1677,15 +1697,14 @@ func (e *executor) ensureBuildxBuilder(ctx context.Context) {
 		if err := exec.CommandContext(ctx, "docker", "buildx", "version").Run(); err != nil {
 			return
 		}
-		// Job containers mount the runner home at /github/home — keep the
-		// builder instance in that shared .docker dir so BUILDX_BUILDER=kern
-		// resolves inside jobs, not only in this agent's own home.
-		dockerCfg := filepath.Join(e.workRoot(), "home", ".docker")
-		if err := os.MkdirAll(dockerCfg, 0o777); err != nil {
-			e.log.Warn("buildx config dir failed", zap.String("path", dockerCfg), zap.Error(err))
+		// Builder metadata lives in the shared cache mount; registry auth stays
+		// isolated in each job's docker config.
+		buildxCfg := filepath.Join(cacheDir(e.cfg.WorkRoot), "buildx")
+		if err := os.MkdirAll(buildxCfg, 0o777); err != nil {
+			e.log.Warn("buildx config dir failed", zap.String("path", buildxCfg), zap.Error(err))
 			return
 		}
-		env := append(os.Environ(), "DOCKER_CONFIG="+dockerCfg)
+		env := append(os.Environ(), "BUILDX_CONFIG="+buildxCfg)
 		run := func(args ...string) error {
 			cmd := exec.CommandContext(ctx, "docker", args...)
 			cmd.Env = env
