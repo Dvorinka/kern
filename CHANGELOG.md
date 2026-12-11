@@ -5,6 +5,8 @@ versions follow [SemVer](https://semver.org/) — minor bumps for features, patc
 
 ## [Unreleased]
 
+## [0.24.0] - 2026-12-11
+
 ### Added
 
 - CLI-only release archives (`kern-cli-<tag>-<os>-<arch>`): `.tar.gz` for
