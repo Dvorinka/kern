@@ -111,6 +111,7 @@ func run() int {
 	orch.MaxAttempts = cfg.MaxJobAttempts
 	orch.CacheMaxAge = cfg.CacheMaxAge
 	orch.CacheProjectMaxBytes = cfg.CacheProjectMaxBytes
+	orch.BlobMinFreePercent = cfg.BlobMinFreePercent
 	orch.SourceRetention = cfg.SourceRetention
 	orch.LogRetention = cfg.LogRetention
 	orch.WebhookRetention = cfg.WebhookRetention

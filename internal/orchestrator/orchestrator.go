@@ -54,6 +54,12 @@ type Orchestrator struct {
 	// this (KERN_NOTIFY_RETENTION). Zero disables pruning.
 	NotifyRetention    time.Duration
 	lastRetentionSweep time.Time
+	// BlobMinFreePercent keeps this share of the blob filesystem free by
+	// evicting least-recently-used cache entries fleet-wide
+	// (KERN_BLOB_MIN_FREE_PERCENT). Zero disables it.
+	BlobMinFreePercent int
+	lastDiskCheck      time.Time
+	lastDiskAlarm      time.Time
 	// PostStatus, when set, reports a run's GitHub commit status. It is called
 	// with "pending" at run creation and a terminal state on completion.
 	PostStatus func(ctx context.Context, run store.Run, state string)
@@ -329,6 +335,10 @@ func (o *Orchestrator) Tick(ctx context.Context) {
 					_ = o.Blobs.Delete(ref)
 				}
 			}
+		}
+		if o.BlobMinFreePercent > 0 && time.Since(o.lastDiskCheck) > time.Minute {
+			o.lastDiskCheck = time.Now()
+			o.relieveDiskPressure(ctx)
 		}
 	}
 	// One clock for every hourly prune. Log pruning used to stamp the clock
@@ -982,6 +992,46 @@ func autoConcurrencyOff(raw json.RawMessage) bool {
 // sweepSourceBundles reclaims uploaded workspace bundles no recent run
 // references. The keep-set comes from run rows; everything else under
 // sources/ is cold cache — a fresh upload is one `kern exec` away.
+// relieveDiskPressure holds the blob filesystem above BlobMinFreePercent free.
+// The per-project cache caps and retention windows bound each store, but not
+// their sum against the disk: a full disk fails uploads and the control
+// plane's own self-update build. Cache is the one store any job can rebuild,
+// so it is evicted, least recently used first across all projects. Artifacts
+// and logs keep their retention.
+func (o *Orchestrator) relieveDiskPressure(ctx context.Context) {
+	u, ok := o.Blobs.(blobs.UsageReporter)
+	if !ok {
+		return
+	}
+	free, total, err := u.Usage()
+	if err != nil || total == 0 {
+		return
+	}
+	floor := total / 100 * uint64(o.BlobMinFreePercent)
+	if free >= floor {
+		return
+	}
+	refs, freed, err := o.Store.EvictCacheLRU(ctx, int64(floor-free))
+	if err != nil {
+		o.Log.Error("evict cache for disk pressure", zap.Error(err))
+		return
+	}
+	for _, ref := range refs {
+		_ = o.Blobs.Delete(ref)
+	}
+	if len(refs) > 0 {
+		o.Log.Warn("blob disk below free-space floor; evicted least-recently-used cache",
+			zap.Uint64("free_bytes", free), zap.Uint64("floor_bytes", floor),
+			zap.Int("entries", len(refs)), zap.Int64("freed_bytes", freed))
+		return
+	}
+	if time.Since(o.lastDiskAlarm) > time.Hour {
+		o.lastDiskAlarm = time.Now()
+		o.Log.Error("blob disk below free-space floor and no cache is left to evict; grow the disk or shorten artifact and log retention",
+			zap.Uint64("free_bytes", free), zap.Uint64("floor_bytes", floor))
+	}
+}
+
 func (o *Orchestrator) sweepSourceBundles(ctx context.Context) {
 	keep, err := o.Store.RecentSourceBundleRefs(ctx, o.SourceRetention)
 	if err != nil {

@@ -38,3 +38,17 @@ func TestFilesystemList(t *testing.T) {
 		t.Fatalf("missing prefix: %v %v", keys, err)
 	}
 }
+
+func TestFilesystemUsage(t *testing.T) {
+	fs, err := NewFilesystem(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	free, total, err := fs.Usage()
+	if err != nil {
+		t.Skipf("usage unsupported here: %v", err)
+	}
+	if total == 0 || free > total {
+		t.Fatalf("free %d total %d", free, total)
+	}
+}

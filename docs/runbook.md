@@ -135,6 +135,7 @@ either `toolset heal failed` or `toolset tool has no windows install plan`.
 | `notify_deliveries` rows | `KERN_NOTIFY_RETENTION` | 30d |
 | Artifacts | fixed expiry | 90d |
 | Action cache entries | `KERN_CACHE_MAX_AGE` / `KERN_CACHE_PROJECT_MAX_BYTES` / `KERN_CACHE_MAX_BYTES` | 7d / 10 GiB per project / 10 GiB per archive |
+| Blob disk free space | `KERN_BLOB_MIN_FREE_PERCENT` | 15% floor; least-recently-used cache is evicted fleet-wide below it |
 
 Time-based sweeps run in the orchestrator loop (including on startup); the project cache byte cap is enforced both after cache saves and in the hourly sweep. There is no manual "delete run" - retention is the only deletion path for logs.
 

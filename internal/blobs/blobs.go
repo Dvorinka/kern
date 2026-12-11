@@ -34,6 +34,12 @@ type Store interface {
 	List(prefix string) ([]string, error)
 }
 
+// UsageReporter is implemented by stores on a local filesystem, so KERN can
+// watch the disk its blobs live on. S3 has no such limit and does not.
+type UsageReporter interface {
+	Usage() (free, total uint64, err error)
+}
+
 type Filesystem struct {
 	root string
 	mu   sync.Mutex
