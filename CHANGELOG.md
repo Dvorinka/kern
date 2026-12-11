@@ -5,15 +5,44 @@ versions follow [SemVer](https://semver.org/) — minor bumps for features, patc
 
 ## [Unreleased]
 
+### Fixed
+
+- MCP `resources/list` and `resources/templates/list` advertise only what the
+  token can read. A token limited to one pull request saw the fleet-status
+  resource and the run and project templates, then got an error reading them.
+
+## [0.24.1] - 2026-12-11
+
+### Fixed
+
+- The signed update manifest lists only the full `kern-<tag>-<os>-<arch>`
+  bundles. v0.24.0 also listed the CLI-only archives under keys like
+  `kern-cli-v0.24.0-linux-amd64`, which manifest verification rejects, so
+  v0.24.0 could not self-update the control plane or runners.
+
+## [0.24.0] - 2026-12-11
+
 ### Added
 
 - CLI-only release archives (`kern-cli-<tag>-<os>-<arch>`): `.tar.gz` for
   Linux and macOS, `.zip` for Windows. Windows arm64 joins the release matrix.
 - `install.sh` (Linux/macOS) and `install.ps1` (Windows) install the CLI from
   the latest or a pinned release and verify it against `SHA256SUMS`.
+- Contributor invites (`kern invite create|list|revoke|accept`,
+  `/projects/{project}/invites`). An invite gives one GitHub account a
+  scoped token for a project or a single pull request. Claiming requires
+  approving GitHub's device flow as that account, so a link that leaks into
+  PR history cannot be used by anyone else. PR-scoped tokens can read, rerun
+  and cancel only their PR's runs, over REST and MCP. MCP `tools/list` only
+  advertises tools the token can call. Needs `KERN_GITHUB_CLIENT_ID` with
+  device flow enabled. See `docs/contributor-access.md`.
+- `GET /auth/me` returns the token's grant (scopes, projects, PR, GitHub
+  login); `kern whoami` prints it.
 
 ### Security
 
+- Bump `golang.org/x/net` to v0.64.0 (GO-2026-7051 IDNA CPU exhaustion,
+  GO-2026-7052 HTTP/2 trailer CPU exhaustion).
 - MCP `kern_exec_job` now enforces the same admin scope and admin role as
   `POST /jobs/:id/exec`, and is refused to project-scoped tokens.
 

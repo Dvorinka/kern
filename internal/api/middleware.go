@@ -44,6 +44,8 @@ func (s *Server) requireAuth() gin.HandlerFunc {
 			c.Set(ctxTokenProjects, grant.Projects)
 			c.Set(ctxTokenLabels, grant.Labels)
 			c.Set(ctxTokenCap, grant.MaxConcurrent)
+			c.Set(ctxTokenPR, grant.PullRequest)
+			c.Set(ctxTokenGitHub, grant.GitHubLogin)
 			c.Next()
 			return
 		}

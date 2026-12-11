@@ -217,9 +217,11 @@ jobs:
           binaries = {}
           for line in sums.strip().splitlines():
               sha, fn = line.split(None, 1)
-              key = fn.removeprefix(f"kern-{tag}-").removesuffix(".tar.gz")
-              if key == fn:
+              # Only the full bundles feed self-update; kern-cli-* archives
+              # would otherwise slip in under keys like "kern-cli-<tag>-linux-amd64".
+              if not (fn.startswith(f"kern-{tag}-") and fn.endswith(".tar.gz")):
                   continue
+              key = fn.removeprefix(f"kern-{tag}-").removesuffix(".tar.gz")
               binaries[key] = {"url": f"{base}/{fn}", "sha256": sha}
           doc = {
               "version": tag,

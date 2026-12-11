@@ -1,10 +1,12 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
+	"strconv"
 	"strings"
 
 	"github.com/gin-gonic/gin"
@@ -19,7 +21,84 @@ const (
 	ctxTokenProjects = "kern.token_projects"
 	ctxTokenLabels   = "kern.token_labels"
 	ctxTokenCap      = "kern.token_cap"
+	ctxTokenPR       = "kern.token_pr"
+	ctxTokenGitHub   = "kern.token_github"
 )
+
+// actorFor names who acted on a run. A contributor token acts as its
+// verified GitHub login (GITHUB_ACTOR parity, and it keeps the inviter's
+// email out of runs the contributor triggers); everyone else as their email.
+func actorFor(c *gin.Context, user store.User) string {
+	if login := c.GetString(ctxTokenGitHub); login != "" {
+		return login
+	}
+	return user.Email
+}
+
+// auditAs records an action, tagging invite tokens with the GitHub account
+// and token that acted: the row's actor is the inviter who owns the token.
+func (s *Server) auditAs(ctx context.Context, c *gin.Context, user store.User, action, target string) {
+	login := c.GetString(ctxTokenGitHub)
+	if login == "" {
+		s.Store.Audit(ctx, user.OrgID, &user.ID, action, target)
+		return
+	}
+	id, _ := tokenID(c)
+	s.Store.AuditMeta(ctx, user.OrgID, &user.ID, action, target, map[string]any{
+		"github_login": login, "token_id": id.String(),
+	})
+}
+
+// guestRuns hides email-shaped actors from invite tokens, as the public run
+// view does: a maintainer who reran a contributor's PR stays private.
+func guestRuns(c *gin.Context, runs []store.Run) []store.Run {
+	if c.GetString(ctxTokenGitHub) == "" {
+		return runs
+	}
+	for i := range runs {
+		if strings.Contains(runs[i].Actor, "@") {
+			runs[i].Actor = ""
+		}
+	}
+	return runs
+}
+
+// tokenPR is the pull request a contributor token is limited to; 0 is none.
+func tokenPR(c *gin.Context) int {
+	v, _ := c.Get(ctxTokenPR)
+	n, _ := v.(int)
+	return n
+}
+
+// runPR reads source.pr_number; webhooks store it as a JSON number.
+func runPR(run store.Run) int {
+	var src struct {
+		PR json.Number `json:"pr_number"`
+	}
+	if json.Unmarshal(run.Source, &src) != nil {
+		return 0
+	}
+	n, _ := strconv.Atoi(src.PR.String())
+	return n
+}
+
+// prRouteAllowed is the narrower surface of a PR-scoped contributor token:
+// read its PR's runs, logs and artifacts, and rerun or cancel them. No
+// project settings, dispatch, token minting or cross-PR log search.
+func prRouteAllowed(method, path string) bool {
+	switch path {
+	case "/api/v1/auth/me", "/api/v1/auth/logout", "/api/v1/projects", "/api/v1/projects/:project",
+		"/api/v1/runs", "/api/v1/runs/jobs", "/api/v1/runs/:id", "/api/v1/runs/:id/stream", "/api/v1/runs/:id/diagnose",
+		"/api/v1/artifacts", "/api/v1/artifacts/:id", "/api/v1/artifacts/:id/download",
+		"/api/v1/steps/:stepID/logs", "/api/v1/steps/:stepID/logs/stream", "/api/v1/steps/:stepID/summary",
+		"/api/v1/mcp":
+		return method == http.MethodGet || method == http.MethodHead ||
+			path == "/api/v1/auth/logout" || path == "/api/v1/mcp"
+	case "/api/v1/runs/:id/rerun", "/api/v1/runs/:id/cancel":
+		return method == http.MethodPost
+	}
+	return false
+}
 
 // Token grants limit an API token to projects and a runner-label pool.
 // Empty lists are unrestricted (sessions, and tokens minted without them).
@@ -188,6 +267,10 @@ func (s *Server) constrainGrant() gin.HandlerFunc {
 			fail(c, http.StatusForbidden, "token_scoped", "this token is limited to specific projects")
 			return
 		}
+		if pr := tokenPR(c); pr > 0 && !prRouteAllowed(c.Request.Method, path) {
+			fail(c, http.StatusForbidden, "token_scoped", fmt.Sprintf("this token is limited to pull request #%d", pr))
+			return
+		}
 		if p := c.Param("project"); p != "" && !grantHas(projects, p) {
 			fail(c, http.StatusForbidden, "project_denied", "token cannot access project "+p)
 			return
@@ -214,6 +297,10 @@ func (s *Server) enforceGrantIDs(c *gin.Context, path string) bool {
 			fail(c, http.StatusForbidden, "project_denied", "token cannot access project "+slug)
 			return false
 		}
+		if pr := tokenPR(c); pr > 0 && c.Query("pr") != strconv.Itoa(pr) {
+			fail(c, http.StatusForbidden, "pr_required", fmt.Sprintf("this token must pass ?pr=%d", pr))
+			return false
+		}
 		return true
 	case "/api/v1/runs/jobs":
 		// Every requested run must sit inside the token's projects.
@@ -223,6 +310,14 @@ func (s *Server) enforceGrantIDs(c *gin.Context, path string) bool {
 			if id, err := uuid.Parse(strings.TrimSpace(v)); err == nil {
 				ids = append(ids, id)
 			}
+		}
+		if tokenPR(c) > 0 {
+			for _, id := range ids {
+				if !s.enforceRunGrant(c, id) {
+					return false
+				}
+			}
+			return true
 		}
 		projects, err := s.Store.RunProjects(c.Request.Context(), ids)
 		if err != nil {
@@ -327,6 +422,10 @@ func (s *Server) enforceRunGrant(c *gin.Context, runID uuid.UUID) bool {
 	}
 	user, _ := currentUser(c)
 	if p.OrgID != user.OrgID || !grantHas(tokenProjects(c), p.Slug) {
+		fail(c, http.StatusNotFound, "not_found", "resource not found")
+		return false
+	}
+	if pr := tokenPR(c); pr > 0 && runPR(run) != pr {
 		fail(c, http.StatusNotFound, "not_found", "resource not found")
 		return false
 	}

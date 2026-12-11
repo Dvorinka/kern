@@ -41,6 +41,8 @@ type Server struct {
 	GH      *github.Resolver
 	Geo     *geoip.Resolver
 	limiter *loginLimiter
+	// inviteFlow overrides the GitHub device flow in tests.
+	inviteFlow *github.DeviceFlow
 
 	ghAppsMu  sync.Mutex
 	ghApps    map[uuid.UUID]*github.App // github_apps.id -> lazily built app
@@ -241,6 +243,11 @@ func (s *Server) buildRouter() *gin.Engine {
 	r.POST("/api/v1/auth/cli/poll", s.cliAuthPoll)
 	r.POST("/api/v1/webhooks/github", s.githubWebhook)
 	r.GET("/api/v1/public/runs/:id", s.getPublicRun)
+	// Contributor invite claim: unauthenticated, gated by the link secret
+	// and a GitHub device-flow proof of the invited account.
+	r.GET("/invite/:id", s.invitePage)
+	r.POST("/api/v1/invites/:id/start", s.startInviteClaim)
+	r.POST("/api/v1/invites/:id/claim", s.claimInvite)
 
 	api := r.Group("/api/v1")
 	// auth: any org member; API tokens need the read scope.
@@ -275,6 +282,9 @@ func (s *Server) buildRouter() *gin.Engine {
 		write.POST("/projects/:project/workflows/:workflowID/runs", s.triggerRun)
 		write.POST("/projects/:project/runs", s.triggerRunByPath)
 		write.PATCH("/projects/:project/workflows/:workflowID", s.setWorkflowDisabled)
+		auth.GET("/projects/:project/invites", s.listInvites)
+		write.POST("/projects/:project/invites", s.createInvite)
+		write.DELETE("/projects/:project/invites/:id", s.revokeInvite)
 		admin.GET("/github-app/manifest", s.githubAppManifest)
 		admin.GET("/github-app/callback", s.githubAppCallback)
 		auth.GET("/github-app/status", s.githubAppStatus)
