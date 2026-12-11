@@ -67,10 +67,12 @@ var libPackage = map[string]string{
 // first, then exit-code signatures, then log patterns, then generic.
 // jobMemory is the job container's cgroup ceiling (KERN_JOB_MEMORY); it is
 // surfaced in OOM diagnoses so the operator sees the limit that was hit.
-// daemonAlive probes the host docker daemon lazily — it runs only when the
-// log carries a docker-daemon signature, to tell a dead daemon (infra)
-// apart from a job image that lacks a working docker client (user).
-func diagnose(step StepSpec, exitCode int, logTail, stepErr, jobMemory string, daemonAlive func() bool) *diagnosis {
+// trustLevel distinguishes an intentionally socket-less untrusted job
+// from a trusted job where docker should exist. daemonAlive probes the host
+// docker daemon lazily — it runs only when the log carries a docker-daemon
+// signature, to tell a dead daemon (infra) apart from a job image that lacks
+// a working docker client (user).
+func diagnose(step StepSpec, exitCode int, logTail, stepErr, jobMemory, trustLevel string, daemonAlive func() bool) *diagnosis {
 	d := &diagnosis{}
 	fail := func(kind, summary, suggestion string) *diagnosis {
 		d.Kind, d.Summary, d.Suggestion = kind, summary, suggestion
@@ -85,6 +87,7 @@ func diagnose(step StepSpec, exitCode int, logTail, stepErr, jobMemory string, d
 	// (container create, workspace write, image pull) produce no log, so an
 	// ENOSPC or daemon error would otherwise fall through to script_failure.
 	lower := strings.ToLower(logTail + "\n" + stepErr)
+	untrusted := trustLevel == "fork" || trustLevel == "pull_request"
 	switch {
 	case strings.Contains(stepErr, "timed out"):
 		return fail("step_timeout", "Step exceeded timeout-minutes and was killed",
@@ -93,6 +96,10 @@ func diagnose(step StepSpec, exitCode int, logTail, stepErr, jobMemory string, d
 		return fail("unsupported_action",
 			"The step uses an action KERN does not support yet",
 			"replace the uses: step with a run: equivalent; see docs/compatibility.md")
+	case untrusted && (daemonSigRe.MatchString(lower) || missingBinary(logTail) == "docker"):
+		return fail("docker_unavailable",
+			"Docker is unavailable in untrusted pull-request jobs",
+			"skip Docker-dependent jobs for untrusted PRs, run them on trusted refs, or use a rootless builder when support lands; installing the Docker CLI cannot create the missing socket")
 	case daemonSigRe.MatchString(lower) && daemonAlive != nil && !daemonAlive():
 		// The daemon probe is the discriminator: the same stderr text
 		// appears when a job's own docker CLI has no socket, but then
@@ -259,6 +266,10 @@ func diagnose(step StepSpec, exitCode int, logTail, stepErr, jobMemory string, d
 			d.Remediation = &remediation{Fix: installCommands(pkg)}
 		}
 		return d
+	case strings.Contains(lower, "<<<<<<<") || strings.Contains(lower, "found '<<'") || strings.Contains(lower, "found '>>'"):
+		return fail("conflict_markers",
+			"Unresolved merge-conflict markers are present in the checked-out source",
+			"finish or redo the rebase/merge, remove <<<<<<<, ======= and >>>>>>> markers, and push the resolved branch")
 	case strings.Contains(lower, "compilationerrorexception") ||
 		strings.Contains(lower, "compilation error. see log") ||
 		strings.Contains(lower, "unresolved reference") ||

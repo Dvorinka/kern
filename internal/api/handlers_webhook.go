@@ -343,7 +343,7 @@ func parsePRTrigger(body []byte, event string) (*ghTrigger, string, string) {
 			extra: map[string]any{
 				"pr_number": p.Number, "head_ref": pr.Head.Ref, "head_sha": pr.Head.SHA,
 				"action": p.Action, "base_ref": pr.Base.Ref, "base_sha": pr.Base.SHA,
-				"head_repo": pr.Head.Repo.FullName, "base_clone_url": p.Repository.CloneURL,
+				"head_repo": pr.Head.Repo.FullName, "head_repo_fork": pr.Head.Repo.Fork, "base_clone_url": p.Repository.CloneURL,
 			},
 			matches: func(_ context.Context, plan *workflows.Plan) (bool, string) {
 				return pullRequestMatchesPlan(plan, event, p.Action, pr.Base.Ref)
@@ -370,7 +370,7 @@ func parsePRTrigger(body []byte, event string) (*ghTrigger, string, string) {
 		extra: map[string]any{
 			"pr_number": p.Number, "head_ref": pr.Head.Ref, "head_sha": pr.Head.SHA,
 			"action": p.Action, "base_ref": pr.Base.Ref, "base_sha": pr.Base.SHA,
-			"head_repo": pr.Head.Repo.FullName, "base_clone_url": p.Repository.CloneURL,
+			"head_repo": pr.Head.Repo.FullName, "head_repo_fork": pr.Head.Repo.Fork, "base_clone_url": p.Repository.CloneURL,
 		},
 		matches: func(_ context.Context, plan *workflows.Plan) (bool, string) {
 			return pullRequestMatchesPlan(plan, event, p.Action, pr.Base.Ref)

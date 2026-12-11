@@ -53,6 +53,13 @@ Docker-action and lifecycle-hook sibling containers
 (`internal/runner/dockeraction.go`, `lifecycle.go`) receive the same
 hardening flags as the job container.
 
+Operator-managed runner environment overrides are withheld from
+egress-restricted `fork` jobs. Those jobs execute hostile code, and runner
+env commonly carries private mirror endpoints, internal hosts, credentials
+or fleet tuning that is both sensitive and unreachable through the
+allowlisted proxy. Trusted/unrestricted jobs keep the documented override
+behavior.
+
 **Residual, by design:** the privileged tier mounts the host Docker socket.
 That is root-equivalent on the runner host — it is the documented price of
 `docker`/`compose` step parity and is why `fork`/`pull_request`/`deployment`

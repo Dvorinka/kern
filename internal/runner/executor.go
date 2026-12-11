@@ -1012,10 +1012,15 @@ func (e *executor) jobEnv() map[string]string {
 	// Operator-managed runner env fills keys the system env doesn't own —
 	// app values beat container/env-file defaults (jobEnv goes out as docker
 	// -e, which wins over --env-file) but never the GITHUB_*/RUNNER_*
-	// contract keys above.
-	for k, v := range e.runnerEnv {
-		if _, taken := env[k]; !taken {
-			env[k] = v
+	// contract keys above. Egress-restricted fork jobs are hostile and must
+	// not inherit operator environment at all: mirror endpoints, internal
+	// hosts, credentials and other fleet configuration are both private and
+	// usually unreachable through the allowlist proxy.
+	if !e.egressRestricted() {
+		for k, v := range e.runnerEnv {
+			if _, taken := env[k]; !taken {
+				env[k] = v
+			}
 		}
 	}
 	if b, _ := e.claim.Run.Source["base_ref"].(string); b != "" {

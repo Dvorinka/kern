@@ -416,7 +416,7 @@ export function RunnersPage() {
 												title={
 													envCount > 0
 														? `Env overrides (${envCount}): ${Object.keys(r.env).join(", ")}`
-														: "Env overrides for every job on this runner"
+														: "Env overrides for unrestricted jobs on this runner"
 												}
 												onClick={() => setEnvEdit((g) => (g === r.id ? null : r.id))}
 											>
@@ -633,7 +633,7 @@ function EnrollCard({ onDone }: { onDone: () => void }) {
 					{mint.error && <span className="text-xs text-[var(--err)]">{mint.error.message}</span>}
 					<div className="w-full">
 						<label className="mb-1 block text-[11px] text-[var(--faint)]">
-							initial env overrides (KEY=VALUE per line — applied to every job on this runner)
+							initial env overrides (KEY=VALUE per line — withheld from egress-restricted fork jobs)
 						</label>
 						<textarea
 							className="w-full rounded-lg border border-[var(--line)] bg-[var(--bg)] px-3 py-2 font-mono text-xs"
@@ -650,9 +650,9 @@ function EnrollCard({ onDone }: { onDone: () => void }) {
 }
 
 // EnvEditor manages the operator env override map — KEY=VALUE lines merged
-// into every job's environment on this runner (app values win over
-// container/env-file defaults; GITHUB_*/RUNNER_* contract keys are protected
-// server-side).
+// into unrestricted jobs on this runner (app values win over container/env-file
+// defaults; GITHUB_*/RUNNER_* contract keys are protected server-side).
+// Egress-restricted fork jobs receive none of these values.
 function EnvEditor({ runner, onDone }: { runner: Runner; onDone: () => void }) {
 	const qc = useQueryClient();
 	const [draft, setDraft] = useState(() =>
