@@ -123,6 +123,7 @@ func TestDiagnoseDockerUnavailableInUntrustedJob(t *testing.T) {
 	}{
 		{"missing socket", "Cannot connect to the Docker daemon at unix:///var/run/docker.sock. Is the docker daemon running?\n"},
 		{"missing cli", "bash: line 2: docker: command not found\n"},
+		{"kern step script", "/kern/scripts/step-2-2.body.sh: line 1: docker: command not found\n"},
 	} {
 		d := diagnose(StepSpec{}, 1, tc.tail, "", "6g", "fork", func() bool { return true })
 		if d.Kind != "docker_unavailable" {
