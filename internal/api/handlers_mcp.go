@@ -787,6 +787,7 @@ func (s *Server) mcpCall(c *gin.Context, req rpcRequest) *rpcResponse {
 						source["head_ref"] = pr.Head.Ref
 						source["head_sha"] = pr.Head.SHA
 						source["head_repo"] = pr.Head.RepoFullName
+						source["head_repo_fork"] = pr.Head.RepoFork
 						source["base_ref"] = pr.Base.Ref
 						source["base_sha"] = pr.Base.SHA
 					}
@@ -1109,6 +1110,16 @@ func (s *Server) mcpCall(c *gin.Context, req rpcRequest) *rpcResponse {
 	case "kern_optimize_project":
 		out, err = s.mcpOptimizeProject(ctx, user, mcpArgStringOr(call.Arguments, "project"))
 	case "kern_exec_job":
+		// Mirror POST /jobs/:id/exec exactly: exec enters a trusted job's
+		// environment, so it stays behind admin role plus admin token scope.
+		if !scopeAllows(c, "admin") {
+			err = fmt.Errorf("token requires the admin scope")
+			break
+		}
+		if roleRank(user.Role) < roleRank("admin") {
+			err = fmt.Errorf("requires the admin role")
+			break
+		}
 		jobID, perr := uuid.Parse(mcpArgStringOr(call.Arguments, "job_id"))
 		command := strings.TrimSpace(mcpArgStringOr(call.Arguments, "command"))
 		if perr != nil || command == "" {
@@ -1190,7 +1201,11 @@ func (s *Server) mcpToolAllowed(c *gin.Context, name string, args map[string]jso
 		if !grantHas(granted, mcpArgStringOr(args, "project")) {
 			return projectDenied
 		}
-	case "kern_remediate_job", "kern_approve_deployment", "kern_exec_job":
+	case "kern_exec_job":
+		// The matching REST route is outside grantRouteAllowed. Exec enters a
+		// trusted job's environment, so scoped tokens must never reach it.
+		return fmt.Errorf("tool %q is not available to project-scoped tokens", name)
+	case "kern_remediate_job", "kern_approve_deployment":
 		jobID, perr := uuid.Parse(mcpArgStringOr(args, "job_id"))
 		if perr != nil {
 			return fmt.Errorf("job_id must be a UUID")

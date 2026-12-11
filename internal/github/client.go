@@ -132,6 +132,7 @@ type PullRequestInfo struct {
 		Ref          string
 		SHA          string
 		RepoFullName string
+		RepoFork     bool
 	}
 	Base struct {
 		Ref string
@@ -153,6 +154,7 @@ func (c *Client) PullRequest(ctx context.Context, repo string, number int) (*Pul
 			SHA  string `json:"sha"`
 			Repo *struct {
 				FullName string `json:"full_name"`
+				Fork     bool   `json:"fork"`
 			} `json:"repo"`
 		} `json:"head"`
 		Base struct {
@@ -167,6 +169,7 @@ func (c *Client) PullRequest(ctx context.Context, repo string, number int) (*Pul
 	pr.Head.Ref, pr.Head.SHA = raw.Head.Ref, raw.Head.SHA
 	if raw.Head.Repo != nil {
 		pr.Head.RepoFullName = raw.Head.Repo.FullName
+		pr.Head.RepoFork = raw.Head.Repo.Fork
 	}
 	pr.Base.Ref, pr.Base.SHA = raw.Base.Ref, raw.Base.SHA
 	return pr, nil

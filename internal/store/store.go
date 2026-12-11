@@ -306,7 +306,7 @@ type Runner struct {
 	// renders the default marker.
 	Icon string `json:"icon"`
 	// Env is the operator-managed env override map delivered on heartbeat
-	// and merged into every job's base env — app-set values win over
+	// and merged into unrestricted jobs' base env — app-set values win over
 	// container and env-file defaults.
 	Env map[string]string `json:"env"`
 	// DiskAlerted latches while the runner's free-space sample sits below

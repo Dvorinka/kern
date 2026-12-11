@@ -35,6 +35,7 @@ func TestDiagnose(t *testing.T) {
 		{"conn reset", 1, "read tcp 10.0.0.5:443: read: connection reset by peer\n", "", "network", false},
 		{"npm socket timeout", 1, "npm ERR! network request to https://registry.npmjs.org failed, reason: ESOCKETTIMEDOUT\n", "", "network", false},
 		{"kotlin compile beats network noise", 1, "Could not GET 'https://repo.maven.apache.org/maven2/x/y.pom'. Received status code 502 from server: Bad Gateway\ne: file:///workspace/engine-core/src/test/java/dev/example/SolarCalculatorTest.kt:8:12 Unresolved reference 'Assert'\ne: file:///workspace/engine-core/src/test/java/dev/example/SolarCalculatorTest.kt:21:4 Unresolved reference 'assertEquals'\norg.gradle.api.tasks.compile.CompilationErrorException: Compilation error. See log for more details\n", "", "compile_error", false},
+		{"go conflict marker", 2, "internal/api/router.go:45: expected '}', found '<<'\n", "", "conflict_markers", false},
 		{"generic", 2, "make: *** [all] Error 1\n", "", "script_failure", false},
 		{"gh curated fix", 127, "bash: line 4: gh: command not found\n", "", "missing_binary", true},
 		{"minisign curated fix", 127, "sh: minisign: not found\n", "", "missing_binary", true},
@@ -50,7 +51,7 @@ func TestDiagnose(t *testing.T) {
 		{"windows archive lock", 1, "error: failed to build archive: failed to remove temporary directory: The process cannot access the file because it is being used by another process. (os error 32)\n", "", "windows_file_lock", false},
 	}
 	for _, tc := range cases {
-		d := diagnose(StepSpec{}, tc.code, tc.tail, tc.stepErr, "6g", func() bool { return true })
+		d := diagnose(StepSpec{}, tc.code, tc.tail, tc.stepErr, "6g", "trusted", func() bool { return true })
 		if d.Kind != tc.wantKind {
 			t.Errorf("%s: kind=%s want %s", tc.name, d.Kind, tc.wantKind)
 		}
@@ -67,7 +68,7 @@ func TestDiagnoseKotlinCompileDoesNotRecommendRetry(t *testing.T) {
 	tail := "Could not GET 'https://repo.maven.apache.org/maven2/x/y.pom'. Received status code 502 from server: Bad Gateway\n" +
 		"e: file:///workspace/engine-core/src/test/java/dev/example/SolarCalculatorTest.kt:8:12 Unresolved reference 'Assert'\n" +
 		"org.gradle.api.tasks.compile.CompilationErrorException: Compilation error. See log for more details\n"
-	d := diagnose(StepSpec{}, 1, tail, "", "6g", func() bool { return true })
+	d := diagnose(StepSpec{}, 1, tail, "", "6g", "trusted", func() bool { return true })
 	if d.Kind != "compile_error" {
 		t.Fatalf("kind = %q, want compile_error", d.Kind)
 	}
@@ -81,22 +82,22 @@ func TestDiagnoseDaemonGone(t *testing.T) {
 	dead := func() bool { return false }
 	live := func() bool { return true }
 
-	if d := diagnose(StepSpec{}, 1, tail, "", "6g", dead); d.Kind != "daemon_gone" {
+	if d := diagnose(StepSpec{}, 1, tail, "", "6g", "trusted", dead); d.Kind != "daemon_gone" {
 		t.Fatalf("dead daemon = %q, want daemon_gone", d.Kind)
 	}
 	// The same stderr text from a job's own docker client is user error:
 	// the host daemon still answers the probe, so it must not claim infra.
-	if d := diagnose(StepSpec{}, 1, tail, "", "6g", live); d.Kind == "daemon_gone" {
+	if d := diagnose(StepSpec{}, 1, tail, "", "6g", "trusted", live); d.Kind == "daemon_gone" {
 		t.Fatalf("live daemon must not classify daemon_gone, got %q", d.Kind)
 	}
 	// A live probe also keeps docker-daemon text from stealing real classes.
-	if d := diagnose(StepSpec{}, 137, tail, "", "6g", live); d.Kind != "oom" {
+	if d := diagnose(StepSpec{}, 137, tail, "", "6g", "trusted", live); d.Kind != "oom" {
 		t.Fatalf("137 with live daemon = %q, want oom", d.Kind)
 	}
 }
 
 func TestDiagnoseOOMSurfacesCeiling(t *testing.T) {
-	d := diagnose(StepSpec{}, 137, "", "", "6g", func() bool { return true })
+	d := diagnose(StepSpec{}, 137, "", "", "6g", "trusted", func() bool { return true })
 	if !strings.Contains(d.Summary, "6g") || !strings.Contains(d.Suggestion, "6g") {
 		t.Fatalf("oom diagnosis must name the memory ceiling: %+v", d)
 	}
@@ -112,5 +113,46 @@ func TestMissingBinaryName(t *testing.T) {
 	cmds := installCommands("jq")
 	if len(cmds) != 1 || !strings.Contains(cmds[0], "apt-get") || !strings.Contains(cmds[0], "apk") {
 		t.Fatalf("unexpected fix plan: %v", cmds)
+	}
+}
+
+func TestDiagnoseDockerUnavailableInUntrustedJob(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		tail string
+	}{
+		{"missing socket", "Cannot connect to the Docker daemon at unix:///var/run/docker.sock. Is the docker daemon running?\n"},
+		{"missing cli", "bash: line 2: docker: command not found\n"},
+		{"kern step script", "/kern/scripts/step-2-2.body.sh: line 1: docker: command not found\n"},
+	} {
+		d := diagnose(StepSpec{}, 1, tc.tail, "", "6g", "fork", func() bool { return true })
+		if d.Kind != "docker_unavailable" {
+			t.Fatalf("%s: kind=%q want docker_unavailable", tc.name, d.Kind)
+		}
+		if !strings.Contains(d.Suggestion, "trusted refs") || strings.Contains(d.Suggestion, "install it in a prior step") {
+			t.Fatalf("%s: misleading suggestion: %q", tc.name, d.Suggestion)
+		}
+	}
+}
+
+func TestDiagnoseForkEgressBlocked(t *testing.T) {
+	for _, tc := range []struct {
+		name, tail, host string
+	}{
+		// Shapes of the herald PR #120 failures (mirror address replaced).
+		{"pnpm", " ERR_PNPM_FETCH_403  GET http://192.0.2.10/npm/pnpm: Forbidden - 403\n", "192.0.2.10"},
+		{"go", "go: github.com/jackc/pgx/v5@v5.7.1: reading http://192.0.2.10/gomod/github.com/jackc/pgx/v5/@v/v5.7.1.mod: 403 Forbidden\n", "192.0.2.10"},
+		{"curl connect", "curl: (56) CONNECT tunnel failed, response 403\n", "a non-allowlisted host"},
+		{"npm connect", "npm error request to https://registry.example.com/x failed, reason: tunneling socket could not be established, statusCode=403\n", "registry.example.com"},
+		{"proxy body", "kern egress: destination not in allowlist\n", "a non-allowlisted host"},
+	} {
+		d := diagnose(StepSpec{}, 1, tc.tail, "", "6g", "fork", func() bool { return true })
+		if d.Kind != "egress_blocked" || !strings.Contains(d.Summary, tc.host) {
+			t.Fatalf("%s: got %q / %q", tc.name, d.Kind, d.Summary)
+		}
+	}
+	// Trusted jobs have no proxy: a 403 there is the script's own problem.
+	if d := diagnose(StepSpec{}, 1, " ERR_PNPM_FETCH_403  GET http://192.0.2.10/npm/pnpm: Forbidden - 403\n", "", "6g", "trusted", nil); d.Kind == "egress_blocked" {
+		t.Fatal("trusted job must not be diagnosed as egress_blocked")
 	}
 }

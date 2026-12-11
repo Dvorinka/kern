@@ -970,3 +970,24 @@ func TestJobCacheDirUntrustedIsWritableByJobUser(t *testing.T) {
 		t.Fatalf("untrusted job cache mode = %o, want 777", got)
 	}
 }
+
+// Fork jobs are hostile and sit behind the egress-allowlist proxy. Operator
+// runner env (private mirrors, internal endpoints, credentials) must not
+// cross into that sandbox; trusted jobs keep the documented env overrides.
+func TestJobEnvRunnerEnvTrustBoundary(t *testing.T) {
+	e := &executor{
+		cfg:       Config{WorkRoot: t.TempDir(), Name: "test"},
+		c:         &client{},
+		claim:     &Claim{Run: ClaimRun{TrustLevel: "fork"}},
+		runnerEnv: map[string]string{"GOPROXY": "https://goproxy.internal", "AOSP_HOME": "/opt/android"},
+	}
+	for _, key := range []string{"GOPROXY", "AOSP_HOME"} {
+		if got, ok := e.jobEnv()[key]; ok {
+			t.Fatalf("fork job inherited runner env %s=%q", key, got)
+		}
+	}
+	e.claim.Run.TrustLevel = "trusted"
+	if got := e.jobEnv()["GOPROXY"]; got != "https://goproxy.internal" {
+		t.Fatalf("trusted job lost runner env, GOPROXY=%q", got)
+	}
+}

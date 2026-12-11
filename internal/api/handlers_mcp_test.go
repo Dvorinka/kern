@@ -222,3 +222,61 @@ func TestMCPBodyReadErrors(t *testing.T) {
 		}
 	})
 }
+
+// kern_exec_job mirrors the admin-only REST exec route. Regression coverage
+// for the MCP bypass: a read token or non-admin member must be refused before
+// the shared exec-session code is reached.
+func TestMCPExecJobRequiresAdminScopeAndRole(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	for _, tc := range []struct {
+		name   string
+		kind   string
+		role   string
+		scopes []string
+		want   string
+	}{
+		{"read token", "api_token", "owner", []string{"read"}, "token requires the admin scope"},
+		{"write token", "api_token", "admin", []string{"read", "write"}, "token requires the admin scope"},
+		{"member session", "session", "member", nil, "requires the admin role"},
+		{"member admin token", "api_token", "member", []string{"admin"}, "requires the admin role"},
+	} {
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		c.Request = httptest.NewRequest(http.MethodPost, "/api/v1/mcp", nil)
+		c.Set(ctxUser, store.User{Role: tc.role})
+		c.Set(ctxAuthKind, tc.kind)
+		c.Set(ctxAPIScopes, tc.scopes)
+		params := json.RawMessage(`{"name":"kern_exec_job","arguments":{"job_id":"` + uuid.NewString() + `","command":"id"}}`)
+		resp := (&Server{}).mcpCall(c, rpcRequest{ID: json.RawMessage(`1`), Params: params})
+		if resp == nil {
+			t.Fatalf("%s: no response", tc.name)
+		}
+		data, err := json.Marshal(resp.Result)
+		if err != nil {
+			t.Fatalf("%s: marshal result: %v", tc.name, err)
+		}
+		if !strings.Contains(string(data), tc.want) {
+			t.Fatalf("%s: result %s does not contain %q", tc.name, data, tc.want)
+		}
+	}
+}
+
+func TestMCPExecJobDeniedToProjectScopedTokens(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	w := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(w)
+	c.Request = httptest.NewRequest(http.MethodPost, "/api/v1/mcp", nil)
+	c.Set(ctxUser, store.User{Role: "owner"})
+	c.Set(ctxAuthKind, "api_token")
+	c.Set(ctxAPIScopes, []string{"admin"})
+	c.Set(ctxTokenProjects, []string{"herald"})
+	params := json.RawMessage(`{"name":"kern_exec_job","arguments":{"job_id":"` + uuid.NewString() + `","command":"id"}}`)
+	resp := (&Server{}).mcpCall(c, rpcRequest{ID: json.RawMessage(`1`), Params: params})
+	data, err := json.Marshal(resp.Result)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), "not available to project-scoped tokens") {
+		t.Fatalf("project-scoped exec was not denied: %s", data)
+	}
+}

@@ -179,7 +179,7 @@ type Agent struct {
 	// `docker version` is an exec, and labels() is built per registration.
 	dockerFn func() bool
 	// envOverrides carries operator-managed env from heartbeats, merged
-	// into every job's base env (app values win over container defaults).
+	// into unrestricted jobs' base env (app values win over container defaults).
 	envMu        sync.RWMutex
 	envOverrides map[string]string
 	// toolsetMu guards the org-declared host toolset (#344): toolset is
