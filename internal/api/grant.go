@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -23,6 +24,44 @@ const (
 	ctxTokenPR       = "kern.token_pr"
 	ctxTokenGitHub   = "kern.token_github"
 )
+
+// actorFor names who acted on a run. A contributor token acts as its
+// verified GitHub login (GITHUB_ACTOR parity, and it keeps the inviter's
+// email out of runs the contributor triggers); everyone else as their email.
+func actorFor(c *gin.Context, user store.User) string {
+	if login := c.GetString(ctxTokenGitHub); login != "" {
+		return login
+	}
+	return user.Email
+}
+
+// auditAs records an action, tagging invite tokens with the GitHub account
+// and token that acted: the row's actor is the inviter who owns the token.
+func (s *Server) auditAs(ctx context.Context, c *gin.Context, user store.User, action, target string) {
+	login := c.GetString(ctxTokenGitHub)
+	if login == "" {
+		s.Store.Audit(ctx, user.OrgID, &user.ID, action, target)
+		return
+	}
+	id, _ := tokenID(c)
+	s.Store.AuditMeta(ctx, user.OrgID, &user.ID, action, target, map[string]any{
+		"github_login": login, "token_id": id.String(),
+	})
+}
+
+// guestRuns hides email-shaped actors from invite tokens, as the public run
+// view does: a maintainer who reran a contributor's PR stays private.
+func guestRuns(c *gin.Context, runs []store.Run) []store.Run {
+	if c.GetString(ctxTokenGitHub) == "" {
+		return runs
+	}
+	for i := range runs {
+		if strings.Contains(runs[i].Actor, "@") {
+			runs[i].Actor = ""
+		}
+	}
+	return runs
+}
 
 // tokenPR is the pull request a contributor token is limited to; 0 is none.
 func tokenPR(c *gin.Context) int {

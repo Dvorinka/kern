@@ -136,6 +136,11 @@ func (s *Server) me(c *gin.Context) {
 		s.internalError(c, err)
 		return
 	}
+	if login := c.GetString(ctxTokenGitHub); login != "" {
+		// Invite tokens are owned by the inviter; the contributor holding one
+		// must not learn the inviter's email or name.
+		user.Email, user.Name = "", "@"+login
+	}
 	out := gin.H{"user": user, "prefs": prefs}
 	if c.GetString(ctxAuthKind) == "api_token" {
 		scopes, _ := c.Get(ctxAPIScopes)

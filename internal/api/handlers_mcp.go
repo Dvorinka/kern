@@ -544,7 +544,7 @@ func (s *Server) mcpCall(c *gin.Context, req rpcRequest) *rpcResponse {
 		if err == nil {
 			var runs []store.Run
 			runs, _, err = s.Store.Runs(ctx, f)
-			out = runs
+			out = guestRuns(c, runs)
 		}
 	case "kern_get_run":
 		id, perr := s.mcpResolveRunID(c, mcpArgStringOr(call.Arguments, "run_id"))
@@ -574,7 +574,7 @@ func (s *Server) mcpCall(c *gin.Context, req rpcRequest) *rpcResponse {
 				views = append(views, jobView{Job: j, Steps: stepsByJob[j.ID]})
 			}
 			if err == nil {
-				out = map[string]any{"run": run, "jobs": views}
+				out = map[string]any{"run": guestRuns(c, []store.Run{run})[0], "jobs": views}
 			}
 		}
 	case "kern_step_log":
@@ -830,7 +830,7 @@ func (s *Server) mcpCall(c *gin.Context, req rpcRequest) *rpcResponse {
 			Event:             event,
 			Ref:               ref,
 			SHA:               firstNonEmpty(sha, version.CommitSHA),
-			Actor:             user.Email,
+			Actor:             actorFor(c, user),
 			TrustLevel:        "trusted",
 			Source:            source,
 			Inputs:            inputs,
@@ -871,12 +871,12 @@ func (s *Server) mcpCall(c *gin.Context, req rpcRequest) *rpcResponse {
 			_ = json.Unmarshal(raw, &jobNames)
 		}
 		if failed || len(jobNames) > 0 {
-			n, rjerr := s.Store.RerunJobs(ctx, orig.ID, jobNames)
+			n, rjerr := s.Store.RerunJobs(ctx, orig.ID, jobNames, dispatchTokenID(c))
 			if rjerr != nil {
 				err = rjerr
 				break
 			}
-			s.Store.Audit(ctx, user.OrgID, &user.ID, "run.rerun_jobs", orig.ID.String())
+			s.auditAs(ctx, c, user, "run.rerun_jobs", orig.ID.String())
 			var run store.Run
 			run, err = s.Store.Run(ctx, orig.ID)
 			if err == nil {
@@ -895,7 +895,7 @@ func (s *Server) mcpCall(c *gin.Context, req rpcRequest) *rpcResponse {
 			Ref:               orig.Ref,
 			SHA:               orig.SHA,
 			CommitMessage:     orig.CommitMessage,
-			Actor:             user.Email,
+			Actor:             actorFor(c, user),
 			TrustLevel:        orig.TrustLevel,
 			Source:            source,
 			ConcurrencyGroup:  orig.ConcurrencyGroup,
@@ -907,7 +907,7 @@ func (s *Server) mcpCall(c *gin.Context, req rpcRequest) *rpcResponse {
 			if orig.Status == "cancelled" || orig.Conclusion == "cancelled" {
 				_, _ = s.Store.ClearRun(ctx, orig.ID)
 			}
-			s.Store.Audit(ctx, user.OrgID, &user.ID, "run.rerun", orig.ID.String())
+			s.auditAs(ctx, c, user, "run.rerun", orig.ID.String())
 			out = run
 		}
 	case "kern_list_secrets":
@@ -1016,7 +1016,7 @@ func (s *Server) mcpCall(c *gin.Context, req rpcRequest) *rpcResponse {
 			var run store.Run
 			run, err = s.Store.CancelRun(ctx, id)
 			if err == nil {
-				s.Store.Audit(ctx, user.OrgID, &user.ID, "run.cancel", id.String())
+				s.auditAs(ctx, c, user, "run.cancel", id.String())
 				out = run
 			}
 		}

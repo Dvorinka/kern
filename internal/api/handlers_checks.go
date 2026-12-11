@@ -62,7 +62,7 @@ func (s *Server) actOnCheckRun(ctx context.Context, body []byte) (status, detail
 	if jobKey != "" {
 		keys = []string{jobKey}
 	}
-	n, err := s.Store.RerunJobs(ctx, runID, keys)
+	n, err := s.Store.RerunJobs(ctx, runID, keys, uuid.Nil)
 	if err != nil {
 		return "ignored", fmt.Sprintf("rerequest %s #%d: %s", run.WorkflowName, run.RunNumber, err)
 	}
@@ -89,7 +89,7 @@ func (s *Server) actOnCheckSuite(ctx context.Context, body []byte) (status, deta
 	}
 	var parts []string
 	for _, run := range runs {
-		n, err := s.Store.RerunJobs(ctx, run.ID, nil)
+		n, err := s.Store.RerunJobs(ctx, run.ID, nil, uuid.Nil)
 		if err != nil {
 			parts = append(parts, fmt.Sprintf("%s #%d (%s)", run.WorkflowName, run.RunNumber, err))
 			continue

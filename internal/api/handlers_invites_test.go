@@ -168,13 +168,22 @@ func TestContributorInviteEndToEnd(t *testing.T) {
 			ProjectID: p.ID, WorkflowID: wf.ID, WorkflowVersionID: wfv.ID,
 			Event: "pull_request", Ref: fmt.Sprintf("refs/pull/%d/head", pr), SHA: "deadbeef",
 			Source: map[string]any{"pr_number": pr},
-		}, nil)
+		}, []store.JobSeed{{Key: "test", JobKey: "test", Name: "test", Needs: []string{}, RunsOn: []string{"linux"}}})
 		if err != nil {
 			t.Fatalf("run: %v", err)
 		}
 		return run
 	}
 	mine, other := mkRun(120), mkRun(121)
+	// PR 120's run failed, and a maintainer had rerun it from the dashboard.
+	for _, q := range []string{
+		`UPDATE workflow_runs SET status = 'completed', conclusion = 'failure', actor = 'maintainer@example.com' WHERE id = $1`,
+		`UPDATE jobs SET status = 'completed', conclusion = 'failure' WHERE run_id = $1`,
+	} {
+		if _, err := st.Pool().Exec(ctx, q, mine.ID); err != nil {
+			t.Fatalf("seed: %v", err)
+		}
+	}
 
 	ownerTok, ownerHash, _ := auth.NewToken(auth.APIPrefix)
 	if _, err := st.CreateAPIToken(ctx, owner.ID, "it-admin", auth.TokenPrefix(ownerTok), ownerHash,
@@ -250,6 +259,8 @@ func TestContributorInviteEndToEnd(t *testing.T) {
 		t.Fatalf("claim: %d %v", code, out)
 	}
 	tok, _ := out["token"].(string)
+	record, _ := out["record"].(map[string]any)
+	tokID, _ := record["id"].(string)
 	if !strings.HasPrefix(tok, auth.APIPrefix) {
 		t.Fatalf("claim returned no token: %v", out)
 	}
@@ -280,6 +291,30 @@ func TestContributorInviteEndToEnd(t *testing.T) {
 	grant, _ := me["grant"].(map[string]any)
 	if grant["pull_request"] != float64(120) || grant["github_login"] != "VestyxDev" {
 		t.Fatalf("auth/me grant = %v", grant)
+	}
+	// The token is owned by the inviter, but the contributor must not learn
+	// the inviter's (or any maintainer's) email.
+	if u, _ := me["user"].(map[string]any); u["email"] != "" || u["name"] != "@VestyxDev" {
+		t.Fatalf("auth/me leaks the inviter: %v", u)
+	}
+	if _, got := call("GET", "/api/v1/runs/"+mine.ID.String(), tok, ""); strings.Contains(fmt.Sprint(got), "maintainer@example.com") {
+		t.Fatalf("run actor email leaked to invite token: %v", got["run"])
+	}
+
+	// rerun --failed is in place; it must still count against the invite's
+	// concurrency cap and be attributed to the contributor.
+	expect("POST", "/api/v1/runs/"+mine.ID.String()+"/rerun", `{"failed":true}`, 200)
+	var dispatch *uuid.UUID
+	if err := st.Pool().QueryRow(ctx, `SELECT dispatch_token_id FROM workflow_runs WHERE id = $1`, mine.ID).Scan(&dispatch); err != nil {
+		t.Fatal(err)
+	}
+	if dispatch == nil || dispatch.String() != tokID {
+		t.Fatalf("rerun dispatch_token_id = %v, want invite token %s", dispatch, tokID)
+	}
+	var auditLogin string
+	if err := st.Pool().QueryRow(ctx, `SELECT metadata->>'github_login' FROM audit_events
+		WHERE action = 'run.rerun_jobs' AND target = $1 ORDER BY created_at DESC LIMIT 1`, mine.ID.String()).Scan(&auditLogin); err != nil || auditLogin != "VestyxDev" {
+		t.Fatalf("rerun audit github_login = %q, %v", auditLogin, err)
 	}
 
 	mcp := func(body string) string {
