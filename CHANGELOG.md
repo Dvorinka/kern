@@ -19,6 +19,9 @@ versions follow [SemVer](https://semver.org/) — minor bumps for features, patc
 - Docker failures in untrusted pull-request jobs diagnose as
   `docker_unavailable` with an accurate suggestion; committed merge-conflict
   markers diagnose as `conflict_markers`.
+- Fork jobs refused by the egress allowlist proxy diagnose as
+  `egress_blocked`, naming the blocked host, instead of a generic
+  `script_failure`. The class is not retried.
 - `pull_request` event payloads include `head.repo.fork`.
 - Corrected reversed macOS amd64/arm64 checksums in the `osv-scanner` toolset
   self-heal plan; both values now match the upstream v2.7.1 SHA256SUMS.

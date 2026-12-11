@@ -134,3 +134,25 @@ func TestDiagnoseDockerUnavailableInUntrustedJob(t *testing.T) {
 		}
 	}
 }
+
+func TestDiagnoseForkEgressBlocked(t *testing.T) {
+	for _, tc := range []struct {
+		name, tail, host string
+	}{
+		// Shapes of the herald PR #120 failures (mirror address replaced).
+		{"pnpm", " ERR_PNPM_FETCH_403  GET http://192.0.2.10/npm/pnpm: Forbidden - 403\n", "192.0.2.10"},
+		{"go", "go: github.com/jackc/pgx/v5@v5.7.1: reading http://192.0.2.10/gomod/github.com/jackc/pgx/v5/@v/v5.7.1.mod: 403 Forbidden\n", "192.0.2.10"},
+		{"curl connect", "curl: (56) CONNECT tunnel failed, response 403\n", "a non-allowlisted host"},
+		{"npm connect", "npm error request to https://registry.example.com/x failed, reason: tunneling socket could not be established, statusCode=403\n", "registry.example.com"},
+		{"proxy body", "kern egress: destination not in allowlist\n", "a non-allowlisted host"},
+	} {
+		d := diagnose(StepSpec{}, 1, tc.tail, "", "6g", "fork", func() bool { return true })
+		if d.Kind != "egress_blocked" || !strings.Contains(d.Summary, tc.host) {
+			t.Fatalf("%s: got %q / %q", tc.name, d.Kind, d.Summary)
+		}
+	}
+	// Trusted jobs have no proxy: a 403 there is the script's own problem.
+	if d := diagnose(StepSpec{}, 1, " ERR_PNPM_FETCH_403  GET http://192.0.2.10/npm/pnpm: Forbidden - 403\n", "", "6g", "trusted", nil); d.Kind == "egress_blocked" {
+		t.Fatal("trusted job must not be diagnosed as egress_blocked")
+	}
+}

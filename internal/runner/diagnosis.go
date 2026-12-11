@@ -37,6 +37,8 @@ var (
 	sharedLibRe    = regexp.MustCompile(`error while loading shared libraries: ([a-zA-Z0-9._+\-]+\.so[0-9.]*)`)
 	daemonSigRe    = regexp.MustCompile(`(?i)cannot connect to the docker daemon|is the docker daemon running|error during connect|docker\.sock: connect:`)
 	pkgNameRe      = regexp.MustCompile(`^[a-zA-Z0-9._+-]{1,64}$`)
+	urlHostRe      = regexp.MustCompile(`(?i)https?://([a-z0-9.\-]+(?::[0-9]+)?)`)
+	forbiddenRe    = regexp.MustCompile(`(?i)\b403\b|forbidden|statuscode=403`)
 )
 
 // unfixablePkg lists missing commands whose package install cannot fix the
@@ -100,6 +102,13 @@ func diagnose(step StepSpec, exitCode int, logTail, stepErr, jobMemory, trustLev
 		return fail("docker_unavailable",
 			"Docker is unavailable in untrusted pull-request jobs",
 			"skip Docker-dependent jobs for untrusted PRs, run them on trusted refs, or use a rootless builder when support lands; installing the Docker CLI cannot create the missing socket")
+	case trustLevel == "fork" && egressDenied(logTail+"\n"+stepErr) != "":
+		// Fork jobs reach the network only through the allowlist proxy; a
+		// 403 there is policy, not a flake, so retrying cannot help.
+		host := egressDenied(logTail + "\n" + stepErr)
+		return fail("egress_blocked",
+			"Fork PR job was refused network access to "+host+" by the egress allowlist",
+			"fork PR jobs may only reach allowlisted public registries; fetch from the public upstream (not a private mirror), or ask a maintainer to allowlist the host or run the job on a trusted ref")
 	case daemonSigRe.MatchString(lower) && daemonAlive != nil && !daemonAlive():
 		// The daemon probe is the discriminator: the same stderr text
 		// appears when a job's own docker CLI has no socket, but then
@@ -322,6 +331,28 @@ func diagnose(step StepSpec, exitCode int, logTail, stepErr, jobMemory, trustLev
 			"Step exited with code "+itoa(exitCode),
 			"inspect the failing command's output above for the root cause")
 	}
+}
+
+// egressDenied returns the host a fork job's egress proxy refused, "" when the
+// log shows no refusal. The proxy's own body is the strong signal; clients that
+// drop it (pnpm, go) still print a 403 next to the URL they fetched.
+func egressDenied(text string) string {
+	lower := strings.ToLower(text)
+	sentinel := strings.Contains(lower, "kern egress: destination not in allowlist") ||
+		strings.Contains(lower, "connect tunnel failed, response 403") ||
+		strings.Contains(lower, "tunneling socket could not be established, statuscode=403")
+	for _, line := range strings.Split(text, "\n") {
+		if !sentinel && !forbiddenRe.MatchString(line) {
+			continue
+		}
+		if m := urlHostRe.FindStringSubmatch(line); m != nil {
+			return m[1]
+		}
+	}
+	if sentinel {
+		return "a non-allowlisted host"
+	}
+	return ""
 }
 
 // missingBinary extracts the command name from shell "not found" messages.
