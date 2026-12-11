@@ -387,7 +387,6 @@ func compileJob(wf Workflow, id string, job *Job, matrix map[string]any, c Compi
 		return JobPlan{}, resErr
 	}
 
-
 	// runs-on accepts expressions (GitHub evaluates them against matrix and
 	// other contexts). Only matrix is knowable at compile time; the seed pass
 	// retries with dispatch inputs. A label that still cannot be resolved
@@ -707,6 +706,26 @@ func validateStep(d *diagnostics, path string, s Step, seenIDs map[string]bool) 
 	}
 }
 
+// hasGHCRTokenFallback recognizes the documented migration pattern where a
+// PAT secret is preferred and GITHUB_TOKEN is only the legacy fallback.
+func hasGHCRTokenFallback(s Step) bool {
+	values := []string{s.Run}
+	for _, v := range s.With {
+		values = append(values, fmt.Sprint(v))
+	}
+	for _, v := range s.Env {
+		values = append(values, fmt.Sprint(v))
+	}
+	for _, value := range values {
+		if strings.Contains(value, "secrets.GHCR_TOKEN") &&
+			strings.Contains(value, "GITHUB_TOKEN") &&
+			strings.Contains(value, "||") {
+			return true
+		}
+	}
+	return false
+}
+
 // ghcrAuthedByGitHubToken reports whether a step pushes to GHCR using the
 // per-run GITHUB_TOKEN. KERN can only mint GitHub App installation tokens
 // (ghs_*), which GHCR refuses for package writes — the failure otherwise
@@ -727,6 +746,9 @@ func ghcrAuthedByGitHubToken(s Step) bool {
 		strings.Contains(fmt.Sprint(s.Env), "github.token") ||
 		strings.Contains(s.Run, "github.token")
 	if !usesToken {
+		return false
+	}
+	if hasGHCRTokenFallback(s) {
 		return false
 	}
 	lname := strings.ToLower(strings.SplitN(s.Uses, "@", 2)[0])
