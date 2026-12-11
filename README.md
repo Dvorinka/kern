@@ -129,6 +129,7 @@ Production-style deployment: `docker compose -f deployments/docker-compose.yml u
 | [docs/backups.md](docs/backups.md) | Backup + restore runbook |
 | [docs/runbook.md](docs/runbook.md) | Operations runbook — symptom → check → fix |
 | [docs/remote-exec.md](docs/remote-exec.md) | `kern exec` remote execution offload |
+| [docs/contributor-access.md](docs/contributor-access.md) | GitHub-verified invites: scoped CLI/MCP access to one project or PR |
 | [docs/production.md](docs/production.md) | Remaining gaps for enterprise readiness |
 | [plan.md](plan.md) | Milestone ledger |
 | [project.md](project.md) | Product specification |

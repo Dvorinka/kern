@@ -11,6 +11,16 @@ versions follow [SemVer](https://semver.org/) — minor bumps for features, patc
   Linux and macOS, `.zip` for Windows. Windows arm64 joins the release matrix.
 - `install.sh` (Linux/macOS) and `install.ps1` (Windows) install the CLI from
   the latest or a pinned release and verify it against `SHA256SUMS`.
+- Contributor invites (`kern invite create|list|revoke|accept`,
+  `/projects/{project}/invites`). An invite gives one GitHub account a
+  scoped token for a project or a single pull request. Claiming requires
+  approving GitHub's device flow as that account, so a link that leaks into
+  PR history cannot be used by anyone else. PR-scoped tokens can read, rerun
+  and cancel only their PR's runs, over REST and MCP. MCP `tools/list` only
+  advertises tools the token can call. Needs `KERN_GITHUB_CLIENT_ID` with
+  device flow enabled. See `docs/contributor-access.md`.
+- `GET /auth/me` returns the token's grant (scopes, projects, PR, GitHub
+  login); `kern whoami` prints it.
 
 ### Security
 

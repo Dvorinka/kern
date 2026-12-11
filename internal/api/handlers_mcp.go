@@ -19,6 +19,7 @@ import (
 	"net/http"
 	"net/url"
 	"path"
+	"strconv"
 	"strings"
 	"time"
 
@@ -192,7 +193,7 @@ func (s *Server) mcpHandle(c *gin.Context, req rpcRequest) *rpcResponse {
 	case "ping":
 		resp = rpcOK(req.ID, map[string]any{})
 	case "tools/list":
-		resp = rpcOK(req.ID, map[string]any{"tools": mcpTools()})
+		resp = rpcOK(req.ID, map[string]any{"tools": mcpVisibleTools(c)})
 	case "resources/list":
 		return s.mcpResources(c, req)
 	case "resources/templates/list":
@@ -230,6 +231,7 @@ func mcpTools() []mcpTool {
 					"project": str("project slug to filter by"),
 					"status":  str("queued | in_progress | completed | cancelled"),
 					"limit":   num("max runs, default 20"),
+					"pr":      num("pull request number to filter by"),
 				})
 				return p
 			}()},
@@ -526,6 +528,12 @@ func (s *Server) mcpCall(c *gin.Context, req rpcRequest) *rpcResponse {
 		out = projects
 	case "kern_list_runs":
 		f := store.RunFilter{OrgID: user.OrgID, Status: mcpArgStringOr(call.Arguments, "status"), Limit: mcpArgInt(call.Arguments, "limit", 20)}
+		if pr := mcpArgInt(call.Arguments, "pr", 0); pr > 0 {
+			f.PR = strconv.Itoa(pr)
+		}
+		if pr := tokenPR(c); pr > 0 {
+			f.PR = strconv.Itoa(pr) // a contributor token only ever sees its PR
+		}
 		if slug := mcpArgStringOr(call.Arguments, "project"); slug != "" {
 			var p store.Project
 			p, err = s.Store.Project(ctx, user.OrgID, slug)
@@ -1179,13 +1187,25 @@ func (s *Server) mcpToolAllowed(c *gin.Context, name string, args map[string]jso
 		}
 		return p.Slug, true
 	}
-	runAllowed := func(key string) bool {
-		id, err := uuid.Parse(mcpArgStringOr(args, key))
+	pr := tokenPR(c)
+	if pr > 0 && !mcpPRTools[name] {
+		return fmt.Errorf("tool %q is not available to a token limited to pull request #%d", name, pr)
+	}
+	// runInGrant also holds a PR-scoped token to its pull request.
+	runInGrant := func(runID uuid.UUID) bool {
+		run, err := s.Store.Run(ctx, runID)
 		if err != nil {
 			return false
 		}
-		slug, ok := runProjectSlug(id)
-		return ok && grantHas(granted, slug)
+		if pr > 0 && runPR(run) != pr {
+			return false
+		}
+		p, err := s.Store.ProjectByID(ctx, run.ProjectID)
+		return err == nil && grantHas(granted, p.Slug)
+	}
+	runAllowed := func(key string) bool {
+		id, err := uuid.Parse(mcpArgStringOr(args, key))
+		return err == nil && runInGrant(id)
 	}
 	projectDenied := fmt.Errorf("project must be one of this token's projects")
 	switch name {
@@ -1240,12 +1260,8 @@ func (s *Server) mcpToolAllowed(c *gin.Context, name string, args map[string]jso
 			return fmt.Errorf("job_id must be a UUID")
 		}
 		job, jerr := s.Store.Job(ctx, jobID)
-		if jerr != nil {
-			return fmt.Errorf("job is outside this token's projects")
-		}
-		slug, ok := runProjectSlug(job.RunID)
-		if !ok || !grantHas(granted, slug) {
-			return fmt.Errorf("job is outside this token's projects")
+		if jerr != nil || !runInGrant(job.RunID) {
+			return fmt.Errorf("job is outside this token's grant")
 		}
 	case "kern_list_secrets":
 		if slug := mcpArgStringOr(args, "project"); slug == "" || !grantHas(granted, slug) {
@@ -1976,4 +1992,31 @@ func (s *Server) mcpProgressFn(c *gin.Context, req rpcRequest) func(total, done 
 			},
 		})
 	}
+}
+
+// mcpPRTools is everything a PR-scoped contributor token may call: read its
+// PR's runs and logs, wait on them, rerun or cancel them.
+var mcpPRTools = map[string]bool{
+	"kern_list_projects": true, "kern_get_project": true, "kern_list_runs": true,
+	"kern_get_run": true, "kern_diagnose_run": true, "kern_wait_run": true,
+	"kern_list_artifacts": true, "kern_step_log": true,
+	"kern_rerun_run": true, "kern_cancel_run": true,
+}
+
+// mcpVisibleTools advertises only tools the caller's grant can call, so an
+// agent does not spend turns discovering refusals one call at a time.
+func mcpVisibleTools(c *gin.Context) []mcpTool {
+	all := mcpTools()
+	if len(tokenProjects(c)) == 0 {
+		return all
+	}
+	pr := tokenPR(c)
+	out := make([]mcpTool, 0, len(all))
+	for _, t := range all {
+		if t.Name == "kern_exec_job" || (pr > 0 && !mcpPRTools[t.Name]) {
+			continue
+		}
+		out = append(out, t)
+	}
+	return out
 }

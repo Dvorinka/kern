@@ -12,7 +12,7 @@ import (
 // topLevelCommands are the dispatch names in main.go, minus help aliases.
 var topLevelCommands = []string{
 	"auth", "context", "open", "install", "status", "top", "login", "logout", "whoami",
-	"token", "config", "projects", "init", "migrate",
+	"token", "invite", "config", "projects", "init", "migrate",
 	"runs", "logs", "diagnose", "doctor", "exec", "ssh", "testbox",
 	"settings", "runners", "artifacts", "cache",
 	"secrets", "vars", "environments", "deployments",
@@ -23,6 +23,7 @@ var topLevelCommands = []string{
 // deeper nesting does not exist in this CLI).
 var subCommands = map[string][]string{
 	"auth":         {"login", "status", "switch", "logout", "whoami", "token"},
+	"invite":       {"create", "list", "revoke", "accept"},
 	"context":      {"list", "use", "current", "set-url", "rm"},
 	"open":         {"runs", "projects", "runners", "usage", "secrets", "cache", "artifacts", "environments", "webhooks", "settings"},
 	"runs":         {"list", "show", "wait", "watch", "trigger", "cancel", "approve", "rerun", "logs", "remediate"},

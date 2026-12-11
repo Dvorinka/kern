@@ -113,6 +113,11 @@ func (s *Server) mcpResourceRead(c *gin.Context, req rpcRequest) *rpcResponse {
 		b, err := json.Marshal(v)
 		return string(b), err
 	}
+	if tokenPR(c) > 0 {
+		// Resources address runs and projects without the PR check the
+		// tools apply; contributor tokens use the tools instead.
+		return failRes("resources are not available to a token limited to one pull request")
+	}
 	uri := p.URI
 	switch {
 	case uri == "kern://fleet/status":
