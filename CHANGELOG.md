@@ -5,6 +5,8 @@ versions follow [SemVer](https://semver.org/) — minor bumps for features, patc
 
 ## [Unreleased]
 
+## [0.24.1] - 2026-12-11
+
 ### Fixed
 
 - The signed update manifest lists only the full `kern-<tag>-<os>-<arch>`
