@@ -136,7 +136,21 @@ func (s *Server) me(c *gin.Context) {
 		s.internalError(c, err)
 		return
 	}
-	c.JSON(http.StatusOK, gin.H{"user": user, "prefs": prefs})
+	if login := c.GetString(ctxTokenGitHub); login != "" {
+		// Invite tokens are owned by the inviter; the contributor holding one
+		// must not learn the inviter's email or name.
+		user.Email, user.Name = "", "@"+login
+	}
+	out := gin.H{"user": user, "prefs": prefs}
+	if c.GetString(ctxAuthKind) == "api_token" {
+		scopes, _ := c.Get(ctxAPIScopes)
+		out["grant"] = gin.H{
+			"scopes": scopes, "projects": tokenProjects(c), "labels": tokenLabels(c),
+			"max_concurrent_jobs": tokenCap(c), "pull_request": tokenPR(c),
+			"github_login": c.GetString(ctxTokenGitHub),
+		}
+	}
+	c.JSON(http.StatusOK, out)
 }
 
 // putPrefs replaces the caller's preference object (theme and friends).

@@ -568,14 +568,31 @@ func (c *cli) cmdWhoami(ctx context.Context) error {
 		return err
 	}
 	var out struct {
-		User user `json:"user"`
+		User  user `json:"user"`
+		Grant *struct {
+			Scopes      []string `json:"scopes"`
+			Projects    []string `json:"projects"`
+			PullRequest int      `json:"pull_request"`
+			GitHubLogin string   `json:"github_login"`
+		} `json:"grant"`
 	}
 	if err := c.api().get(ctx, "/auth/me", nil, &out); err != nil {
 		return err
 	}
-	c.orJSON(out.User, func() {
+	c.orJSON(out, func() {
 		table([]string{"EMAIL", "NAME", "ROLE", "ORG"},
 			[][]string{{out.User.Email, out.User.Name, out.User.Role, out.User.OrgID}})
+		if g := out.Grant; g != nil && (len(g.Projects) > 0 || g.GitHubLogin != "") {
+			scope := strings.Join(g.Projects, ",")
+			if g.PullRequest > 0 {
+				scope += fmt.Sprintf(" PR #%d", g.PullRequest)
+			}
+			who := ""
+			if g.GitHubLogin != "" {
+				who = " as @" + g.GitHubLogin
+			}
+			fmt.Printf("token limited to %s (%s)%s\n", scope, strings.Join(g.Scopes, ","), who)
+		}
 	})
 	return nil
 }

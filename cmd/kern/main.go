@@ -37,6 +37,7 @@ Setup & Navigation:
 Auth shortcuts (aliases):
   login | logout | whoami | install
   token list|create|delete       manage API tokens (--projects, --labels)
+  invite create|list|revoke|accept  GitHub-verified contributor access to a project or PR
   config list|get|set|unset|path local CLI config (~/.config/kern/config.json)
 
 Projects:
@@ -210,6 +211,19 @@ Project keys: self_heal (inherit|off|auto|approve), auto_concurrency (inherit|on
   artifacts download <id> [--out FILE]
   artifacts delete <id>
   cache delete <id>
+`
+	case "invite", "invites":
+		return `kern invite — contributor access bound to a GitHub account
+
+  invite create --project S [--pr N] [--github LOGIN] [--profile viewer|contributor|maintainer]
+                [--ttl 72h] [--expires 168h] [--concurrency 1]
+                With --pr, --github defaults to the PR author. contributor (default)
+                needs --pr and may read, rerun and cancel that PR's runs only.
+  invite list --project S
+  invite revoke <invite-id> --project S      also deletes the token it issued
+  invite accept '<invite URL>' [--context NAME]
+                Approve with the invited GitHub account (device flow); the
+                issued token is saved as a CLI context. Works for agents too.
 `
 	case "token":
 		return `kern token — API tokens
@@ -481,6 +495,8 @@ func dispatch(c *cli, args []string) int {
 		err = c.cmdLogout(ctx, rest)
 	case "whoami":
 		err = c.cmdWhoami(ctx)
+	case "invite", "invites":
+		err = c.cmdInvite(ctx, rest)
 	case "token":
 		err = c.cmdToken(ctx, rest)
 	case "config":
