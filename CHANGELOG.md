@@ -5,6 +5,21 @@ versions follow [SemVer](https://semver.org/) — minor bumps for features, patc
 
 ## [Unreleased]
 
+### Added
+
+- The control plane keeps its blob disk from filling. Every minute it checks
+  free space and, below `KERN_BLOB_MIN_FREE_PERCENT` (default 15%), evicts the
+  least-recently-used `actions/cache` entries across all projects until the
+  floor holds. Per-project caps alone could add up to more than the disk.
+- `kern doctor` reports the blob disk as `storage` (warn below the floor,
+  fail under 3% free). `/api/v1/overview` returns it as `storage`, and
+  `/metrics` as `kern_blob_disk_free_bytes` and `kern_blob_disk_total_bytes`.
+
+### Fixed
+
+- The self-updater prunes Docker build cache and dangling images after a
+  failed build, so a build that ran out of disk succeeds on the next retry.
+
 ## [0.24.2] - 2026-12-11
 
 ### Fixed

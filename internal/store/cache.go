@@ -137,6 +137,40 @@ func (s *Store) DeleteAllProjectCacheOverflow(ctx context.Context, maxBytes int6
 		RETURNING c.blob_ref`, maxBytes)
 }
 
+// EvictCacheLRU deletes the least-recently-used cache entries across every
+// project until their recorded sizes add up to at least need bytes, or the
+// cache is empty. It returns the blob references and the bytes released.
+func (s *Store) EvictCacheLRU(ctx context.Context, need int64) ([]string, int64, error) {
+	rows, err := s.pool.Query(ctx, `
+		WITH ranked AS (
+			SELECT id,
+			       sum(size_bytes) OVER (
+			           ORDER BY last_used_at, created_at, id
+			       ) - size_bytes AS before_bytes
+			FROM cache_entries
+		)
+		DELETE FROM cache_entries c
+		USING ranked r
+		WHERE c.id = r.id AND r.before_bytes < $1
+		RETURNING c.blob_ref, c.size_bytes`, need)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer rows.Close()
+	var refs []string
+	var freed int64
+	for rows.Next() {
+		var ref string
+		var size int64
+		if err := rows.Scan(&ref, &size); err != nil {
+			return nil, 0, err
+		}
+		refs = append(refs, ref)
+		freed += size
+	}
+	return refs, freed, rows.Err()
+}
+
 func (s *Store) deleteCacheRefs(ctx context.Context, query string, args ...any) ([]string, error) {
 	rows, err := s.pool.Query(ctx, query, args...)
 	if err != nil {

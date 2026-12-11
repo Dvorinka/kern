@@ -20,6 +20,7 @@ import (
 	"github.com/google/uuid"
 	"go.uber.org/zap"
 
+	"github.com/dvorinka/kern/internal/blobs"
 	"github.com/dvorinka/kern/internal/store"
 	"github.com/dvorinka/kern/internal/telemetry"
 )
@@ -38,14 +39,29 @@ func (s *Server) overview(c *gin.Context) {
 	cacheEntries, cacheBytes, _ := s.Store.CacheStats(ctx, user.OrgID)
 	whfCount, whfErr, _ := s.Store.WebhookFailureSummary(ctx, user.OrgID, 24*time.Hour)
 	unmatched, _ := s.Store.UnmatchedQueuedJobs(ctx, user.OrgID)
-	c.JSON(http.StatusOK, gin.H{
+	out := gin.H{
 		"overview":         o,
 		"series":           series,
 		"failures":         failures,
 		"cache":            gin.H{"entries": cacheEntries, "bytes": cacheBytes},
 		"webhooks":         gin.H{"failed_24h": whfCount, "last_error": whfErr},
 		"unmatched_queued": len(unmatched),
-	})
+	}
+	if free, total, ok := s.blobDisk(); ok {
+		out["storage"] = gin.H{"free_bytes": free, "total_bytes": total, "min_free_percent": s.Cfg.BlobMinFreePercent}
+	}
+	c.JSON(http.StatusOK, out)
+}
+
+// blobDisk reports the blob filesystem's free and total bytes; ok is false
+// for stores without a local disk (S3).
+func (s *Server) blobDisk() (free, total uint64, ok bool) {
+	u, isLocal := s.Blobs.(blobs.UsageReporter)
+	if !isLocal {
+		return 0, 0, false
+	}
+	free, total, err := u.Usage()
+	return free, total, err == nil && total > 0
 }
 
 // prometheus exposes a minimal text exposition format for scraping.
@@ -74,6 +90,10 @@ func (s *Server) prometheus(c *gin.Context) {
 	writeMetric("kern_run_seconds_avg", "Average run duration", "gauge", o.AvgRunSeconds)
 	if unmatched, err := s.Store.UnmatchedQueuedJobs(ctx, user.OrgID); err == nil {
 		writeMetric("kern_jobs_unmatched", "Queued jobs no online runner can claim", "gauge", float64(len(unmatched)))
+	}
+	if free, total, ok := s.blobDisk(); ok {
+		writeMetric("kern_blob_disk_free_bytes", "Free bytes on the blob filesystem", "gauge", float64(free))
+		writeMetric("kern_blob_disk_total_bytes", "Size of the blob filesystem", "gauge", float64(total))
 	}
 
 	// Store-backed series. A failure on an optional query degrades to the

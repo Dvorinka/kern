@@ -92,6 +92,23 @@ func (c *cli) cmdDoctor(ctx context.Context, args []string) error {
 	return nil
 }
 
+// storageCheck grades the control plane's blob disk. Below the floor KERN
+// evicts cache by itself; staying there means the disk is too small for the
+// artifacts and logs retention keeps.
+func storageCheck(free, total uint64, floor int) (string, string) {
+	pct := int(free * 100 / total)
+	detail := fmt.Sprintf("%s free of %s (%d%%)", humanBytes(int64(free)), humanBytes(int64(total)), pct)
+	switch {
+	case pct < 3:
+		return "fail", detail + ": blob disk nearly full; uploads and self-update builds will fail"
+	case floor > 0 && pct < floor:
+		return "warn", detail + fmt.Sprintf(", below the %d%% floor; KERN is evicting cache. Grow the disk if this persists", floor)
+	case floor == 0 && pct < 10:
+		return "warn", detail + "; disk-pressure eviction is off (KERN_BLOB_MIN_FREE_PERCENT=0)"
+	}
+	return "ok", detail
+}
+
 // doctorFleet runs the authenticated half: identity, queue pressure, webhook
 // failures and per-runner liveness.
 func (c *cli) doctorFleet(ctx context.Context, add func(string, string, string)) []runnerRow {
@@ -116,6 +133,11 @@ func (c *cli) doctorFleet(ctx context.Context, add func(string, string, string))
 			Failed24h int64  `json:"failed_24h"`
 			LastError string `json:"last_error"`
 		} `json:"webhooks"`
+		Storage *struct {
+			FreeBytes      uint64 `json:"free_bytes"`
+			TotalBytes     uint64 `json:"total_bytes"`
+			MinFreePercent int    `json:"min_free_percent"`
+		} `json:"storage"`
 	}
 	if err := c.api().get(ctx, "/overview", nil, &ov); err != nil {
 		add("overview", "fail", err.Error())
@@ -145,6 +167,10 @@ func (c *cli) doctorFleet(ctx context.Context, add func(string, string, string))
 			add("webhooks", "warn", detail)
 		} else {
 			add("webhooks", "ok", "no failures in 24h")
+		}
+		if st := ov.Storage; st != nil && st.TotalBytes > 0 {
+			status, detail := storageCheck(st.FreeBytes, st.TotalBytes, st.MinFreePercent)
+			add("storage", status, detail)
 		}
 	}
 

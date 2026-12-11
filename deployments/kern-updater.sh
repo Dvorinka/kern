@@ -121,6 +121,10 @@ while true; do
 	fi
 	if ! (cd "$SRC/deployments" && KERN_VERSION="$ver" docker compose "$@"); then
 		post error "compose up failed" "$ver"
+		# The usual cause is a disk filled by build cache and the failed
+		# build's own layers. Free them so the next attempt has room.
+		docker builder prune -f >/dev/null 2>&1 || true
+		docker image prune -f >/dev/null 2>&1 || true
 		sleep 30
 		continue
 	fi

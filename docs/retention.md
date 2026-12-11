@@ -11,6 +11,7 @@ that class.
 | `KERN_LOG_RETENTION` | `720h` | Step-log and summary blobs in the blob store |
 | `KERN_CACHE_MAX_AGE` | `168h` | `actions/cache` entries not accessed within the window |
 | `KERN_CACHE_PROJECT_MAX_BYTES` | `10737418240` | Total `actions/cache` bytes per project (10 GiB); least-recently-used entries are evicted after saves and in the hourly retention sweep (including startup) |
+| `KERN_BLOB_MIN_FREE_PERCENT` | `15` | Free-space floor of the blob filesystem. Checked every minute; below it, least-recently-used `actions/cache` entries are evicted across all projects until the floor holds. Artifacts and logs are never evicted for space. `kern doctor` reports the disk as `storage` |
 | `KERN_WEBHOOK_RETENTION` | `720h` | `webhook_deliveries` rows |
 | `KERN_AUDIT_RETENTION` | `8760h` | `audit_events` rows (one year) |
 | `KERN_NOTIFY_RETENTION` | `720h` | `notify_deliveries` rows |
