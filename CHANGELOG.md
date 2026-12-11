@@ -5,6 +5,13 @@ versions follow [SemVer](https://semver.org/) — minor bumps for features, patc
 
 ## [Unreleased]
 
+### Added
+
+- CLI-only release archives (`kern-cli-<tag>-<os>-<arch>`): `.tar.gz` for
+  Linux and macOS, `.zip` for Windows. Windows arm64 joins the release matrix.
+- `install.sh` (Linux/macOS) and `install.ps1` (Windows) install the CLI from
+  the latest or a pinned release and verify it against `SHA256SUMS`.
+
 ### Security
 
 - MCP `kern_exec_job` now enforces the same admin scope and admin role as
@@ -12,6 +19,12 @@ versions follow [SemVer](https://semver.org/) — minor bumps for features, patc
 
 ### Fixed
 
+- `kern upgrade` never found a release asset: it looked for
+  `kern-<os>-<arch>` while releases ship `kern-<tag>-<os>-<arch>.tar.gz`, it
+  would have written the archive itself over the binary, and it ignored
+  `SHA256SUMS`. It now picks the CLI archive (falling back to the full
+  bundle), requires a matching `SHA256SUMS` entry, extracts the binary, and
+  on Windows moves the running `kern.exe` aside before replacing it.
 - Egress-restricted fork jobs no longer inherit operator runner env
   overrides. Private package mirrors (`GOPROXY`, npm registry) pointed fork
   jobs at hosts the allowlist proxy cannot reach, so dependency installs
