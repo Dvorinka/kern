@@ -5,6 +5,8 @@ versions follow [SemVer](https://semver.org/) — minor bumps for features, patc
 
 ## [Unreleased]
 
+## [0.24.3] - 2026-12-11
+
 ### Added
 
 - The control plane keeps its blob disk from filling. Every minute it checks
