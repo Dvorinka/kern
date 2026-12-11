@@ -5,6 +5,12 @@ versions follow [SemVer](https://semver.org/) — minor bumps for features, patc
 
 ## [Unreleased]
 
+### Fixed
+
+- MCP `resources/list` and `resources/templates/list` advertise only what the
+  token can read. A token limited to one pull request saw the fleet-status
+  resource and the run and project templates, then got an error reading them.
+
 ## [0.24.1] - 2026-12-11
 
 ### Fixed

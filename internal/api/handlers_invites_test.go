@@ -326,6 +326,11 @@ func TestContributorInviteEndToEnd(t *testing.T) {
 	if got := mcp(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`); strings.Contains(got, "kern_trigger_run") || !strings.Contains(got, "kern_rerun_run") {
 		t.Fatalf("tools/list for PR token: %s", got)
 	}
+	for _, m := range []string{"resources/list", "resources/templates/list"} {
+		if got := mcp(`{"jsonrpc":"2.0","id":1,"method":"` + m + `"}`); strings.Contains(got, "kern://") {
+			t.Fatalf("%s for PR token advertises resources it cannot read: %s", m, got)
+		}
+	}
 	if got := mcp(`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"kern_get_run","arguments":{"run_id":"` + other.ID.String() + `"}}}`); !strings.Contains(got, `"isError":true`) {
 		t.Fatalf("MCP read of another PR's run was allowed: %s", got)
 	}
