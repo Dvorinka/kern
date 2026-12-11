@@ -5,11 +5,19 @@ versions follow [SemVer](https://semver.org/) — minor bumps for features, patc
 
 ## [Unreleased]
 
+## [0.24.2] - 2026-12-11
+
 ### Fixed
 
 - MCP `resources/list` and `resources/templates/list` advertise only what the
   token can read. A token limited to one pull request saw the fleet-status
   resource and the run and project templates, then got an error reading them.
+
+### Changed
+
+- The API image runs on Alpine 3.25. Bumped OpenTelemetry (1.48), otelpgx
+  (0.14), `golang.org/x/sys` and the web dependencies (Vite 8.4.1, DOMPurify
+  3.5.1).
 
 ## [0.24.1] - 2026-12-11
 
