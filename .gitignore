@@ -16,3 +16,6 @@ coverage/
 
 # compiled CLI binary (accidentally committed in #124)
 /kern
+
+# local agent handoff notes: host names, LAN/mesh addresses, credentials
+.devin/
