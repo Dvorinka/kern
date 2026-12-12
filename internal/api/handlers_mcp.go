@@ -28,6 +28,7 @@ import (
 
 	"github.com/dvorinka/kern/internal/auth"
 	"github.com/dvorinka/kern/internal/blobs"
+	"github.com/dvorinka/kern/internal/offload"
 	"github.com/dvorinka/kern/internal/store"
 	"github.com/dvorinka/kern/internal/version"
 	"github.com/dvorinka/kern/internal/workflows"
@@ -274,6 +275,25 @@ func mcpTools() []mcpTool {
 				p["required"] = []string{"project"}
 				return p
 			}()},
+		{Name: "kern_exec_command", Description: "Offload one shell command to the fleet on an uploaded source bundle: generates the workflow for you, optionally uploads result artifact paths and exposes a web port. Requires bundle_ref from PUT /projects/:project/source; use kern_wait_run and artifact download for results.",
+			Annotations: mcpAnn(false, false, false),
+			InputSchema: func() map[string]any {
+				p := props(map[string]map[string]any{
+					"project":    str("project slug"),
+					"command":    str("shell command to execute in the uploaded workspace"),
+					"bundle_ref": str("source bundle ref returned by PUT /projects/:project/source"),
+					"artifacts":  map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "workspace-relative files/globs/directories to upload as kern-exec-result"},
+					"runs_on":    map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "runner labels; default self-hosted, linux, x64"},
+					"serve":      str("workspace-relative directory to serve as a static preview after the command succeeds"),
+					"port":       num("static server port for serve; defaults to a random high port"),
+					"expose":     num("job TCP port to expose as a shared preview URL; defaults to port when serve is set"),
+					"inputs":     map[string]any{"type": "object", "description": "workflow_dispatch inputs"},
+					"ref":        str("git ref metadata for the run"),
+					"sha":        str("commit SHA metadata for the run"),
+				})
+				p["required"] = []string{"project", "command", "bundle_ref"}
+				return p
+			}()},
 		{Name: "kern_trigger_run", Description: "Start a workflow run (workflow_dispatch by default). Supports multi-runner fan-out (each_runner, runners), runtime sharding (split, split_auto), and heavy-task offload: pass workflow_yaml + bundle_ref (from PUT /projects/:project/source) to execute an ad-hoc workflow on an uploaded workspace — see the offload_heavy_build prompt.",
 			Annotations: mcpAnn(false, false, false),
 			InputSchema: func() map[string]any {
@@ -290,7 +310,7 @@ func mcpTools() []mcpTool {
 					"split_auto":    map[string]any{"type": "boolean", "description": "dynamically size shards to available fleet slots"},
 					"bundle_ref":    str("offload: source bundle ref from PUT /projects/:project/source — the runner untars it instead of git clone"),
 					"workflow_yaml": str("offload: inline workflow YAML — no synced workflow needed; pair with workflow_path + bundle_ref"),
-					"workflow_path": str("offload: repo-relative path label for inline YAML, e.g. .github/workflows/offload.yml"),
+					"workflow_path": str("offload: display label for inline YAML; stored versions stay under the synthetic kern-exec workflow"),
 				})
 				p["required"] = []string{"project"}
 				return p
@@ -365,6 +385,30 @@ func mcpTools() []mcpTool {
 			InputSchema: func() map[string]any {
 				p := props(map[string]map[string]any{"run_id": str("run UUID")})
 				p["required"] = []string{"run_id"}
+				return p
+			}()},
+		{Name: "kern_create_preview", Description: "Create a shared live-preview URL for one TCP port in a queued/running job. The capability URL is shown once; store or share it deliberately.",
+			Annotations: mcpAnn(false, false, false),
+			InputSchema: func() map[string]any {
+				p := props(map[string]map[string]any{
+					"job_id": str("job UUID or unambiguous hex prefix"),
+					"port":   num("TCP port inside the job container, 1-65535"),
+				})
+				p["required"] = []string{"job_id", "port"}
+				return p
+			}()},
+		{Name: "kern_list_previews", Description: "List live, ended and revoked previews for a job. Token values are never returned.",
+			Annotations: mcpAnn(true, false, true),
+			InputSchema: func() map[string]any {
+				p := props(map[string]map[string]any{"job_id": str("job UUID or unambiguous hex prefix")})
+				p["required"] = []string{"job_id"}
+				return p
+			}()},
+		{Name: "kern_revoke_preview", Description: "Revoke a shared live-preview URL immediately.",
+			Annotations: mcpAnn(false, true, true),
+			InputSchema: func() map[string]any {
+				p := props(map[string]map[string]any{"preview_id": str("preview UUID")})
+				p["required"] = []string{"preview_id"}
 				return p
 			}()},
 		{Name: "kern_sync_project", Description: "Re-discover and compile .github/workflows for a project (local dir or GitHub contents API).",
@@ -676,6 +720,77 @@ func (s *Server) mcpCall(c *gin.Context, req rpcRequest) *rpcResponse {
 				out = map[string]any{"project": p, "workflows": wfs}
 			}
 		}
+	case "kern_exec_command":
+		if !scopeAllows(c, "write") {
+			err = fmt.Errorf("token requires the write scope")
+			break
+		}
+		slug := mcpArgStringOr(call.Arguments, "project")
+		command := strings.TrimSpace(mcpArgStringOr(call.Arguments, "command"))
+		bundleRef := mcpArgStringOr(call.Arguments, "bundle_ref")
+		if slug == "" || command == "" || bundleRef == "" {
+			err = fmt.Errorf("project, command and bundle_ref are required")
+			break
+		}
+		var p store.Project
+		p, err = s.Store.Project(ctx, user.OrgID, slug)
+		if err != nil {
+			break
+		}
+		if !s.validSourceBundleRef(ctx, p, bundleRef) {
+			err = fmt.Errorf("bundle_ref does not reference an uploaded source bundle for this project")
+			break
+		}
+		serveDir, serveErr := offload.CleanServeDir(mcpArgStringOr(call.Arguments, "serve"))
+		if serveErr != nil {
+			err = serveErr
+			break
+		}
+		servePort := mcpArgInt(call.Arguments, "port", offload.DefaultServePort())
+		exposePort := mcpArgInt(call.Arguments, "expose", 0)
+		if servePort < 1 || servePort > 65535 || exposePort < 0 || exposePort > 65535 {
+			err = fmt.Errorf("port and expose must be TCP ports between 1 and 65535")
+			break
+		}
+		if serveDir != "" && exposePort == 0 {
+			exposePort = servePort
+		}
+		runsOn := mcpArgStringSlice(call.Arguments, "runs_on")
+		if len(runsOn) == 0 {
+			runsOn = []string{"self-hosted", "linux", "x64"}
+		}
+		var inputs map[string]any
+		if raw, ok := mcpArgRaw(call.Arguments, "inputs"); ok {
+			if uerr := json.Unmarshal(raw, &inputs); uerr != nil || inputs == nil {
+				err = fmt.Errorf("inputs must be a JSON object")
+				break
+			}
+		}
+		treq := triggerRequest{
+			Event:        "workflow_dispatch",
+			Ref:          mcpArgStringOr(call.Arguments, "ref"),
+			SHA:          mcpArgStringOr(call.Arguments, "sha"),
+			BundleRef:    bundleRef,
+			WorkflowPath: offload.GeneratedWorkflowLabel,
+			WorkflowYAML: offload.GeneratedExecWorkflow(command, runsOn, mcpArgStringSlice(call.Arguments, "artifacts"), serveDir, servePort),
+			Inputs:       inputs,
+		}
+		var run store.Run
+		run, err = s.startRunByPath(ctx, user, p, treq, tokenLabels(c), dispatchTokenID(c))
+		if err != nil {
+			break
+		}
+		s.Store.Audit(ctx, user.OrgID, &user.ID, "run.trigger", run.ID.String())
+		result := map[string]any{"run": run}
+		if exposePort != 0 {
+			previewURL, previewErr := s.createPreviewWhenJobAppears(ctx, user, run.ID, exposePort)
+			if previewErr != nil {
+				result["preview_error"] = previewErr.Error()
+			} else {
+				result["preview_url"] = previewURL
+			}
+		}
+		out = result
 	case "kern_trigger_run":
 		// Mirror POST /projects/:project/workflows/:id/runs (write scope).
 		if !scopeAllows(c, "write") {
@@ -768,9 +883,7 @@ func (s *Server) mcpCall(c *gin.Context, req rpcRequest) *rpcResponse {
 			"default_branch": p.DefaultBranch,
 		}
 		if bundleRef != "" {
-			prefix := "sources/" + p.Slug + "/"
-			size, sizeErr := s.Blobs.Size(bundleRef)
-			if !strings.HasPrefix(bundleRef, prefix) || sizeErr != nil || size == 0 {
+			if !s.validSourceBundleRef(ctx, p, bundleRef) {
 				err = fmt.Errorf("bundle_ref does not reference an uploaded source bundle for this project")
 				break
 			}
@@ -1075,6 +1188,69 @@ func (s *Server) mcpCall(c *gin.Context, req rpcRequest) *rpcResponse {
 			break
 		}
 		out, err = s.Store.Artifacts(ctx, user.OrgID, &runID, 200)
+	case "kern_create_preview":
+		if !scopeAllows(c, "write") {
+			err = fmt.Errorf("token requires the write scope")
+			break
+		}
+		var jobID uuid.UUID
+		jobID, err = s.mcpResolveJobID(ctx, user.OrgID, mcpArgStringOr(call.Arguments, "job_id"))
+		if err != nil {
+			break
+		}
+		port := mcpArgInt(call.Arguments, "port", 0)
+		var pv store.Preview
+		var previewURL string
+		pv, previewURL, err = s.createPreviewForJob(ctx, user, jobID, port)
+		if err == nil {
+			out = map[string]any{"preview": previewJSON(pv), "url": previewURL}
+		}
+	case "kern_list_previews":
+		var jobID uuid.UUID
+		jobID, err = s.mcpResolveJobID(ctx, user.OrgID, mcpArgStringOr(call.Arguments, "job_id"))
+		if err != nil {
+			break
+		}
+		var job store.Job
+		job, err = s.Store.Job(ctx, jobID)
+		if err == nil {
+			var run store.Run
+			run, err = s.Store.Run(ctx, job.RunID)
+			if err == nil && run.OrgID != user.OrgID {
+				err = fmt.Errorf("job not found")
+			}
+		}
+		if err == nil {
+			var rows []store.Preview
+			rows, err = s.Store.PreviewsForJob(ctx, jobID)
+			if err == nil {
+				views := make([]gin.H, len(rows))
+				for i, pv := range rows {
+					views[i] = previewJSON(pv)
+				}
+				out = map[string]any{"previews": views}
+			}
+		}
+	case "kern_revoke_preview":
+		if !scopeAllows(c, "write") {
+			err = fmt.Errorf("token requires the write scope")
+			break
+		}
+		previewID, perr := uuid.Parse(mcpArgStringOr(call.Arguments, "preview_id"))
+		if perr != nil {
+			err = fmt.Errorf("preview_id must be a UUID")
+			break
+		}
+		var revoked bool
+		revoked, err = s.Store.RevokePreview(ctx, user.OrgID, previewID)
+		if err == nil && !revoked {
+			err = fmt.Errorf("preview not found")
+		}
+		if err == nil {
+			s.previews.close(previewID)
+			s.Store.Audit(ctx, user.OrgID, &user.ID, "preview.revoke", previewID.String())
+			out = map[string]any{"ok": true}
+		}
 	case "kern_sync_project":
 		p, perr := s.Store.Project(ctx, user.OrgID, mcpArgStringOr(call.Arguments, "project"))
 		if perr != nil {
@@ -1211,7 +1387,7 @@ func (s *Server) mcpToolAllowed(c *gin.Context, name string, args map[string]jso
 	switch name {
 	case "kern_list_projects":
 		// Result rows are filtered to granted slugs in the handler.
-	case "kern_list_runs", "kern_get_project", "kern_trigger_run", "kern_sync_project",
+	case "kern_list_runs", "kern_get_project", "kern_trigger_run", "kern_exec_command", "kern_sync_project",
 		"kern_predict_run", "kern_optimize_project":
 		if !grantHas(granted, mcpArgStringOr(args, "project")) {
 			return projectDenied
@@ -1225,7 +1401,7 @@ func (s *Server) mcpToolAllowed(c *gin.Context, name string, args map[string]jso
 		// The matching REST route is outside grantRouteAllowed. Exec enters a
 		// trusted job's environment, so scoped tokens must never reach it.
 		return fmt.Errorf("tool %q is not available to project-scoped tokens", name)
-	case "kern_remediate_job", "kern_approve_deployment":
+	case "kern_remediate_job", "kern_approve_deployment", "kern_create_preview", "kern_list_previews":
 		jobID, perr := uuid.Parse(mcpArgStringOr(args, "job_id"))
 		if perr != nil {
 			return fmt.Errorf("job_id must be a UUID")
@@ -1237,6 +1413,15 @@ func (s *Server) mcpToolAllowed(c *gin.Context, name string, args map[string]jso
 		slug, ok := runProjectSlug(job.RunID)
 		if !ok || !grantHas(granted, slug) {
 			return fmt.Errorf("job is outside this token's projects")
+		}
+	case "kern_revoke_preview":
+		previewID, perr := uuid.Parse(mcpArgStringOr(args, "preview_id"))
+		if perr != nil {
+			return fmt.Errorf("preview_id must be a UUID")
+		}
+		pv, verr := s.Store.Preview(ctx, previewID)
+		if verr != nil || !runInGrant(pv.RunID) {
+			return fmt.Errorf("preview is outside this token's projects")
 		}
 	case "kern_mint_agent_token":
 		// Narrowing happens in the handler — scoped tokens may only mint
@@ -1294,6 +1479,22 @@ func mcpArgBool(args map[string]json.RawMessage, key string) (bool, bool) {
 		return false, false
 	}
 	return b, true
+}
+
+func mcpArgStringSlice(args map[string]json.RawMessage, key string) []string {
+	raw, ok := mcpArgRaw(args, key)
+	if !ok {
+		return nil
+	}
+	var list []string
+	if json.Unmarshal(raw, &list) == nil {
+		return list
+	}
+	var one string
+	if json.Unmarshal(raw, &one) == nil && strings.TrimSpace(one) != "" {
+		return []string{one}
+	}
+	return nil
 }
 
 // mcpResolveWorkflow accepts a workflow UUID, exact path/name, or basename —

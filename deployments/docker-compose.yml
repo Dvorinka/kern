@@ -44,6 +44,7 @@ services:
       KERN_BOOTSTRAP_ORG: ${KERN_BOOTSTRAP_ORG:-kern}
       KERN_RUNNER_JOIN_TOKEN: ${KERN_RUNNER_JOIN_TOKEN:?set KERN_RUNNER_JOIN_TOKEN}
       KERN_PUBLIC_URL: ${KERN_PUBLIC_URL:-http://localhost:8080}
+      KERN_PREVIEW_URL: ${KERN_PREVIEW_URL:-}
       KERN_ALLOWED_ORIGINS: ${KERN_ALLOWED_ORIGINS:-}
       # Job image for `runs-on: ubuntu-latest` / no container:. The published
       # base image carries the GitHub-parity toolset; a bare ubuntu:26.04 is

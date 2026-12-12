@@ -66,6 +66,11 @@ func TestLoadEnvFile(t *testing.T) {
 
 func TestTestboxClaimDefaults(t *testing.T) {
 	dir := t.TempDir()
+	// The test may run under a worktree-local GOTMPDIR; an empty gitfile stops
+	// upward discovery so the fallback branch is the thing under test.
+	if err := os.WriteFile(filepath.Join(dir, ".git"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
 	res := workflows.Result{Name: "ci"}
 	job := workflows.JobPlan{Key: "test"}
 

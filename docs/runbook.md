@@ -60,6 +60,27 @@ labels and the failing step's log tail.
   `update` lines, and that the release actually published
   `kern-update.json` + `.sig`).
 
+## Shared preview returns 502/404/410
+
+- `404` means the URL id/token is wrong, the preview expired, or the job ended.
+  List state on the run page or `GET /api/v1/jobs/:id/previews`.
+- `410` is deliberate end-of-life: revoked, expired, or job completion.
+- `502` means no runner tunnel stream was available or the target port refused
+  the connection. Check that the job is still running, the server listens on
+  the exact port, and it binds `127.0.0.1` or the job interface. Reload after a
+  second; tunnel lanes reconnect with backoff after an API restart.
+- If creation says previews are disabled, configure `KERN_PREVIEW_URL` and
+  restart the API. It must be a different host from `KERN_PUBLIC_URL`.
+- If assets 404 in path mode but work locally, the app emits root-relative
+  asset URLs. Use wildcard preview mode or rebuild with a relative/base path.
+- Cookie sign-in cannot work through the proxy by design: inbound cookies are
+  stripped and outbound `Set-Cookie` is removed. Use a tokenless/demo path or
+  test auth locally.
+- Runner logs containing `preview tunnel` show dial/websocket failures. A
+  containerized runner needs Docker available for the one-shot
+  `stdio-connect` helper; that helper uses the already local
+  `kern-egress:local` static-runner image.
+
 ## Runner host disk full
 
 Symptoms: jobs die with `ENOSPC` mid-step, `docker` errors, runner GC warnings.

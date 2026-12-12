@@ -16,7 +16,7 @@ import (
 // The content digest must ignore tar metadata: same files, different mtimes,
 // identical digest — that is what makes server-side dedupe hit.
 func TestBundleDigestStable(t *testing.T) {
-	dir := t.TempDir()
+	dir := tempOutsideGit(t)
 	writeFile(t, dir, "a.txt", "alpha")
 	writeFile(t, dir, "sub/b.txt", "beta")
 
@@ -45,7 +45,7 @@ func TestBundleDigestStable(t *testing.T) {
 }
 
 func TestBundleTreeKernIgnoreAndCLIExcludes(t *testing.T) {
-	dir := t.TempDir()
+	dir := tempOutsideGit(t)
 	writeFile(t, dir, ".kernignore", "landing/fdroid/repo/*.apk\n!keep.apk\nbuild/\n")
 	writeFile(t, dir, "src/main.go", "package main\n")
 	writeFile(t, dir, "landing/fdroid/repo/drop.apk", strings.Repeat("d", 100))
@@ -70,6 +70,37 @@ func TestBundleTreeKernIgnoreAndCLIExcludes(t *testing.T) {
 	}
 	if !foundKeep {
 		t.Fatalf("keep.apk missing from largest: %+v", b.Largest)
+	}
+}
+
+func tempOutsideGit(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	// GOTMPDIR may itself live inside the KERN checkout; stop upward git
+	// discovery so these fixtures exercise the non-git tree walker.
+	t.Setenv("GIT_CEILING_DIRECTORIES", filepath.Dir(dir))
+	return dir
+}
+
+func TestBundleTreeGitIgnoreOutsideGitWorktree(t *testing.T) {
+	dir := tempOutsideGit(t)
+	writeFile(t, dir, ".gitignore", "node_modules/\nbuild/\n")
+	writeFile(t, dir, "src/main.js", "source")
+	writeFile(t, dir, "node_modules/pkg/index.js", strings.Repeat("n", 100))
+	writeFile(t, dir, "build/out.bin", strings.Repeat("b", 100))
+
+	b, err := bundleTree(dir, nil)
+	if err != nil {
+		t.Fatalf("bundleTree: %v", err)
+	}
+	defer os.Remove(b.Path)
+	if b.Files != 2 || b.Excluded != 2 {
+		t.Fatalf("files=%d excluded=%d, want 2/2", b.Files, b.Excluded)
+	}
+	for _, f := range b.Largest {
+		if strings.HasPrefix(f.Path, "node_modules/") || strings.HasPrefix(f.Path, "build/") {
+			t.Fatalf("gitignored file in bundle: %+v", b.Largest)
+		}
 	}
 }
 
@@ -153,5 +184,48 @@ func writeFile(t *testing.T, dir, name, content string) {
 	}
 	if err := os.WriteFile(p, []byte(content), 0o644); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestLocalGitStateReportsHead(t *testing.T) {
+	dir := t.TempDir()
+	run := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Dir = dir
+		cmd.Env = append(os.Environ(), "GIT_CONFIG_COUNT=2", "GIT_CONFIG_KEY_0=user.name", "GIT_CONFIG_VALUE_0=Kern Test", "GIT_CONFIG_KEY_1=user.email", "GIT_CONFIG_VALUE_1=kern@test")
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	run("init", "-b", "main")
+	if err := os.WriteFile(filepath.Join(dir, "a.txt"), []byte("a"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	run("add", "a.txt")
+	run("commit", "-m", "init")
+	ref, sha := localGitState(dir)
+	if ref != "refs/heads/main" {
+		t.Fatalf("ref=%q", ref)
+	}
+	if len(sha) != 40 {
+		t.Fatalf("sha=%q", sha)
+	}
+}
+
+func TestQueueNote(t *testing.T) {
+	now := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
+	q := now.Add(-3 * time.Minute)
+	got := queueNote([]job{{Status: "queued", RunsOn: []string{"linux", "x64"}, QueuedAt: &q, QueueReason: "all matching runners busy"}}, now)
+	for _, want := range []string{"runs-on: linux,x64", "queued 3m0s", "all matching runners busy"} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("queueNote = %q, missing %q", got, want)
+		}
+	}
+	if got := queueNote([]job{{Status: "queued"}, {Status: "running"}}, now); got != "" {
+		t.Fatalf("running job should silence the note, got %q", got)
+	}
+	if got := queueNote([]job{{Status: "completed"}}, now); got != "" {
+		t.Fatalf("finished jobs should not note, got %q", got)
 	}
 }

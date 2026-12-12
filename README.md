@@ -141,11 +141,13 @@ This repo ships agent skills under `skills/`, installable with the
 
 ```sh
 npx skills add Dvorinka/kern@kern-ops
+npx skills add Dvorinka/kern@kern-offload
 ```
 
 | Skill | Contents |
 | --- | --- |
 | [skills/kern-ops](skills/kern-ops/SKILL.md) | Fleet operations — runner lifecycle, version stamping, drain discipline, env-file corruption, run triage, release chain |
+| [skills/kern-offload](skills/kern-offload/SKILL.md) | Agent offload workflow — heavy builds on the fleet, artifact return, shared live previews |
 
 ## Contributing
 

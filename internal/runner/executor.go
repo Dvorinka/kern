@@ -265,6 +265,14 @@ type executor struct {
 	svcLogWG      sync.WaitGroup
 	svcLogCancel  context.CancelFunc
 	currentStep   atomic.Int32
+
+	// previewTunnels are per-preview cancellation handles for the runner-owned
+	// reverse tunnels; previewsStopped prevents a late cancel-check respawning
+	// them while cleanup is tearing the job down.
+	previewMu       sync.Mutex
+	previewTunnels  map[string]context.CancelFunc
+	previewWG       sync.WaitGroup
+	previewsStopped bool
 }
 
 type stepOutcome struct {
@@ -335,12 +343,13 @@ func newJobExecutor(cfg Config, c *client, claim *Claim, secretMap, varMap map[s
 	}
 	return &executor{
 		cfg: cfg, c: c, claim: claim, secrets: secretMap, vars: varMap, log: log, logMask: logMask,
-		jobID:       claim.Job.ID,
-		container:   fmt.Sprintf("kern-job-%s-%d", id, claim.Job.Attempt),
-		enc:         newEnvBuilder(claim, secretMap),
-		stepResults: map[string]*stepOutcome{},
-		stop:        make(chan struct{}),
-		host:        cfg.Executor == "host",
+		jobID:          claim.Job.ID,
+		container:      fmt.Sprintf("kern-job-%s-%d", id, claim.Job.Attempt),
+		enc:            newEnvBuilder(claim, secretMap),
+		stepResults:    map[string]*stepOutcome{},
+		stop:           make(chan struct{}),
+		host:           cfg.Executor == "host",
+		previewTunnels: map[string]context.CancelFunc{},
 	}, nil
 }
 
@@ -1442,8 +1451,11 @@ func (e *executor) watchCancel() {
 			return
 		case <-t.C:
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-			cancelled, err := e.c.cancelCheck(ctx, e.jobID)
+			cancelled, previews, err := e.c.cancelCheck(ctx, e.jobID)
 			cancel()
+			if err == nil {
+				e.syncPreviewTunnels(previews)
+			}
 			if err == nil && cancelled {
 				e.markCancelled()
 				return
@@ -1471,6 +1483,8 @@ func (e *executor) kill() {
 // cleanup removes the container, the work dir and stops background loops.
 func (e *executor) cleanup() {
 	e.goStop()
+	e.stopPreviewTunnels()
+	e.previewWG.Wait()
 	e.stopped.Wait()
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()

@@ -1,6 +1,7 @@
 package runner
 
 import (
+	"bytes"
 	"context"
 	"io"
 	"net"
@@ -106,6 +107,41 @@ func TestSpliceTCPHalfClose(t *testing.T) {
 	}
 	if string(resp) != "ok:ping" {
 		t.Fatalf("half-close response = %q, want ok:ping", resp)
+	}
+}
+
+func TestSpliceStdioWaitsForResponseAfterInputEOF(t *testing.T) {
+	up, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer up.Close()
+	go func() {
+		conn, err := up.Accept()
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		req, _ := io.ReadAll(conn)
+		_, _ = conn.Write(append([]byte("ok:"), req...))
+	}()
+
+	conn, err := net.Dial("tcp", up.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	inR, inW := io.Pipe()
+	go func() {
+		_, _ = inW.Write([]byte("ping"))
+		_ = inW.Close()
+	}()
+	var out bytes.Buffer
+	if err := spliceStdio(context.Background(), conn, inR, &out); err != nil {
+		t.Fatal(err)
+	}
+	if out.String() != "ok:ping" {
+		t.Fatalf("response = %q, want ok:ping", out.String())
 	}
 }
 

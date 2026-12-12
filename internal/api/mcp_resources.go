@@ -275,21 +275,22 @@ func (s *Server) mcpPromptGet(c *gin.Context, req rpcRequest) *rpcResponse {
 
 The fleet builds it; the local machine only streams logs. Pick the path by what is installed:
 
-PATH A — kern CLI present (preferred, one command):
-1. Write the workflow yaml for the task (a single job; runs-on labels route it: android lane = hp-win11/android labels, linux-arm64 for arm, default x64 linux).
-2. Run: kern exec --project {{project}} --workflow-file <file> --dir <repo> [--pull <outdir>]
-   It bundles the tree (git-aware), uploads content-addressed, triggers, streams logs, pulls artifacts, exits with the run conclusion.
+PATH A — kern CLI present (preferred, no workflow authoring):
+1. Run one command from the repo:
+   kern exec --project {{project}} --run '<build/test command>' --artifact <result-dir-or-glob> --pull <outdir>
+   or kern exec --project {{project}} --artifact <result-dir> --pull <outdir> -- <command argv...>
+2. For a built web app add --serve <dist-dir>; KERN prints a shared live preview URL and detaches. For a dev server use --expose <port>.
+3. Choose fleet lanes with --runs-on when needed (Android lanes commonly use android plus the OS/arch labels of the deployment).
 
 PATH B — MCP + any HTTP client:
 1. Bundle locally: git ls-files -z -c -o --exclude-standard | tar czf /tmp/bundle.tar.gz --null -T -  (or plain tar of the tree)
-2. sha256sum the bundle; PUT it with your bearer token:
+2. sha256sum the bundle; probe GET /api/v1/projects/{{project}}/source/resolve?sha256=<digest>. On a miss PUT it with your bearer token:
    curl -X PUT -H "Authorization: Bearer $TOKEN" --data-binary @/tmp/bundle.tar.gz "$KERN/api/v1/projects/{{project}}/source?sha256=<digest>"
-   (GET .../source/resolve?sha256=<digest> first — a hit skips the upload)
-3. kern_trigger_run with project={{project}}, workflow_yaml=<yaml>, workflow_path=.github/workflows/offload.yml, bundle_ref=<returned ref>
+3. Call kern_exec_command with project={{project}}, command, bundle_ref, optional artifacts/runs_on/serve/expose. KERN generates the workflow. Use kern_trigger_run only when custom multi-job YAML is genuinely required.
 4. kern_wait_run / kern_get_run to completion; kern_step_log for output.
-5. Artifacts: kern_list_artifacts, then curl -H "Authorization: Bearer $TOKEN" "$KERN/api/v1/artifacts/<id>/download" -o out.tar.gz
+5. Artifacts: kern_list_artifacts, then curl -H "Authorization: Bearer $TOKEN" "$KERN/api/v1/artifacts/<id>/download" -o out.tar.gz and extract it.
 
-Rules: the workflow runs in a container on the runner — never assume local paths. Secrets resolve server-side. Declare needs correctly for multi-job fan-out. Cache heavy dependency dirs with actions/cache so repeat offloads get faster.`)
+Rules: the workflow runs in a runner job environment — never assume local paths. Secrets resolve server-side. Bind previewed servers to 127.0.0.1; the reverse tunnel reaches loopback inside the job network namespace. Cache heavy dependency dirs with actions/cache in custom workflows so repeat offloads get faster.`)
 	case "quarantine_flaky_runner":
 		text = sub(`Quarantine flaky runner {{runner}}:
 1. kern_list_runners for fleet state; kern_list_runs + kern_get_run on recent failures to find runner-attributable faults (OOM, docker errors, missing tools).

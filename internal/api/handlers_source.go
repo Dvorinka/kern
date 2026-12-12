@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -11,18 +12,36 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 	"go.uber.org/zap"
+
+	"github.com/dvorinka/kern/internal/store"
 )
 
 var bundleDigestRe = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
+// sourceBundlePrefix namespaces uploaded workspaces by org before project:
+// equal slugs in different tenants must never dedupe into each other's trees.
+func sourceBundlePrefix(orgID uuid.UUID, slug string) string {
+	return "sources/" + orgID.String() + "/" + slug + "/"
+}
+
 // bundleRef names a source blob: content-addressed when the client supplies a
 // digest, a fresh uuid otherwise.
-func bundleRef(slug, digest string) string {
+func bundleRef(orgID uuid.UUID, slug, digest string) string {
 	name := uuid.NewString()
 	if bundleDigestRe.MatchString(digest) {
 		name = digest
 	}
-	return fmt.Sprintf("sources/%s/%s.tar.gz", slug, name)
+	return fmt.Sprintf("%s%s.tar.gz", sourceBundlePrefix(orgID, slug), name)
+}
+
+// validSourceBundleRef reports whether ref belongs to this project's
+// org-scoped upload prefix and currently has content.
+func (s *Server) validSourceBundleRef(ctx context.Context, p store.Project, ref string) bool {
+	if !strings.HasPrefix(ref, sourceBundlePrefix(p.OrgID, p.Slug)) {
+		return false
+	}
+	size, err := s.Blobs.Size(ref)
+	return err == nil && size > 0
 }
 
 // uploadSource stores a tar.gz workspace bundle produced by `kern exec`. The
@@ -41,7 +60,7 @@ func (s *Server) uploadSource(c *gin.Context) {
 		fail(c, http.StatusBadRequest, "invalid_digest", "sha256 must be 64 lowercase hex characters")
 		return
 	}
-	ref := bundleRef(p.Slug, digest)
+	ref := bundleRef(p.OrgID, p.Slug, digest)
 	if digest != "" {
 		if rc, _, err := s.Blobs.Open(ref); err == nil && rc != nil {
 			rc.Close()
@@ -56,11 +75,13 @@ func (s *Server) uploadSource(c *gin.Context) {
 			"source bundle exceeds KERN_SOURCE_MAX_BYTES")
 		return
 	}
-	limit := int64(1 << 30)
+	var body io.Reader = c.Request.Body
 	if max > 0 {
-		limit = max + 1
+		// Read one byte past the cap so chunked/lying Content-Length clients
+		// cannot be silently truncated into a valid-looking blob.
+		body = io.LimitReader(c.Request.Body, max+1)
 	}
-	size, sha, err := s.Blobs.Put(ref, io.LimitReader(c.Request.Body, limit))
+	size, sha, err := s.Blobs.Put(ref, body)
 	if err != nil {
 		s.internalError(c, err)
 		return
@@ -71,6 +92,14 @@ func (s *Server) uploadSource(c *gin.Context) {
 		}
 		fail(c, http.StatusRequestEntityTooLarge, "source_too_large",
 			"source bundle exceeds KERN_SOURCE_MAX_BYTES")
+		return
+	}
+	if digest != "" && sha != digest {
+		if derr := s.Blobs.Delete(ref); derr != nil {
+			s.Log.Error("delete digest-mismatched source blob", zap.String("ref", ref), zap.Error(derr))
+		}
+		fail(c, http.StatusBadRequest, "digest_mismatch",
+			"uploaded content does not match the sha256 content digest")
 		return
 	}
 	s.Store.Audit(c.Request.Context(), user.OrgID, &user.ID, "source.upload", ref)
@@ -91,7 +120,7 @@ func (s *Server) resolveSource(c *gin.Context) {
 		fail(c, http.StatusBadRequest, "invalid_digest", "sha256 must be 64 lowercase hex characters")
 		return
 	}
-	ref := bundleRef(p.Slug, digest)
+	ref := bundleRef(p.OrgID, p.Slug, digest)
 	rc, _, err := s.Blobs.Open(ref)
 	if err != nil {
 		s.internalError(c, err)

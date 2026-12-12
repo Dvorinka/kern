@@ -206,6 +206,19 @@ export interface Deployment {
   completed_at: string | null;
 }
 
+
+export interface Preview {
+  id: string;
+  job_id: string;
+  run_id: string;
+  port: number;
+  state: "pending" | "live" | "ended" | "revoked" | string;
+  last_seen_at: string | null;
+  expires_at: string;
+  revoked_at?: string | null;
+  created_at: string;
+}
+
 export interface RunDetail {
   run: Run;
   jobs: Job[];

@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -224,7 +225,13 @@ func (s *Server) listWorkflows(c *gin.Context) {
 		s.internalError(c, err)
 		return
 	}
-	c.JSON(http.StatusOK, gin.H{"workflows": wfs})
+	visible := wfs[:0]
+	for _, wf := range wfs {
+		if !strings.HasPrefix(wf.Path, ".kern/exec/") {
+			visible = append(visible, wf)
+		}
+	}
+	c.JSON(http.StatusOK, gin.H{"workflows": visible})
 }
 
 // prNumberFromRef extracts the pull request number from refs/pull/N/head.
@@ -326,10 +333,8 @@ func (s *Server) triggerRun(c *gin.Context) {
 	}
 	if req.BundleRef != "" {
 		// Bundle refs are minted by PUT /projects/:project/source; only refs
-		// under this project's prefix are honoured.
-		prefix := "sources/" + p.Slug + "/"
-		size, sizeErr := s.Blobs.Size(req.BundleRef)
-		if !strings.HasPrefix(req.BundleRef, prefix) || sizeErr != nil || size == 0 {
+		// under this project's org-scoped prefix are honoured.
+		if !s.validSourceBundleRef(c.Request.Context(), p, req.BundleRef) {
 			fail(c, http.StatusBadRequest, "invalid_bundle_ref",
 				"bundle_ref does not reference an uploaded source bundle for this project")
 			return
@@ -441,7 +446,8 @@ func normWorkflowPath(p string) string {
 		p = strings.TrimPrefix(p, "./")
 	}
 	p = strings.TrimPrefix(p, "/")
-	if p == "" || p == "." || strings.HasPrefix(p, "../") || strings.Contains(p, "/../") {
+	if p == "" || p == "." || p == ".." || strings.HasPrefix(p, "../") ||
+		strings.Contains(p, "/../") || strings.HasSuffix(p, "/..") {
 		return ""
 	}
 	return p
@@ -556,12 +562,19 @@ func (s *Server) startRunByPath(ctx context.Context, user store.User, p store.Pr
 		return store.Run{}, &statusError{http.StatusForbidden, "label_denied", msg}
 	}
 	name := firstNonEmpty(req.WorkflowName, res.Name, filepath.Base(path))
-	wf, err := s.Store.UpsertWorkflow(ctx, p.ID, path, name)
+	storePath := path
+	if req.WorkflowYAML != "" {
+		// Inline YAML is not a repository file. Keep it out of real workflow
+		// rows so an ad-hoc dispatch can never become the latest definition of
+		// .github/workflows/ci.yml; the digest path also keeps run names stable.
+		storePath = inlineWorkflowStorePath(content)
+	}
+	wf, err := s.Store.UpsertWorkflow(ctx, p.ID, storePath, name)
 	if err != nil {
 		return store.Run{}, err
 	}
 	version, err := s.Store.PutWorkflowVersion(ctx, wf.ID,
-		firstNonEmpty(sha, "adhoc"), content, res.Plan, res.Valid, res.Diagnostics, res.Deps)
+		workflowVersionKey(sha, content, req.WorkflowYAML != ""), content, res.Plan, res.Valid, res.Diagnostics, res.Deps)
 	if err != nil {
 		return store.Run{}, err
 	}
@@ -572,10 +585,11 @@ func (s *Server) startRunByPath(ctx context.Context, user store.User, p store.Pr
 		"local_path":     p.LocalPath,
 		"default_branch": p.DefaultBranch,
 	}
+	if req.WorkflowYAML != "" {
+		source["workflow_path"] = path
+	}
 	if req.BundleRef != "" {
-		prefix := "sources/" + p.Slug + "/"
-		size, sizeErr := s.Blobs.Size(req.BundleRef)
-		if !strings.HasPrefix(req.BundleRef, prefix) || sizeErr != nil || size == 0 {
+		if !s.validSourceBundleRef(ctx, p, req.BundleRef) {
 			return store.Run{}, &statusError{http.StatusBadRequest, "invalid_bundle_ref",
 				"bundle_ref does not reference an uploaded source bundle for this project"}
 		}
@@ -599,6 +613,25 @@ func (s *Server) startRunByPath(ctx context.Context, user store.User, p store.Pr
 		SplitAuto:         req.SplitAuto,
 		DispatchTokenID:   dispatchID,
 	})
+}
+
+// inlineWorkflowStorePath gives each distinct inline workflow one stable,
+// hidden registry row. Repeating the same command dedupes; editing it cannot
+// mutate a row older runs still display.
+func inlineWorkflowStorePath(content string) string {
+	sum := sha256.Sum256([]byte(content))
+	return fmt.Sprintf(".kern/exec/%x.yml", sum)
+}
+
+// workflowVersionKey keeps inline/ad-hoc workflow versions immutable. The
+// triggering commit does not identify generated YAML: two commands run from
+// the same dirty checkout share that commit but must never overwrite one row.
+func workflowVersionKey(sha, content string, inline bool) string {
+	if inline {
+		sum := sha256.Sum256([]byte(content))
+		return fmt.Sprintf("adhoc-%x", sum)
+	}
+	return firstNonEmpty(sha, "adhoc")
 }
 
 func gitHead(dir string) string {

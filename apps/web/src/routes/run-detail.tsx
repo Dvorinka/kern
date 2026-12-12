@@ -3,9 +3,9 @@ import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom"
 import { useEffect, useState } from "react";
 import { marked } from "marked";
 import DOMPurify from "dompurify";
-import { AlertTriangle, Download, RotateCcw, Wrench, X } from "lucide-react";
+import { AlertTriangle, Copy, Download, ExternalLink, Link2, RotateCcw, Wrench, X } from "lucide-react";
 import { api } from "../lib/api";
-import type { Annotation, Artifact, Deployment, Job, RunDetail, Runner, Step } from "../lib/types";
+import type { Annotation, Artifact, Deployment, Job, Preview, RunDetail, Runner, Step } from "../lib/types";
 import { Button, Spinner, cn } from "../components/ui";
 
 import { useAuth } from "../lib/auth";
@@ -269,6 +269,7 @@ export function RunDetailPage() {
 					live={live}
 				/>
 			)}
+			{job && <JobPreviews key={job.id} job={job} active={live} />}
 			<RunArtifacts runId={run.id} />
 		</div>
 	);
@@ -587,6 +588,111 @@ function AnnotationList({ annotations }: { annotations: Annotation[] }) {
 					</span>
 				</div>
 			))}
+		</div>
+	);
+}
+
+function JobPreviews({ job, active }: { job: Job; active: boolean }) {
+	const qc = useQueryClient();
+	const [port, setPort] = useState("4173");
+	const [createdURL, setCreatedURL] = useState("");
+	const [copied, setCopied] = useState(false);
+	const key = ["previews", job.id];
+	const { data, error } = useQuery({
+		queryKey: key,
+		queryFn: () => api.get<{ previews: Preview[] }>(`/jobs/${job.id}/previews`),
+		refetchInterval: active ? 3000 : false,
+	});
+	const create = useMutation({
+		mutationFn: (portN: number) =>
+			api.post<{ preview: Preview; url: string }>(`/jobs/${job.id}/previews`, { port: portN }),
+		onSuccess: (res) => {
+			setCreatedURL(res.url);
+			qc.invalidateQueries({ queryKey: key });
+		},
+	});
+	const revoke = useMutation({
+		mutationFn: (previewID: string) => api.del(`/previews/${previewID}`),
+		onSuccess: () => qc.invalidateQueries({ queryKey: key }),
+	});
+	const previews = data?.previews ?? [];
+	const visible = previews.filter((p) => p.state !== "revoked");
+	const portN = Number(port);
+	const jobActive = job.status === "waiting" || job.status === "waiting_approval" || job.status === "queued" || job.status === "in_progress";
+	const canCreate = jobActive && Number.isInteger(portN) && portN >= 1 && portN <= 65535;
+	const copyURL = async () => {
+		await navigator.clipboard.writeText(createdURL);
+		setCopied(true);
+		setTimeout(() => setCopied(false), 1600);
+	};
+	return (
+		<div className="tsec gap" data-testid="job-previews">
+			<div className="sec2">
+				<h3>Live previews</h3>
+				<span>{job.name}</span>
+				{jobActive && (
+					<span className="r flex items-center gap-2">
+						<input
+							value={port}
+							onChange={(e) => setPort(e.target.value)}
+							inputMode="numeric"
+							aria-label="Preview port"
+							className="h-7 w-20 rounded-lg border border-[var(--line)] bg-[var(--bg)] px-2 font-mono text-xs text-[var(--ink)]"
+						/>
+						<Button
+							size="sm"
+							variant="primary"
+							disabled={!canCreate || create.isPending}
+							onClick={() => create.mutate(portN)}
+						>
+							<Link2 size={12} /> Expose port
+						</Button>
+					</span>
+				)}
+			</div>
+			<div className="plate px-4 py-3">
+				{createdURL && (
+					<div className="mb-3 flex flex-wrap items-center gap-2 rounded-xl border border-[var(--ok)]/35 bg-[var(--ok)]/10 px-3 py-2">
+						<span className="min-w-0 flex-1 truncate font-mono text-xs text-[var(--ink)]">{createdURL}</span>
+						<a className="pill" href={createdURL} target="_blank" rel="noreferrer">
+							<ExternalLink size={11} /> Open
+						</a>
+						<button className="pill" onClick={() => void copyURL()}>
+							<Copy size={11} /> {copied ? "Copied" : "Copy"}
+						</button>
+					</div>
+				)}
+				{(create.error || revoke.error || error) && (
+					<div className="mb-2 text-xs text-[var(--err)]">
+						{(create.error ?? revoke.error ?? error)?.message}
+					</div>
+				)}
+				{visible.length === 0 ? (
+					<div className="py-2 text-[11px] text-[var(--faint)]">
+						No previews yet. Expose a port while the job runs; the URL is shown once at creation.
+					</div>
+				) : (
+					visible.map((p) => (
+						<div key={p.id} className="flex flex-wrap items-center gap-3 border-b border-[var(--line)] py-2 text-xs last:border-0">
+							<span className={cn("rpill", p.state === "live" ? "ok" : p.state === "pending" ? "warn" : "")}>{p.state}</span>
+							<span className="font-mono">port {p.port}</span>
+							<span className="text-[var(--faint)]">
+								created {relTime(p.created_at)}
+								{p.last_seen_at ? ` · tunnel ${relTime(p.last_seen_at)}` : ""}
+							</span>
+							{p.state !== "revoked" && p.state !== "ended" && (
+								<button
+									className="pill ml-auto"
+									disabled={revoke.isPending}
+									onClick={() => revoke.mutate(p.id)}
+								>
+									Revoke
+								</button>
+							)}
+						</div>
+					))
+				)}
+			</div>
 		</div>
 	);
 }

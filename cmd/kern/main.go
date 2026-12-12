@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/signal"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/dvorinka/kern/internal/version"
@@ -59,7 +60,7 @@ Runs:
   diagnose <run-id> [--tail N] [--job K] [-i]  pasteable failure bundle
 
 Remote offload:
-  exec <workflow> [--dir DIR] [--pull DIR] [--exclude GLOB] [--ref R] [--sha S]
+  exec [<workflow>|--run CMD|-- CMD] [--dir DIR] [--pull DIR] [--exclude GLOB]
                         bundle the working tree, run on the fleet, stream logs
   ssh <job-id|run-id> [--job KEY] [-c CMD]
                         live shell into a running job's container
@@ -248,11 +249,29 @@ Project keys: self_heal (inherit|off|auto|approve), auto_concurrency (inherit|on
   deployments approve|reject <job-id>
 `
 	case "exec":
-		return `kern exec — run a workflow on the fleet from a local tree
+		return `kern exec — run a workflow or one shell command on the fleet from a local tree
 
   exec <workflow> [--workflow W] [--workflow-file FILE] [--dir DIR]
                   [--event E] [--ref R] [--sha S] [--pull DIR]
                   [--exclude GLOB]...
+  exec --run 'CMD' [options]
+  exec [options] -- ./gradlew assembleDebug --stacktrace
+
+Ad-hoc commands need no workflow YAML. kern generates a one-job workflow,
+bundles the tree, triggers it, streams logs, and exits with the run conclusion.
+
+Command options:
+  --run CMD                        shell command to execute (or use -- CMD...)
+  --artifact PATH                  result file/dir/glob to upload; repeat it
+  --pull DIR                       download and extract run artifacts into DIR
+  --runs-on a,b,c                  runner labels (default self-hosted,linux,x64)
+  --input key=value                workflow_dispatch input; repeat it
+  --inputs '{"key":"value"}'       inputs as a JSON object
+  --serve DIR                      after CMD succeeds, statically serve DIR
+  --port N                         static server port (default: random high port)
+  --expose N                       expose job TCP port N as a shared preview URL
+  --detach                         return after dispatch instead of streaming
+  --wait                           stream even for an expose run (which normally detaches)
 
 Workflow selection:
   <workflow> or --workflow W       registered workflow name, id, or path
@@ -265,7 +284,7 @@ Source bundle:
                                    cross directories, later rules win, and
                                    !pattern re-includes a path
   Git checkouts ship tracked + untracked nonignored files; other directories
-  ship everything except .git. Uploads are content-addressed, so an unchanged
+  apply .gitignore as well. Uploads are content-addressed, so an unchanged
   tree is reused without another upload. Before uploading, kern refuses
   bundles over the server-advertised KERN_SOURCE_MAX_BYTES limit and prints
   the largest included paths instead of surfacing a raw edge 413.
@@ -273,17 +292,26 @@ Source bundle:
 Run control:
   --event E                        event name (default: workflow_dispatch)
   --ref R, --sha S                 git ref / commit metadata for the run
-  --pull DIR                       download all run artifacts into DIR
-  Ctrl-C                           cancels the remote run; use runs trigger
-                                   instead for fire-and-forget execution
+  Ctrl-C                           cancels the remote run; use --detach or
+                                   runs trigger for fire-and-forget execution
+
+Previews: --serve implies --expose at --port. The control plane must configure
+KERN_PREVIEW_URL; wildcard form https://{token}.example.com is best when its
+certificate covers that first-label wildcard, because root-relative web assets
+then work. Preview URLs are bearer-capability
+links, live only while the job runs, and can be revoked from the run
+UI/API.
 
 Project inference: inside a clone, the git remote is matched to a KERN project
 when neither --project nor config project is set. Exit code follows the run
 conclusion. Examples:
+  kern exec -- ./gradlew assembleDebug --stacktrace
+  kern exec --run 'npm ci && npm run build' --artifact dist --pull dist-local
+  kern exec --run 'npm ci && npm run build' --serve dist
+  kern exec --run 'npm run dev -- --host 127.0.0.1' --expose 5173
   kern exec ci --dir .
-  kern exec --workflow-file /tmp/android.yml --dir . \
-    --exclude 'landing/fdroid/repo/*.apk' --pull build/out
 `
+
 	case "ssh":
 		return `kern ssh <job-id|run-id> [--job KEY] [-c CMD] — live shell into a running job's container
 `
@@ -539,8 +567,10 @@ func dispatch(c *cli, args []string) int {
 		err = c.cmdSettings(ctx, rest)
 	case "exec":
 		// Runs can take far longer than the default request budget; give exec
-		// its own context bounded only by Ctrl-C.
-		ectx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+		// its own context bounded only by Ctrl-C. SIGTERM too: agent tool
+		// timeouts and `timeout(1)` send it, and ignoring it orphaned the
+		// remote run on the fleet.
+		ectx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer stop()
 		err = c.cmdExec(ectx, rest)
 	case "ssh":

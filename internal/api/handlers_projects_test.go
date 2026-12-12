@@ -39,6 +39,8 @@ func TestNormWorkflowPath(t *testing.T) {
 		{"", ""},
 		{".", ""},
 		{"../x.yml", ""},
+		{"..", ""},
+		{"a/..", ""},
 		{"a/../../b.yml", ""},
 		{"a/../b.yml", ""},
 	} {
@@ -61,5 +63,21 @@ func TestInternalErrorWorkflowDisabled(t *testing.T) {
 	}
 	if !strings.Contains(w.Body.String(), "workflow_disabled") {
 		t.Fatalf("body = %s, want workflow_disabled code", w.Body.String())
+	}
+}
+
+func TestWorkflowVersionKeySeparatesInlineContent(t *testing.T) {
+	a := workflowVersionKey("deadbeef", "name: a", true)
+	b := workflowVersionKey("deadbeef", "name: b", true)
+	if a == b {
+		t.Fatalf("different inline workflows share version key %q", a)
+	}
+	if got := workflowVersionKey("deadbeef", "name: a", false); got != "deadbeef" {
+		t.Fatalf("repo workflow key = %q", got)
+	}
+	if pa, pb := inlineWorkflowStorePath("name: a"), inlineWorkflowStorePath("name: b"); pa == pb {
+		t.Fatalf("different inline workflows share store path %q", pa)
+	} else if !strings.HasPrefix(pa, ".kern/exec/") {
+		t.Fatalf("inline store path %q is outside the hidden prefix", pa)
 	}
 }

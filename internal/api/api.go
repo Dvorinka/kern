@@ -69,6 +69,10 @@ type Server struct {
 
 	// cliAuth holds short-lived browser-backed CLI authorization requests.
 	cliAuth *cliAuthStore
+
+	// previews pools reverse-tunnel byte connections by preview id. In-process,
+	// like MCP sessions: a control-plane restart drops them and runners reconnect.
+	previews *previewHub
 }
 
 type webhookTask struct {
@@ -105,6 +109,7 @@ func New(cfg *config.Config, st *store.Store, orch *orchestrator.Orchestrator, b
 		webhookQueue: make(chan webhookTask, 128),
 		stepLogBus:   newLogBus(),
 		cliAuth:      newCLIAuthStore(),
+		previews:     newPreviewHub(),
 	}
 	s.wireCommitStatus()
 	s.Engine = s.buildRouter()
@@ -231,7 +236,7 @@ func (s *Server) buildRouter() *gin.Engine {
 		gin.SetMode(gin.ReleaseMode)
 	}
 	r := gin.New()
-	r.Use(gin.Recovery(), otelgin.Middleware("kern"), s.requestLogger(), s.securityHeaders(), s.cors(), s.httpMetrics())
+	r.Use(gin.Recovery(), otelgin.Middleware("kern"), s.requestLogger(), s.securityHeaders(), s.cors(), s.httpMetrics(), s.previewHostMiddleware())
 	r.MaxMultipartMemory = 8 << 20
 
 	r.GET("/healthz", s.health)
@@ -354,6 +359,9 @@ func (s *Server) buildRouter() *gin.Engine {
 		admin.PUT("/projects/:project/settings", s.putProjectSettings)
 		auth.GET("/projects/:project/icon", s.projectIcon)
 		auth.GET("/projects/:project/icons", s.listProjectIcons)
+		write.POST("/jobs/:id/previews", s.createPreview)
+		auth.GET("/jobs/:id/previews", s.listPreviews)
+		write.DELETE("/previews/:id", s.revokePreview)
 		write.POST("/jobs/:id/remediate", s.approveRemediation)
 		write.POST("/jobs/:id/remediate-dismiss", s.dismissRemediation)
 
@@ -386,6 +394,7 @@ func (s *Server) buildRouter() *gin.Engine {
 		runner.PUT("/runners/jobs/:jobID/steps/:n/summary", s.uploadStepSummary)
 		runner.POST("/runners/jobs/:jobID/finish", s.finishJob)
 		runner.GET("/runners/jobs/:jobID/cancel-check", s.cancelCheck)
+		runner.GET("/runners/jobs/:jobID/previews/:previewID/tunnel", s.previewTunnel)
 		runner.GET("/runners/jobs/:jobID/secrets", s.jobSecrets)
 		runner.GET("/runners/jobs/:jobID/source", s.jobSource)
 		runner.GET("/runners/jobs/:jobID/artifacts", s.jobArtifacts)
@@ -421,10 +430,44 @@ func (s *Server) buildRouter() *gin.Engine {
 	auth.GET("/artifacts", s.listArtifacts)
 	auth.GET("/artifacts/:id/download", s.getArtifact)
 	write.DELETE("/artifacts/:id", s.deleteArtifact)
-	if s.Cfg.WebDir != "" {
-		r.NoRoute(spaHandler(s.Cfg.WebDir))
-	}
+	r.NoRoute(s.previewOrStatic())
 	return r
+}
+
+// previewHostMiddleware isolates the dedicated preview host before the API
+// router can answer on it. Wildcard preview subdomains carry tenant-controlled
+// applications; they must never become another path to the control-plane API.
+func (s *Server) previewHostMiddleware() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		cfg, err := s.previewURLBase()
+		if err != nil || !cfg.matchesPreviewSurface(c.Request.Host) {
+			c.Next()
+			return
+		}
+		if cfg.hostToken || strings.HasPrefix(c.Request.URL.Path, "/p/") {
+			s.proxyPreview(c)
+		} else {
+			http.NotFound(c.Writer, c.Request)
+		}
+		c.Abort()
+	}
+}
+
+// previewOrStatic keeps opaque preview content outside the OpenAPI surface:
+// /p/... is a proxied user application, not a control-plane API. Everything
+// else falls through to the SPA (or a plain 404 when no web build is embedded).
+func (s *Server) previewOrStatic() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		if s.isPreviewRequest(c.Request) {
+			s.proxyPreview(c)
+			return
+		}
+		if s.Cfg.WebDir != "" {
+			spaHandler(s.Cfg.WebDir)(c)
+			return
+		}
+		http.NotFound(c.Writer, c.Request)
+	}
 }
 
 // spaHandler serves a built single-page app: real files verbatim, everything
