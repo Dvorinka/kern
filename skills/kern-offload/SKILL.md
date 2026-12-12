@@ -76,9 +76,10 @@ exits with the run conclusion. Ctrl-C cancels the remote run.
 - Cookies/authorization/proxy-authorization headers are stripped and `Set-Cookie` is removed, so
   cookie login does not work through a preview. Application websocket upgrades
   are proxied through the tunnel byte stream.
-- Quick-tunnel URLs are public, change every run, end with the job (`kern
-  runs cancel <run>`), and are meant for showing builds, not production
-  traffic. Over MCP the URL appears in the job log as `KERN preview: <url>`.
+- Previews close after `--ttl` (default 1h, max 6h; MCP `ttl`). Close one
+  early with `kern runs cancel <run>` or MCP `kern_cancel_run` — do that once
+  the user has seen it. Quick-tunnel URLs are public, change every run, and are
+  meant for showing builds, not production traffic. Over MCP the URL appears in the job log as `KERN preview: <url>`.
 
 ## MCP path
 

@@ -287,6 +287,7 @@ func mcpTools() []mcpTool {
 					"serve":      str("workspace-relative directory to serve as a static preview after the command succeeds"),
 					"port":       num("static server port for serve; defaults to a random high port"),
 					"expose":     num("job TCP port to expose as a shared preview URL; defaults to port when serve is set"),
+					"ttl":        str("how long the preview stays up once serving starts, as a Go duration (5m-6h, default 1h); the job then finishes and the URL closes. kern_cancel_run closes it early"),
 					"inputs":     map[string]any{"type": "object", "description": "workflow_dispatch inputs"},
 					"ref":        str("git ref metadata for the run"),
 					"sha":        str("commit SHA metadata for the run"),
@@ -755,6 +756,18 @@ func (s *Server) mcpCall(c *gin.Context, req rpcRequest) *rpcResponse {
 		if serveDir != "" && exposePort == 0 {
 			exposePort = servePort
 		}
+		previewTTL := time.Duration(0)
+		if exposePort != 0 {
+			previewTTL = offload.DefaultPreviewTTL
+			if raw := mcpArgStringOr(call.Arguments, "ttl"); raw != "" {
+				d, perr := time.ParseDuration(raw)
+				if perr != nil || d < offload.MinPreviewTTL || d > offload.MaxPreviewTTL {
+					err = fmt.Errorf("ttl must be a duration between 5m and 6h, e.g. 30m or 2h")
+					break
+				}
+				previewTTL = d
+			}
+		}
 		// No KERN_PREVIEW_URL: expose through a zero-setup quick tunnel.
 		tunnelPort := 0
 		if exposePort != 0 && s.Cfg.PreviewBaseURL == "" {
@@ -777,7 +790,7 @@ func (s *Server) mcpCall(c *gin.Context, req rpcRequest) *rpcResponse {
 			SHA:          mcpArgStringOr(call.Arguments, "sha"),
 			BundleRef:    bundleRef,
 			WorkflowPath: offload.GeneratedWorkflowLabel,
-			WorkflowYAML: offload.GeneratedExecWorkflow(command, runsOn, mcpArgStringSlice(call.Arguments, "artifacts"), serveDir, servePort, tunnelPort),
+			WorkflowYAML: offload.GeneratedExecWorkflow(command, runsOn, mcpArgStringSlice(call.Arguments, "artifacts"), serveDir, servePort, tunnelPort, previewTTL),
 			Inputs:       inputs,
 		}
 		var run store.Run
@@ -787,6 +800,9 @@ func (s *Server) mcpCall(c *gin.Context, req rpcRequest) *rpcResponse {
 		}
 		s.Store.Audit(ctx, user.OrgID, &user.ID, "run.trigger", run.ID.String())
 		result := map[string]any{"run": run}
+		if previewTTL > 0 {
+			result["preview_expires_in"] = offload.FormatTTL(previewTTL)
+		}
 		if tunnelPort != 0 {
 			result["preview"] = "quick tunnel: once the job runs, its log prints '" + offload.QuickTunnelPrefix + "https://<name>.trycloudflare.com' (public link, first open can take ~30s to resolve; ends with the job)"
 		} else if exposePort != 0 {

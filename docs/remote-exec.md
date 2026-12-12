@@ -61,6 +61,10 @@ single-job workflow:
   directory until the job timeout ends it.
 - `--expose PORT` — print a shared preview URL for any TCP server the command
   leaves running. `--serve` implies `--expose` at `--port` (default: a random high port).
+- `--ttl 1h` — how long a preview stays up (5m–6h, default 1h). `--serve`
+  counts from when serving starts; `--expose` counts from when the command
+  starts, because the command is the server. At the deadline the server is
+  stopped, the job finishes successfully and the URL closes.
 
 Dependency caches need no setup. Runners point `GRADLE_USER_HOME`,
 `npm_config_cache`, `pnpm_config_store_dir` and friends at their persistent
@@ -104,8 +108,10 @@ kern exec --run 'npm ci && npm run build' --serve dist
   on the runner cache mount.
 - Each preview gets its own hostname, so root-relative `/assets/...` URLs work.
 - The first open can take ~30 s while the new name propagates.
-- The URL is public and random; anyone with it can open it. It ends with the
-  job (`kern runs cancel <run>`); there is no separate revoke.
+- The URL is public and random; anyone with it can open it. It closes when
+  `--ttl` runs out (default 1h) or when the job is cancelled
+  (`kern runs cancel <run>`, MCP `kern_cancel_run`, or the run page), and a
+  closed address never comes back.
 - Cloudflare offers quick tunnels for testing and development, without an
   uptime guarantee. Use `KERN_PREVIEW_URL` for anything more.
 - A tunnel failure prints `KERN preview unavailable: ...` and never fails the

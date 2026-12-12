@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"path"
 	"strings"
+	"time"
 )
 
 // GeneratedWorkflowLabel is the client-supplied display label for the shared
@@ -125,7 +126,11 @@ http.createServer((req, res) => {
 // tunnelPort > 0 adds a Cloudflare quick tunnel to that port: a zero-setup
 // public https://*.trycloudflare.com URL, printed in the job log as
 // "KERN preview: <url>". Used when the control plane has no KERN_PREVIEW_URL.
-func GeneratedExecWorkflow(command string, runsOn, artifacts []string, serveDir string, servePort, tunnelPort int) string {
+//
+// previewTTL > 0 bounds the serving phase: the static server (serveDir) or,
+// for --expose, the whole command is stopped after that long and the job
+// finishes successfully, which also ends its preview URL.
+func GeneratedExecWorkflow(command string, runsOn, artifacts []string, serveDir string, servePort, tunnelPort int, previewTTL time.Duration) string {
 	var b strings.Builder
 	b.WriteString("name: kern exec\n")
 	b.WriteString("on: workflow_dispatch\n")
@@ -141,7 +146,16 @@ func GeneratedExecWorkflow(command string, runsOn, artifacts []string, serveDir 
 	if tunnelPort > 0 && serveDir == "" {
 		b.WriteString(indentBlock(QuickTunnelScript(tunnelPort), "          "))
 	}
-	b.WriteString(indentBlock(command, "          "))
+	if previewTTL > 0 && serveDir == "" {
+		// --expose: the command is the server, so it is what expires.
+		b.WriteString("          kern_cmd=\"${RUNNER_TEMP:-/tmp}/kern-exec-command.sh\"\n")
+		b.WriteString("          cat > \"$kern_cmd\" <<'KERN_EXEC_COMMAND_EOF'\n")
+		b.WriteString(indentBlock(command, "          "))
+		b.WriteString("          KERN_EXEC_COMMAND_EOF\n")
+		b.WriteString(indentBlock(expireAfter(previewTTL, `bash -eo pipefail "$kern_cmd"`), "          "))
+	} else {
+		b.WriteString(indentBlock(command, "          "))
+	}
 	if len(artifacts) > 0 {
 		b.WriteString("      - name: Upload result artifacts\n")
 		b.WriteString("        uses: actions/upload-artifact@v4\n")
@@ -160,9 +174,53 @@ func GeneratedExecWorkflow(command string, runsOn, artifacts []string, serveDir 
 		b.WriteString(indentBlock(previewServerJS, "          "))
 		b.WriteString("          KERN_PREVIEW_EOF\n")
 		fmt.Fprintf(&b, "          echo 'KERN preview server listening on port %d'\n", servePort)
-		fmt.Fprintf(&b, "          exec node /tmp/kern-preview-server.js %s %d\n", shellQuote(serveDir), servePort)
+		server := fmt.Sprintf("node /tmp/kern-preview-server.js %s %d", shellQuote(serveDir), servePort)
+		if previewTTL > 0 {
+			b.WriteString(indentBlock(expireAfter(previewTTL, server), "          "))
+		} else {
+			b.WriteString("          exec " + server + "\n")
+		}
 	}
 	return b.String()
+}
+
+// MaxPreviewTTL is the generated job's own timeout; a preview cannot outlive it.
+const MaxPreviewTTL = 6 * time.Hour
+
+// MinPreviewTTL leaves room for a new quick-tunnel name to propagate (up to
+// about a minute) and for someone to actually open it.
+const MinPreviewTTL = 5 * time.Minute
+
+// DefaultPreviewTTL keeps a forgotten preview from staying public for hours.
+const DefaultPreviewTTL = time.Hour
+
+// ExpiredPrefix marks the job-log line printed when a preview's TTL ends.
+const ExpiredPrefix = "KERN preview expired after "
+
+// expireAfter runs cmd under timeout(1) and turns expiry into a clean step
+// success. timeout signals its whole process group, so dev servers spawned
+// through npm/pnpm die too.
+func expireAfter(ttl time.Duration, cmd string) string {
+	return fmt.Sprintf(`kern_status=0
+timeout -k 15 %d %s || kern_status=$?
+if [ "$kern_status" -eq 124 ] || [ "$kern_status" -eq 137 ]; then
+  echo "%s%s; the preview URL is closed"
+  exit 0
+fi
+exit "$kern_status"
+`, int(ttl.Seconds()), cmd, ExpiredPrefix, FormatTTL(ttl))
+}
+
+// FormatTTL renders 1h0m0s as 1h, 90m as 1h30m.
+func FormatTTL(d time.Duration) string {
+	s := d.Round(time.Second).String()
+	if strings.HasSuffix(s, "m0s") {
+		s = strings.TrimSuffix(s, "0s")
+	}
+	if strings.HasSuffix(s, "h0m") {
+		s = strings.TrimSuffix(s, "0m")
+	}
+	return s
 }
 
 // QuickTunnelPrefix marks the job-log line that carries a quick-tunnel URL.
