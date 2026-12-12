@@ -28,6 +28,10 @@ check 0 always 'docker compose up -d'
 check 0 always 'grep -r gradle src'
 check 0 always 'echo docker build foo'
 check 0 always 'cat build.gradle'
+check 0 always 'yaml := GeneratedExecWorkflow("./gradlew assembleDebug", nil)'
+check 0 always "python3 - <<'PY'
+s = run('./gradlew build')
+PY"
 check 0 always 'npm run build'
 check 0 always 'kern exec -- ./gradlew assembleDebug'
 check 0 always 'KERN_LOCAL=1 ./gradlew assembleDebug'
