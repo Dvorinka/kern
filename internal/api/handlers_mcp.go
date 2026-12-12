@@ -755,6 +755,11 @@ func (s *Server) mcpCall(c *gin.Context, req rpcRequest) *rpcResponse {
 		if serveDir != "" && exposePort == 0 {
 			exposePort = servePort
 		}
+		// No KERN_PREVIEW_URL: expose through a zero-setup quick tunnel.
+		tunnelPort := 0
+		if exposePort != 0 && s.Cfg.PreviewBaseURL == "" {
+			tunnelPort = exposePort
+		}
 		runsOn := mcpArgStringSlice(call.Arguments, "runs_on")
 		if len(runsOn) == 0 {
 			runsOn = []string{"self-hosted", "linux", "x64"}
@@ -772,7 +777,7 @@ func (s *Server) mcpCall(c *gin.Context, req rpcRequest) *rpcResponse {
 			SHA:          mcpArgStringOr(call.Arguments, "sha"),
 			BundleRef:    bundleRef,
 			WorkflowPath: offload.GeneratedWorkflowLabel,
-			WorkflowYAML: offload.GeneratedExecWorkflow(command, runsOn, mcpArgStringSlice(call.Arguments, "artifacts"), serveDir, servePort),
+			WorkflowYAML: offload.GeneratedExecWorkflow(command, runsOn, mcpArgStringSlice(call.Arguments, "artifacts"), serveDir, servePort, tunnelPort),
 			Inputs:       inputs,
 		}
 		var run store.Run
@@ -782,7 +787,9 @@ func (s *Server) mcpCall(c *gin.Context, req rpcRequest) *rpcResponse {
 		}
 		s.Store.Audit(ctx, user.OrgID, &user.ID, "run.trigger", run.ID.String())
 		result := map[string]any{"run": run}
-		if exposePort != 0 {
+		if tunnelPort != 0 {
+			result["preview"] = "quick tunnel: once the job runs, its log prints '" + offload.QuickTunnelPrefix + "https://<name>.trycloudflare.com' (public link, first open can take ~30s to resolve; ends with the job)"
+		} else if exposePort != 0 {
 			previewURL, previewErr := s.createPreviewWhenJobAppears(ctx, user, run.ID, exposePort)
 			if previewErr != nil {
 				result["preview_error"] = previewErr.Error()

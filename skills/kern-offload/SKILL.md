@@ -63,17 +63,22 @@ exits with the run conclusion. Ctrl-C cancels the remote run.
 - `--serve DIR` serves static output after the build command succeeds.
 - `--serve` uses KERN's provisioned Node runtime; a full tmpfs runner work root breaks provisioning.
 - `--expose PORT` exposes any TCP server the command leaves running.
-- Bind app servers to `127.0.0.1`; the reverse tunnel joins the job network
-  namespace. `0.0.0.0` is unnecessary and can expose trusted host-network jobs
-  on the runner LAN.
+- Bind app servers to `127.0.0.1`; the tunnel connects from inside the job.
+  `0.0.0.0` is unnecessary and can expose trusted host-network jobs on the
+  runner LAN.
+- No setup needed: without `KERN_PREVIEW_URL` on the control plane, the job
+  starts a Cloudflare quick tunnel and the CLI prints a public
+  `https://<name>.trycloudflare.com` URL (first open can take ~30s). With
+  `KERN_PREVIEW_URL` set, the control plane mints its own revocable URLs.
 - Preview URLs are bearer-capability links. Anyone with the URL can open it.
   They expire, end with the job, and can be revoked from the run UI, API, or
   MCP.
 - Cookies/authorization/proxy-authorization headers are stripped and `Set-Cookie` is removed, so
   cookie login does not work through a preview. Application websocket upgrades
   are proxied through the tunnel byte stream.
-- The control plane needs `KERN_PREVIEW_URL`; without it preview creation
-  fails while the build itself still runs.
+- Quick-tunnel URLs are public, change every run, end with the job (`kern
+  runs cancel <run>`), and are meant for showing builds, not production
+  traffic. Over MCP the URL appears in the job log as `KERN preview: <url>`.
 
 ## MCP path
 

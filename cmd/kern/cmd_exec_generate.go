@@ -102,6 +102,6 @@ func shellQuote(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", "'\"'\"'") + "'"
 }
 
-func generatedExecWorkflow(command string, runsOn, artifacts []string, serveDir string, servePort int) string {
-	return offload.GeneratedExecWorkflow(command, runsOn, artifacts, serveDir, servePort)
+func generatedExecWorkflow(command string, runsOn, artifacts []string, serveDir string, servePort, tunnelPort int) string {
+	return offload.GeneratedExecWorkflow(command, runsOn, artifacts, serveDir, servePort, tunnelPort)
 }

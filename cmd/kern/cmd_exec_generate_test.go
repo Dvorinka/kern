@@ -15,7 +15,7 @@ import (
 
 func TestGeneratedExecWorkflowCompiles(t *testing.T) {
 	yaml := generatedExecWorkflow("./gradlew assembleDebug --stacktrace",
-		[]string{"self-hosted", "linux", "x64"}, []string{"app/build/outputs/**"}, "dist", 4173)
+		[]string{"self-hosted", "linux", "x64"}, []string{"app/build/outputs/**"}, "dist", 4173, 0)
 	res, err := workflows.Compile(yaml, workflows.Compiler{})
 	if err != nil {
 		t.Fatalf("compile error: %v", err)
@@ -34,7 +34,7 @@ func TestGeneratedExecWorkflowCompiles(t *testing.T) {
 }
 
 func TestGeneratedPreviewServerStepHasValidShell(t *testing.T) {
-	yaml := generatedExecWorkflow("echo built", []string{"self-hosted"}, nil, "dist", 4173)
+	yaml := generatedExecWorkflow("echo built", []string{"self-hosted"}, nil, "dist", 4173, 0)
 	res, err := workflows.Compile(yaml, workflows.Compiler{})
 	if err != nil || !res.Valid {
 		t.Fatalf("compile: %v %+v", err, res.Diagnostics)
@@ -135,5 +135,54 @@ func TestExtractTarGzExtractsAndSkipsTraversal(t *testing.T) {
 	}
 	if _, err := os.Lstat(filepath.Join(dest, "escape.txt")); !os.IsNotExist(err) {
 		t.Fatalf("traversal file exists err=%v", err)
+	}
+}
+
+// Quick tunnels must land in the step that hosts the server, compile, pass
+// `sh -n`, and print a line the CLI recognises — while the script source that
+// KERN echoes into the log must never be mistaken for that line.
+func TestGeneratedQuickTunnelStep(t *testing.T) {
+	cases := []struct {
+		name     string
+		serveDir string
+		step     int
+	}{{"serve", "dist", 1}, {"expose", "", 0}}
+	for _, tc := range cases {
+		yaml := generatedExecWorkflow("npm run dev", []string{"self-hosted"}, nil, tc.serveDir, 4173, 4173)
+		res, err := workflows.Compile(yaml, workflows.Compiler{})
+		if err != nil || !res.Valid {
+			t.Fatalf("%s: compile: %v %+v", tc.name, err, res.Diagnostics)
+		}
+		steps := res.Plan.Jobs[0].Steps
+		script := steps[tc.step].Run
+		if strings.Count(yaml, "cloudflared tunnel") != 0 || !strings.Contains(script, `tunnel --no-autoupdate --url http://127.0.0.1:4173`) {
+			t.Fatalf("%s: tunnel not in step %d:\n%s", tc.name, tc.step, yaml)
+		}
+		cmd := exec.Command("sh", "-n")
+		cmd.Stdin = strings.NewReader(script)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("%s: shell invalid: %v\n%s", tc.name, err, out)
+		}
+		if got, _ := matchLogLine(script+"\n", isQuickTunnelLine); got != "" {
+			t.Fatalf("%s: echoed script source matched as preview line %q", tc.name, got)
+		}
+	}
+	if yaml := generatedExecWorkflow("make", []string{"self-hosted"}, nil, "dist", 4173, 0); strings.Contains(yaml, "cloudflared") {
+		t.Fatalf("tunnel added without tunnelPort:\n%s", yaml)
+	}
+}
+
+func TestMatchLogLineAcrossChunks(t *testing.T) {
+	got, rest := matchLogLine("building\nKERN preview: https://a-b.trycloud", isQuickTunnelLine)
+	if got != "" || rest != "KERN preview: https://a-b.trycloud" {
+		t.Fatalf("partial line matched early: %q rest %q", got, rest)
+	}
+	got, _ = matchLogLine(rest+"flare.com\n", isQuickTunnelLine)
+	if got != "KERN preview: https://a-b.trycloudflare.com" {
+		t.Fatalf("got %q", got)
+	}
+	got, _ = matchLogLine("  KERN preview unavailable: cloudflared download failed\n", isQuickTunnelLine)
+	if got != "KERN preview unavailable: cloudflared download failed" {
+		t.Fatalf("failure line not matched: %q", got)
 	}
 }

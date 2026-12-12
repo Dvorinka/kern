@@ -119,6 +119,12 @@ func (c *cli) cmdExec(ctx context.Context, args []string) error {
 	if slug == "" {
 		return fmt.Errorf("project required — --project or `kern config set project <slug>`")
 	}
+	// Without KERN_PREVIEW_URL on the control plane, expose through a
+	// zero-setup Cloudflare quick tunnel started inside the job.
+	tunnelPort := 0
+	if exposePort != 0 && !c.serverHasPreviews(ctx) {
+		tunnelPort = exposePort
+	}
 	var wfYAML, wfPath string
 	if file := opts["workflow-file"]; file != "" {
 		b, err := os.ReadFile(file)
@@ -138,7 +144,7 @@ func (c *cli) cmdExec(ctx context.Context, args []string) error {
 		if len(runsOn) == 0 {
 			runsOn = []string{"self-hosted", "linux", "x64"}
 		}
-		wfYAML = generatedExecWorkflow(runCmd, runsOn, artifactPatterns, serveDir, servePort)
+		wfYAML = generatedExecWorkflow(runCmd, runsOn, artifactPatterns, serveDir, servePort, tunnelPort)
 		wfPath = offload.GeneratedWorkflowLabel
 	}
 	if wf == "" && wfYAML == "" {
@@ -243,7 +249,7 @@ func (c *cli) cmdExec(ctx context.Context, args []string) error {
 	fmt.Fprintf(w, "run %s (#%d) started\n", trig.Run.ID, trig.Run.RunNumber)
 
 	previewURL := ""
-	if exposePort != 0 {
+	if exposePort != 0 && tunnelPort == 0 {
 		u, perr := c.createPreviewForRun(ctx, trig.Run.ID, exposePort)
 		if perr != nil {
 			fmt.Fprintf(w, "preview unavailable: %v\n", perr)
@@ -254,6 +260,32 @@ func (c *cli) cmdExec(ctx context.Context, args []string) error {
 		}
 	}
 	detached := opts["detach"] == "true" || (exposePort != 0 && opts["wait"] != "true")
+	if tunnelPort != 0 && opts["detach"] != "true" {
+		fmt.Fprintln(w, "preview: public quick-tunnel URL follows once the job serves the port")
+	}
+	if detached && tunnelPort != 0 && opts["detach"] != "true" {
+		// The URL is only known once cloudflared starts inside the job, so
+		// follow the logs until it appears, then leave the job serving.
+		final, line, err := c.streamRunUntil(ctx, w, trig.Run.ID, isQuickTunnelLine)
+		if errors.Is(err, context.Canceled) {
+			return c.cancelInterrupted(w, trig.Run.ID)
+		}
+		if err != nil {
+			return err
+		}
+		if line == "" {
+			return fmt.Errorf("run %s ended (%s) before the preview started", shortID(final.ID), first(final.Conclusion, final.Status))
+		}
+		u, ok := strings.CutPrefix(line, offload.QuickTunnelPrefix)
+		if !ok {
+			// The job keeps running (the build may still be useful);
+			// say how to stop it rather than guessing.
+			return fmt.Errorf("%s; the job is still running — `kern runs cancel %s` stops it", line, trig.Run.ID)
+		}
+		previewURL = u
+		fmt.Fprintf(w, "preview %s\n", previewURL)
+		fmt.Fprintln(w, "public link; the first open can take ~30s while its DNS name propagates. It ends with the job.")
+	}
 	if detached {
 		if c.json {
 			printJSON(map[string]any{
@@ -267,14 +299,7 @@ func (c *cli) cmdExec(ctx context.Context, args []string) error {
 
 	final, err := c.streamRun(ctx, w, trig.Run.ID)
 	if errors.Is(err, context.Canceled) {
-		// Ctrl-C means "stop this operation" — leaking a 30-minute gradle
-		// build on the fleet is the expensive outcome, so cancel remotely.
-		// `kern runs trigger` + detach is the path for fire-and-forget.
-		fmt.Fprintf(w, "\ninterrupted — cancelling remote run %s\n", shortID(trig.Run.ID))
-		bctx, stop := context.WithTimeout(context.Background(), 10*time.Second)
-		_ = c.api().post(bctx, "/runs/"+trig.Run.ID+"/cancel", map[string]any{}, nil)
-		stop()
-		return exitCodeError{code: 130}
+		return c.cancelInterrupted(w, trig.Run.ID)
 	}
 	if err != nil {
 		return err
@@ -296,9 +321,41 @@ func (c *cli) cmdExec(ctx context.Context, args []string) error {
 	return nil
 }
 
+// cancelInterrupted handles Ctrl-C: it means "stop this operation" — leaking
+// a 30-minute gradle build on the fleet is the expensive outcome, so cancel
+// remotely. `kern runs trigger` + detach is the path for fire-and-forget.
+func (c *cli) cancelInterrupted(w io.Writer, runID string) error {
+	fmt.Fprintf(w, "\ninterrupted — cancelling remote run %s\n", shortID(runID))
+	bctx, stop := context.WithTimeout(context.Background(), 10*time.Second)
+	_ = c.api().post(bctx, "/runs/"+runID+"/cancel", map[string]any{}, nil)
+	stop()
+	return exitCodeError{code: 130}
+}
+
+// serverHasPreviews reports whether the control plane mints its own preview
+// URLs (KERN_PREVIEW_URL). Older servers do not say; quick tunnels work
+// against any server, so unknown means no.
+func (c *cli) serverHasPreviews(ctx context.Context) bool {
+	var meta struct {
+		Previews *bool `json:"previews"`
+	}
+	if err := c.api().get(ctx, "/meta", nil, &meta); err != nil || meta.Previews == nil {
+		return false
+	}
+	return *meta.Previews
+}
+
 // streamRun tails every step log in a run until the run reaches a terminal
 // status. Polling multiplexes across parallel jobs without an SSE client.
 func (c *cli) streamRun(ctx context.Context, w io.Writer, runID string) (run, error) {
+	final, _, err := c.streamRunUntil(ctx, w, runID, nil)
+	return final, err
+}
+
+// streamRunUntil is streamRun that also stops early at the first complete
+// log line (whitespace-trimmed) for which match reports true.
+func (c *cli) streamRunUntil(ctx context.Context, w io.Writer, runID string, match func(string) bool) (run, string, error) {
+	partial := map[string]string{}
 	offsets := map[string]int64{}
 	announced := map[string]bool{}
 	drained := map[string]bool{}
@@ -306,7 +363,7 @@ func (c *cli) streamRun(ctx context.Context, w io.Writer, runID string) (run, er
 	for {
 		var out runDetail
 		if err := c.api().get(ctx, "/runs/"+runID, nil, &out); err != nil {
-			return run{}, err
+			return run{}, "", err
 		}
 		// A queued run is otherwise silent; callers (agents especially) read
 		// minutes of silence as a hang and fall back to building locally.
@@ -331,6 +388,13 @@ func (c *cli) streamRun(ctx context.Context, w io.Writer, runID string) (run, er
 				}
 				if chunk.Text != "" {
 					fmt.Fprint(w, chunk.Text)
+					if match != nil {
+						found, rest := matchLogLine(partial[st.ID]+chunk.Text, match)
+						if found != "" {
+							return out.Run, found, nil
+						}
+						partial[st.ID] = rest
+					}
 				}
 				offsets[st.ID] = chunk.NextOffset
 				if terminal && offsets[st.ID] >= chunk.Size {
@@ -340,14 +404,35 @@ func (c *cli) streamRun(ctx context.Context, w io.Writer, runID string) (run, er
 			}
 		}
 		if out.Run.Status == "completed" || out.Run.Status == "cancelled" {
-			return out.Run, nil
+			return out.Run, "", nil
 		}
 		select {
 		case <-ctx.Done():
-			return out.Run, ctx.Err()
+			return out.Run, "", ctx.Err()
 		case <-time.After(700 * time.Millisecond):
 		}
 	}
+}
+
+// matchLogLine returns the first complete, trimmed line of text that match
+// accepts, plus the trailing incomplete line to carry into the next chunk.
+func matchLogLine(text string, match func(string) bool) (string, string) {
+	lines := strings.Split(text, "\n")
+	for _, line := range lines[:len(lines)-1] {
+		if line = strings.TrimSpace(line); match(line) {
+			return line, ""
+		}
+	}
+	return "", lines[len(lines)-1]
+}
+
+// isQuickTunnelLine matches the URL or failure line the quick-tunnel script
+// prints. Whole-line matching skips the echoed script source in the log.
+func isQuickTunnelLine(line string) bool {
+	if u, ok := strings.CutPrefix(line, offload.QuickTunnelPrefix); ok {
+		return strings.HasPrefix(u, "https://") && !strings.ContainsAny(u, " \"$")
+	}
+	return strings.HasPrefix(line, "KERN preview unavailable: ")
 }
 
 // queueNote describes why a run is still waiting, or "" once any job runs.
