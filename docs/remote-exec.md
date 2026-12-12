@@ -59,7 +59,7 @@ single-job workflow:
 - `--detach` — return after dispatch instead of streaming logs.
 - `--serve DIR` — after the command succeeds, serve a workspace-relative static
   directory until the job timeout ends it.
-- `--expose PORT` — mint a shared preview URL for any TCP server the command
+- `--expose PORT` — print a shared preview URL for any TCP server the command
   leaves running. `--serve` implies `--expose` at `--port` (default: a random high port).
 
 Dependency caches need no setup. Runners point `GRADLE_USER_HOME`,
@@ -78,13 +78,42 @@ to keep streaming anyway.
   or `kern artifacts download` → local directory. Compose can mount it.
 - **Docker images** — remote step `docker build` + `docker save img | gzip` →
   upload-artifact → laptop `docker load` → `docker compose up` uses the local tag.
-- **Caches** — `actions/cache` keeps dependency caches on the fleet side;
-  repeat `kern exec` runs get faster without touching the laptop.
+- **Caches** — runner dependency caches persist automatically; repeat
+  `kern exec` runs get faster without touching the laptop.
 
 ## Shared live previews
 
 `--serve` is for static output. `--expose` is for a dev server or backend the
-command launches itself. In both cases the control plane mints a random
+command launches itself.
+
+### Zero-setup default: Cloudflare quick tunnels
+
+When the control plane has no `KERN_PREVIEW_URL` (it reports `previews: false`
+in `/meta`), the generated job starts a [Cloudflare quick
+tunnel](https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/do-more-with-tunnels/trycloudflare/)
+to the port and prints `KERN preview: https://<name>.trycloudflare.com`. The CLI
+follows the job log until that line appears, prints the URL and detaches.
+
+```sh
+kern exec --run 'npm ci && npm run build' --serve dist
+# preview https://example-words-here.trycloudflare.com
+```
+
+- No DNS, Cloudflare account or control-plane change is needed; runners only
+  need outbound HTTPS. `cloudflared` is pinned, checksum-verified, and cached
+  on the runner cache mount.
+- Each preview gets its own hostname, so root-relative `/assets/...` URLs work.
+- The first open can take ~30 s while the new name propagates.
+- The URL is public and random; anyone with it can open it. It ends with the
+  job (`kern runs cancel <run>`); there is no separate revoke.
+- Cloudflare offers quick tunnels for testing and development, without an
+  uptime guarantee. Use `KERN_PREVIEW_URL` for anything more.
+- A tunnel failure prints `KERN preview unavailable: ...` and never fails the
+  build step.
+
+### Control-plane previews (`KERN_PREVIEW_URL`)
+
+With `KERN_PREVIEW_URL` set, the control plane mints a random
 capability URL and the runner opens outbound websocket tunnels back to it;
 no inbound firewall hole is needed on the runner. Each browser request is
 assigned one tunnel stream, then proxied to `127.0.0.1:<port>` inside the

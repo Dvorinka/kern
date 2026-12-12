@@ -5,6 +5,14 @@ versions follow [SemVer](https://semver.org/) — minor bumps for features, patc
 
 ## [Unreleased]
 
+### Added
+
+- `kern exec --serve` / `--expose` work with no setup: when the control plane
+  has no `KERN_PREVIEW_URL`, the job opens a Cloudflare quick tunnel and the
+  CLI prints a public `https://<name>.trycloudflare.com` URL. Each preview gets
+  its own hostname, so apps using `/assets/...` paths work. MCP `kern_exec_job`
+  does the same. `/meta` now reports `previews`.
+
 ## [0.25.1] - 2026-12-12
 
 ### Removed

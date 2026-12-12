@@ -611,5 +611,7 @@ func (s *Server) meta(c *gin.Context) {
 		"version":          version.Version,
 		"env":              s.Cfg.Env,
 		"source_max_bytes": s.Cfg.SourceMaxBytes,
+		// previews=false tells exec clients to fall back to quick tunnels.
+		"previews": s.Cfg.PreviewBaseURL != "",
 	})
 }

@@ -121,7 +121,11 @@ http.createServer((req, res) => {
 // GeneratedExecWorkflow is the no-YAML offload path: one fleet job that runs
 // the caller's shell command, optionally publishes build outputs and then
 // holds a static file server open for preview exposure.
-func GeneratedExecWorkflow(command string, runsOn, artifacts []string, serveDir string, servePort int) string {
+//
+// tunnelPort > 0 adds a Cloudflare quick tunnel to that port: a zero-setup
+// public https://*.trycloudflare.com URL, printed in the job log as
+// "KERN preview: <url>". Used when the control plane has no KERN_PREVIEW_URL.
+func GeneratedExecWorkflow(command string, runsOn, artifacts []string, serveDir string, servePort, tunnelPort int) string {
 	var b strings.Builder
 	b.WriteString("name: kern exec\n")
 	b.WriteString("on: workflow_dispatch\n")
@@ -134,6 +138,9 @@ func GeneratedExecWorkflow(command string, runsOn, artifacts []string, serveDir 
 	b.WriteString("    timeout-minutes: 360\n")
 	b.WriteString("    steps:\n")
 	b.WriteString("      - name: Run command\n        run: |\n")
+	if tunnelPort > 0 && serveDir == "" {
+		b.WriteString(indentBlock(QuickTunnelScript(tunnelPort), "          "))
+	}
 	b.WriteString(indentBlock(command, "          "))
 	if len(artifacts) > 0 {
 		b.WriteString("      - name: Upload result artifacts\n")
@@ -146,6 +153,9 @@ func GeneratedExecWorkflow(command string, runsOn, artifacts []string, serveDir 
 	}
 	if serveDir != "" {
 		b.WriteString("      - name: Serve preview\n        run: |\n")
+		if tunnelPort > 0 {
+			b.WriteString(indentBlock(QuickTunnelScript(tunnelPort), "          "))
+		}
 		b.WriteString("          cat > /tmp/kern-preview-server.js <<'KERN_PREVIEW_EOF'\n")
 		b.WriteString(indentBlock(previewServerJS, "          "))
 		b.WriteString("          KERN_PREVIEW_EOF\n")
@@ -153,4 +163,49 @@ func GeneratedExecWorkflow(command string, runsOn, artifacts []string, serveDir 
 		fmt.Fprintf(&b, "          exec node /tmp/kern-preview-server.js %s %d\n", shellQuote(serveDir), servePort)
 	}
 	return b.String()
+}
+
+// QuickTunnelPrefix marks the job-log line that carries a quick-tunnel URL.
+const QuickTunnelPrefix = "KERN preview: "
+
+// cloudflared is pinned and checksum-verified; the binary is cached on the
+// runner's persistent cache mount so repeat previews skip the download.
+const (
+	cloudflaredVersion     = "2026.12.0"
+	cloudflaredAMD64SHA256 = "55a73f40dfac9bee4a3bde83d8e8ff9364ba35816c4921adca949dc4fb9ba3ef"
+	cloudflaredARM64SHA256 = "113022beb797eb4bb1fa4a32f451aac7ea013dbfad1a55ee22b59c424bf2d373"
+)
+
+// QuickTunnelScript starts a Cloudflare quick tunnel to 127.0.0.1:port in
+// the background and prints the public URL. It never fails the step: a
+// preview problem must not break the build it decorates.
+func QuickTunnelScript(port int) string {
+	return fmt.Sprintf(`# Zero-setup public preview URL through a Cloudflare quick tunnel.
+(
+  set +e
+  case "$(uname -m)" in
+    x86_64|amd64) a=amd64 s=%[2]s ;;
+    aarch64|arm64) a=arm64 s=%[3]s ;;
+    *) echo "KERN preview unavailable: unsupported CPU $(uname -m)"; exit 0 ;;
+  esac
+  d="${KERN_CACHE_DIR:-}"
+  { [ -n "$d" ] && [ -w "$d" ]; } || d="${RUNNER_TEMP:-/tmp}"
+  bin="$d/cloudflared-%[1]s-$a"
+  if ! { [ -x "$bin" ] && echo "$s  $bin" | sha256sum -c --status; } 2>/dev/null; then
+    tmp="$bin.$$"
+    if curl -fsSL --retry 3 -o "$tmp" "https://github.com/cloudflare/cloudflared/releases/download/%[1]s/cloudflared-linux-$a" &&
+      echo "$s  $tmp" | sha256sum -c --status && chmod +x "$tmp" && mv -f "$tmp" "$bin"; then :; else
+      rm -f "$tmp"; echo "KERN preview unavailable: cloudflared download failed"; exit 0
+    fi
+  fi
+  log="${RUNNER_TEMP:-/tmp}/kern-quick-tunnel-$$.log"
+  "$bin" tunnel --no-autoupdate --url http://127.0.0.1:%[4]d >"$log" 2>&1 &
+  for _ in $(seq 90); do
+    u=$(grep -o 'https://[a-z0-9]*-[a-z0-9-]*\.trycloudflare\.com' "$log" 2>/dev/null | head -n1)
+    if [ -n "$u" ]; then echo "%[5]s$u"; exit 0; fi
+    sleep 1
+  done
+  echo "KERN preview unavailable: cloudflared printed no URL"; tail -n 20 "$log"
+) &
+`, cloudflaredVersion, cloudflaredAMD64SHA256, cloudflaredARM64SHA256, port, QuickTunnelPrefix)
 }
