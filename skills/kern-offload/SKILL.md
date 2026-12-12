@@ -51,6 +51,9 @@ Useful flags:
 - `--exclude GLOB` and `.kernignore` — keep large non-inputs out of the bundle.
 - `--detach` — dispatch and return. `--wait` — keep streaming an expose run.
 
+Gradle/npm/pnpm dependency caches persist between offloads automatically (under
+`.kern-cache/` in the job workspace); do not add cache steps yourself.
+
 The command bundles tracked + untracked nonignored files, uploads
 content-addressed bytes, streams logs, extracts artifacts with `--pull`, and
 exits with the run conclusion. Ctrl-C cancels the remote run.

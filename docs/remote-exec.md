@@ -62,6 +62,14 @@ single-job workflow:
 - `--expose PORT` — mint a shared preview URL for any TCP server the command
   leaves running. `--serve` implies `--expose` at `--port` (default: a random high port).
 
+Dependency caches are automatic. The generated workflow restores and saves
+Gradle, npm and pnpm caches whenever the matching lockfiles or build files
+exist (`hashFiles` gates each step), keyed by their content with a prefix
+fallback. KERN caches only workspace paths, so the run step points
+`GRADLE_USER_HOME`, `npm_config_cache` and, for pnpm projects,
+`npm_config_store_dir` at `.kern-cache/` inside the workspace. Repeat Android
+builds skip the dependency download entirely.
+
 Expose runs normally detach after printing the URL; that is deliberate, because
 the job is meant to keep serving after the local terminal exits. Pass `--wait`
 to keep streaming anyway.

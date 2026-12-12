@@ -118,6 +118,50 @@ http.createServer((req, res) => {
 }).listen(port, '127.0.0.1', () => console.log('preview server listening on ' + port));
 `
 
+// execCache is a dependency cache the generated workflow restores and saves
+// when its lockfiles exist. KERN caches only workspace paths, so each tool's
+// home is pointed at .kern-cache/ (see execCacheEnv) instead of ~/.
+type execCache struct {
+	name     string
+	paths    []string
+	keyFiles []string // hashFiles patterns; also gate the step
+}
+
+var execCaches = []execCache{
+	{"Gradle", []string{".kern-cache/gradle/caches", ".kern-cache/gradle/wrapper"},
+		[]string{"**/*.gradle", "**/*.gradle.kts", "**/gradle-wrapper.properties", "**/libs.versions.toml"}},
+	{"npm", []string{".kern-cache/npm"}, []string{"**/package-lock.json"}},
+	{"pnpm", []string{".kern-cache/pnpm-store"}, []string{"**/pnpm-lock.yaml"}},
+}
+
+// execCacheEnv runs before the user's command. pnpm's store is exported only
+// for pnpm projects: npm warns about unknown npm_config_* variables.
+const execCacheEnv = `export GRADLE_USER_HOME="$PWD/.kern-cache/gradle"
+export npm_config_cache="$PWD/.kern-cache/npm"
+if [ -n "$(find . -maxdepth 3 -name pnpm-lock.yaml -not -path './.kern-cache/*' -print -quit)" ]; then export npm_config_store_dir="$PWD/.kern-cache/pnpm-store"; fi
+`
+
+func writeExecCacheStep(b *strings.Builder, c execCache) {
+	pats := make([]string, 0, len(c.keyFiles)+2)
+	for _, f := range c.keyFiles {
+		pats = append(pats, yamlSingleInExpr(f))
+	}
+	pats = append(pats, yamlSingleInExpr("!.kern-cache/**"), yamlSingleInExpr("!**/node_modules/**"))
+	hash := "hashFiles(" + strings.Join(pats, ", ") + ")"
+	slug := strings.ToLower(c.name)
+	fmt.Fprintf(b, "      - name: Restore %s cache\n", c.name)
+	fmt.Fprintf(b, "        if: ${{ %s != '' }}\n", hash)
+	b.WriteString("        uses: actions/cache@v4\n        with:\n          path: |\n")
+	b.WriteString(indentBlock(strings.Join(c.paths, "\n"), "            "))
+	fmt.Fprintf(b, "          key: kern-exec-%s-${{ %s }}\n", slug, hash)
+	fmt.Fprintf(b, "          restore-keys: kern-exec-%s-\n", slug)
+}
+
+// yamlSingleInExpr quotes a string literal inside a ${{ }} expression.
+func yamlSingleInExpr(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", "''") + "'"
+}
+
 // GeneratedExecWorkflow is the no-YAML offload path: one fleet job that runs
 // the caller's shell command, optionally publishes build outputs and then
 // holds a static file server open for preview exposure.
@@ -133,7 +177,11 @@ func GeneratedExecWorkflow(command string, runsOn, artifacts []string, serveDir 
 	b.WriteString("    runs-on: [" + strings.Join(labels, ", ") + "]\n")
 	b.WriteString("    timeout-minutes: 360\n")
 	b.WriteString("    steps:\n")
+	for _, c := range execCaches {
+		writeExecCacheStep(&b, c)
+	}
 	b.WriteString("      - name: Run command\n        run: |\n")
+	b.WriteString(indentBlock(execCacheEnv, "          "))
 	b.WriteString(indentBlock(command, "          "))
 	if len(artifacts) > 0 {
 		b.WriteString("      - name: Upload result artifacts\n")
