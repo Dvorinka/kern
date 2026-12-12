@@ -400,6 +400,7 @@ func (c *cli) pullArtifacts(ctx context.Context, w io.Writer, runID, dir string)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
+	var empty []string
 	for _, a := range mine {
 		// Artifact names are server-controlled; keep the download inside dir.
 		name := filepath.Base(a.Name)
@@ -432,6 +433,14 @@ func (c *cli) pullArtifacts(ctx context.Context, w io.Writer, runID, dir string)
 			return fmt.Errorf("extract artifact %s: %w", a.Name, err)
 		}
 		fmt.Fprintf(w, "pulled %s → %s (%d entries)\n", a.Name, artifactDir, count)
+		if count == 0 {
+			empty = append(empty, a.Name)
+		}
+	}
+	if len(empty) > 0 {
+		// A silent empty pull reads as success to scripts and agents that then
+		// look for outputs that never arrived.
+		return fmt.Errorf("artifact %s was empty: the --artifact paths matched no files on the runner (check the build output path; runners before v0.25.0 also skip bare directories)", strings.Join(empty, ", "))
 	}
 	return nil
 }

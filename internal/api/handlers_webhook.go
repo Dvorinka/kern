@@ -102,6 +102,7 @@ func (s *Server) actOnGithubEvent(ctx context.Context, delivery, event string, b
 	case "workflow_run":
 		t, status, detail = parseWorkflowRunTrigger(body)
 	case "release":
+		s.expireReleaseCacheFor(body)
 		t, status, detail = parseReleaseTrigger(body)
 	case "repository_dispatch":
 		t, status, detail = parseRepoDispatchTrigger(body)

@@ -462,3 +462,24 @@ func (s *Server) offerRunnerUpdate(ctx context.Context, runner store.Runner, opt
 	})
 	return info.RunnerImage, info.Latest, info.RunnerBins, true
 }
+
+// expireReleaseCacheFor drops the cached release check when GitHub reports a
+// published release on KERN's own release repo, so the updaters see it on
+// their next 30s poll instead of up to an hour later.
+func (s *Server) expireReleaseCacheFor(body []byte) {
+	var ev struct {
+		Action     string `json:"action"`
+		Repository struct {
+			FullName string `json:"full_name"`
+		} `json:"repository"`
+	}
+	if json.Unmarshal(body, &ev) != nil || !strings.EqualFold(ev.Repository.FullName, s.releaseRepo()) {
+		return
+	}
+	switch ev.Action {
+	case "published", "released":
+		updateCache.mu.Lock()
+		updateCache.until = time.Time{}
+		updateCache.mu.Unlock()
+	}
+}
