@@ -27,6 +27,7 @@ CREATE INDEX previews_org_created_idx ON previews (org_id, created_at DESC);
 -- states through several independent paths (runner finish, user cancellation,
 -- lease expiry, timeout and orphan sweeps), so the lifecycle invariant belongs
 -- beside the status transition rather than in one API handler.
+-- +goose StatementBegin
 CREATE FUNCTION end_previews_for_terminal_job() RETURNS trigger AS $$
 BEGIN
     IF NEW.status IN ('completed', 'cancelled', 'skipped')
@@ -37,6 +38,7 @@ BEGIN
     RETURN NEW;
 END;
 $$ LANGUAGE plpgsql;
+-- +goose StatementEnd
 
 CREATE TRIGGER jobs_end_previews
 AFTER UPDATE OF status ON jobs
