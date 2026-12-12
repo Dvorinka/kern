@@ -23,6 +23,8 @@ versions follow [SemVer](https://semver.org/) — minor bumps for features, patc
   `docker build`, `flutter build`) under memory or CPU pressure and replies
   with the `kern exec` command to run instead.
 - `kern exec` prints a heartbeat while the run waits for a runner.
+- `kern exec` keeps Gradle, npm and pnpm dependency caches between runs, so
+  repeat Android builds skip the dependency download.
 
 ### Fixed
 
