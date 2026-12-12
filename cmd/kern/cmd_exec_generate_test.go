@@ -23,7 +23,7 @@ func TestGeneratedExecWorkflowCompiles(t *testing.T) {
 	if !res.Valid {
 		t.Fatalf("generated workflow invalid: %+v\n%s", res.Diagnostics, yaml)
 	}
-	if len(res.Plan.Jobs) != 1 || len(res.Plan.Jobs[0].Steps) != 6 { // 3 caches + run, upload, serve
+	if len(res.Plan.Jobs) != 1 || len(res.Plan.Jobs[0].Steps) != 3 {
 		t.Fatalf("plan shape = %+v", res.Plan)
 	}
 	if !strings.Contains(yaml, "./gradlew assembleDebug --stacktrace") ||
@@ -40,17 +40,16 @@ func TestGeneratedPreviewServerStepHasValidShell(t *testing.T) {
 		t.Fatalf("compile: %v %+v", err, res.Diagnostics)
 	}
 	steps := res.Plan.Jobs[0].Steps
-	serve := steps[len(steps)-1]
-	if serve.Name != "Serve preview" {
-		t.Fatalf("last step = %q, want Serve preview", serve.Name)
+	if len(steps) != 2 {
+		t.Fatalf("steps = %+v", steps)
 	}
 	cmd := exec.Command("sh", "-n")
-	cmd.Stdin = strings.NewReader(serve.Run)
+	cmd.Stdin = strings.NewReader(steps[1].Run)
 	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("preview shell invalid: %v\n%s\nscript:\n%s", err, out, serve.Run)
+		t.Fatalf("preview shell invalid: %v\n%s\nscript:\n%s", err, out, steps[1].Run)
 	}
-	if !strings.Contains(serve.Run, "\nKERN_PREVIEW_EOF\n") {
-		t.Fatalf("heredoc terminator is not at shell column zero:\n%s", serve.Run)
+	if !strings.Contains(steps[1].Run, "\nKERN_PREVIEW_EOF\n") {
+		t.Fatalf("heredoc terminator is not at shell column zero:\n%s", steps[1].Run)
 	}
 }
 

@@ -51,8 +51,8 @@ Useful flags:
 - `--exclude GLOB` and `.kernignore` — keep large non-inputs out of the bundle.
 - `--detach` — dispatch and return. `--wait` — keep streaming an expose run.
 
-Gradle/npm/pnpm dependency caches persist between offloads automatically (under
-`.kern-cache/` in the job workspace); do not add cache steps yourself.
+Runners already keep persistent Gradle/npm/pnpm caches and fleet mirrors; do not
+add cache steps or override `GRADLE_USER_HOME`/`npm_config_cache`.
 
 The command bundles tracked + untracked nonignored files, uploads
 content-addressed bytes, streams logs, extracts artifacts with `--pull`, and

@@ -27,7 +27,9 @@ esac
 # Command position: start of line or after ; & | ( `, allowing VAR=x and
 # time/nice/nohup/env prefixes. Keeps `grep gradle src` from matching.
 b='(^|[;&|(`])[[:space:]]*([A-Za-z_][A-Za-z0-9_]*=[^[:space:]]*[[:space:]]+|(time|nice|nohup|env)[[:space:]]+)*'
-heavy="${b}([^[:space:]]*/)?(gradlew|gradle|mvnw|mvn|bazel|bazelisk)[[:space:]]+[^;&|]*[a-zA-Z]"
+# Path prefixes exclude quotes: `f("./gradlew build")` in source code or a
+# heredoc mentions a build tool; it does not run one.
+heavy="${b}([^[:space:]\"'\`]*/)?(gradlew|gradle|mvnw|mvn|bazel|bazelisk)[[:space:]]+[^;&|]*[a-zA-Z]"
 heavy="$heavy|${b}cargo[[:space:]]+(build|test|bench|install)[^;&|]*--release"
 heavy="$heavy|${b}docker[[:space:]]+(buildx[[:space:]]+)?build[[:space:]]"
 heavy="$heavy|${b}docker[[:space:]]+compose[[:space:]]+([^;&|]*[[:space:]])?build"

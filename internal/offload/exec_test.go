@@ -1,7 +1,6 @@
 package offload
 
 import (
-	"os/exec"
 	"strings"
 	"testing"
 )
@@ -15,52 +14,14 @@ func TestDefaultServePortIsHighTCPPort(t *testing.T) {
 	}
 }
 
-func TestGeneratedExecWorkflowCachesDependencies(t *testing.T) {
-	yaml := GeneratedExecWorkflow("./gradlew assembleDebug", []string{"linux"}, nil, "", 0)
-	for _, want := range []string{
-		"- name: Restore Gradle cache",
-		"if: ${{ hashFiles('**/*.gradle', '**/*.gradle.kts', '**/gradle-wrapper.properties', '**/libs.versions.toml', '!.kern-cache/**', '!**/node_modules/**') != '' }}",
-		"            .kern-cache/gradle/caches\n",
-		"restore-keys: kern-exec-gradle-",
-		"- name: Restore npm cache",
-		"- name: Restore pnpm cache",
-		`export GRADLE_USER_HOME="$PWD/.kern-cache/gradle"`,
-	} {
-		if !strings.Contains(yaml, want) {
-			t.Fatalf("missing %q in:\n%s", want, yaml)
+// Runners provide persistent dependency caches and the fleet Gradle mirror via
+// GRADLE_USER_HOME/npm_config_cache. v0.25.0 overrode them with workspace
+// paths, silently bypassing both; the generated workflow must leave them alone.
+func TestGeneratedExecWorkflowKeepsRunnerCaches(t *testing.T) {
+	yaml := GeneratedExecWorkflow("./gradlew assembleDebug", []string{"linux"}, []string{"out"}, "dist", 4173)
+	for _, banned := range []string{"GRADLE_USER_HOME", "npm_config_cache", "store_dir", "actions/cache"} {
+		if strings.Contains(yaml, banned) {
+			t.Fatalf("generated workflow touches runner cache setting %q:\n%s", banned, yaml)
 		}
-	}
-	// Caches restore before the command runs.
-	if strings.Index(yaml, "Restore Gradle cache") > strings.Index(yaml, "- name: Run command") {
-		t.Fatal("cache step must precede the command")
-	}
-	cmd := exec.Command("sh", "-n")
-	cmd.Stdin = strings.NewReader(execCacheEnv + "./gradlew assembleDebug\n")
-	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("cache env shell invalid: %v\n%s", err, out)
-	}
-}
-
-func TestExecCacheEnvPnpmOnlyWhenLockfile(t *testing.T) {
-	run := func(dir string) string {
-		cmd := exec.Command("sh", "-c", execCacheEnv+`printf %s "${npm_config_store_dir:-}"`)
-		cmd.Dir = dir
-		out, err := cmd.Output()
-		if err != nil {
-			t.Fatal(err)
-		}
-		return string(out)
-	}
-	dir := t.TempDir()
-	if got := run(dir); got != "" {
-		t.Fatalf("store dir exported without pnpm lockfile: %q", got)
-	}
-	cmd := exec.Command("sh", "-c", "mkdir -p web && touch web/pnpm-lock.yaml")
-	cmd.Dir = dir
-	if err := cmd.Run(); err != nil {
-		t.Fatal(err)
-	}
-	if got := run(dir); !strings.HasSuffix(got, "/.kern-cache/pnpm-store") {
-		t.Fatalf("store dir = %q", got)
 	}
 }
