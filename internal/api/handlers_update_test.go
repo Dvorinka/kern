@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 	"unicode/utf8"
 )
 
@@ -107,5 +108,40 @@ func TestTailError(t *testing.T) {
 	gotMB := tailError(multiByte, 300)
 	if len(gotMB) > 300 || !utf8.ValidString(gotMB) || !strings.HasPrefix(gotMB, "...") {
 		t.Fatalf("invalid utf-8 tail truncation len=%d valid=%v", len(gotMB), utf8.ValidString(gotMB))
+	}
+}
+
+func TestReleaseWebhookExpiresReleaseCache(t *testing.T) {
+	s := &Server{}
+	reset := func() {
+		updateCache.mu.Lock()
+		updateCache.until = time.Now().Add(time.Hour)
+		updateCache.mu.Unlock()
+	}
+	expired := func() bool {
+		updateCache.mu.Lock()
+		defer updateCache.mu.Unlock()
+		return updateCache.until.IsZero()
+	}
+	defer func() {
+		updateCache.mu.Lock()
+		updateCache.until = time.Time{}
+		updateCache.mu.Unlock()
+	}()
+	for _, tc := range []struct {
+		body string
+		want bool
+	}{
+		{`{"action":"published","repository":{"full_name":"dvorinka/KERN"}}`, true},
+		{`{"action":"released","repository":{"full_name":"Dvorinka/kern"}}`, true},
+		{`{"action":"created","repository":{"full_name":"Dvorinka/kern"}}`, false},
+		{`{"action":"published","repository":{"full_name":"someone/else"}}`, false},
+		{`not json`, false},
+	} {
+		reset()
+		s.expireReleaseCacheFor([]byte(tc.body))
+		if got := expired(); got != tc.want {
+			t.Fatalf("%s: expired=%v want %v", tc.body, got, tc.want)
+		}
 	}
 }

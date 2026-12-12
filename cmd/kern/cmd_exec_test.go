@@ -1,6 +1,9 @@
 package main
 
 import (
+	"archive/tar"
+	"bytes"
+	"compress/gzip"
 	"context"
 	"fmt"
 	"net/http"
@@ -227,5 +230,65 @@ func TestQueueNote(t *testing.T) {
 	}
 	if got := queueNote([]job{{Status: "completed"}}, now); got != "" {
 		t.Fatalf("finished jobs should not note, got %q", got)
+	}
+}
+
+func tarGz(t *testing.T, files map[string]string) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	gz := gzip.NewWriter(&buf)
+	tw := tar.NewWriter(gz)
+	for name, body := range files {
+		if err := tw.WriteHeader(&tar.Header{Name: name, Mode: 0o644, Size: int64(len(body)), Typeflag: tar.TypeReg}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tw.Write([]byte(body)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := tw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := gz.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+func TestPullArtifactsFailsOnEmptyArchive(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		files   map[string]string
+		wantErr bool
+	}{
+		{"empty", map[string]string{}, true},
+		{"populated", map[string]string{"result.txt": "true\n"}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			archive := tarGz(t, tc.files)
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/api/v1/artifacts":
+					fmt.Fprint(w, `{"artifacts":[{"id":"a1","run_id":"r1","name":"kern-exec-result"}]}`)
+				case "/api/v1/artifacts/a1/download":
+					w.Write(archive)
+				default:
+					w.WriteHeader(http.StatusNotFound)
+				}
+			}))
+			defer srv.Close()
+			c := &cli{server: srv.URL}
+			var out bytes.Buffer
+			err := c.pullArtifacts(context.Background(), &out, "r1", t.TempDir())
+			if tc.wantErr {
+				if err == nil || !strings.Contains(err.Error(), "was empty") {
+					t.Fatalf("empty artifact accepted: %v (%s)", err, out.String())
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("populated artifact rejected: %v", err)
+			}
+		})
 	}
 }
