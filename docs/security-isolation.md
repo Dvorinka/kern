@@ -142,6 +142,36 @@ code change — deferred until the fleet breakage data exists.
 If proxy setup fails, the job fails with an `egress policy:` error — it
 never falls back to open egress.
 
+## Shared live previews
+
+Previews are an explicit outbound-access feature, not a silent port publish:
+
+- Creation requires authenticated write access in the job's org. Project-scoped
+  tokens are confined by the same project grant; PR-scoped contributor tokens
+  cannot create or revoke previews. Anyone who receives the resulting URL can
+  use it — it is a bearer capability, so share and revoke it deliberately.
+- Tokens are 160 random bits. The API returns the token once at creation and
+  stores only a SHA-256 hash. Preview rows expire, are ended when jobs finish,
+  and can be revoked.
+- The runner tunnel endpoint requires the job-scoped runner credential and
+  verifies that runner, job and preview rows belong together before pooling a
+  websocket. Runners initiate all tunnel connections outbound; no inbound
+  runner firewall access exists.
+- Preview HTTP strips inbound `Cookie`/`Authorization`/`Proxy-Authorization` and removes outbound
+  `Set-Cookie`, adds no-referrer/nosniff/noindex headers, and is never routed
+  through the dashboard SPA fallback. Application websocket upgrades pass
+  through the same capability-authenticated byte tunnel.
+- A preview can expose a fork job's listening service to URL holders while the
+  job runs. That does not weaken the egress allowlist for outbound traffic,
+  but it is still an explicit publication decision; do not create previews for
+  untrusted jobs casually.
+
+The generated `kern exec --serve` static server binds `127.0.0.1`. This is
+sufficient because the tunnel target dial joins the job network namespace, and
+it avoids accidentally publishing on the runner LAN when trusted docker jobs
+share the host network namespace. The same guidance applies to custom
+`--expose` servers.
+
 ## Credentials
 
 ### Clone token

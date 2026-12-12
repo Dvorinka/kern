@@ -42,6 +42,9 @@ func TestMCPArgHelpers(t *testing.T) {
 	if _, ok := mcpArgBool(args, "project"); ok {
 		t.Fatal("string arg must not parse as bool")
 	}
+	if got := mcpArgStringSlice(args, "missing"); len(got) != 0 {
+		t.Fatalf("missing string slice = %v", got)
+	}
 	raw, ok := mcpArgRaw(args, "inputs")
 	if !ok {
 		t.Fatal("inputs raw missing")
@@ -49,6 +52,23 @@ func TestMCPArgHelpers(t *testing.T) {
 	var inputs map[string]any
 	if err := json.Unmarshal(raw, &inputs); err != nil || inputs["a"] != float64(1) {
 		t.Fatalf("inputs raw = %s (%v)", raw, err)
+	}
+}
+
+func TestMCPArgStringSlice(t *testing.T) {
+	args := map[string]json.RawMessage{
+		"list":   json.RawMessage(`["linux","x64"]`),
+		"single": json.RawMessage(`"android"`),
+		"bad":    json.RawMessage(`{"x":1}`),
+	}
+	if got := mcpArgStringSlice(args, "list"); len(got) != 2 || got[0] != "linux" || got[1] != "x64" {
+		t.Fatalf("list = %v", got)
+	}
+	if got := mcpArgStringSlice(args, "single"); len(got) != 1 || got[0] != "android" {
+		t.Fatalf("single = %v", got)
+	}
+	if got := mcpArgStringSlice(args, "bad"); len(got) != 0 {
+		t.Fatalf("bad = %v", got)
 	}
 }
 

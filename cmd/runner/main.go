@@ -236,6 +236,9 @@ func main() {
 	if len(args) > 0 && args[0] == "port-forward" {
 		os.Exit(runPortForward(args[1:]))
 	}
+	if len(args) > 0 && args[0] == "stdio-connect" {
+		os.Exit(runStdioConnect(args[1:]))
+	}
 	loadConfigFile(args)
 	o, ok := parse(args)
 	if !ok {
@@ -266,6 +269,26 @@ func runEgressProxy(args []string) int {
 	}
 	if err := runner.RunEgressProxy(listen, allow); err != nil {
 		fmt.Fprintln(os.Stderr, "kern-runner egress-proxy:", err)
+		return 1
+	}
+	return 0
+}
+
+// runStdioConnect is the internal one-shot TCP entrypoint preview tunnels use
+// inside a helper container. Not a user-facing mode.
+func runStdioConnect(args []string) int {
+	var to string
+	for i := 0; i < len(args); i++ {
+		switch {
+		case args[i] == "--to" && i+1 < len(args):
+			i++
+			to = args[i]
+		case strings.HasPrefix(args[i], "--to="):
+			to = strings.TrimPrefix(args[i], "--to=")
+		}
+	}
+	if err := runner.RunStdioConnect(context.Background(), to); err != nil {
+		fmt.Fprintln(os.Stderr, "kern-runner stdio-connect:", err)
 		return 1
 	}
 	return 0

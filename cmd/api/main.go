@@ -140,6 +140,7 @@ func run() int {
 		log.Error("http server failed", zap.Error(err))
 		return 1
 	}
+	srv.ClosePreviews()
 	shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer shutdownCancel()
 	_ = httpServer.Shutdown(shutdownCtx)

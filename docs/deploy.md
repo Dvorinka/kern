@@ -139,6 +139,36 @@ systemd unit: cloudflared tunnel run kern
 
 The tunnel's URL must match both the App webhook URL and `KERN_PUBLIC_URL`.
 
+### Shared live preview ingress
+
+`kern exec --serve/--expose` and the run UI's Live previews panel are disabled
+until `KERN_PREVIEW_URL` names a public host that also reaches the API. Prefer
+wildcard host mode because web apps commonly emit root-relative asset URLs:
+
+```sh
+KERN_PREVIEW_URL=https://{token}.example.com
+```
+
+The literal `{token}` is required and must be the whole first DNS label.
+Cloudflare Universal SSL covers `*.example.com`, so `{token}.example.com` works
+with the normal wildcard record. `{token}.preview.example.com` is a deeper
+name and requires a certificate that covers that deeper wildcard. Prefer a
+dedicated preview domain/zone so the wildcard does not capture typo subdomains
+of the main zone. Create the matching proxied wildcard DNS record (for example
+`*.example.com`) and add the same wildcard hostname to the cloudflared ingress
+before the catch-all, pointed at `http://localhost:8080`.
+
+Path mode is the simpler fallback:
+
+```sh
+KERN_PREVIEW_URL=https://preview.example.com
+```
+
+It creates `/p/<preview-id>/<token>/` URLs. It needs only one hostname, but
+single-page apps must use relative assets or a correct `<base>` tag. Do not
+point `KERN_PREVIEW_URL` at `KERN_PUBLIC_URL`; separating the host keeps the
+dashboard's cookies and CSP away from untrusted preview content.
+
 ## 5. Sync a project and dogfood
 
 In the UI (or `kern` CLI): create a project bound to a GitHub repo (`owner/name`),
@@ -154,6 +184,10 @@ commit status on the pushed SHA.
 - `/api/v1/metrics` exposes Prometheus text format behind auth — scrape with
   `Authorization: Bearer <api token>` (a `read`-scoped token is enough).
   `/healthz`/`/readyz` stay open for probes.
+- Shared live previews reverse-tunnel out of runners, so runners need no
+  inbound ports. Tunnel state is in the API process; an API restart briefly
+  returns 502 for previews while runners reconnect, and multi-replica API
+  operation is not yet supported.
 - `kern exec` source uploads are capped by `KERN_SOURCE_MAX_BYTES` (default
   `100000000` bytes, `0` unlimited). Keep it at or below any reverse-proxy
   upload ceiling; Cloudflare-proxied installs commonly cannot raise it above

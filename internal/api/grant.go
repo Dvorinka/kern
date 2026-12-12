@@ -246,6 +246,7 @@ func grantRouteAllowed(path string) bool {
 		"/api/v1/runs/:id/stream", "/api/v1/runs/:id/diagnose",
 		"/api/v1/artifacts", "/api/v1/artifacts/:id", "/api/v1/artifacts/:id/download",
 		"/api/v1/steps/:stepID/logs", "/api/v1/steps/:stepID/logs/stream", "/api/v1/steps/:stepID/summary",
+		"/api/v1/jobs/:id/previews", "/api/v1/previews/:id",
 		"/api/v1/mcp", "/api/v1/logs/search":
 		return true
 	default:
@@ -396,6 +397,34 @@ func (s *Server) enforceGrantIDs(c *gin.Context, path string) bool {
 			return false
 		}
 		return s.enforceRunGrant(c, runID)
+	case "/api/v1/jobs/:id/previews":
+		id, err := uuid.Parse(c.Param("id"))
+		if err != nil {
+			return true
+		}
+		job, err := s.Store.Job(c.Request.Context(), id)
+		if err != nil {
+			if errors.Is(err, store.ErrNotFound) {
+				return true
+			}
+			s.internalError(c, err)
+			return false
+		}
+		return s.enforceRunGrant(c, job.RunID)
+	case "/api/v1/previews/:id":
+		id, err := uuid.Parse(c.Param("id"))
+		if err != nil {
+			return true
+		}
+		pv, err := s.Store.Preview(c.Request.Context(), id)
+		if err != nil {
+			if errors.Is(err, store.ErrNotFound) {
+				return true
+			}
+			s.internalError(c, err)
+			return false
+		}
+		return s.enforceRunGrant(c, pv.RunID)
 	default:
 		return true
 	}

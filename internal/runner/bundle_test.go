@@ -5,6 +5,7 @@ import (
 	"compress/gzip"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 )
 
@@ -146,5 +147,54 @@ func TestUntarAutoBothCodecs(t *testing.T) {
 		if err != nil || string(b) != "data" {
 			t.Fatalf("%s roundtrip: %q %v", codec, b, err)
 		}
+	}
+}
+
+func TestUntarGzFollowsOnlyInWorkspaceSymlinkParents(t *testing.T) {
+	bundle := writeBundle(t, []struct {
+		name, body, link string
+		mode             int64
+		dir              bool
+	}{
+		{name: "sub", dir: true},
+		{name: "link", link: "sub"},
+		{name: "link/file.txt", body: "inside", mode: 0o644},
+	})
+	dest := t.TempDir()
+	if err := untarGz(bundle, dest); err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(filepath.Join(dest, "sub", "file.txt"))
+	if err != nil || string(b) != "inside" {
+		t.Fatalf("file through in-workspace symlink: %q %v", b, err)
+	}
+}
+
+func TestUntarGzRefusesPreexistingEscapingSymlinkParent(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("linux openat2 regression test")
+	}
+	dest := t.TempDir()
+	outside := t.TempDir()
+	outsideFile := filepath.Join(outside, "owned.txt")
+	if err := os.WriteFile(outsideFile, []byte("untouched"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(dest, "out")); err != nil {
+		t.Skipf("symlink unsupported: %v", err)
+	}
+	bundle := writeBundle(t, []struct {
+		name, body, link string
+		mode             int64
+		dir              bool
+	}{
+		{name: "out/owned.txt", body: "overwritten", mode: 0o644},
+	})
+	if err := untarGz(bundle, dest); err == nil {
+		t.Fatal("write through escaping parent symlink was not refused")
+	}
+	b, err := os.ReadFile(outsideFile)
+	if err != nil || string(b) != "untouched" {
+		t.Fatalf("outside file changed: %q %v", b, err)
 	}
 }

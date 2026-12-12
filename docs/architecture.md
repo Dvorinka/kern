@@ -82,6 +82,32 @@ Checkout happens on the runner host into the workspace dir (`git clone` from
 `repo_url` or `local_path`, or an uploaded source bundle from `kern exec`),
 so job containers never need credentials.
 
+## Shared live previews
+
+Preview creation is ordinary control-plane data: a random 160-bit capability
+token is returned once to the creator while only its SHA-256 hash is stored.
+The runner learns about active previews on the existing job cancel-check poll
+and keeps a small pool of outbound websocket connections per preview. The
+control plane pools those connections in-process; an incoming capability-host
+or `/p/...` request validates the token hash, consumes one stream, writes a
+short control byte, and reverse-proxies the HTTP exchange to the declared TCP
+port inside the job environment.
+
+For docker jobs on Linux the runner reaches loopback in the job network
+namespace through a one-shot copy of its static binary in `stdio-connect` mode
+with `--network container:<job>`. That works uniformly for bridge and
+host-network jobs even when the runner itself is containerized, and avoids any
+inbound runner firewall rule. Host executor jobs are direct loopback dials.
+Previewed servers can therefore bind `127.0.0.1`; they do not need `0.0.0.0`,
+which matters because trusted docker jobs may share the runner host network
+namespace.
+
+The proxy strips inbound cookies/authorization and outbound `Set-Cookie`, adds
+no-referrer/nosniff/noindex headers. Application websocket upgrades are
+proxied over the tunnel byte stream. The tunnel hub is intentionally in-memory
+and single-process; control-plane restarts drop connections and runners
+reconnect. Multi-replica preview routing is not yet supported.
+
 ## Scheduler
 
 `ClaimJob` is a single statement: pick the oldest queued job whose `runs_on`

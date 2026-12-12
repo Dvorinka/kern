@@ -7,17 +7,18 @@ package runner
 import (
 	"archive/tar"
 	"compress/gzip"
-
 	"context"
 	"fmt"
-	"github.com/klauspost/compress/zstd"
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 
 	"github.com/bmatcuk/doublestar/v4"
+	"github.com/dvorinka/kern/internal/archivex"
+	"github.com/klauspost/compress/zstd"
 )
 
 func (e *executor) artifactUpload(step StepSpec) (string, int) {
@@ -27,30 +28,10 @@ func (e *executor) artifactUpload(step StepSpec) (string, int) {
 		return "failure", 1
 	}
 	ws := filepath.Join(e.workRoot(), "workspace")
-	// GitHub stores files relative to each search path's literal root
-	// (dist/** -> version.txt, not dist/version.txt).
-	var files []artifactEntry
-	for _, p := range paths {
-		literal := p
-		if i := strings.IndexAny(p, "*?["); i >= 0 {
-			literal = p[:i]
-		}
-		var root string
-		if info, err := os.Stat(filepath.Join(ws, literal)); err == nil && info.IsDir() {
-			root = filepath.Clean(literal)
-		} else if i := strings.LastIndex(literal, "/"); i >= 0 {
-			root = filepath.Clean(literal[:i])
-		} else {
-			root = "."
-		}
-		matches, err := doublestar.FilepathGlob(filepath.Join(ws, p))
-		if err != nil {
-			e.logStep(step, "KERN: invalid artifact pattern "+p)
-			return "failure", 1
-		}
-		for _, m := range matches {
-			files = append(files, artifactEntry{file: m, root: filepath.Join(ws, root)})
-		}
+	files, err := collectArtifactFiles(ws, paths)
+	if err != nil {
+		e.logStep(step, "KERN: "+err.Error())
+		return "failure", 1
 	}
 	if len(files) == 0 {
 		switch withString(step, "if-no-files-found", "warn") {
@@ -64,8 +45,15 @@ func (e *executor) artifactUpload(step StepSpec) (string, int) {
 			return "success", 0
 		}
 	}
-	tmp := filepath.Join(e.workRoot(), name+".tar.gz")
+	tmpFile, err := os.CreateTemp(e.workRoot(), "artifact-upload-*.tar.gz")
+	if err != nil {
+		e.logStep(step, "KERN: pack artifact: "+err.Error())
+		return "failure", 1
+	}
+	tmp := tmpFile.Name()
+	_ = tmpFile.Close()
 	if err := tarGz(files, tmp); err != nil {
+		os.Remove(tmp)
 		e.logStep(step, "KERN: pack artifact: "+err.Error())
 		return "failure", 1
 	}
@@ -83,8 +71,8 @@ func (e *executor) artifactDownload(step StepSpec) (string, int) {
 	name := withString(step, "name", "")
 	dest := withString(step, "path", ".")
 	ws := filepath.Join(e.workRoot(), "workspace")
-	target := filepath.Join(ws, filepath.Clean(dest))
-	if strings.HasPrefix(filepath.Clean(dest), "..") {
+	destRel := filepath.Clean(dest)
+	if destRel == ".." || strings.HasPrefix(destRel, ".."+string(filepath.Separator)) || filepath.IsAbs(destRel) {
 		return "failure", 1
 	}
 	var names []string
@@ -103,21 +91,21 @@ func (e *executor) artifactDownload(step StepSpec) (string, int) {
 		}
 	}
 	mergeMultiple := withBool(step, "merge-multiple", false)
-	for _, n := range names {
-		tmp := filepath.Join(e.workRoot(), "dl-"+n+".tar.gz")
+	for i, n := range names {
+		tmp := filepath.Join(e.workRoot(), fmt.Sprintf("dl-%d.tar.gz", i))
 		if err := e.c.downloadArtifact(context.Background(), e.jobID, n, tmp); err != nil {
 			e.logStep(step, "KERN: download artifact "+n+": "+err.Error())
 			return "failure", 1
 		}
-		dir := target
+		rel := destRel
 		if name == "" && !mergeMultiple {
-			dir = filepath.Join(target, n) // GitHub: unnamed non-merged download extracts each into <name>/
+			rel = filepath.Join(destRel, n) // GitHub: unnamed non-merged download extracts each into <name>/
 		}
-		if err := untarGz(tmp, dir); err != nil {
+		if err := untarGzWithin(tmp, ws, rel); err != nil {
 			e.logStep(step, "KERN: extract artifact: "+err.Error())
 			return "failure", 1
 		}
-		chownTree(dir, e.execUID()) // extract ran as runner user (#369)
+		chownTree(filepath.Join(ws, rel), e.execUID()) // extract ran as runner user (#369)
 		os.Remove(tmp)
 	}
 	e.logStep(step, fmt.Sprintf("KERN: downloaded %d artifact(s) into %s", len(names), dest))
@@ -194,7 +182,99 @@ func withLines(s StepSpec, key string) []string {
 	return out
 }
 
-type artifactEntry struct{ file, root string }
+type artifactEntry struct {
+	file, root string
+	// workspace is the lexical artifact workspace used to derive the path
+	// opened beneath its canonical root. It is set only where the platform
+	// can enforce that resolution atomically (Linux openat2).
+	workspace string
+}
+
+// collectArtifactFiles expands exact directory matches and keeps host-side
+// artifact globbing inside the workspace. The workflow file is untrusted input,
+// and the glob runs on the runner host rather than inside the job container.
+func collectArtifactFiles(ws string, paths []string) ([]artifactEntry, error) {
+	wsAbs, err := filepath.Abs(ws)
+	if err != nil {
+		return nil, err
+	}
+	wsReal, err := filepath.EvalSymlinks(wsAbs)
+	if err != nil {
+		return nil, err
+	}
+	withinWorkspace := func(file string) bool {
+		real, err := filepath.EvalSymlinks(file)
+		if err != nil {
+			return false
+		}
+		rel, err := filepath.Rel(wsReal, real)
+		return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+	}
+
+	var files []artifactEntry
+	seen := map[string]bool{}
+	add := func(file, root string) {
+		key := file + "\x00" + root
+		if !seen[key] && withinWorkspace(file) {
+			seen[key] = true
+			entry := artifactEntry{file: file, root: filepath.Join(ws, root)}
+			if runtime.GOOS == "linux" {
+				entry.workspace = wsAbs
+			}
+			files = append(files, entry)
+		}
+	}
+	for _, p := range paths {
+		if !artifactPathSafe(p) {
+			return nil, fmt.Errorf("artifact path %q escapes the workspace", p)
+		}
+		literal := p
+		if i := strings.IndexAny(p, "*?["); i >= 0 {
+			literal = p[:i]
+		}
+		var root string
+		if info, err := os.Stat(filepath.Join(ws, literal)); err == nil && info.IsDir() {
+			root = filepath.Clean(literal)
+		} else if i := strings.LastIndex(literal, "/"); i >= 0 {
+			root = filepath.Clean(literal[:i])
+		} else {
+			root = "."
+		}
+		matches, err := doublestar.FilepathGlob(filepath.Join(ws, p))
+		if err != nil {
+			return nil, fmt.Errorf("invalid artifact pattern %q", p)
+		}
+		for _, m := range matches {
+			info, err := os.Lstat(m)
+			if err != nil {
+				continue
+			}
+			if !info.IsDir() {
+				add(m, root)
+				continue
+			}
+			_ = filepath.Walk(m, func(file string, info os.FileInfo, err error) error {
+				if err == nil && !info.IsDir() {
+					add(file, root)
+				}
+				return nil
+			})
+		}
+	}
+	return files, nil
+}
+
+func artifactPathSafe(p string) bool {
+	if filepath.IsAbs(p) || strings.HasPrefix(p, "/") || strings.HasPrefix(p, `\`) || (len(p) > 1 && p[1] == ':') {
+		return false
+	}
+	for _, part := range strings.FieldsFunc(p, func(r rune) bool { return r == '/' || r == '\\' }) {
+		if part == ".." {
+			return false
+		}
+	}
+	return true
+}
 
 func tarGz(files []artifactEntry, out string) error {
 	return tarCompressed(files, out, "gzip")
@@ -251,7 +331,7 @@ func tarCompressed(files []artifactEntry, out, codec string) error {
 		if hdr.Typeflag == tar.TypeSymlink {
 			continue // header carries the link target; no body
 		}
-		src, err := os.Open(f.file)
+		src, err := openArtifactContent(f)
 		if err != nil {
 			return err
 		}
@@ -268,92 +348,16 @@ func tarCompressed(files []artifactEntry, out, codec string) error {
 }
 
 func untarGz(archive, dest string) error {
-	return untarAuto(archive, dest)
+	_, err := archivex.ExtractAuto(archive, dest)
+	return err
 }
 
-// untarAuto extracts a tar archive compressed with gzip or zstd — the
-// codec is sniffed from the frame magic so writers can switch codecs
-// without breaking older blobs (#369).
 func untarAuto(archive, dest string) error {
-	fh, err := os.Open(archive)
-	if err != nil {
-		return err
-	}
-	defer fh.Close()
-	var magic [4]byte
-	if _, err := io.ReadFull(fh, magic[:]); err != nil {
-		return err
-	}
-	if _, err := fh.Seek(0, io.SeekStart); err != nil {
-		return err
-	}
-	var cr io.Reader
-	var gz *gzip.Reader
-	var zd *zstd.Decoder
-	if magic == [4]byte{0x28, 0xB5, 0x2F, 0xFD} {
-		if zd, err = zstd.NewReader(fh); err != nil {
-			return err
-		}
-		defer zd.Close()
-		cr = zd
-	} else {
-		if gz, err = gzip.NewReader(fh); err != nil {
-			return err
-		}
-		defer gz.Close()
-		cr = gz
-	}
-	root, err := filepath.Abs(dest)
-	if err != nil {
-		return err
-	}
-	tr := tar.NewReader(cr)
-	for {
-		hdr, err := tr.Next()
-		if err == io.EOF {
-			return nil
-		}
-		if err != nil {
-			return err
-		}
-		name := filepath.Clean(hdr.Name)
-		if name == "." || strings.HasPrefix(name, "..") || filepath.IsAbs(name) {
-			continue // path traversal guard
-		}
-		path := filepath.Join(root, name)
-		switch hdr.Typeflag {
-		case tar.TypeDir:
-			if err := os.MkdirAll(path, 0o755); err != nil {
-				return err
-			}
-		case tar.TypeReg:
-			if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-				return err
-			}
-			out, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, os.FileMode(hdr.Mode)&0o777)
-			if err != nil {
-				return err
-			}
-			if _, err := io.Copy(out, tr); err != nil {
-				out.Close()
-				return err
-			}
-			out.Close()
-		case tar.TypeSymlink:
-			// Source bundles (kern exec) carry repo symlinks; keep only ones
-			// whose target resolves inside the destination.
-			resolved := filepath.Clean(filepath.Join(filepath.Dir(path), hdr.Linkname))
-			if filepath.IsAbs(hdr.Linkname) ||
-				resolved != root && !strings.HasPrefix(resolved, root+string(os.PathSeparator)) {
-				continue
-			}
-			if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-				return err
-			}
-			_ = os.Remove(path)
-			if err := os.Symlink(hdr.Linkname, path); err != nil {
-				return err
-			}
-		}
-	}
+	_, err := archivex.ExtractAuto(archive, dest)
+	return err
+}
+
+func untarGzWithin(archive, root, rel string) error {
+	_, err := archivex.ExtractAutoWithin(archive, root, rel)
+	return err
 }

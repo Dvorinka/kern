@@ -15,15 +15,8 @@ import (
 	"time"
 
 	"github.com/dvorinka/kern/internal/update"
+	"golang.org/x/net/websocket"
 )
-
-// fh2bytes adapts a *os.File body for do(), which only understands []byte and
-// JSON-marshallable values. It reads eagerly so do() can set Content-Length-free
-// octet-stream bodies; artifact sizes are bounded by the server-side limit.
-func fh2bytes(f *os.File) []byte {
-	data, _ := io.ReadAll(f)
-	return data
-}
 
 // ClaimService is one service container for a job.
 type ClaimService struct {
@@ -130,16 +123,22 @@ func (s StepSpec) contextID() string {
 }
 
 type client struct {
-	base  string
-	token string
-	http  *http.Client
+	base       string
+	token      string
+	http       *http.Client
+	streamHTTP *http.Client
 }
 
 func newClient(base, token string) *client {
+	// Large source/artifact bodies must not inherit the 60s API total timeout:
+	// the deadline is response headers plus caller cancellation, not transfer size.
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.ResponseHeaderTimeout = 30 * time.Second
 	return &client{
-		base:  strings.TrimRight(base, "/"),
-		token: token,
-		http:  &http.Client{Timeout: 60 * time.Second},
+		base:       strings.TrimRight(base, "/"),
+		token:      token,
+		http:       &http.Client{Timeout: 60 * time.Second},
+		streamHTTP: &http.Client{Transport: transport},
 	}
 }
 
@@ -184,6 +183,30 @@ func (c *client) do(ctx context.Context, method, path string, body any, out any)
 	}
 	if out != nil && len(data) > 0 {
 		return json.Unmarshal(data, out)
+	}
+	return nil
+}
+
+// putFileStream uploads large archive bodies without materialising them in
+// runner memory or imposing the small API client's total-transfer timeout.
+func (c *client) putFileStream(ctx context.Context, path string, fh *os.File) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPut, c.base+path, fh)
+	if err != nil {
+		return err
+	}
+	if fi, err := fh.Stat(); err == nil {
+		req.ContentLength = fi.Size()
+	}
+	req.Header.Set("Authorization", "Bearer "+c.token)
+	req.Header.Set("Content-Type", "application/octet-stream")
+	resp, err := c.streamHTTP.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	data, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	if resp.StatusCode >= 300 {
+		return &APIError{Status: resp.StatusCode, Body: strings.TrimSpace(string(data))}
 	}
 	return nil
 }
@@ -377,15 +400,47 @@ func (c *client) execFinish(ctx context.Context, execID string, exitCode *int, e
 		map[string]any{"exit_code": exitCode, "error": errText}, nil)
 }
 
-func (c *client) cancelCheck(ctx context.Context, jobID string) (bool, error) {
+type previewOffer struct {
+	ID   string `json:"id"`
+	Port int    `json:"port"`
+}
+
+func (c *client) cancelCheck(ctx context.Context, jobID string) (bool, []previewOffer, error) {
 	var out struct {
-		Cancelled bool `json:"cancelled"`
+		Cancelled bool           `json:"cancelled"`
+		Previews  []previewOffer `json:"previews"`
 	}
 	path := "/api/v1/runners/jobs/" + url.PathEscape(jobID) + "/cancel-check"
 	if err := c.do(ctx, http.MethodGet, path, nil, &out); err != nil {
-		return false, err
+		return false, nil, err
 	}
-	return out.Cancelled, nil
+	return out.Cancelled, out.Previews, nil
+}
+
+// previewTunnelDial opens one outbound byte tunnel. The control plane holds
+// the websocket idle until a browser request is assigned to it.
+func (c *client) previewTunnelDial(ctx context.Context, jobID, previewID string) (*websocket.Conn, error) {
+	path := "/api/v1/runners/jobs/" + url.PathEscape(jobID) + "/previews/" + url.PathEscape(previewID) + "/tunnel"
+	u, err := url.Parse(c.base + path)
+	if err != nil {
+		return nil, err
+	}
+	originScheme := u.Scheme
+	switch u.Scheme {
+	case "https":
+		u.Scheme = "wss"
+	case "http":
+		u.Scheme = "ws"
+	default:
+		return nil, fmt.Errorf("unsupported control-plane scheme %q", u.Scheme)
+	}
+	origin := (&url.URL{Scheme: originScheme, Host: u.Host}).String()
+	cfg, err := websocket.NewConfig(u.String(), origin)
+	if err != nil {
+		return nil, err
+	}
+	cfg.Header.Set("Authorization", "Bearer "+c.token)
+	return cfg.DialContext(ctx)
 }
 
 func (c *client) uploadArtifact(ctx context.Context, jobID, name, path string, retentionDays int) error {
@@ -398,7 +453,7 @@ func (c *client) uploadArtifact(ctx context.Context, jobID, name, path string, r
 	if retentionDays > 0 {
 		u += "?retention_days=" + strconv.Itoa(retentionDays)
 	}
-	return c.do(ctx, http.MethodPut, u, fh2bytes(fh), nil)
+	return c.putFileStream(ctx, u, fh)
 }
 
 func (c *client) downloadArtifact(ctx context.Context, jobID, name, path string) error {
@@ -408,7 +463,7 @@ func (c *client) downloadArtifact(ctx context.Context, jobID, name, path string)
 		return err
 	}
 	req.Header.Set("Authorization", "Bearer "+c.token)
-	resp, err := c.http.Do(req)
+	resp, err := c.streamHTTP.Do(req)
 	if err != nil {
 		return err
 	}
@@ -434,7 +489,7 @@ func (c *client) downloadSource(ctx context.Context, jobID, path string) error {
 		return err
 	}
 	req.Header.Set("Authorization", "Bearer "+c.token)
-	resp, err := c.http.Do(req)
+	resp, err := c.streamHTTP.Do(req)
 	if err != nil {
 		return err
 	}
@@ -479,7 +534,7 @@ func (c *client) restoreCache(ctx context.Context, jobID, key string, prefixes [
 		return "", false, err
 	}
 	req.Header.Set("Authorization", "Bearer "+c.token)
-	resp, err := c.http.Do(req)
+	resp, err := c.streamHTTP.Do(req)
 	if err != nil {
 		return "", false, err
 	}
@@ -527,7 +582,7 @@ func (c *client) restoreCacheDirect(ctx context.Context, jobID, key string, pref
 	if loc.URL == "" {
 		return "", false, fmt.Errorf("empty presigned URL")
 	}
-	resp, err := c.http.Get(loc.URL) // no auth — the signed URL is the credential
+	resp, err := c.streamHTTP.Get(loc.URL) // no auth — the signed URL is the credential
 	if err != nil {
 		return "", false, err
 	}
@@ -560,8 +615,8 @@ func (c *client) saveCache(ctx context.Context, jobID, key, path string) error {
 		return err
 	}
 	defer fh.Close()
-	return c.do(ctx, http.MethodPut,
-		"/api/v1/runners/jobs/"+url.PathEscape(jobID)+"/cache/"+url.PathEscape(key), fh2bytes(fh), nil)
+	return c.putFileStream(ctx,
+		"/api/v1/runners/jobs/"+url.PathEscape(jobID)+"/cache/"+url.PathEscape(key), fh)
 }
 
 // saveCacheDirect is the presigned-upload half of saveCache: prepare →
@@ -588,7 +643,7 @@ func (c *client) saveCacheDirect(ctx context.Context, jobID, key, path string) e
 	if fi, err := fh.Stat(); err == nil {
 		put.ContentLength = fi.Size()
 	}
-	resp, err := c.http.Do(put) // no auth header — the signed URL is the credential
+	resp, err := c.streamHTTP.Do(put) // no auth header — the signed URL is the credential
 	if err != nil {
 		return err
 	}

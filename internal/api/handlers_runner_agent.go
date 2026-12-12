@@ -765,6 +765,9 @@ func (s *Server) finishJob(c *gin.Context) {
 		kinds, _ = s.Store.JobFailureKinds(c.Request.Context(), job.ID)
 	}
 	if req.Conclusion == "failure" && s.maybeRequeueTransient(c, job, runner, req.Error, kinds) {
+		// A transient requeue is the same logical job, not a terminal state.
+		// Its preview rows stay usable for the next attempt; the dying runner's
+		// tunnel connections close with its executor cleanup.
 		c.JSON(http.StatusOK, gin.H{"ok": true, "requeued": true})
 		return
 	}
@@ -792,8 +795,12 @@ func (s *Server) finishJob(c *gin.Context) {
 	if s.metrics != nil {
 		s.metrics.observeJobFinish(req.Conclusion, classification)
 	}
-	// A finished job's container is going away; no exec session may outlive it.
+	// A finished job's container is going away; no exec session or preview may outlive it.
 	_ = s.Store.FailExecsForJob(postCtx, job.ID, "job finished")
+	endedPreviews, _ := s.Store.EndPreviewsForJob(postCtx, job.ID)
+	for _, id := range endedPreviews {
+		s.previews.close(id)
+	}
 	go func(job store.Job) {
 		defer postCancel()
 		if run, rerr := s.Store.Run(postCtx, job.RunID); rerr == nil {
@@ -958,7 +965,20 @@ func (s *Server) cancelCheck(c *gin.Context) {
 	}
 	cancelled := job.Status == "cancelled" || runStatus == "cancelled" ||
 		(runStatus == "completed" && conclusion == "cancelled")
-	c.JSON(http.StatusOK, gin.H{"cancelled": cancelled})
+	previews, err := s.Store.ActivePreviewsForJob(c.Request.Context(), job.ID)
+	if err != nil {
+		s.internalError(c, err)
+		return
+	}
+	type previewOffer struct {
+		ID   uuid.UUID `json:"id"`
+		Port int       `json:"port"`
+	}
+	offers := make([]previewOffer, len(previews))
+	for i, pv := range previews {
+		offers[i] = previewOffer{ID: pv.ID, Port: pv.Port}
+	}
+	c.JSON(http.StatusOK, gin.H{"cancelled": cancelled, "previews": offers})
 }
 
 // forkTokenPermissions is the forced GITHUB_TOKEN ceiling for untrusted

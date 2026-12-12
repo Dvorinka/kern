@@ -2,6 +2,8 @@ package api
 
 import (
 	"context"
+	"crypto/sha256"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -52,8 +54,10 @@ func TestUploadSourceRejectsOverLimitAndDeletesBlob(t *testing.T) {
 	}
 
 	gin.SetMode(gin.TestMode)
-	digest := strings.Repeat("a", 64)
+	digestOf := func(body string) string { return fmt.Sprintf("%x", sha256.Sum256([]byte(body))) }
+	var digest string
 	upload := func(body string) *httptest.ResponseRecorder {
+		digest = digestOf(body)
 		w := httptest.NewRecorder()
 		c, _ := gin.CreateTestContext(w)
 		c.Request = httptest.NewRequest(http.MethodPut, "/?sha256="+digest, strings.NewReader(body))
@@ -67,16 +71,34 @@ func TestUploadSourceRejectsOverLimitAndDeletesBlob(t *testing.T) {
 	if w := upload("01234567890"); w.Code != http.StatusRequestEntityTooLarge {
 		t.Fatalf("oversized status = %d body=%s", w.Code, w.Body.String())
 	}
-	ref := bundleRef(p.Slug, digest)
+	ref := bundleRef(p.OrgID, p.Slug, digest)
+	if !strings.HasPrefix(ref, "sources/"+user.OrgID.String()+"/"+p.Slug+"/") {
+		t.Fatalf("bundle ref is not org-scoped: %s", ref)
+	}
 	if rc, _, err := blobStore.Open(ref); err != nil || rc != nil {
 		t.Fatalf("oversized blob retained rc=%v err=%v", rc != nil, err)
 	}
 	if w := upload("0123456789"); w.Code != http.StatusCreated {
 		t.Fatalf("exact-limit status = %d body=%s", w.Code, w.Body.String())
 	}
+	ref = bundleRef(p.OrgID, p.Slug, digest)
 	if rc, size, err := blobStore.Open(ref); err != nil || rc == nil || size != 10 {
 		t.Fatalf("exact-limit blob missing rc=%v size=%d err=%v", rc != nil, size, err)
 	} else {
 		rc.Close()
+	}
+
+	badDigest := digestOf("different content")
+	w := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(w)
+	c.Request = httptest.NewRequest(http.MethodPut, "/?sha256="+badDigest, strings.NewReader("0123456789"))
+	c.Set(ctxUser, user)
+	c.Params = gin.Params{{Key: "project", Value: p.Slug}}
+	s.uploadSource(c)
+	if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "digest_mismatch") {
+		t.Fatalf("digest mismatch status = %d body=%s", w.Code, w.Body.String())
+	}
+	if rc, _, err := blobStore.Open(bundleRef(p.OrgID, p.Slug, badDigest)); err != nil || rc != nil {
+		t.Fatalf("mismatched blob retained rc=%v err=%v", rc != nil, err)
 	}
 }

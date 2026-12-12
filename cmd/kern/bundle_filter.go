@@ -111,8 +111,8 @@ func compilePathspec(pattern string) (*regexp.Regexp, error) {
 	return regexp.Compile(b.String())
 }
 
-func readKernIgnore(dir string) ([]ignorePattern, error) {
-	b, err := os.ReadFile(filepath.Join(dir, ".kernignore"))
+func readIgnoreFile(dir, name string) ([]ignorePattern, error) {
+	b, err := os.ReadFile(filepath.Join(dir, name))
 	if os.IsNotExist(err) {
 		return nil, nil
 	}
@@ -130,6 +130,10 @@ func readKernIgnore(dir string) ([]ignorePattern, error) {
 		}
 	}
 	return out, nil
+}
+
+func readKernIgnore(dir string) ([]ignorePattern, error) {
+	return readIgnoreFile(dir, ".kernignore")
 }
 
 func parseCLIExcludes(args []string) ([]string, []string, error) {
@@ -156,11 +160,20 @@ func parseCLIExcludes(args []string) ([]string, []string, error) {
 	return values, rest, nil
 }
 
-func excludePatterns(dir string, cliValues []string) ([]ignorePattern, error) {
-	patterns, err := readKernIgnore(dir)
+func excludePatterns(dir string, cliValues []string, includeGitignore bool) ([]ignorePattern, error) {
+	var patterns []ignorePattern
+	if includeGitignore {
+		gitignore, err := readIgnoreFile(dir, ".gitignore")
+		if err != nil {
+			return nil, fmt.Errorf(".gitignore: %w", err)
+		}
+		patterns = append(patterns, gitignore...)
+	}
+	kernignore, err := readKernIgnore(dir)
 	if err != nil {
 		return nil, fmt.Errorf(".kernignore: %w", err)
 	}
+	patterns = append(patterns, kernignore...)
 	for _, line := range cliValues {
 		p, _, err := parseIgnorePattern(line)
 		if err != nil {

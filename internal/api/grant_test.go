@@ -64,6 +64,9 @@ func TestGrantRouteAllowed(t *testing.T) {
 	if !grantRouteAllowed("/api/v1/runs/:id/cancel") {
 		t.Fatal("cancel denied")
 	}
+	if !grantRouteAllowed("/api/v1/jobs/:id/previews") || !grantRouteAllowed("/api/v1/previews/:id") {
+		t.Fatal("preview routes denied to project-scoped tokens")
+	}
 	// MCP and log search are allowed — their handlers re-check the project
 	// grant inside the tool call / query params.
 	if !grantRouteAllowed("/api/v1/mcp") || !grantRouteAllowed("/api/v1/logs/search") {

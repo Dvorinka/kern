@@ -22,6 +22,7 @@ tags:
   - name: runners
   - name: secrets
   - name: artifacts
+  - name: previews
   - name: cache
   - name: environments
   - name: members
@@ -543,7 +544,10 @@ paths:
       description: >-
         Runs a workflow file fetched from the repo at ref/sha, a local-path
         checkout, or shipped inline as workflow_yaml — for unmerged or
-        ad-hoc workflow testing. The workflow row is upserted.
+        ad-hoc workflow testing. Inline YAML is stored under the synthetic
+        content-addressed .kern/exec/<digest>.yml rows hidden from the normal
+        workflow list. workflow_path remains a display label and cannot
+        overwrite a real .github/workflows definition.
       parameters:
         - { $ref: "#/components/parameters/Project" }
       requestBody:
@@ -945,6 +949,62 @@ paths:
       responses:
         "204": { description: Deleted }
 
+  /jobs/{id}/previews:
+    post:
+      tags: [previews]
+      summary: Create a shared live-preview URL for a running job port
+      description: >-
+        Creates a capability URL. Path mode uses `/p/{preview_id}/{token}` on
+        KERN_PREVIEW_URL; wildcard mode places the token in the preview host.
+        The token is shown only in this response. Preview creation is
+        write-scoped and the job must be queued or in progress.
+      parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [port]
+              properties:
+                port: { type: integer, minimum: 1, maximum: 65535 }
+      responses:
+        "201":
+          description: Preview created
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  preview: { $ref: "#/components/schemas/Preview" }
+                  url: { type: string, description: Shared capability URL; shown once }
+        "400": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { description: A preview already exists for this job and port }
+    get:
+      tags: [previews]
+      summary: List previews for a job
+      parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+      responses:
+        "200":
+          description: Job previews, newest first. Token hashes and runner/org internals are never returned.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  previews: { type: array, items: { $ref: "#/components/schemas/Preview" } }
+        "404": { $ref: "#/components/responses/Error" }
+  /previews/{id}:
+    delete:
+      tags: [previews]
+      summary: Revoke a live preview URL
+      parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+      responses:
+        "200": { description: Preview revoked }
+        "404": { $ref: "#/components/responses/Error" }
+
   /artifacts:
     get:
       tags: [artifacts]
@@ -1278,10 +1338,27 @@ paths:
   /runners/jobs/{jobID}/cancel-check:
     get:
       tags: [runner-protocol]
-      summary: Poll whether the job was cancelled
+      summary: Poll whether the job was cancelled and collect preview tunnel offers
       parameters: [{ name: jobID, in: path, required: true, schema: { type: string, format: uuid } }]
       responses:
-        "200": { description: Cancel flag }
+        "200": { description: "{cancelled, previews: [{id, port}]}" }
+  /runners/jobs/{jobID}/previews/{previewID}/tunnel:
+    get:
+      tags: [runner-protocol]
+      summary: Open a runner-initiated reverse tunnel for one preview (runner token)
+      description: >-
+        WebSocket endpoint used by the runner as a byte-stream transport. The
+        control plane holds idle connections in a pool and assigns one to each
+        incoming preview request. This is an internal runner protocol, not a
+        browser-facing preview URL.
+      parameters:
+        - { name: jobID, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: previewID, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "101": { description: WebSocket tunnel established }
+        "401": { description: Bad runner token }
+        "403": { description: Runner, job, or preview binding mismatch }
+        "404": { $ref: "#/components/responses/Error" }
   /runners/jobs/{jobID}/secrets:
     get:
       tags: [runner-protocol]
@@ -1771,6 +1848,18 @@ components:
         project_id: { type: string, format: uuid, nullable: true }
         environment_id: { type: string, format: uuid, nullable: true }
         updated_at: { type: string, format: date-time }
+    Preview:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        run_id: { type: string, format: uuid }
+        job_id: { type: string, format: uuid }
+        port: { type: integer }
+        state: { type: string, enum: [pending, live, ended, revoked] }
+        last_seen_at: { type: string, format: date-time, nullable: true }
+        expires_at: { type: string, format: date-time }
+        revoked_at: { type: string, format: date-time, nullable: true }
+        created_at: { type: string, format: date-time }
     Artifact:
       type: object
       properties:

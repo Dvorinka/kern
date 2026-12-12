@@ -10,6 +10,7 @@ node_modules/
 dist/
 .DS_Store
 coverage/
+.cache/
 *.tsbuildinfo
 .playwright-mcp/
 .playwright-cli/

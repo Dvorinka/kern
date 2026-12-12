@@ -17,6 +17,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/dvorinka/kern/internal/offload"
 )
 
 // cmdExec ships the working tree to the fleet, runs a workflow on it and
@@ -26,14 +28,83 @@ func (c *cli) cmdExec(ctx context.Context, args []string) error {
 	if err := c.requireAuth(); err != nil {
 		return err
 	}
-	excludes, rest, err := parseCLIExcludes(args)
+	flagArgs, commandArgs := splitDoubleDash(args)
+	excludes, rest, err := parseCLIExcludes(flagArgs)
 	if err != nil {
 		return err
 	}
-	opts, pos := parseFlags(rest, "workflow", "workflow-file", "dir", "pull", "event", "ref", "sha")
+	artifactPatterns, rest, err := parseRepeatedFlag(rest, "artifact")
+	if err != nil {
+		return err
+	}
+	inputValues, rest, err := parseRepeatedFlag(rest, "input")
+	if err != nil {
+		return err
+	}
+	opts, pos := parseFlagsEx(rest, []string{"detach", "wait"},
+		"workflow", "workflow-file", "dir", "pull", "event", "ref", "sha",
+		"run", "runs-on", "inputs", "serve", "port", "expose")
 	wf := opts["workflow"]
 	if wf == "" && len(pos) > 0 {
 		wf = pos[0]
+	}
+	if len(pos) > 1 {
+		return fmt.Errorf("too many positional arguments; use --run CMD or -- before an ad-hoc command")
+	}
+	runCmd := strings.TrimSpace(opts["run"])
+	if len(commandArgs) > 0 {
+		if runCmd != "" {
+			return fmt.Errorf("use either --run or a command after --, not both")
+		}
+		runCmd = shellJoin(commandArgs)
+	}
+	if runCmd != "" && (wf != "" || opts["workflow-file"] != "") {
+		return fmt.Errorf("--run cannot be combined with a registered workflow or --workflow-file")
+	}
+	serveDir, err := cleanServeDir(opts["serve"])
+	if err != nil {
+		return err
+	}
+	servePort := offload.DefaultServePort()
+	if opts["port"] != "" {
+		servePort, err = parseTCPPort(opts["port"], "--port")
+		if err != nil {
+			return err
+		}
+		if serveDir == "" {
+			return fmt.Errorf("--port only makes sense with --serve")
+		}
+	}
+	exposePort := 0
+	if opts["expose"] != "" {
+		exposePort, err = parseTCPPort(opts["expose"], "--expose")
+		if err != nil {
+			return err
+		}
+	}
+	if serveDir != "" {
+		if runCmd == "" {
+			return fmt.Errorf("--serve requires --run or a command after --")
+		}
+		if exposePort == 0 {
+			exposePort = servePort
+		}
+	}
+	if opts["runs-on"] != "" && runCmd == "" {
+		return fmt.Errorf("--runs-on only applies to --run; registered workflows carry their own labels")
+	}
+	inputs, err := parseExecInputs(inputValues, opts["inputs"])
+	if err != nil {
+		return err
+	}
+	if exposePort != 0 && runCmd == "" {
+		return fmt.Errorf("--expose currently requires --run or a command after -- so the target job is unambiguous")
+	}
+	if opts["pull"] != "" && opts["detach"] == "true" {
+		return fmt.Errorf("--pull cannot be combined with --detach; the artifacts only exist after the run finishes")
+	}
+	if opts["pull"] != "" && exposePort != 0 {
+		return fmt.Errorf("--pull cannot be combined with --serve/--expose yet; preview jobs stay running after artifact upload")
 	}
 	slug := c.project
 	if slug == "" {
@@ -62,8 +133,16 @@ func (c *cli) cmdExec(ctx context.Context, args []string) error {
 			wfPath = filepath.ToSlash(rel)
 		}
 	}
+	if runCmd != "" {
+		runsOn := splitCSV(opts["runs-on"])
+		if len(runsOn) == 0 {
+			runsOn = []string{"self-hosted", "linux", "x64"}
+		}
+		wfYAML = generatedExecWorkflow(runCmd, runsOn, artifactPatterns, serveDir, servePort)
+		wfPath = offload.GeneratedWorkflowLabel
+	}
 	if wf == "" && wfYAML == "" {
-		return fmt.Errorf("usage: kern exec <workflow> [--workflow-file F] [--dir DIR] [--pull DIR] [--ref R] [--sha S] [--exclude GLOB repeated]")
+		return fmt.Errorf("usage: kern exec <workflow|--run CMD| -- CMD> [--workflow-file F] [--dir DIR] [--pull DIR] [--ref R] [--sha S] [--exclude GLOB repeated]")
 	}
 	dir, err := filepath.Abs(first(opts["dir"], "."))
 	if err != nil {
@@ -72,6 +151,16 @@ func (c *cli) cmdExec(ctx context.Context, args []string) error {
 	info, err := os.Stat(dir)
 	if err != nil || !info.IsDir() {
 		return fmt.Errorf("--dir %s is not a readable directory", dir)
+	}
+
+	// Bundle runs execute the working tree, not the project default branch.
+	// Carry local HEAD metadata when the caller did not override either half;
+	// it keeps run history honest for dirty checkouts without pretending the
+	// bundle is a clean commit.
+	if opts["ref"] == "" && opts["sha"] == "" {
+		if localRef, localSHA := localGitState(dir); localSHA != "" {
+			opts["ref"], opts["sha"] = localRef, localSHA
+		}
 	}
 
 	w := os.Stdout
@@ -132,6 +221,9 @@ func (c *cli) cmdExec(ctx context.Context, args []string) error {
 		"ref":   opts["ref"], "sha": opts["sha"],
 		"bundle_ref": up.BundleRef,
 	}
+	if len(inputs) > 0 {
+		body["inputs"] = inputs
+	}
 	if wfYAML != "" {
 		// Inline workflow: the file need not exist in the repo or be a
 		// synced workflow — unmerged and ad-hoc workflow testing.
@@ -149,6 +241,29 @@ func (c *cli) cmdExec(ctx context.Context, args []string) error {
 		return err
 	}
 	fmt.Fprintf(w, "run %s (#%d) started\n", trig.Run.ID, trig.Run.RunNumber)
+
+	previewURL := ""
+	if exposePort != 0 {
+		u, perr := c.createPreviewForRun(ctx, trig.Run.ID, exposePort)
+		if perr != nil {
+			fmt.Fprintf(w, "preview unavailable: %v\n", perr)
+		} else {
+			previewURL = u
+			fmt.Fprintf(w, "preview %s\n", previewURL)
+			fmt.Fprintln(w, "preview becomes live when the job starts and the declared port accepts connections")
+		}
+	}
+	detached := opts["detach"] == "true" || (exposePort != 0 && opts["wait"] != "true")
+	if detached {
+		if c.json {
+			printJSON(map[string]any{
+				"run": trig.Run, "detached": true, "preview_url": previewURL,
+			})
+		} else {
+			fmt.Fprintf(w, "detached; attach with `kern runs logs %s` or cancel with `kern runs cancel %s`\n", trig.Run.ID, trig.Run.ID)
+		}
+		return nil
+	}
 
 	final, err := c.streamRun(ctx, w, trig.Run.ID)
 	if errors.Is(err, context.Canceled) {
@@ -187,10 +302,17 @@ func (c *cli) streamRun(ctx context.Context, w io.Writer, runID string) (run, er
 	offsets := map[string]int64{}
 	announced := map[string]bool{}
 	drained := map[string]bool{}
+	var lastQueueNote time.Time
 	for {
 		var out runDetail
 		if err := c.api().get(ctx, "/runs/"+runID, nil, &out); err != nil {
 			return run{}, err
+		}
+		// A queued run is otherwise silent; callers (agents especially) read
+		// minutes of silence as a hang and fall back to building locally.
+		if note := queueNote(out.Jobs, time.Now()); note != "" && time.Since(lastQueueNote) >= time.Minute {
+			fmt.Fprintln(w, note)
+			lastQueueNote = time.Now()
 		}
 		for _, j := range out.Jobs {
 			for _, st := range j.Steps {
@@ -228,6 +350,35 @@ func (c *cli) streamRun(ctx context.Context, w io.Writer, runID string) (run, er
 	}
 }
 
+// queueNote describes why a run is still waiting, or "" once any job runs.
+func queueNote(jobs []job, now time.Time) string {
+	var waiting *job
+	for i := range jobs {
+		switch jobs[i].Status {
+		case "queued", "waiting", "pending":
+			if waiting == nil {
+				waiting = &jobs[i]
+			}
+		case "running", "in_progress":
+			return ""
+		}
+	}
+	if waiting == nil {
+		return ""
+	}
+	msg := "waiting for a runner"
+	if len(waiting.RunsOn) > 0 {
+		msg += " (runs-on: " + strings.Join(waiting.RunsOn, ",") + ")"
+	}
+	if waiting.QueuedAt != nil {
+		msg += fmt.Sprintf(", queued %s", now.Sub(*waiting.QueuedAt).Round(time.Second))
+	}
+	if waiting.QueueReason != "" {
+		msg += " — " + waiting.QueueReason
+	}
+	return msg + "; the run is alive, keep waiting (Ctrl-C cancels it)"
+}
+
 // pullArtifacts downloads this run's artifact archives into dir.
 func (c *cli) pullArtifacts(ctx context.Context, w io.Writer, runID, dir string) error {
 	var out struct {
@@ -255,17 +406,32 @@ func (c *cli) pullArtifacts(ctx context.Context, w io.Writer, runID, dir string)
 		if name == "." || name == string(filepath.Separator) {
 			name = "artifact"
 		}
-		path := filepath.Join(dir, name+".tar.gz")
-		fh, err := os.Create(path)
+		tmp, err := os.CreateTemp(dir, ".artifact-*.tar.gz")
 		if err != nil {
 			return err
 		}
-		err = c.api().download(ctx, "/artifacts/"+a.ID+"/download", fh)
-		fh.Close()
+		tmpPath := tmp.Name()
+		err = c.api().download(ctx, "/artifacts/"+a.ID+"/download", tmp)
+		closeErr := tmp.Close()
+		if err == nil {
+			err = closeErr
+		}
 		if err != nil {
+			os.Remove(tmpPath)
 			return err
 		}
-		fmt.Fprintf(w, "pulled %s → %s\n", a.Name, path)
+		artifactDir := filepath.Join(dir, name)
+		if len(mine) == 1 {
+			// The common kern exec shape produces exactly one result archive;
+			// extracting it directly makes --pull app/build/outputs usable as-is.
+			artifactDir = dir
+		}
+		count, err := extractTarGz(tmpPath, artifactDir)
+		os.Remove(tmpPath)
+		if err != nil {
+			return fmt.Errorf("extract artifact %s: %w", a.Name, err)
+		}
+		fmt.Fprintf(w, "pulled %s → %s (%d entries)\n", a.Name, artifactDir, count)
 	}
 	return nil
 }
@@ -295,16 +461,17 @@ func bundleDir(dir string) (bundlePath string, fileCount int, digestHex string, 
 // nonignored files (git ls-files --exclude-standard); elsewhere it walks the
 // tree, always excluding .git.
 //
-// The digest covers each included entry's path and content (or symlink
-// target), so it is stable across runs even though tar metadata like mtimes
-// is not.
+// Entries are sorted and tar metadata normalized before compression, making
+// the archive bytes themselves content-addressable. The digest is therefore the
+// sha256 the server can independently verify after upload, and it stays stable
+// when only filesystem mtimes change.
 func bundleTree(dir string, cliExcludes []string) (bundleResult, error) {
 	var result bundleResult
 	entries, err := listBundleFiles(dir)
 	if err != nil {
 		return result, err
 	}
-	patterns, err := excludePatterns(dir, cliExcludes)
+	patterns, err := excludePatterns(dir, cliExcludes, !insideWorkTree(dir))
 	if err != nil {
 		return result, err
 	}
@@ -319,7 +486,8 @@ func bundleTree(dir string, cliExcludes []string) (bundleResult, error) {
 		}
 		entries = filtered
 	}
-	tmp, err := os.CreateTemp("", "kern-exec-*.tar.gz")
+	sort.Strings(entries)
+	tmp, err := os.CreateTemp(bundleTempDir(), "kern-exec-*.tar.gz")
 	if err != nil {
 		return result, err
 	}
@@ -332,7 +500,7 @@ func bundleTree(dir string, cliExcludes []string) (bundleResult, error) {
 		}
 	}()
 	digest := sha256.New()
-	gz := gzip.NewWriter(tmp)
+	gz := gzip.NewWriter(io.MultiWriter(tmp, digest))
 	tw := tar.NewWriter(gz)
 	for _, rel := range entries {
 		full := filepath.Join(dir, rel)
@@ -351,33 +519,33 @@ func bundleTree(dir string, cliExcludes []string) (bundleResult, error) {
 			continue
 		}
 		hdr.Name = filepath.ToSlash(rel)
+		// Ownership and timestamps are checkout accidents, not source identity;
+		// normalizing them is what lets the compressed blob digest act as a
+		// stable content address without weakening server-side verification.
+		hdr.ModTime, hdr.AccessTime, hdr.ChangeTime = time.Time{}, time.Time{}, time.Time{}
+		hdr.Uid, hdr.Gid, hdr.Uname, hdr.Gname = 0, 0, "", ""
 		if err := tw.WriteHeader(hdr); err != nil {
 			tmp.Close()
 			return result, err
 		}
-		fmt.Fprintf(digest, "%s\x00", hdr.Name)
 		if fi.Mode()&os.ModeSymlink != 0 {
-			fmt.Fprintf(digest, "symlink:%s\x00", link)
 			continue
 		}
 		if fi.Mode().IsRegular() {
-			fh := sha256.New()
 			src, err := os.Open(full)
 			if err != nil {
 				tmp.Close()
 				return result, err
 			}
-			_, copyErr := io.Copy(tw, io.TeeReader(src, fh))
+			_, copyErr := io.Copy(tw, src)
 			src.Close()
 			if copyErr != nil {
 				tmp.Close()
 				return result, copyErr
 			}
-			fmt.Fprintf(digest, "file:%x\x00", fh.Sum(nil))
 			result.Largest = addLargestBundleFile(result.Largest, bundleLargeFile{Path: hdr.Name, Size: fi.Size()})
 			continue
 		}
-		fmt.Fprintf(digest, "mode:%v\x00", fi.Mode())
 	}
 	if err := tw.Close(); err != nil {
 		tmp.Close()
@@ -400,6 +568,20 @@ func bundleTree(dir string, cliExcludes []string) (bundleResult, error) {
 	result.Size = st.Size()
 	ok = true
 	return result, nil
+}
+
+// bundleTempDir keeps multi-hundred-megabyte workspace archives off the
+// workstation's small RAM-backed /tmp. The file is still deleted after upload.
+func bundleTempDir() string {
+	cache, err := os.UserCacheDir()
+	if err != nil {
+		return ""
+	}
+	dir := filepath.Join(cache, "kern")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return ""
+	}
+	return dir
 }
 
 func addLargestBundleFile(list []bundleLargeFile, f bundleLargeFile) []bundleLargeFile {
@@ -489,6 +671,20 @@ func insideWorkTree(dir string) bool {
 	return err == nil && strings.TrimSpace(string(out)) == "true"
 }
 
+func localGitState(dir string) (ref, sha string) {
+	shaOut, err := exec.Command("git", "-C", dir, "rev-parse", "HEAD").Output()
+	if err != nil {
+		return "", ""
+	}
+	sha = strings.TrimSpace(string(shaOut))
+	if branch, err := exec.Command("git", "-C", dir, "symbolic-ref", "--short", "-q", "HEAD").Output(); err == nil {
+		if name := strings.TrimSpace(string(branch)); name != "" {
+			ref = "refs/heads/" + name
+		}
+	}
+	return ref, sha
+}
+
 // inferProject matches the git remote of dir against the org's projects so
 // `kern exec` needs no --project inside a clone. Returns "" when there is no
 // remote or no match; errors only on ambiguous matches.
@@ -546,4 +742,35 @@ func normalizeRepoURL(u string) string {
 		u = strings.Replace(u, ":", "/", 1)
 	}
 	return strings.ToLower(strings.Trim(u, "/"))
+}
+
+// createPreviewForRun exposes the single generated job's declared port and
+// returns the capability URL. Matrix/multi-job custom workflows are rejected
+// rather than silently exposing whichever job happened to sort first.
+func (c *cli) createPreviewForRun(ctx context.Context, runID string, port int) (string, error) {
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		var detail runDetail
+		if err := c.api().get(ctx, "/runs/"+runID, nil, &detail); err != nil {
+			return "", err
+		}
+		if len(detail.Jobs) == 1 {
+			var out struct {
+				URL string `json:"url"`
+			}
+			err := c.api().post(ctx, "/jobs/"+detail.Jobs[0].ID+"/previews", map[string]any{"port": port}, &out)
+			return out.URL, err
+		}
+		if len(detail.Jobs) > 1 {
+			return "", fmt.Errorf("run has %d jobs; expose is supported for the single-job generated workflow", len(detail.Jobs))
+		}
+		if time.Now().After(deadline) {
+			return "", fmt.Errorf("run has no job rows yet")
+		}
+		select {
+		case <-ctx.Done():
+			return "", ctx.Err()
+		case <-time.After(500 * time.Millisecond):
+		}
+	}
 }

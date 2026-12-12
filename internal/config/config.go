@@ -21,6 +21,7 @@ type Config struct {
 	BootstrapPass   string
 	BootstrapOrg    string
 	PublicBaseURL   string
+	PreviewBaseURL  string
 	GitHub          GitHubConfig
 	RunnerJoinToken string
 	RunnerTokenTTL  time.Duration
@@ -106,6 +107,7 @@ func Load() (*Config, error) {
 		BootstrapPass:  env("KERN_BOOTSTRAP_PASSWORD", ""),
 		BootstrapOrg:   env("KERN_BOOTSTRAP_ORG", "kern"),
 		PublicBaseURL:  strings.TrimRight(env("KERN_PUBLIC_URL", "http://localhost:8080"), "/"),
+		PreviewBaseURL: strings.TrimRight(env("KERN_PREVIEW_URL", ""), "/"),
 		GitHub: GitHubConfig{
 			AppID:         env("KERN_GITHUB_APP_ID", ""),
 			PrivateKeyPEM: strings.ReplaceAll(env("KERN_GITHUB_APP_PRIVATE_KEY", ""), `\n`, "\n"),
