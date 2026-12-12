@@ -5,6 +5,32 @@ versions follow [SemVer](https://semver.org/) — minor bumps for features, patc
 
 ## [Unreleased]
 
+## [0.25.1] - 2026-12-12
+
+### Removed
+
+- The generated `kern exec` workflow no longer adds its own Gradle/npm/pnpm
+  cache steps (added in 0.25.0). Runners already keep those caches on their
+  persistent mount with the fleet Gradle mirror, and the override bypassed both.
+
+### Fixed
+
+- The v0.25.0 control plane crash-looped on startup: migration
+  `0046_previews.sql` failed with `unterminated dollar-quoted string`. Nothing
+  was applied, so upgrading to v0.25.1 runs the corrected migration cleanly.
+  New tests reject function bodies that goose would split and, given
+  `KERN_TEST_MIGRATIONS_URL`, apply every migration to a real database.
+- Runners kept failing docker builds with `no builder "kern" found` after the
+  cache sweep evicted the shared buildx builder's metadata. The sweep now keeps
+  it, and each job recreates the builder if it is missing.
+- `kern exec --pull` fails when an artifact comes back empty instead of
+  reporting `0 entries` as success.
+- The control plane picks up a new release as soon as GitHub reports it,
+  instead of up to an hour later.
+- The offload guard hook no longer blocks commands that only mention a build
+  tool inside a quoted string or heredoc, such as editing code that contains
+  `"./gradlew build"`.
+
 ## [0.25.0] - 2026-12-12
 
 ### Added
