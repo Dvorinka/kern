@@ -6,14 +6,17 @@ package migrations
 // KERN dogfood and GitHub Actions — so a bad migration can never merge.
 
 import (
+	"database/sql"
 	"io/fs"
 	"math"
+	"os"
 	"regexp"
 	"sort"
 	"strconv"
 	"strings"
 	"testing"
 
+	_ "github.com/jackc/pgx/v5/stdlib"
 	"github.com/pressly/goose/v3"
 )
 
@@ -74,5 +77,62 @@ func TestMigrationIntegrity(t *testing.T) {
 	goose.SetBaseFS(FS)
 	if _, err := goose.CollectMigrations(".", 0, math.MaxInt64); err != nil {
 		t.Fatalf("goose cannot parse migrations: %v", err)
+	}
+}
+
+// goose splits a migration on semicolons unless the statement sits between
+// "-- +goose StatementBegin" and "-- +goose StatementEnd". A plpgsql body
+// outside such a block is cut mid-function: v0.25.0 shipped 0046 that way and
+// crash-looped the production API with "unterminated dollar-quoted string".
+func TestDollarQuotedBodiesUseStatementBlocks(t *testing.T) {
+	names, err := fs.Glob(FS, "*.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range names {
+		b, err := fs.ReadFile(FS, name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		inBlock := false
+		for i, line := range strings.Split(string(b), "\n") {
+			trimmed := strings.TrimSpace(line)
+			switch trimmed {
+			case "-- +goose StatementBegin":
+				inBlock = true
+				continue
+			case "-- +goose StatementEnd":
+				inBlock = false
+				continue
+			}
+			if !inBlock && strings.Contains(line, "$$") && !strings.HasPrefix(trimmed, "--") {
+				t.Errorf("%s:%d: dollar-quoted body outside a goose StatementBegin/StatementEnd block", name, i+1)
+			}
+		}
+	}
+}
+
+// TestMigrationsApply runs every migration against a real, empty database when
+// one is provided (name must contain kern_test). It is the only check that
+// exercises goose's statement splitting end to end.
+func TestMigrationsApply(t *testing.T) {
+	dsn := os.Getenv("KERN_TEST_MIGRATIONS_URL")
+	if dsn == "" {
+		t.Skip("KERN_TEST_MIGRATIONS_URL not set")
+	}
+	if !strings.Contains(dsn, "kern_test") {
+		t.Skip("refusing to migrate a database whose name lacks 'kern_test'")
+	}
+	db, err := sql.Open("pgx", dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	goose.SetBaseFS(FS)
+	if err := goose.SetDialect("postgres"); err != nil {
+		t.Fatal(err)
+	}
+	if err := goose.Up(db, "."); err != nil {
+		t.Fatalf("goose up: %v", err)
 	}
 }
