@@ -5,6 +5,34 @@ versions follow [SemVer](https://semver.org/) — minor bumps for features, patc
 
 ## [Unreleased]
 
+## [0.25.0] - 2026-12-12
+
+### Added
+
+- `kern exec --run 'CMD'` (or `kern exec -- CMD`) runs one command on the fleet
+  without a workflow file. `--artifact PATH` uploads outputs and `--pull DIR`
+  extracts them locally; `--runs-on`, `--input` and `--inputs` pick the lane
+  and pass inputs. MCP `kern_exec_command` does the same for agents without the CLI.
+- Shared live previews: `kern exec --serve DIR` serves a built static site and
+  `--expose PORT` exposes a dev server, each behind an expiring capability URL
+  tunnelled from the job. Manage them from the run page, the API or MCP
+  (`kern_create_preview`, `kern_list_previews`, `kern_revoke_preview`).
+  Requires `KERN_PREVIEW_URL` on the control plane.
+- `skills/kern-offload/offload-guard.sh`, a Claude Code `PreToolUse` hook that
+  blocks heavy local builds (Gradle, Maven, Bazel, `cargo --release`,
+  `docker build`, `flutter build`) under memory or CPU pressure and replies
+  with the `kern exec` command to run instead.
+- `kern exec` prints a heartbeat while the run waits for a runner.
+
+### Fixed
+
+- `kern exec` cancels the remote run on SIGTERM as well as Ctrl-C, so tool
+  timeouts no longer leave runs queued on the fleet.
+- Inline workflows are stored per content digest, so two ad-hoc runs from the
+  same checkout no longer overwrite each other's stored definition.
+- Archive extraction stays beneath its destination even through symlinked
+  directories, and artifact names can no longer influence runner temp paths.
+
 ## [0.24.3] - 2026-12-11
 
 ### Added
