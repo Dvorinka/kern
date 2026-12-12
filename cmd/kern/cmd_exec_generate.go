@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/dvorinka/kern/internal/offload"
 )
@@ -102,6 +103,6 @@ func shellQuote(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", "'\"'\"'") + "'"
 }
 
-func generatedExecWorkflow(command string, runsOn, artifacts []string, serveDir string, servePort, tunnelPort int) string {
-	return offload.GeneratedExecWorkflow(command, runsOn, artifacts, serveDir, servePort, tunnelPort)
+func generatedExecWorkflow(command string, runsOn, artifacts []string, serveDir string, servePort, tunnelPort int, previewTTL time.Duration) string {
+	return offload.GeneratedExecWorkflow(command, runsOn, artifacts, serveDir, servePort, tunnelPort, previewTTL)
 }

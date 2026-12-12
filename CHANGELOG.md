@@ -5,6 +5,14 @@ versions follow [SemVer](https://semver.org/) — minor bumps for features, patc
 
 ## [Unreleased]
 
+### Added
+
+- Previews from `kern exec --serve` / `--expose` now expire: `--ttl`
+  (MCP `ttl`, 5m–6h) defaults to 1 hour, after which the server stops, the job
+  finishes successfully and the URL closes. Before this a forgotten preview
+  stayed public, holding a runner slot, until the 6-hour job timeout.
+  Cancelling the run still closes it at once.
+
 ## [0.26.0] - 2026-12-12
 
 ### Added

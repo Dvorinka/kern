@@ -43,7 +43,7 @@ func (c *cli) cmdExec(ctx context.Context, args []string) error {
 	}
 	opts, pos := parseFlagsEx(rest, []string{"detach", "wait"},
 		"workflow", "workflow-file", "dir", "pull", "event", "ref", "sha",
-		"run", "runs-on", "inputs", "serve", "port", "expose")
+		"run", "runs-on", "inputs", "serve", "port", "expose", "ttl")
 	wf := opts["workflow"]
 	if wf == "" && len(pos) > 0 {
 		wf = pos[0]
@@ -97,6 +97,15 @@ func (c *cli) cmdExec(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
+	previewTTL := time.Duration(0)
+	if exposePort != 0 {
+		previewTTL, err = parsePreviewTTL(opts["ttl"])
+		if err != nil {
+			return err
+		}
+	} else if opts["ttl"] != "" {
+		return fmt.Errorf("--ttl only applies to --serve/--expose")
+	}
 	if exposePort != 0 && runCmd == "" {
 		return fmt.Errorf("--expose currently requires --run or a command after -- so the target job is unambiguous")
 	}
@@ -144,7 +153,7 @@ func (c *cli) cmdExec(ctx context.Context, args []string) error {
 		if len(runsOn) == 0 {
 			runsOn = []string{"self-hosted", "linux", "x64"}
 		}
-		wfYAML = generatedExecWorkflow(runCmd, runsOn, artifactPatterns, serveDir, servePort, tunnelPort)
+		wfYAML = generatedExecWorkflow(runCmd, runsOn, artifactPatterns, serveDir, servePort, tunnelPort, previewTTL)
 		wfPath = offload.GeneratedWorkflowLabel
 	}
 	if wf == "" && wfYAML == "" {
@@ -256,7 +265,7 @@ func (c *cli) cmdExec(ctx context.Context, args []string) error {
 		} else {
 			previewURL = u
 			fmt.Fprintf(w, "preview %s\n", previewURL)
-			fmt.Fprintln(w, "preview becomes live when the job starts and the declared port accepts connections")
+			fmt.Fprintf(w, "preview becomes live when the job starts and the declared port accepts connections; it closes %s after serving starts (--ttl)\n", offload.FormatTTL(previewTTL))
 		}
 	}
 	detached := opts["detach"] == "true" || (exposePort != 0 && opts["wait"] != "true")
@@ -284,7 +293,8 @@ func (c *cli) cmdExec(ctx context.Context, args []string) error {
 		}
 		previewURL = u
 		fmt.Fprintf(w, "preview %s\n", previewURL)
-		fmt.Fprintln(w, "public link; the first open can take ~30s while its DNS name propagates. It ends with the job.")
+		fmt.Fprintf(w, "expires about %s (in %s, --ttl); the first open can take ~30s while its DNS name propagates\n",
+			time.Now().Add(previewTTL).Format("15:04"), offload.FormatTTL(previewTTL))
 	}
 	if detached {
 		if c.json {
@@ -292,7 +302,7 @@ func (c *cli) cmdExec(ctx context.Context, args []string) error {
 				"run": trig.Run, "detached": true, "preview_url": previewURL,
 			})
 		} else {
-			fmt.Fprintf(w, "detached; attach with `kern runs logs %s` or cancel with `kern runs cancel %s`\n", trig.Run.ID, trig.Run.ID)
+			fmt.Fprintf(w, "detached; attach with `kern runs logs %s`; `kern runs cancel %s` stops the job (and closes any preview) now\n", trig.Run.ID, trig.Run.ID)
 		}
 		return nil
 	}
@@ -319,6 +329,18 @@ func (c *cli) cmdExec(ctx context.Context, args []string) error {
 		return fmt.Errorf("run concluded %s", first(final.Conclusion, final.Status))
 	}
 	return nil
+}
+
+// parsePreviewTTL reads --ttl: how long a preview stays up once serving starts.
+func parsePreviewTTL(raw string) (time.Duration, error) {
+	if raw == "" {
+		return offload.DefaultPreviewTTL, nil
+	}
+	d, err := time.ParseDuration(raw)
+	if err != nil || d < offload.MinPreviewTTL || d > offload.MaxPreviewTTL {
+		return 0, fmt.Errorf("--ttl must be a duration between %s and %s, e.g. 30m or 2h", offload.FormatTTL(offload.MinPreviewTTL), offload.FormatTTL(offload.MaxPreviewTTL))
+	}
+	return d, nil
 }
 
 // cancelInterrupted handles Ctrl-C: it means "stop this operation" — leaking
