@@ -5,6 +5,8 @@ versions follow [SemVer](https://semver.org/) — minor bumps for features, patc
 
 ## [Unreleased]
 
+## [0.27.0] - 2026-12-12
+
 ### Added
 
 - Previews from `kern exec --serve` / `--expose` now expire: `--ttl`
