@@ -179,6 +179,7 @@ func TestSweepBoundedCacheKeepsRepos(t *testing.T) {
 		}
 	}
 	write("_repos/54b6061956feb41d.git/objects/aa/bb", 500, old)
+	write("buildx/instances/kern", 300, old.Add(-24*time.Hour))
 	write("gocache/aa/old", 600, old)
 
 	a := &Agent{cfg: Config{WorkRoot: root, CacheMaxBytes: 100}, log: zap.NewNop()}
@@ -186,6 +187,10 @@ func TestSweepBoundedCacheKeepsRepos(t *testing.T) {
 
 	if _, err := os.Stat(filepath.Join(cache, "_repos/54b6061956feb41d.git/objects/aa/bb")); err != nil {
 		t.Error("_repos mirror must survive cache eviction")
+	}
+	// The oldest file of all, yet evicting it breaks every docker build.
+	if _, err := os.Stat(filepath.Join(cache, "buildx/instances/kern")); err != nil {
+		t.Error("shared buildx builder metadata must survive cache eviction")
 	}
 	if _, err := os.Stat(filepath.Join(cache, "gocache/aa/old")); !os.IsNotExist(err) {
 		t.Error("ordinary cache entries should still be evicted")

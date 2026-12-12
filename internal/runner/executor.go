@@ -1699,21 +1699,35 @@ func dirExists(p string) bool {
 	return err == nil && st.IsDir()
 }
 
-var buildxOnce sync.Once
+var (
+	buildxMu      sync.Mutex
+	buildxMissing bool // host has no buildx plugin; stop probing
+)
 
 // ensureBuildxBuilder creates the runner's persistent docker-container
 // builder once per process — every job then shares it (and its BuildKit
 // cache) instead of provisioning isolated buildx_* builders (#372). A
 // missing buildx plugin on the host just skips the shared builder;
 // jobs fall back to their own builders exactly as before.
+//
+// It runs per job rather than once per process: the builder's metadata can
+// vanish under a long-lived runner (an older cache sweep evicted it), and a
+// once-only check then failed every docker build until restart. The common
+// path is one stat.
 func (e *executor) ensureBuildxBuilder(ctx context.Context) {
-	buildxOnce.Do(func() {
+	buildxMu.Lock()
+	defer buildxMu.Unlock()
+	// Builder metadata lives in the shared cache mount; registry auth stays
+	// isolated in each job's docker config.
+	buildxCfg := filepath.Join(cacheDir(e.cfg.WorkRoot), "buildx")
+	if buildxMissing || pathExists(filepath.Join(buildxCfg, "instances", "kern")) {
+		return
+	}
+	func() {
 		if err := exec.CommandContext(ctx, "docker", "buildx", "version").Run(); err != nil {
+			buildxMissing = true
 			return
 		}
-		// Builder metadata lives in the shared cache mount; registry auth stays
-		// isolated in each job's docker config.
-		buildxCfg := filepath.Join(cacheDir(e.cfg.WorkRoot), "buildx")
 		if err := os.MkdirAll(buildxCfg, 0o777); err != nil {
 			e.log.Warn("buildx config dir failed", zap.String("path", buildxCfg), zap.Error(err))
 			return
@@ -1735,7 +1749,7 @@ func (e *executor) ensureBuildxBuilder(ctx context.Context) {
 			"--name", "kern", "--driver", "docker-container"); err != nil {
 			e.log.Warn("shared buildx builder creation failed", zap.Error(err))
 		}
-	})
+	}()
 }
 
 func pathExists(p string) bool {
