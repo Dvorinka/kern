@@ -5,6 +5,8 @@ versions follow [SemVer](https://semver.org/) — minor bumps for features, patc
 
 ## [Unreleased]
 
+## [0.26.0] - 2026-12-12
+
 ### Added
 
 - `kern exec --serve` / `--expose` work with no setup: when the control plane
