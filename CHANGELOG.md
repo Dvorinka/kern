@@ -7,6 +7,12 @@ versions follow [SemVer](https://semver.org/) — minor bumps for features, patc
 
 ## [0.25.1] - 2026-12-12
 
+### Removed
+
+- The generated `kern exec` workflow no longer adds its own Gradle/npm/pnpm
+  cache steps (added in 0.25.0). Runners already keep those caches on their
+  persistent mount with the fleet Gradle mirror, and the override bypassed both.
+
 ### Fixed
 
 - The v0.25.0 control plane crash-looped on startup: migration
@@ -21,6 +27,9 @@ versions follow [SemVer](https://semver.org/) — minor bumps for features, patc
   reporting `0 entries` as success.
 - The control plane picks up a new release as soon as GitHub reports it,
   instead of up to an hour later.
+- The offload guard hook no longer blocks commands that only mention a build
+  tool inside a quoted string or heredoc, such as editing code that contains
+  `"./gradlew build"`.
 
 ## [0.25.0] - 2026-12-12
 
