@@ -460,6 +460,12 @@ func (a *Agent) sweepBoundedCacheTo(limit int64) {
 			if path == filepath.Join(root, "_repos") {
 				return filepath.SkipDir
 			}
+			// buildx holds the shared builder's metadata: a few KB, but
+			// once evicted every privileged job's BUILDX_BUILDER=kern fails
+			// with `no builder "kern" found`.
+			if path == filepath.Join(root, "buildx") {
+				return filepath.SkipDir
+			}
 			return nil
 		}
 		info, err := d.Info()
