@@ -5,7 +5,10 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"testing"
+	"time"
 )
 
 func TestParseInviteURL(t *testing.T) {
@@ -60,5 +63,103 @@ func TestAcceptInviteSavesContext(t *testing.T) {
 	saved := loadConfig().Contexts["herald-pr-120"]
 	if saved.Token != "kern_issued" || saved.Server != srv.URL || saved.Project != "herald" || polls != 2 {
 		t.Fatalf("saved context %+v after %d polls", saved, polls)
+	}
+	if _, err := os.Stat(invitePendingPath()); !os.IsNotExist(err) {
+		t.Fatalf("pending state must be cleared on success, stat err = %v", err)
+	}
+}
+
+// A --no-wait accept starts the device flow, persists it, and exits without
+// polling; a later claim resumes with the same device code instead of
+// starting a new one (the approved code stays valid).
+func TestAcceptInviteNoWaitThenClaimResumes(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	starts, polls := 0, 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]string
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		switch r.URL.Path {
+		case "/api/v1/invites/inv1/start":
+			starts++
+			_, _ = w.Write([]byte(`{"device_code":"dc","user_code":"AB-12","verification_uri":"https://github.com/login/device","interval":0,"expires_in":600,"github_login":"vestyxdev","project":"herald","pull_request":120,"profile":"contributor"}`))
+		case "/api/v1/invites/inv1/claim":
+			polls++
+			if body["device_code"] != "dc" {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			w.WriteHeader(http.StatusCreated)
+			_, _ = w.Write([]byte(`{"token":"kern_issued","record":{"id":"tok1","prefix":"kern_iss"}}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+	raw := srv.URL + "/invite/inv1#kinv_s"
+	c := &cli{json: true, cfg: loadConfig()}
+	if err := c.acceptInviteMode(context.Background(), raw, "", true, false); err != nil {
+		t.Fatal(err)
+	}
+	if starts != 1 || polls != 0 {
+		t.Fatalf("no-wait: starts=%d polls=%d, want 1/0", starts, polls)
+	}
+	fi, err := os.Stat(invitePendingPath())
+	if err != nil {
+		t.Fatalf("pending state not saved: %v", err)
+	}
+	if fi.Mode().Perm() != 0o600 {
+		t.Fatalf("pending state mode = %o, want 600 (it carries the invite secret)", fi.Mode().Perm())
+	}
+
+	if err := c.acceptInviteMode(context.Background(), raw, "", false, true); err != nil {
+		t.Fatal(err)
+	}
+	if starts != 1 {
+		t.Fatalf("claim must resume, not restart: starts=%d", starts)
+	}
+	if saved := loadConfig().Contexts["herald-pr-120"]; saved.Token != "kern_issued" {
+		t.Fatalf("saved context %+v", saved)
+	}
+	if _, err := os.Stat(filepath.Join(filepath.Dir(invitePendingPath()), "invite-pending.json")); !os.IsNotExist(err) {
+		t.Fatalf("pending state must be cleared after claim, stat err = %v", err)
+	}
+}
+
+// An expired pending state is discarded and accept starts a fresh flow.
+func TestAcceptInviteDiscardsExpiredPending(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	starts := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/invites/inv1/start":
+			starts++
+			_, _ = w.Write([]byte(`{"device_code":"dc2","user_code":"CD-34","verification_uri":"https://github.com/login/device","interval":0,"expires_in":600,"github_login":"vestyxdev","project":"herald","pull_request":0,"profile":"maintainer"}`))
+		case "/api/v1/invites/inv1/claim":
+			w.WriteHeader(http.StatusCreated)
+			_, _ = w.Write([]byte(`{"token":"kern_new","record":{"id":"tok2","prefix":"kern_new"}}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+	raw := srv.URL + "/invite/inv1#kinv_s"
+	server, id, secret, err := parseInviteURL(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stale := invitePending{Server: server, ID: id, Secret: secret, DeviceCode: "dc-old",
+		ExpiresAt: time.Now().Add(-time.Minute)}
+	if err := saveInvitePending(stale); err != nil {
+		t.Fatal(err)
+	}
+	c := &cli{json: true, cfg: loadConfig()}
+	if err := c.acceptInvite(context.Background(), raw, ""); err != nil {
+		t.Fatal(err)
+	}
+	if starts != 1 {
+		t.Fatalf("expired pending must restart the flow: starts=%d", starts)
+	}
+	if saved := loadConfig().Contexts["herald"]; saved.Token != "kern_new" {
+		t.Fatalf("saved context %+v", saved)
 	}
 }

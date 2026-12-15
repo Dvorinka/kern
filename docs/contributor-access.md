@@ -23,6 +23,16 @@ kern diagnose <run-id>
 kern runs rerun <run-id> --failed
 ```
 
+Headless agents cannot always hold a foreground process open while the human
+approves in a browser, so the flow splits in two:
+`kern invite accept '<url>' --no-wait` starts the flow, prints the code and
+exits, saving the pending state (mode `0600`) next to the CLI config. After
+approval, `kern invite claim '<url>'` polls that same device code to
+completion and saves the token. A plain `kern invite accept '<url>'` also
+resumes a live pending flow for the same invite instead of starting a new
+code; an expired pending flow is discarded and restarted. Only one pending
+flow is kept per machine.
+
 With `--pr` set and `--github` omitted, the invite goes to the PR author.
 KERN looks the author up through the project's GitHub App or token. A
 project without a GitHub repo needs `--github LOGIN`. Link-only invites are
