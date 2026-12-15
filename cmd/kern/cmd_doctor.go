@@ -7,9 +7,11 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"sort"
 	"strings"
 	"time"
@@ -17,9 +19,16 @@ import (
 	"github.com/dvorinka/kern/internal/update"
 )
 
+// isTokenScoped reports whether err is the server's token_scoped refusal —
+// a project- or PR-limited token asked for a fleet-wide surface.
+func isTokenScoped(err error) bool {
+	var ae *apiError
+	return errors.As(err, &ae) && ae.Code == "token_scoped"
+}
+
 type doctorCheck struct {
 	Name   string `json:"name"`
-	Status string `json:"status"` // ok | warn | fail
+	Status string `json:"status"` // ok | warn | fail | skip (surface the token may not see)
 	Detail string `json:"detail,omitempty"`
 }
 
@@ -113,13 +122,25 @@ func storageCheck(free, total uint64, floor int) (string, string) {
 // failures and per-runner liveness.
 func (c *cli) doctorFleet(ctx context.Context, add func(string, string, string)) []runnerRow {
 	var me struct {
-		User user `json:"user"`
+		User  user `json:"user"`
+		Grant *struct {
+			Projects    []string `json:"projects"`
+			PullRequest int      `json:"pull_request"`
+		} `json:"grant"`
 	}
 	if err := c.api().get(ctx, "/auth/me", nil, &me); err != nil {
 		add("auth", "fail", "token rejected: "+err.Error())
 		return nil
 	}
 	add("auth", "ok", fmt.Sprintf("%s (%s)", me.User.Email, me.User.Role))
+	// A project-scoped token (invite maintainer/contributor) is refused the
+	// fleet-wide surfaces below by design. Doctor must not fail on that: it
+	// skips them explicitly and checks the scoped project endpoints instead.
+	scopedProjects := []string{}
+	if me.Grant != nil {
+		scopedProjects = me.Grant.Projects
+	}
+	tokenScoped := len(scopedProjects) > 0 || (me.Grant != nil && me.Grant.PullRequest > 0)
 
 	var ov struct {
 		Overview struct {
@@ -139,7 +160,23 @@ func (c *cli) doctorFleet(ctx context.Context, add func(string, string, string))
 			MinFreePercent int    `json:"min_free_percent"`
 		} `json:"storage"`
 	}
-	if err := c.api().get(ctx, "/overview", nil, &ov); err != nil {
+	if err := c.api().get(ctx, "/overview", nil, &ov); err != nil && (tokenScoped || isTokenScoped(err)) {
+		scope := strings.Join(scopedProjects, ",")
+		if me.Grant != nil && me.Grant.PullRequest > 0 {
+			scope = fmt.Sprintf("%s PR #%d", scope, me.Grant.PullRequest)
+		}
+		add("overview", "skip", fmt.Sprintf("token is limited to %s — fleet-wide overview unavailable", strings.TrimSpace(scope)))
+		add("fleet", "skip", "runner list unavailable to a scoped token — use `kern diagnose <run-id>` for the runner behind a run")
+		for _, slug := range scopedProjects {
+			var proj json.RawMessage
+			if perr := c.api().get(ctx, "/projects/"+url.PathEscape(slug), nil, &proj); perr != nil {
+				add("project "+slug, "fail", perr.Error())
+			} else {
+				add("project "+slug, "ok", "reachable with this token")
+			}
+		}
+		return nil
+	} else if err != nil {
 		add("overview", "fail", err.Error())
 	} else {
 		o := ov.Overview
