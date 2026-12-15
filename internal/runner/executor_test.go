@@ -473,6 +473,22 @@ func TestRefNameAndType(t *testing.T) {
 	}
 }
 
+// The job env carries the ready-made sibling mount arg (#459): the same
+// source the job container mounts at /kern/cache, so appending
+// $KERN_GIT_MOUNT to a sibling `docker run` makes the worktree .git
+// resolve there too.
+func TestJobEnvGitMount(t *testing.T) {
+	e := &executor{
+		cfg:   Config{WorkRoot: t.TempDir(), Name: "test"},
+		c:     &client{},
+		claim: &Claim{Run: ClaimRun{RepoFullName: "o/r"}},
+	}
+	want := "-v " + e.jobCacheDir() + ":" + containerCacheDir + ":ro"
+	if got := e.jobEnv()["KERN_GIT_MOUNT"]; got != want {
+		t.Fatalf("KERN_GIT_MOUNT = %q, want %q", got, want)
+	}
+}
+
 // kern#247: the release pattern echo "version=${GITHUB_REF_NAME#v}" >>
 // $GITHUB_OUTPUT wrote an empty output because ref_name was expression-only.
 func TestJobEnvGitHubContract(t *testing.T) {

@@ -703,7 +703,7 @@ func validateStep(d *diagnostics, path string, s Step, seenIDs map[string]bool) 
 	}
 	if siblingGitScan(s) {
 		d.warnf("sibling-git-scan", path,
-			"this step runs a git-mode scanner in a sibling container with only the workspace mounted; the workspace .git is a worktree file into the runner cache, which the sibling cannot resolve, so the scan sees no repository (gitleaks git scans 0 commits and exits 0) — see docs/compatibility.md for the cache-mount pattern")
+			"this step runs a git-mode scanner in a sibling container with only the workspace mounted; the workspace .git is a worktree file into the runner cache, which the sibling cannot resolve, so the scan sees no repository (gitleaks git scans 0 commits and exits 0) — append $KERN_GIT_MOUNT to the docker run (see docs/compatibility.md)")
 	}
 	if s.TimeoutMinutes < 0 {
 		d.errorf("step-timeout", path+".timeout-minutes", "timeout-minutes must not be negative")
