@@ -134,6 +134,9 @@ func (c *cli) cmdRunners(ctx context.Context, args []string) error {
 			Runners []runnerRow `json:"runners"`
 		}
 		if err := c.api().get(ctx, "/runners", nil, &out); err != nil {
+			if isTokenScoped(err) {
+				return fmt.Errorf("%w — a scoped token cannot list the fleet; use `kern diagnose <run-id>` or `kern runs show <run-id>` for the runner behind a run", err)
+			}
 			return err
 		}
 		c.orJSON(out.Runners, func() {

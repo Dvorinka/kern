@@ -68,6 +68,15 @@ inviter's user, so it can never outrank the inviter. It is also narrowed:
 | `contributor` (default) | read, write | one PR only (`--pr` required) |
 | `maintainer` | read, write | the whole project; only an admin with an admin-scope token can create it |
 
+A project-scoped token cannot list the whole runner fleet (`kern runners
+list`, the fleet half of `kern doctor`, `/overview`); the server refuses
+those surfaces rather than narrowing them. `kern doctor` notices the scoped
+grant, reports those checks as `skip` (exit still zero when the scoped
+project endpoints answer), and checks the token's projects directly. For the
+runner behind a specific failed run, `kern diagnose <run-id>` and
+`kern runs show <run-id>` carry the runner name and version — that is the
+supported diagnostic path for scoped tokens.
+
 A token limited to a PR (`pull_request > 0`) may only:
 
 - read that PR's runs, jobs, step logs, diagnosis and artifacts;

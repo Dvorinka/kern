@@ -1,6 +1,12 @@
 package main
 
-import "testing"
+import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+)
 
 func TestRiskyEnvKeys(t *testing.T) {
 	got := riskyEnvKeys(map[string]string{
@@ -18,6 +24,68 @@ func TestRiskyEnvKeys(t *testing.T) {
 	}
 	if len(riskyEnvKeys(nil)) != 0 {
 		t.Fatal("nil env should yield no keys")
+	}
+}
+
+// A project-scoped token cannot read /overview or /runners (#502): doctor
+// must skip the fleet-wide checks instead of failing, and verify the scoped
+// project endpoints it is allowed to see.
+func TestDoctorScopedTokenSkipsFleet(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		failScoped := func() {
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = w.Write([]byte(`{"error":{"code":"token_scoped","message":"this token is limited to specific projects"}}`))
+		}
+		switch r.URL.Path {
+		case "/api/v1/auth/me":
+			_, _ = w.Write([]byte(`{"user":{"email":"@vestyxdev","name":"@vestyxdev","role":"member"},"grant":{"scopes":["read","write"],"projects":["herald"],"pull_request":0,"github_login":"vestyxdev"}}`))
+		case "/api/v1/overview", "/api/v1/runners":
+			failScoped()
+		case "/api/v1/projects/herald":
+			_, _ = w.Write([]byte(`{"project":{"slug":"herald"}}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	c := &cli{server: srv.URL, token: "kern_scoped"}
+	var checks []doctorCheck
+	add := func(name, status, detail string) {
+		checks = append(checks, doctorCheck{Name: name, Status: status, Detail: detail})
+	}
+	c.doctorFleet(context.Background(), add)
+
+	byName := map[string]doctorCheck{}
+	for _, ch := range checks {
+		byName[ch.Name] = ch
+		if ch.Status == "fail" {
+			t.Fatalf("scoped doctor must not fail, got %+v (all: %+v)", ch, checks)
+		}
+	}
+	if ch, ok := byName["overview"]; !ok || ch.Status != "skip" || !strings.Contains(ch.Detail, "herald") {
+		t.Fatalf("overview check = %+v, want skip mentioning the scoped project", ch)
+	}
+	if ch, ok := byName["fleet"]; !ok || ch.Status != "skip" || !strings.Contains(ch.Detail, "diagnose") {
+		t.Fatalf("fleet check = %+v, want skip pointing at kern diagnose", ch)
+	}
+	if ch, ok := byName["project herald"]; !ok || ch.Status != "ok" {
+		t.Fatalf("project check = %+v, want ok (scoped endpoints healthy)", ch)
+	}
+}
+
+// The runners list error for a scoped token must say why and what to run
+// instead, not a bare token_scoped line.
+func TestRunnersListScopedHint(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = w.Write([]byte(`{"error":{"code":"token_scoped","message":"this token is limited to specific projects"}}`))
+	}))
+	defer srv.Close()
+	c := &cli{server: srv.URL, token: "kern_scoped", cfg: loadConfig()}
+	err := c.cmdRunners(context.Background(), []string{"list"})
+	if err == nil || !strings.Contains(err.Error(), "diagnose") {
+		t.Fatalf("runners list err = %v, want a diagnose hint", err)
 	}
 }
 
