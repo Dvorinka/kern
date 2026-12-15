@@ -46,8 +46,10 @@ and (a) is unavailable (bare-metal Proxmox shop, no Kubernetes).
 `deployments/vm-scaler.sh` is a provider-agnostic engine: one env-file per
 scalable group in `/etc/kern-scaler.d/*.conf` (see
 `deployments/kern-scaler.conf.example`). Each tick it counts queued jobs
-whose `runs-on` labels intersect the group's `KERN_VM_LABELS`, keeps the
-host up while `KERN_VM_RUNNER` has in-progress jobs, starts it on pending
+whose `runs-on` labels intersect the group's `KERN_VM_LABELS` (exact
+per-label match — list every variant workflows pin, e.g.
+`macos,macos-15,macos-15-intel`, or versioned pins never wake the host),
+keeps the host up while `KERN_VM_RUNNER` has in-progress jobs, starts it on pending
 work, and stops it after `KERN_VM_IDLE_MINUTES` idle — then force-stops via
 `KERN_VM_KILL_CMD` if the graceful `KERN_VM_STOP_CMD` stalls. Start/stop/
 status are plain shell commands, so Proxmox (`qm`, `pct`), libvirt, cloud
