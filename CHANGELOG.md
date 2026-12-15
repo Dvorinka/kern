@@ -5,6 +5,15 @@ versions follow [SemVer](https://semver.org/) — minor bumps for features, patc
 
 ## [Unreleased]
 
+## [0.28.1] - 2026-12-16
+
+### Fixed
+
+- GH cache reserve is idempotent for existing keys: buildx 0.38+ failed
+  whole builds (`cache_exists` 409) when its `cache-to: type=gha` export
+  hit a key a previous run had saved. Reserve now opens an upload session
+  and commit keeps deduping, so the first saver's content still wins.
+
 ## [0.28.0] - 2026-12-15
 
 ### Added
