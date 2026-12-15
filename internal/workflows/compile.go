@@ -701,6 +701,10 @@ func validateStep(d *diagnostics, path string, s Step, seenIDs map[string]bool) 
 		d.warnf("ghcr-token", path,
 			"this step authenticates to ghcr.io with GITHUB_TOKEN; GHCR rejects GitHub App installation tokens, so the push will fail — store a PAT secret (e.g. GHCR_TOKEN) and reference it instead")
 	}
+	if siblingGitScan(s) {
+		d.warnf("sibling-git-scan", path,
+			"this step runs a git-mode scanner in a sibling container with only the workspace mounted; the workspace .git is a worktree file into the runner cache, which the sibling cannot resolve, so the scan sees no repository (gitleaks git scans 0 commits and exits 0) — append $KERN_GIT_MOUNT to the docker run (see docs/compatibility.md)")
+	}
 	if s.TimeoutMinutes < 0 {
 		d.errorf("step-timeout", path+".timeout-minutes", "timeout-minutes must not be negative")
 	}
@@ -721,6 +725,30 @@ func hasGHCRTokenFallback(s Step) bool {
 		sep := strings.Index(value, "||")
 		fallback := strings.Index(value, "GITHUB_TOKEN")
 		if pat >= 0 && sep > pat && fallback > sep {
+			return true
+		}
+	}
+	return false
+}
+
+// siblingGitScan reports whether a run step starts a sibling container
+// with the workspace mounted and runs a git-mode scanner in it (#459). The
+// workspace .git is a worktree file pointing at /kern/cache/_repos/...,
+// which resolves only inside the job container; a sibling sees
+// "not a git repository" and git-mode tools silently scan nothing.
+func siblingGitScan(s Step) bool {
+	run := s.Run
+	if !strings.Contains(run, "docker run") {
+		return false
+	}
+	mountsWorkspace := strings.Contains(run, "$PWD") ||
+		strings.Contains(run, "github.workspace") ||
+		strings.Contains(run, "GITHUB_WORKSPACE")
+	if !mountsWorkspace {
+		return false
+	}
+	for _, marker := range []string{"gitleaks git", "trufflehog git", "--baseline-commit", "git --log-opts"} {
+		if strings.Contains(run, marker) {
 			return true
 		}
 	}

@@ -480,3 +480,51 @@ jobs:
 		t.Fatalf("reversed fallback must warn, got %+v", res4.Diagnostics)
 	}
 }
+
+// The workspace .git is a worktree file into the runner's bare cache, which
+// only resolves inside the job container. A sibling container started with
+// `docker run -v "$PWD:/repo"` sees no git repository (#459): gitleaks git
+// then scans 0 commits and exits 0. Lint must warn on that shape, and stay
+// quiet for the same tools without a workspace mount.
+func TestCompileSiblingGitScanWarning(t *testing.T) {
+	src := `on: push
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker run --rm -v "$PWD:/repo" zricethezav/gitleaks:latest git --log-opts="HEAD^..HEAD" /repo
+`
+	res, err := Compile(src, testCompiler)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, dg := range res.Diagnostics {
+		if dg.Code == "sibling-git-scan" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("want sibling-git-scan warning, got %+v", res.Diagnostics)
+	}
+
+	ok := `on: push
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker run --rm -v "$PWD:/repo" zricethezav/gitleaks:latest detect --source /repo
+      - run: gitleaks git --log-opts="HEAD^..HEAD"
+`
+	res2, err := Compile(ok, testCompiler)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, dg := range res2.Diagnostics {
+		if dg.Code == "sibling-git-scan" {
+			t.Fatalf("non-sibling / non-git-mode scan must not warn, got %+v", res2.Diagnostics)
+		}
+	}
+}

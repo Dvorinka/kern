@@ -897,7 +897,13 @@ func (e *executor) jobEnv() map[string]string {
 	env := map[string]string{
 		// setup-* actions resolve @actions/tool-cache via RUNNER_TOOL_CACHE;
 		// pointing it at the persistent runner cache makes installed SDKs warm.
-		"KERN_CACHE_DIR":    e.cachePath(),
+		"KERN_CACHE_DIR": e.cachePath(),
+		// Sibling containers (docker run -v "$PWD:/repo" ...) cannot
+		// resolve the worktree .git file — it points into /kern/cache.
+		// KERN_GIT_MOUNT is the ready-made mount arg that makes it
+		// resolve (#459): the same source this job mounts at /kern/cache,
+		// in both native and containerized runner layouts.
+		"KERN_GIT_MOUNT":    "-v " + e.jobCacheDir() + ":" + containerCacheDir + ":ro",
 		"RUNNER_TOOL_CACHE": e.cachePath() + "/_toolcache",
 		// Same trick for Playwright: `npx playwright install` lands browsers
 		// in the persistent cache so the next job skips a ~15min download.
