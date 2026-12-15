@@ -23,7 +23,7 @@ var topLevelCommands = []string{
 // deeper nesting does not exist in this CLI).
 var subCommands = map[string][]string{
 	"auth":         {"login", "status", "switch", "logout", "whoami", "token"},
-	"invite":       {"create", "list", "revoke", "accept"},
+	"invite":       {"create", "list", "revoke", "accept", "claim"},
 	"context":      {"list", "use", "current", "set-url", "rm"},
 	"open":         {"runs", "projects", "runners", "usage", "secrets", "cache", "artifacts", "environments", "webhooks", "settings"},
 	"runs":         {"list", "show", "wait", "watch", "trigger", "cancel", "approve", "rerun", "logs", "remediate"},

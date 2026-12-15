@@ -2,10 +2,12 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -16,7 +18,7 @@ import (
 // the invited contributor and needs no prior login.
 func (c *cli) cmdInvite(ctx context.Context, args []string) error {
 	if len(args) == 0 {
-		return fmt.Errorf("usage: kern invite create|list|revoke|accept")
+		return fmt.Errorf("usage: kern invite create|list|revoke|accept|claim")
 	}
 	switch args[0] {
 	case "create":
@@ -105,13 +107,19 @@ func (c *cli) cmdInvite(ctx context.Context, args []string) error {
 			fmt.Println("invite revoked; any token it issued is deleted")
 		})
 	case "accept":
+		opts, pos := parseFlagsEx(args[1:], []string{"no-wait"}, "context")
+		if len(pos) == 0 {
+			return fmt.Errorf("usage: kern invite accept '<invite URL>' [--context NAME] [--no-wait]")
+		}
+		return c.acceptInviteMode(ctx, pos[0], opts["context"], opts["no-wait"] == "true", false)
+	case "claim":
 		opts, pos := parseFlags(args[1:], "context")
 		if len(pos) == 0 {
-			return fmt.Errorf("usage: kern invite accept '<invite URL>' [--context NAME]")
+			return fmt.Errorf("usage: kern invite claim '<invite URL>' [--context NAME]")
 		}
-		return c.acceptInvite(ctx, pos[0], opts["context"])
+		return c.acceptInviteMode(ctx, pos[0], opts["context"], false, true)
 	default:
-		return fmt.Errorf("unknown invite subcommand %q — use create, list, revoke or accept", args[0])
+		return fmt.Errorf("unknown invite subcommand %q — use create, list, revoke, accept or claim", args[0])
 	}
 	return nil
 }
@@ -143,47 +151,137 @@ func parseInviteURL(raw string) (server, id, secret string, err error) {
 	return u.Scheme + "://" + u.Host + prefix, rest, u.Fragment, nil
 }
 
+// invitePending is a started-but-unclaimed device flow, persisted next to
+// the CLI config (0600 — it carries the invite secret and device code) so an
+// interrupted accept can resume polling with the same device code instead of
+// starting a new one. One slot: the last started invite wins.
+type invitePending struct {
+	Server          string    `json:"server"`
+	ID              string    `json:"id"`
+	Secret          string    `json:"secret"`
+	DeviceCode      string    `json:"device_code"`
+	UserCode        string    `json:"user_code"`
+	VerificationURI string    `json:"verification_uri"`
+	Interval        int       `json:"interval"`
+	ExpiresAt       time.Time `json:"expires_at"`
+	GitHubLogin     string    `json:"github_login"`
+	Project         string    `json:"project"`
+	PullRequest     int       `json:"pull_request"`
+	Profile         string    `json:"profile"`
+	Context         string    `json:"context,omitempty"`
+}
+
+func invitePendingPath() string {
+	return filepath.Join(filepath.Dir(configPath()), "invite-pending.json")
+}
+
+func loadInvitePending(server, id, secret string) (invitePending, bool) {
+	data, err := os.ReadFile(invitePendingPath())
+	if err != nil {
+		return invitePending{}, false
+	}
+	var p invitePending
+	if json.Unmarshal(data, &p) != nil || p.Server != server || p.ID != id || p.Secret != secret || p.DeviceCode == "" {
+		return invitePending{}, false
+	}
+	return p, true
+}
+
+func saveInvitePending(p invitePending) error {
+	path := invitePendingPath()
+	if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
+		return err
+	}
+	data, err := json.Marshal(p)
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(path, append(data, '\n'), 0o600)
+}
+
+func clearInvitePending() {
+	_ = os.Remove(invitePendingPath())
+}
+
 // acceptInvite proves the invited GitHub account through the device flow
 // and saves the issued token as a CLI context.
 func (c *cli) acceptInvite(ctx context.Context, raw, ctxName string) error {
+	return c.acceptInviteMode(ctx, raw, ctxName, false, false)
+}
+
+// acceptInviteMode is acceptInvite with the resumable split: noWait starts
+// the flow, persists it and exits; resumeOnly (invite claim) requires a
+// persisted flow and polls it to completion. Plain accept resumes a live
+// persisted flow for the same invite instead of starting a new one.
+func (c *cli) acceptInviteMode(ctx context.Context, raw, ctxName string, noWait, resumeOnly bool) error {
 	server, id, secret, err := parseInviteURL(raw)
 	if err != nil {
 		return err
 	}
 	api := newClient(server, "")
-	var start struct {
-		DeviceCode      string `json:"device_code"`
-		UserCode        string `json:"user_code"`
-		VerificationURI string `json:"verification_uri"`
-		Interval        int    `json:"interval"`
-		ExpiresIn       int    `json:"expires_in"`
-		GitHubLogin     string `json:"github_login"`
-		Project         string `json:"project"`
-		PullRequest     int    `json:"pull_request"`
-		Profile         string `json:"profile"`
+	pending, resumed := loadInvitePending(server, id, secret)
+	if resumed && time.Now().After(pending.ExpiresAt) {
+		clearInvitePending()
+		resumed = false
 	}
-	if err := api.post(ctx, "/invites/"+url.PathEscape(id)+"/start", map[string]string{"secret": secret}, &start); err != nil {
-		return err
+	if resumeOnly && !resumed {
+		return errors.New("no pending invite flow to claim — run `kern invite accept '<invite URL>' --no-wait` first")
 	}
-	scope := start.Project
-	if start.PullRequest > 0 {
-		scope += fmt.Sprintf(" PR #%d", start.PullRequest)
+	if !resumed {
+		var start struct {
+			DeviceCode      string `json:"device_code"`
+			UserCode        string `json:"user_code"`
+			VerificationURI string `json:"verification_uri"`
+			Interval        int    `json:"interval"`
+			ExpiresIn       int    `json:"expires_in"`
+			GitHubLogin     string `json:"github_login"`
+			Project         string `json:"project"`
+			PullRequest     int    `json:"pull_request"`
+			Profile         string `json:"profile"`
+		}
+		if err := api.post(ctx, "/invites/"+url.PathEscape(id)+"/start", map[string]string{"secret": secret}, &start); err != nil {
+			return err
+		}
+		pending = invitePending{
+			Server: server, ID: id, Secret: secret, DeviceCode: start.DeviceCode,
+			UserCode: start.UserCode, VerificationURI: start.VerificationURI, Interval: start.Interval,
+			ExpiresAt:   time.Now().Add(time.Duration(max(start.ExpiresIn, 60)) * time.Second),
+			GitHubLogin: start.GitHubLogin, Project: start.Project, PullRequest: start.PullRequest,
+			Profile: start.Profile, Context: ctxName,
+		}
+		if err := saveInvitePending(pending); err != nil {
+			return fmt.Errorf("save pending invite state: %w", err)
+		}
+	}
+	if ctxName == "" {
+		ctxName = pending.Context
+	}
+	scope := pending.Project
+	if pending.PullRequest > 0 {
+		scope += fmt.Sprintf(" PR #%d", pending.PullRequest)
 	}
 	// stderr keeps --json stdout clean for agents that relay the code.
-	fmt.Fprintf(os.Stderr, "Invite: %s access to %s on %s, for GitHub account @%s.\n", start.Profile, scope, server, start.GitHubLogin)
-	fmt.Fprintf(os.Stderr, "Open %s and enter code %s, signed in as @%s.\n", start.VerificationURI, start.UserCode, start.GitHubLogin)
-	if !c.json {
-		_ = openBrowser(start.VerificationURI)
+	if resumed {
+		fmt.Fprintf(os.Stderr, "Resuming pending invite approval (%s).\n", pending.ExpiresAt.Local().Format(time.RFC1123))
 	}
-	interval := time.Duration(max(start.Interval, 5)) * time.Second
-	deadline := time.Now().Add(time.Duration(max(start.ExpiresIn, 60)) * time.Second)
+	fmt.Fprintf(os.Stderr, "Invite: %s access to %s on %s, for GitHub account @%s.\n", pending.Profile, scope, server, pending.GitHubLogin)
+	fmt.Fprintf(os.Stderr, "Open %s and enter code %s, signed in as @%s.\n", pending.VerificationURI, pending.UserCode, pending.GitHubLogin)
+	if noWait {
+		fmt.Fprintf(os.Stderr, "Waiting skipped; after approval run: kern invite claim '%s'\n", raw)
+		return nil
+	}
+	if !c.json && !resumed {
+		_ = openBrowser(pending.VerificationURI)
+	}
+	interval := time.Duration(max(pending.Interval, 5)) * time.Second
 	for {
 		select {
 		case <-ctx.Done():
-			return ctx.Err()
+			return fmt.Errorf("%w — the pending approval is saved; re-run `kern invite claim '%s'` to resume", ctx.Err(), raw)
 		case <-time.After(interval):
 		}
-		if time.Now().After(deadline) {
+		if time.Now().After(pending.ExpiresAt) {
+			clearInvitePending()
 			return errors.New("the GitHub code expired; run kern invite accept again")
 		}
 		var res struct {
@@ -195,19 +293,20 @@ func (c *cli) acceptInvite(ctx context.Context, raw, ctxName string) error {
 			} `json:"record"`
 		}
 		if err := api.post(ctx, "/invites/"+url.PathEscape(id)+"/claim",
-			map[string]string{"secret": secret, "device_code": start.DeviceCode}, &res); err != nil {
+			map[string]string{"secret": secret, "device_code": pending.DeviceCode}, &res); err != nil {
 			return err
 		}
 		switch {
 		case res.Token != "":
+			clearInvitePending()
 			c.server = server
 			if ctxName == "" {
-				ctxName = start.Project
-				if start.PullRequest > 0 {
-					ctxName += "-pr-" + strconv.Itoa(start.PullRequest)
+				ctxName = pending.Project
+				if pending.PullRequest > 0 {
+					ctxName += "-pr-" + strconv.Itoa(pending.PullRequest)
 				}
 			}
-			return c.finishLogin(ctxName, res.Token, res.Record.ID, res.Record.Prefix, "@"+start.GitHubLogin, start.Project)
+			return c.finishLogin(ctxName, res.Token, res.Record.ID, res.Record.Prefix, "@"+pending.GitHubLogin, pending.Project)
 		case res.Status == "slow_down":
 			interval += 5 * time.Second
 		}

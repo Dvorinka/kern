@@ -222,9 +222,16 @@ Project keys: self_heal (inherit|off|auto|approve), auto_concurrency (inherit|on
                 needs --pr and may read, rerun and cancel that PR's runs only.
   invite list --project S
   invite revoke <invite-id> --project S      also deletes the token it issued
-  invite accept '<invite URL>' [--context NAME]
+  invite accept '<invite URL>' [--context NAME] [--no-wait]
                 Approve with the invited GitHub account (device flow); the
                 issued token is saved as a CLI context. Works for agents too.
+                --no-wait only starts the flow and exits; the pending code is
+                saved locally, so an interrupted accept resumes with the same
+                code instead of starting a new one.
+  invite claim '<invite URL>' [--context NAME]
+                Finish a pending flow started by accept --no-wait (or left
+                behind by an interrupted accept): polls until the invited
+                account approves, then saves the issued token.
 `
 	case "token":
 		return `kern token — API tokens
