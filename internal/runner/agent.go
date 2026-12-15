@@ -87,6 +87,14 @@ type Config struct {
 	// OOM-kill mid-step — and on shared hosts it starves neighbours.
 	// Zero disables the gate.
 	MemMinFreeBytes int64
+	// MemLimitBytes is the operator-declared memory budget for layouts
+	// where every host probe lies: a runner container inside an LXC sees
+	// host RAM in /proc/meminfo and an unbounded own cgroup, so neither
+	// the host probe nor cgroupMemAvailable reflects the CT ceiling
+	// (#458). When set, the gate measures limit - agent - running job
+	// containers, and registration reports the limit as memory_bytes.
+	// Zero (default) keeps the host/cgroup probes.
+	MemLimitBytes int64
 	// DiskCriticalFreePct and DiskCriticalFloorBytes mark the critical
 	// reclaim tier — whichever trips first escalates beyond the docker
 	// prune: ledger images unused >24h, workspaces >2h, and the _cache
@@ -238,7 +246,7 @@ func (a *Agent) Register(ctx context.Context) error {
 		"os":           runtime.GOOS,
 		"arch":         runtime.GOARCH,
 		"cpus":         runtime.NumCPU(),
-		"memory_bytes": totalMemory(),
+		"memory_bytes": a.reportedMemoryBytes(),
 		"disk_bytes":   totalDisk(a.cfg.WorkRoot),
 		"labels":       a.labels(),
 		"version":      version.Version,
@@ -792,7 +800,56 @@ func (a *Agent) diskClaimPaused() bool {
 // memAvailableFn stubs the memory probe in tests.
 var memAvailableFn = memAvailable
 
-// memClaimPaused reports whether claims should pause because host
+// cgroupCurrentFn stubs the agent's own cgroup usage probe in tests.
+var cgroupCurrentFn = cgroupCurrent
+
+// reportedMemoryBytes is the memory_bytes sent at registration: the
+// declared budget when set (#458), else the host probe.
+func (a *Agent) reportedMemoryBytes() int64 {
+	if a.cfg.MemLimitBytes > 0 {
+		return a.cfg.MemLimitBytes
+	}
+	return totalMemory()
+}
+
+// memAvailable resolves claim-gate headroom. With a declared budget it is
+// limit - agent cgroup current - running job containers' current usage;
+// any unreadable leg falls back to the host probe rather than pausing (or
+// admitting) on a guessed number.
+func (a *Agent) memAvailable() (int64, bool) {
+	limit := a.cfg.MemLimitBytes
+	if limit <= 0 {
+		return memAvailableFn()
+	}
+	own, ok := cgroupCurrentFn()
+	if !ok {
+		return memAvailableFn()
+	}
+	used := own
+	failed := false
+	a.jobContainers.Range(func(_, v any) bool {
+		name, _ := v.(string)
+		if name == "" {
+			return true
+		}
+		mem, ok := dockerMemUsageFn(name)
+		if !ok {
+			failed = true
+			return false
+		}
+		used += mem
+		return used < limit
+	})
+	if failed {
+		return memAvailableFn()
+	}
+	if used >= limit {
+		return 0, true
+	}
+	return limit - used, true
+}
+
+// memClaimPaused reports whether claims should pause because
 // MemAvailable is under Config.MemMinFreeBytes. The load gate covers CPU
 // saturation; this covers the other half of the incident shape — a heavy
 // build (Gradle-class) that pushes the host into swap and OOM-kills
@@ -802,7 +859,7 @@ func (a *Agent) memClaimPaused() bool {
 	if floor <= 0 {
 		return false
 	}
-	avail, ok := memAvailableFn()
+	avail, ok := a.memAvailable()
 	if !ok || avail >= floor {
 		if a.memPaused.CompareAndSwap(true, false) {
 			a.log.Info("memory pressure cleared: resuming claims")

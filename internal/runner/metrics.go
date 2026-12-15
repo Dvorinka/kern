@@ -90,6 +90,27 @@ func memUsed() (int64, bool) {
 	return (total - available), true
 }
 
+// dockerMemUsageFn stubs the per-container usage probe in tests.
+var dockerMemUsageFn = dockerMemUsage
+
+// dockerMemUsage reads one container's current memory from `docker stats`,
+// the same probe the per-job sampler uses. ok=false when docker is
+// unreachable or the container is gone.
+func dockerMemUsage(container string) (int64, bool) {
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, "docker", "stats", "--no-stream",
+		"--format", "{{.MemUsage}}", container).Output()
+	if err != nil {
+		return 0, false
+	}
+	_, mem := parseDockerStats("0% " + strings.TrimSpace(string(out)))
+	if mem <= 0 {
+		return 0, false
+	}
+	return mem, true
+}
+
 // memAvailable reports the memory a new allocation can use without swapping
 // or tripping an OOM kill. Inside a cgroup v2 container that is memory.max
 // minus memory.current — the runner's own ceiling, not the host's (#373).
