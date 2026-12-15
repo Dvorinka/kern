@@ -717,9 +717,10 @@ func hasGHCRTokenFallback(s Step) bool {
 		values = append(values, fmt.Sprint(v))
 	}
 	for _, value := range values {
-		if strings.Contains(value, "secrets.GHCR_TOKEN") &&
-			strings.Contains(value, "GITHUB_TOKEN") &&
-			strings.Contains(value, "||") {
+		pat := strings.Index(value, "secrets.GHCR_TOKEN")
+		sep := strings.Index(value, "||")
+		fallback := strings.Index(value, "GITHUB_TOKEN")
+		if pat >= 0 && sep > pat && fallback > sep {
 			return true
 		}
 	}
