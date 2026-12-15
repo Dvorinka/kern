@@ -39,6 +39,44 @@ func TestMemClaimPaused(t *testing.T) {
 	}
 }
 
+// With an explicit budget (container-in-LXC layout, #458) the gate measures
+// limit - agent - running job containers instead of host MemAvailable:
+// 12 GiB limit, 2 GiB agent, one 9 GiB job leaves 1 GiB — at the floor.
+func TestMemClaimPausedWithLimit(t *testing.T) {
+	defer func(f func() (int64, bool)) { memAvailableFn = f }(memAvailableFn)
+	defer func(f func() (int64, bool)) { cgroupCurrentFn = f }(cgroupCurrentFn)
+	defer func(f func(string) (int64, bool)) { dockerMemUsageFn = f }(dockerMemUsageFn)
+	// Host probe would say plenty free; the limit path must ignore it.
+	memAvailableFn = func() (int64, bool) { return 40 << 30, true }
+	cgroupCurrentFn = func() (int64, bool) { return 2 << 30, true }
+	jobMem := int64(8 << 30)
+	dockerMemUsageFn = func(string) (int64, bool) { return jobMem, true }
+
+	a := &Agent{cfg: Config{MemMinFreeBytes: 1 << 30, MemLimitBytes: 12 << 30}, log: zap.NewNop()}
+	a.jobContainers.Store("job1", "kern-job-x")
+	if a.memClaimPaused() {
+		t.Fatal("paused with 12-2-8=2 GiB headroom against a 1 GiB floor")
+	}
+	jobMem = 10 << 30 // 12-2-10 = 0 GiB headroom
+	if !a.memClaimPaused() {
+		t.Fatal("not paused at the configured limit")
+	}
+	// Unreadable job stats fall back to the host probe rather than pausing
+	// on a failed measurement.
+	dockerMemUsageFn = func(string) (int64, bool) { return 0, false }
+	if a.memClaimPaused() {
+		t.Fatal("paused on an unreadable job probe")
+	}
+	// Registration reports the configured budget, not host RAM.
+	if got := a.reportedMemoryBytes(); got != 12<<30 {
+		t.Fatalf("reportedMemoryBytes = %d, want the 12 GiB limit", got)
+	}
+	a.cfg.MemLimitBytes = 0
+	if got := a.reportedMemoryBytes(); got != totalMemory() {
+		t.Fatalf("reportedMemoryBytes without limit = %d, want host probe %d", got, totalMemory())
+	}
+}
+
 func TestOverLoadedPSIGate(t *testing.T) {
 	defer func(p func() (float64, bool), l func() (float64, bool), c func() int) {
 		cgroupPressureFn, loadAvg1Fn, cpusVisibleFn = p, l, c

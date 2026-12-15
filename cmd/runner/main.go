@@ -56,6 +56,7 @@ Environment only:
   KERN_RUNNER_DISK_CRITICAL_FREE_PCT  escalate reclaim under critical pressure (default 5, 0=off)
   KERN_RUNNER_DISK_CRITICAL_FLOOR_BYTES  absolute floor that also marks critical (default 2GiB, 0=off)
   KERN_RUNNER_MEM_MIN_FREE_BYTES  pause claims while host MemAvailable below floor (default 1GiB, 0=off)
+  KERN_RUNNER_MEM_LIMIT_BYTES     declared memory budget for a runner container inside a memory-capped LXC/VM whose host probes report host RAM; gate and reported memory_bytes use limit-agent-jobs (unset=off)
   KERN_RUNNER_CACHE_MAX_BYTES    cap the persistent _cache tree, evicting oldest first (default 20GiB, 0=off)
   KERN_ACTIONS_GIT_BASE     git base URL for remote actions (default: the run's
                             repo host, or https://github.com)
@@ -392,6 +393,9 @@ func agentConfig(o options) runner.Config {
 		cfg.MemMinFreeBytes, _ = strconv.ParseInt(v, 10, 64)
 	} else {
 		cfg.MemMinFreeBytes = 1 << 30
+	}
+	if v := os.Getenv("KERN_RUNNER_MEM_LIMIT_BYTES"); v != "" {
+		cfg.MemLimitBytes, _ = strconv.ParseInt(v, 10, 64)
 	}
 	if v := os.Getenv("KERN_JOB_DISK"); v != "" {
 		cfg.JobDiskBytes = parseHumanBytes(v)

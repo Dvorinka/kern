@@ -125,6 +125,21 @@ func memInfo() (total, available int64, ok bool) {
 	return total * 1024, available * 1024, total > 0
 }
 
+// cgroupCurrent reports the runner's own cgroup v2 memory.current. Inside a
+// container this is the agent container's usage only — sibling job
+// containers sit in their own cgroups (see Agent.memAvailable).
+func cgroupCurrent() (int64, bool) {
+	raw, err := os.ReadFile("/sys/fs/cgroup/memory.current")
+	if err != nil {
+		return 0, false
+	}
+	cur, err := strconv.ParseInt(strings.TrimSpace(string(raw)), 10, 64)
+	if err != nil || cur < 0 {
+		return 0, false
+	}
+	return cur, true
+}
+
 // cgroupMemAvailable reports headroom under the runner's own cgroup v2 memory
 // limit (memory.max - memory.current). ok=false without cgroup v2 or with an
 // unbounded ("max") limit — /proc/meminfo stays the fallback.
