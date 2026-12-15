@@ -5,6 +5,35 @@ versions follow [SemVer](https://semver.org/) — minor bumps for features, patc
 
 ## [Unreleased]
 
+## [0.28.0] - 2026-12-15
+
+### Added
+
+- Resumable invite accept for headless agents: the pending device flow is
+  saved next to the CLI config (0600), `kern invite accept --no-wait` starts
+  it and exits, and `kern invite claim` (or a plain re-run of `accept`)
+  resumes polling with the same device code instead of minting a new one.
+- `KERN_RUNNER_MEM_LIMIT_BYTES`: a declared memory budget for a runner
+  container inside a memory-capped LXC/VM, where host probes report host
+  RAM. The memory claim gate then measures limit − agent − running job
+  containers, and registration reports the limit as `memory_bytes`.
+- `KERN_GIT_MOUNT` in every job's environment: a ready-made
+  `-v <cache source>:/kern/cache:ro` mount arg so sibling containers
+  (`docker run -v "$PWD:/repo" ...`) can resolve the worktree `.git`.
+- `kern lint` warns (`sibling-git-scan`) when a step runs a git-mode
+  scanner in a sibling container that cannot resolve the workspace `.git`
+  — the pattern where `gitleaks git` silently scans 0 commits and exits 0.
+
+### Fixed
+
+- `kern lint` no longer warns `ghcr-token` on the documented PAT-first
+  fallback `secrets.GHCR_TOKEN || secrets.GITHUB_TOKEN` (the reversed
+  expression still warns).
+- `kern doctor` no longer fails for project-scoped tokens: fleet-wide
+  checks report `skip`, the token's project endpoints are checked
+  directly, and `kern runners list` points scoped users at
+  `kern diagnose <run-id>`.
+
 ## [0.27.0] - 2026-12-12
 
 ### Added
