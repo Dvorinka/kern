@@ -327,24 +327,21 @@ func (s *Server) ghCacheReserve(c *gin.Context) {
 		return
 	}
 	scope := cacheScope(run)
-	// Caches are immutable per scope: an existing exact key means another job
-	// already saved it — 409 maps to the client's ReserveCacheError warning.
-	// If the metadata row outlived its backing blob, prune it and let the save
-	// self-heal rather than permanently blocking the key.
+	// Caches are immutable per scope, but reserve must not 409 on an
+	// existing key: actions/cache treats that as a warning, while newer
+	// buildx (0.38+) fails the whole build on the unrecognized reserve
+	// error. Reserve is idempotent instead — the upload proceeds and
+	// commit dedupes against the existing entry (ErrExists -> 200), so
+	// the first saver's content still wins. A metadata row whose blob
+	// vanished is pruned so the save self-heals.
 	if existing, err := s.Store.CacheLookup(c.Request.Context(), run.ProjectID, req.Key, req.Version,
 		nil, []string{scope}); err == nil {
-		dangling := false
 		if s.Blobs != nil && existing.SizeBytes > 0 {
 			if sz, berr := s.Blobs.Size(existing.BlobRef); berr == nil && sz == 0 {
-				dangling = true
 				if derr := s.Store.DeleteCacheEntryByID(c.Request.Context(), existing.ID); derr != nil && s.Log != nil {
 					s.Log.Warn("prune dangling ghcache entry on reserve", zap.String("ref", existing.BlobRef), zap.Error(derr))
 				}
 			}
-		}
-		if !dangling {
-			fail(c, http.StatusConflict, "cache_exists", "a cache with this key already exists")
-			return
 		}
 	} else if !errors.Is(err, store.ErrNotFound) {
 		s.internalError(c, err)

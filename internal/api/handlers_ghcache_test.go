@@ -249,6 +249,30 @@ func TestGHCacheReserveUploadCommitCycle(t *testing.T) {
 	}
 }
 
+// Regression: reserving an existing key must succeed (buildx 0.38+ fails
+// the build on a reserve 409, where older clients only warned). The second
+// upload commits as a no-op — the first saver's content wins.
+func TestGHCacheReserveExistingKeySucceeds(t *testing.T) {
+	s, st, p, job, r, base := setupGHCacheTest(t, 0)
+	tok := s.cacheJobToken(job.ID)
+	commitGHCacheEntry(t, r, base, tok, "dup-key", "first")
+	commitGHCacheEntry(t, r, base, tok, "dup-key", "second")
+
+	entry, err := st.CacheLookup(context.Background(), p.ID, "dup-key", "", nil, []string{"trusted"})
+	if err != nil {
+		t.Fatalf("lookup: %v", err)
+	}
+	rc, _, err := s.Blobs.Open(entry.BlobRef)
+	if err != nil {
+		t.Fatalf("blob open: %v", err)
+	}
+	defer rc.Close()
+	got, _ := io.ReadAll(rc)
+	if string(got) != "first" {
+		t.Fatalf("content = %q, want first saver's %q", got, "first")
+	}
+}
+
 func TestGHCacheCommitEvictsOverflow(t *testing.T) {
 	ctx := context.Background()
 	s, st, p, job, r, base := setupGHCacheTest(t, 8)
