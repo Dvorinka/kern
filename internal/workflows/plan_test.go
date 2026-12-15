@@ -431,4 +431,52 @@ jobs:
 			t.Fatalf("PAT login must not warn, got %+v", res2.Diagnostics)
 		}
 	}
+
+	fallback := `on: push
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GHCR_TOKEN || secrets.GITHUB_TOKEN }}
+`
+	res3, err := Compile(fallback, testCompiler)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, dg := range res3.Diagnostics {
+		if dg.Code == "ghcr-token" {
+			t.Fatalf("documented PAT fallback must not warn, got %+v", res3.Diagnostics)
+		}
+	}
+
+	// GITHUB_TOKEN first means the PAT is never reached (GITHUB_TOKEN is
+	// always set), so the warning must still fire.
+	reversed := `on: push
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN || secrets.GHCR_TOKEN }}
+`
+	res4, err := Compile(reversed, testCompiler)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found4 := false
+	for _, dg := range res4.Diagnostics {
+		if dg.Code == "ghcr-token" {
+			found4 = true
+		}
+	}
+	if !found4 {
+		t.Fatalf("reversed fallback must warn, got %+v", res4.Diagnostics)
+	}
 }
