@@ -59,6 +59,9 @@ func run() int {
 		}()
 	}
 
+	flushSentry := telemetry.InitSentry(log, cfg.Env, version.Version)
+	defer flushSentry()
+
 	st, err := store.Open(ctx, cfg.DatabaseURL)
 	if err != nil {
 		log.Error("database unavailable", zap.String("dsn", redact(cfg.DatabaseURL)), zap.Error(err))
