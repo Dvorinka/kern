@@ -7,7 +7,10 @@ KERN_VM_ID="macos-vm"
 
 # Comma-separated runs-on labels. A queued job demands this host when its
 # runs-on array overlaps ANY of these (e.g. "macos" or "linux-build,fast").
-KERN_VM_LABELS="macos"
+# Matching is exact per label: list every variant workflows pin, not just
+# the family name — a job on "macos-15" does not intersect {"macos"} and
+# would never wake the host (the runway release stall, 2026-12-15).
+KERN_VM_LABELS="macos,macos-15,macos-15-intel"
 
 # Runner row name used for the busy check (in-progress jobs keep the host
 # up). Empty string disables the check — only use that when the group has
