@@ -5,6 +5,27 @@ versions follow [SemVer](https://semver.org/) — minor bumps for features, patc
 
 ## [Unreleased]
 
+## [0.29.0] - 2026-12-16
+
+### Added
+
+- API handler panics are reported to the configured Sentry DSN (Rustrak)
+  and traces go to Maple (OTEL); Sentry init is a no-op when
+  SENTRY_DSN is unset, and SENTRY_*/OTEL_* pass through Docker Compose
+  and .env.example.
+
+### Fixed
+
+- Job containers now get a SHA-verified `gh` (2.104.0) from pinned
+  tarballs, so release jobs calling `gh release download` work on
+  containerized runners.
+- Security hardening: secret masking/redaction across notifiers and
+  API responses; runner GitHub tokens scoped per-run instead of broad
+  org tokens; workflow version trust column plus migration
+  `migrations/0047_workflow_version_trust.sql`; grant scoping and
+  path traversal guards in API handlers; path handling hardened in
+  the runner executor and docker-action steps.
+
 ## [0.28.1] - 2026-12-16
 
 ### Fixed
