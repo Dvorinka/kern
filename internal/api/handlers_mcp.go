@@ -917,7 +917,7 @@ func (s *Server) mcpCall(c *gin.Context, req rpcRequest) *rpcResponse {
 		// between syncs.
 		sha := s.resolveTriggerSHA(ctx, p, ref, mcpArgStringOr(call.Arguments, "sha"))
 		if p.RepoFullName != "" && sha != "" {
-			if v, _, verr := s.workflowAtSHA(c, p.RepoFullName, p.ID, wf, sha); verr == nil {
+			if v, _, verr := s.workflowAtSHA(ctx, p.OrgID, p.RepoFullName, p.ID, wf, sha, false); verr == nil {
 				version = v
 			}
 		}
@@ -925,7 +925,7 @@ func (s *Server) mcpCall(c *gin.Context, req rpcRequest) *rpcResponse {
 		// payload fields the webhook path synthesizes.
 		if (event == "pull_request" || event == "pull_request_target") && p.RepoFullName != "" {
 			if num, ok := prNumberFromRef(ref); ok {
-				if gh, gerr := s.githubClient(ctx, p.RepoFullName); gerr == nil {
+				if gh, gerr := s.githubClientForOrg(ctx, p.OrgID, p.RepoFullName); gerr == nil {
 					if pr, perr := gh.PullRequest(ctx, p.RepoFullName, num); perr == nil {
 						source["pr_number"] = pr.Number
 						source["head_ref"] = pr.Head.Ref

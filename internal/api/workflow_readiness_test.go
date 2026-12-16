@@ -58,7 +58,7 @@ jobs:
 	if err != nil {
 		t.Fatalf("workflow: %v", err)
 	}
-	if _, err := st.PutWorkflowVersion(ctx, wf.ID, "deadbeef", content, res.Plan, true, res.Diagnostics, nil); err != nil {
+	if _, err := st.PutWorkflowVersion(ctx, wf.ID, "deadbeef", content, res.Plan, true, res.Diagnostics, nil, true); err != nil {
 		t.Fatalf("version: %v", err)
 	}
 	if err := st.SetWorkflowDisabled(ctx, wf.ID, true); err != nil {
