@@ -56,6 +56,11 @@ type Server struct {
 	// queries plus AES-GCM per secret, and log chunks arrive every second
 	// (#374). Entries expire in 60s and are evicted on job finish.
 	maskers sync.Map // jobID (uuid) -> maskerCacheEntry
+	// logMasks holds a chunked masking stream per "jobID/stepN" so a secret
+	// split across log POSTs cannot leak; claimMasks holds the clone,
+	// GitHub and cache tokens minted at claim so they mask like secrets.
+	logMasks   sync.Map
+	claimMasks sync.Map
 
 	// webhookQueue feeds the background delivery worker. Persisted rows are
 	// processed off-request so GitHub's 10s ack deadline cannot cancel a

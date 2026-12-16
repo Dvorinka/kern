@@ -1020,6 +1020,12 @@ func (s *Server) mcpCall(c *gin.Context, req rpcRequest) *rpcResponse {
 			}
 			break
 		}
+		if ver, verr := s.Store.WorkflowVersion(ctx, orig.WorkflowVersionID); verr == nil {
+			if msg := mcpLabelDenial(c, ver.Parsed); msg != "" {
+				err = fmt.Errorf("%s", msg)
+				break
+			}
+		}
 		var source map[string]any
 		_ = json.Unmarshal(orig.Source, &source)
 		var run store.Run
@@ -1070,7 +1076,11 @@ func (s *Server) mcpCall(c *gin.Context, req rpcRequest) *rpcResponse {
 			envID = &env.ID
 		}
 		var rows []store.Secret
-		rows, err = s.Store.Secrets(ctx, user.OrgID, projectID, envID)
+		if projectID == nil && envID == nil {
+			rows, err = s.Store.AllSecrets(ctx, user.OrgID)
+		} else {
+			rows, err = s.Store.Secrets(ctx, user.OrgID, projectID, envID)
+		}
 		if err == nil {
 			out = map[string]any{"secrets": secretSummaries(rows)}
 		}
@@ -2225,6 +2235,22 @@ var mcpPRTools = map[string]bool{
 	"kern_get_run": true, "kern_diagnose_run": true, "kern_wait_run": true,
 	"kern_list_artifacts": true, "kern_step_log": true,
 	"kern_rerun_run": true, "kern_cancel_run": true,
+}
+
+// mcpLabelDenial reports why a label-scoped token cannot dispatch the plan
+// carried in a stored workflow version. Unlike enforceDispatchLabels it
+// returns the reason instead of writing an HTTP response — MCP errors are
+// JSON-RPC errors, not HTTP failures (#368).
+func mcpLabelDenial(c *gin.Context, parsed json.RawMessage) string {
+	labels := tokenLabels(c)
+	if len(labels) == 0 {
+		return ""
+	}
+	var plan workflows.Plan
+	if len(parsed) == 0 || json.Unmarshal(parsed, &plan) != nil {
+		return "this token is limited to a runner pool and the workflow plan could not be checked"
+	}
+	return runsOnDenial(labels, plan.Jobs)
 }
 
 // mcpVisibleTools advertises only tools the caller's grant can call, so an

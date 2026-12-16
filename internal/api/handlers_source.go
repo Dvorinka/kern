@@ -154,6 +154,20 @@ func (s *Server) jobSource(c *gin.Context) {
 		fail(c, http.StatusNotFound, "not_found", "run has no uploaded source bundle")
 		return
 	}
+	// The ref must live in this run's own org+project namespace. The legacy
+	// slug-scoped prefix stays readable so bundles uploaded before org
+	// keying still resolve; new uploads only mint the scoped form (#368).
+	project, err := s.Store.ProjectByID(c.Request.Context(), run.ProjectID)
+	if err != nil {
+		s.internalError(c, err)
+		return
+	}
+	scoped := sourceBundlePrefix(project.OrgID, project.Slug)
+	legacy := "sources/" + project.Slug + "/"
+	if !strings.HasPrefix(ref, scoped) && !strings.HasPrefix(ref, legacy) {
+		fail(c, http.StatusNotFound, "not_found", "source bundle not found for this run")
+		return
+	}
 	rc, size, err := s.Blobs.Open(ref)
 	if err != nil {
 		s.internalError(c, err)
