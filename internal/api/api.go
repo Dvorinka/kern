@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/getsentry/sentry-go/gin"
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 	"go.opentelemetry.io/contrib/instrumentation/github.com/gin-gonic/gin/otelgin"
@@ -236,7 +237,7 @@ func (s *Server) buildRouter() *gin.Engine {
 		gin.SetMode(gin.ReleaseMode)
 	}
 	r := gin.New()
-	r.Use(gin.Recovery(), otelgin.Middleware("kern"), s.requestLogger(), s.securityHeaders(), s.cors(), s.httpMetrics(), s.previewHostMiddleware())
+	r.Use(gin.Recovery(), otelgin.Middleware("kern"), sentrygin.New(sentrygin.Options{Repanic: true}), s.requestLogger(), s.securityHeaders(), s.cors(), s.httpMetrics(), s.previewHostMiddleware())
 	r.MaxMultipartMemory = 8 << 20
 
 	r.GET("/healthz", s.health)
