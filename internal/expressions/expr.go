@@ -1209,6 +1209,13 @@ func hashFilesFunc(ws string, args []any) (any, error) {
 		if exclude {
 			pat = pat[1:]
 		}
+		// A pattern must stay inside the workspace: ".." segments would let
+		// hashFiles read arbitrary host files into a cache key (#368).
+		for _, seg := range strings.Split(filepath.ToSlash(pat), "/") {
+			if seg == ".." {
+				return nil, fmt.Errorf("hashFiles: pattern %q escapes the workspace", pat)
+			}
+		}
 		matches, err := doublestar.FilepathGlob(filepath.Join(ws, filepath.FromSlash(pat)))
 		if err != nil {
 			return nil, fmt.Errorf("hashFiles: invalid pattern %q: %w", pat, err)
@@ -1216,6 +1223,11 @@ func hashFilesFunc(ws string, args []any) (any, error) {
 		for _, m := range matches {
 			if exclude {
 				delete(matched, m)
+				continue
+			}
+			// Defense in depth: every match must resolve under ws.
+			if rel, rerr := filepath.Rel(ws, m); rerr != nil ||
+				rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 				continue
 			}
 			if info, err := os.Stat(m); err == nil && info.Mode().IsRegular() {

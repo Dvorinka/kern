@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"sort"
 	"strconv"
@@ -160,7 +161,7 @@ func (s *Server) syncProjectData(ctx context.Context, user store.User, p store.P
 		}
 		cc.Resolve = s.reusableResolver(ctx, p.LocalPath, p.RepoFullName, sha, nil)
 	case p.RepoFullName != "":
-		gh, err := s.githubClient(ctx, p.RepoFullName)
+		gh, err := s.githubClientForOrg(ctx, p.OrgID, p.RepoFullName)
 		if err != nil {
 			return nil, &statusError{http.StatusBadGateway, "github_fetch_failed", err.Error()}
 		}
@@ -203,7 +204,7 @@ func (s *Server) syncProjectData(ctx context.Context, user store.User, p store.P
 			return nil, err
 		}
 		if _, err := s.Store.PutWorkflowVersion(ctx, wf.ID, sha,
-			f.content, res.Plan, res.Valid, res.Diagnostics, res.Deps); err != nil {
+			f.content, res.Plan, res.Valid, res.Diagnostics, res.Deps, true); err != nil {
 			return nil, err
 		}
 		out = append(out, syncedWorkflow{Path: f.path, Name: res.Name, Valid: res.Valid, Diagnostics: res.Diagnostics})
@@ -348,7 +349,9 @@ func (s *Server) triggerRun(c *gin.Context) {
 	// get webhook parity; local-path projects keep the stored version.
 	sha := s.resolveTriggerSHA(c.Request.Context(), p, req.Ref, req.SHA)
 	if p.RepoFullName != "" && sha != "" {
-		if v, _, verr := s.workflowAtSHA(c, p.RepoFullName, p.ID, wf, sha); verr == nil {
+		// A manual dispatch compiles the workflow at the requested ref for this
+		// run only — it must not become the canonical version cron/prime pick.
+		if v, _, verr := s.workflowAtSHA(c, p.OrgID, p.RepoFullName, p.ID, wf, sha, false); verr == nil {
 			version = v
 		} else {
 			s.Log.Warn("trigger workflow fetch failed; using stored version",
@@ -361,7 +364,7 @@ func (s *Server) triggerRun(c *gin.Context) {
 	// github.event.pull_request.number) see number=null (#176).
 	if (req.Event == "pull_request" || req.Event == "pull_request_target") && p.RepoFullName != "" {
 		if num, ok := prNumberFromRef(req.Ref); ok {
-			if gh, gerr := s.githubClient(c.Request.Context(), p.RepoFullName); gerr == nil {
+			if gh, gerr := s.githubClientForOrg(c.Request.Context(), p.OrgID, p.RepoFullName); gerr == nil {
 				if pr, perr := gh.PullRequest(c.Request.Context(), p.RepoFullName, num); perr == nil {
 					source["pr_number"] = pr.Number
 					source["head_ref"] = pr.Head.Ref
@@ -424,7 +427,7 @@ func (s *Server) resolveTriggerSHA(ctx context.Context, p store.Project, ref, sh
 	}
 	refName := strings.TrimPrefix(ref, "refs/heads/")
 	refName = strings.TrimPrefix(refName, "refs/tags/")
-	gh, err := s.githubClient(ctx, p.RepoFullName)
+	gh, err := s.githubClientForOrg(ctx, p.OrgID, p.RepoFullName)
 	if err != nil {
 		return ""
 	}
@@ -442,15 +445,15 @@ func (s *Server) resolveTriggerSHA(ctx context.Context, p store.Project, ref, sh
 // rejected.
 func normWorkflowPath(p string) string {
 	p = strings.TrimSpace(strings.ReplaceAll(p, "\\", "/"))
-	for strings.HasPrefix(p, "./") {
-		p = strings.TrimPrefix(p, "./")
-	}
 	p = strings.TrimPrefix(p, "/")
-	if p == "" || p == "." || p == ".." || strings.HasPrefix(p, "../") ||
-		strings.Contains(p, "/../") || strings.HasSuffix(p, "/..") {
+	// path.Clean collapses every traversal form — "a/../b", "a/..",
+	// "./x", doubled separators — before the escape checks (#368).
+	clean := path.Clean(p)
+	if clean == "" || clean == "." || clean == ".." ||
+		strings.HasPrefix(clean, "../") || strings.HasPrefix(clean, "/") {
 		return ""
 	}
-	return p
+	return clean
 }
 
 // triggerRunByPath starts a run for a workflow file that need not be a
@@ -509,7 +512,7 @@ func (s *Server) startRunByPath(ctx context.Context, user store.User, p store.Pr
 	if content == "" {
 		switch {
 		case p.RepoFullName != "" && sha != "":
-			gh, gerr := s.githubClient(ctx, p.RepoFullName)
+			gh, gerr := s.githubClientForOrg(ctx, p.OrgID, p.RepoFullName)
 			if gerr != nil {
 				return store.Run{}, gerr
 			}
@@ -533,7 +536,7 @@ func (s *Server) startRunByPath(ctx context.Context, user store.User, p store.Pr
 	}
 	var gh *github.Client
 	if p.RepoFullName != "" {
-		if g, gerr := s.githubClient(ctx, p.RepoFullName); gerr == nil {
+		if g, gerr := s.githubClientForOrg(ctx, p.OrgID, p.RepoFullName); gerr == nil {
 			gh = g
 		}
 	}
@@ -574,7 +577,7 @@ func (s *Server) startRunByPath(ctx context.Context, user store.User, p store.Pr
 		return store.Run{}, err
 	}
 	version, err := s.Store.PutWorkflowVersion(ctx, wf.ID,
-		workflowVersionKey(sha, content, req.WorkflowYAML != ""), content, res.Plan, res.Valid, res.Diagnostics, res.Deps)
+		workflowVersionKey(sha, content, req.WorkflowYAML != ""), content, res.Plan, res.Valid, res.Diagnostics, res.Deps, false)
 	if err != nil {
 		return store.Run{}, err
 	}

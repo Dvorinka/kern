@@ -150,7 +150,7 @@ func (s *Server) createInvite(c *gin.Context) {
 	login := strings.TrimPrefix(strings.TrimSpace(req.GitHubLogin), "@")
 	if login == "" && req.PullRequest > 0 && p.RepoFullName != "" {
 		// Default to the PR author: "invite the person who opened #120".
-		if gh, gerr := s.githubClient(c.Request.Context(), p.RepoFullName); gerr == nil {
+		if gh, gerr := s.githubClientForOrg(c.Request.Context(), p.OrgID, p.RepoFullName); gerr == nil {
 			if pr, perr := gh.PullRequest(c.Request.Context(), p.RepoFullName, req.PullRequest); perr == nil {
 				login = pr.UserLogin
 			}

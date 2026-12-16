@@ -47,13 +47,21 @@ type Server struct {
 
 	ghAppsMu  sync.Mutex
 	ghApps    map[uuid.UUID]*github.App // github_apps.id -> lazily built app
-	ghRepoApp map[string]uuid.UUID      // repo -> github_apps.id (probe cache)
-	geoSelfMu sync.Mutex                // serializes the control-plane self-lookup
-	metrics   *kernMetrics
+	ghRepoApp map[string]uuid.UUID      // org|repo -> github_apps.id (probe cache)
+	// ghAppStates holds single-use nonces for the manifest callback so a
+	// forged GET cannot bind an attacker's app to a victim's org (#368).
+	ghAppStates map[uuid.UUID]ghAppState // user id -> pending manifest state
+	geoSelfMu   sync.Mutex               // serializes the control-plane self-lookup
+	metrics     *kernMetrics
 	// maskers caches each running job's log masker — building one costs 4-6
 	// queries plus AES-GCM per secret, and log chunks arrive every second
 	// (#374). Entries expire in 60s and are evicted on job finish.
 	maskers sync.Map // jobID (uuid) -> maskerCacheEntry
+	// logMasks holds a chunked masking stream per "jobID/stepN" so a secret
+	// split across log POSTs cannot leak; claimMasks holds the clone,
+	// GitHub and cache tokens minted at claim so they mask like secrets.
+	logMasks   sync.Map
+	claimMasks sync.Map
 
 	// webhookQueue feeds the background delivery worker. Persisted rows are
 	// processed off-request so GitHub's 10s ack deadline cannot cancel a
@@ -74,6 +82,13 @@ type Server struct {
 	// previews pools reverse-tunnel byte connections by preview id. In-process,
 	// like MCP sessions: a control-plane restart drops them and runners reconnect.
 	previews *previewHub
+}
+
+// ghAppState is a pending GitHub App manifest conversion: the nonce the
+// callback must echo plus its expiry.
+type ghAppState struct {
+	nonce  string
+	expiry time.Time
 }
 
 type webhookTask struct {
@@ -106,6 +121,7 @@ func New(cfg *config.Config, st *store.Store, orch *orchestrator.Orchestrator, b
 		GH:     &github.Resolver{App: app, PAT: github.New(cfg.GitHub.APIBaseURL, cfg.GitHub.StatusToken)},
 		Geo:    geoip.New(cfg.GeoIPURL),
 		ghApps: make(map[uuid.UUID]*github.App), ghRepoApp: make(map[string]uuid.UUID),
+		ghAppStates:  make(map[uuid.UUID]ghAppState),
 		metrics:      newKernMetrics(),
 		webhookQueue: make(chan webhookTask, 128),
 		stepLogBus:   newLogBus(),
@@ -143,7 +159,7 @@ func (s *Server) wireCommitStatus() {
 		if repo == "" || run.SHA == "" {
 			return
 		}
-		cl, err := s.githubClient(ctx, repo)
+		cl, err := s.githubClientForOrg(ctx, run.OrgID, repo)
 		if err != nil {
 			s.Log.Warn("github client", zap.String("repo", repo), zap.Error(err))
 			return

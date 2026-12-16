@@ -42,7 +42,9 @@ func TestNormWorkflowPath(t *testing.T) {
 		{"..", ""},
 		{"a/..", ""},
 		{"a/../../b.yml", ""},
-		{"a/../b.yml", ""},
+		{"a/../b.yml", "b.yml"},   // cleans to an in-repo path, not an escape
+		{"a/./../b.yml", "b.yml"}, // cleans to an in-repo path
+		{"kern//ci.yml", "kern/ci.yml"},
 	} {
 		if got := normWorkflowPath(tc.in); got != tc.want {
 			t.Fatalf("normWorkflowPath(%q) = %q want %q", tc.in, got, tc.want)

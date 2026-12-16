@@ -241,7 +241,7 @@ func (e *executor) dockerActionRun(ctx context.Context, step StepSpec, image, en
 	// uid-1000 job steps; hand whatever they wrote back to the job user so
 	// a root-owned npm/pnpm entry cannot EACCES the next job (#411).
 	defer chownTree(e.jobCacheDir(), jobUID)
-	pump := newLogPump(e.c, e.jobID, step.Number, e.logMask, &e.ann)
+	pump := newLogPump(e.c, e.jobID, step.Number, maskStream(e.logMask), &e.ann)
 	defer pump.close()
 	stepCtx, cancel := context.WithCancel(ctx)
 	defer cancel()

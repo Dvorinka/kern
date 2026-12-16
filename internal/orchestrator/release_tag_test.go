@@ -41,7 +41,7 @@ func TestTagPushSeedsSelfHostedReleaseJob(t *testing.T) {
 	if err != nil {
 		t.Fatalf("workflow: %v", err)
 	}
-	v, err := s.PutWorkflowVersion(ctx, wf.ID, "release-sha", releaseTagWorkflow, map[string]any{}, true, nil, nil)
+	v, err := s.PutWorkflowVersion(ctx, wf.ID, "release-sha", releaseTagWorkflow, map[string]any{}, true, nil, nil, true)
 	if err != nil {
 		t.Fatalf("version: %v", err)
 	}
