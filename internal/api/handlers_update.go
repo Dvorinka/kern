@@ -46,9 +46,11 @@ type updateInfo struct {
 }
 
 var updateCache struct {
-	mu    sync.Mutex
-	info  updateInfo
-	until time.Time
+	mu         sync.Mutex
+	info       updateInfo
+	until      time.Time
+	refreshing bool
+	done       chan struct{}
 }
 
 var runnerOffer update.Lease
@@ -185,18 +187,60 @@ func applyBlock(info updateInfo) string {
 }
 
 func (s *Server) cachedRelease(ctx context.Context, repo string, force bool) updateInfo {
-	updateCache.mu.Lock()
-	if !force && time.Now().Before(updateCache.until) && updateCache.info.Repo == repo && !updateCache.info.CheckedAt.IsZero() {
-		info := updateCache.info
+	for {
+		updateCache.mu.Lock()
+		fresh := !force && time.Now().Before(updateCache.until) && updateCache.info.Repo == repo && !updateCache.info.CheckedAt.IsZero()
+		if fresh {
+			info := updateCache.info
+			updateCache.mu.Unlock()
+			return info
+		}
+		hasStale := !force && updateCache.info.Repo == repo && !updateCache.info.CheckedAt.IsZero()
+		if hasStale {
+			info := updateCache.info
+			if !updateCache.refreshing {
+				updateCache.refreshing = true
+				updateCache.done = make(chan struct{})
+				go s.refreshReleaseAsync(repo)
+			}
+			updateCache.mu.Unlock()
+			return info
+		}
+		if updateCache.refreshing {
+			done := updateCache.done
+			updateCache.mu.Unlock()
+			select {
+			case <-done:
+				continue
+			case <-ctx.Done():
+				updateCache.mu.Lock()
+				info := updateCache.info
+				updateCache.mu.Unlock()
+				return info
+			}
+		}
+		updateCache.refreshing = true
+		done := make(chan struct{})
+		updateCache.done = done
+		updateCache.mu.Unlock()
+
+		info := s.fetchRelease(context.WithoutCancel(ctx), repo)
+		updateCache.mu.Lock()
+		updateCache.info = info
+		ttl := time.Hour
+		if !info.OK || !info.ManifestOK {
+			ttl = 5 * time.Minute
+		}
+		updateCache.until = time.Now().Add(ttl)
+		updateCache.refreshing = false
+		close(done)
 		updateCache.mu.Unlock()
 		return info
 	}
-	updateCache.mu.Unlock()
+}
 
-	// The fetch must outlive the caller's request: a runner heartbeat has a
-	// ~5s client budget, and its cancellation used to poison the cache with
-	// "context canceled" for a full hour.
-	info := s.fetchRelease(context.WithoutCancel(ctx), repo)
+func (s *Server) refreshReleaseAsync(repo string) {
+	info := s.fetchRelease(context.Background(), repo)
 	updateCache.mu.Lock()
 	updateCache.info = info
 	ttl := time.Hour
@@ -204,8 +248,12 @@ func (s *Server) cachedRelease(ctx context.Context, repo string, force bool) upd
 		ttl = 5 * time.Minute
 	}
 	updateCache.until = time.Now().Add(ttl)
+	updateCache.refreshing = false
+	if updateCache.done != nil {
+		close(updateCache.done)
+		updateCache.done = nil
+	}
 	updateCache.mu.Unlock()
-	return info
 }
 
 func (s *Server) fetchRelease(ctx context.Context, repo string) updateInfo {
@@ -431,12 +479,11 @@ func autoUpdateEnabled(raw json.RawMessage) bool {
 
 // offerRunnerUpdate returns the pinned image when this runner is the one
 // allowed to replace itself. The offer is omitted otherwise.
-func (s *Server) offerRunnerUpdate(ctx context.Context, runner store.Runner, optedIn bool, active int) (image, ver string, bins map[string]update.Binary, ok bool) {
+func (s *Server) offerRunnerUpdate(ctx context.Context, runner store.Runner, optedIn bool, active int, orgRaw json.RawMessage) (image, ver string, bins map[string]update.Binary, ok bool) {
 	if runner.Draining {
 		return "", "", nil, false
 	}
-	raw, err := s.Store.OrgSettings(ctx, runner.OrgID)
-	if err != nil || !autoUpdateEnabled(raw) {
+	if !autoUpdateEnabled(orgRaw) {
 		return "", "", nil, false
 	}
 	info := s.cachedRelease(ctx, s.releaseRepo(), false)

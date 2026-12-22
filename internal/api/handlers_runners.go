@@ -27,8 +27,9 @@ func (s *Server) listRunners(c *gin.Context) {
 	}
 	type runnerView struct {
 		store.Runner
-		ActiveJobs     int   `json:"active_jobs"`
-		Egress24hBytes int64 `json:"egress_24h_bytes"`
+		ActiveJobs     int                      `json:"active_jobs"`
+		ActiveJobList  []store.ActiveJobSummary `json:"active_job_list"`
+		Egress24hBytes int64                    `json:"egress_24h_bytes"`
 	}
 	egress, err := s.Store.RunnerEgress24h(c.Request.Context(), user.OrgID)
 	if err != nil {
@@ -39,14 +40,18 @@ func (s *Server) listRunners(c *gin.Context) {
 	for i := range runners {
 		runnerIDs[i] = runners[i].ID
 	}
-	jobsByRunner, err := s.Store.RunnerActiveJobsBatch(c.Request.Context(), runnerIDs)
+	jobsByRunner, err := s.Store.RunnerActiveJobSummaries(c.Request.Context(), user.OrgID, runnerIDs)
 	if err != nil {
 		s.Log.Warn("active jobs lookup failed", zap.Error(err))
-		jobsByRunner = map[uuid.UUID][]store.Job{}
+		jobsByRunner = map[uuid.UUID][]store.ActiveJobSummary{}
 	}
 	out := make([]runnerView, 0, len(runners))
 	for _, r := range runners {
-		out = append(out, runnerView{Runner: r, ActiveJobs: len(jobsByRunner[r.ID]), Egress24hBytes: egress[r.ID]})
+		activeList := jobsByRunner[r.ID]
+		if activeList == nil {
+			activeList = []store.ActiveJobSummary{}
+		}
+		out = append(out, runnerView{Runner: r, ActiveJobs: len(activeList), ActiveJobList: activeList, Egress24hBytes: egress[r.ID]})
 	}
 	c.JSON(http.StatusOK, gin.H{"runners": out})
 }

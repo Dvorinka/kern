@@ -207,8 +207,9 @@ func (s *Server) runnerHeartbeat(c *gin.Context) {
 		s.Store.AuditMeta(c.Request.Context(), runner.OrgID, nil, "runner.toolset_drift", runner.Name,
 			map[string]any{"missing": *body.MissingTools, "was": runner.MissingTools})
 	}
-	if body.DiskFreeBytes != nil {
-		s.maybeAlertRunnerDisk(c.Request.Context(), runner, *body.DiskFreeBytes)
+	orgSettings, orgSettingsErr := s.Store.OrgSettings(c.Request.Context(), runner.OrgID)
+	if body.DiskFreeBytes != nil && orgSettingsErr == nil {
+		s.maybeAlertRunnerDisk(c.Request.Context(), runner, *body.DiskFreeBytes, orgSettings)
 	}
 	if ip := clientIP(c); geoForRunner(runner, ip) {
 		go s.resolveRunnerGeo(runner.ID, ip)
@@ -234,31 +235,30 @@ func (s *Server) runnerHeartbeat(c *gin.Context) {
 	if body.ActiveJobs > active {
 		active = body.ActiveJobs
 	}
-	if image, ver, bins, ok := s.offerRunnerUpdate(c.Request.Context(), runner, body.SelfUpdate || runner.AutoUpdate, active); ok {
-		resp["update"] = gin.H{"version": ver, "image": image, "binaries": bins}
+	if orgSettingsErr == nil {
+		if image, ver, bins, ok := s.offerRunnerUpdate(c.Request.Context(), runner, body.SelfUpdate || runner.AutoUpdate, active, orgSettings); ok {
+			resp["update"] = gin.H{"version": ver, "image": image, "binaries": bins}
+		}
 	}
 	// Operator-managed env overrides ride every heartbeat; the agent merges
 	// them into each job's base env (app values win over container defaults).
 	if len(runner.Env) > 0 {
 		resp["env"] = runner.Env
 	}
-	// The declared host toolset rides heartbeats to host executors only —
+	// The declared host toolset rides heartbeats to host executors only -
 	// a docker executor would diff its own container PATH and report
 	// phantom drift. toolset_heal mirrors the org's self_heal=auto rung.
-	if runner.Executor == "host" {
-		if raw, err := s.Store.OrgSettings(c.Request.Context(), runner.OrgID); err == nil {
-			if toolset := declaredToolset(raw); len(toolset) > 0 {
-				resp["toolset"] = toolset
-				resp["toolset_heal"] = settingsValue(raw, "self_heal", "off") == "auto"
-			}
+	if runner.Executor == "host" && orgSettingsErr == nil {
+		if toolset := declaredToolset(orgSettings); len(toolset) > 0 {
+			resp["toolset"] = toolset
+			resp["toolset_heal"] = settingsValue(orgSettings, "self_heal", "off") == "auto"
 		}
 	}
 	// Pending live-exec requests for jobs leased to this runner ride the
-	// same heartbeat — the runner starts a session per entry (#132).
-	if err := s.Store.ExpireStaleExecs(c.Request.Context()); err == nil {
-		if execs, err := s.Store.PendingExecForRunner(c.Request.Context(), runner.ID); err == nil && len(execs) > 0 {
-			resp["exec"] = execs
-		}
+	// same heartbeat - the runner starts a session per entry (#132).
+	// Stale exec expiration runs in Orchestrator.Tick instead of every heartbeat.
+	if execs, err := s.Store.PendingExecForRunner(c.Request.Context(), runner.ID); err == nil && len(execs) > 0 {
+		resp["exec"] = execs
 	}
 	c.JSON(http.StatusOK, resp)
 }
@@ -267,11 +267,7 @@ func (s *Server) runnerHeartbeat(c *gin.Context) {
 // heartbeat free-space sample drops below the org's disk_alert_pct
 // threshold, and runner.disk_recovered once free space climbs back above
 // it. The runners.disk_alerted latch keeps it one event per episode.
-func (s *Server) maybeAlertRunnerDisk(ctx context.Context, r store.Runner, free int64) {
-	raw, err := s.Store.OrgSettings(ctx, r.OrgID)
-	if err != nil {
-		return
-	}
+func (s *Server) maybeAlertRunnerDisk(ctx context.Context, r store.Runner, free int64, raw json.RawMessage) {
 	pct, _ := strconv.ParseFloat(settingsValue(raw, "disk_alert_pct", "10"), 64)
 	if pct <= 0 {
 		return
@@ -429,7 +425,7 @@ func (s *Server) respondWithClaim(c *gin.Context, claimed *store.ClaimedJob, run
 	}
 	remediations, _ := s.Store.ApprovedFixes(c.Request.Context(), claimed.Job.ID)
 	policy, _ := s.Store.SelfHealPolicy(c.Request.Context(), claimed.Run.ID)
-	s.postJobCheck(c.Request.Context(), claimed.Run, claimed.Job, "in_progress")
+	s.scheduleJobCheck(claimed.Run, claimed.Job, "in_progress")
 	// Private repos clone with a short-lived installation token minted at
 	// claim time, scoped to the clone target repo with contents:read only.
 	// GITHUB_TOKEN is a per-run token scoped to the base repo and narrowed by
@@ -787,7 +783,7 @@ func (s *Server) finishStep(c *gin.Context) {
 	run, rerr := s.Store.Run(c.Request.Context(), job.RunID)
 	if rerr == nil {
 		job.Steps = nil // force a fresh step read inside the narrative
-		s.postJobCheck(c.Request.Context(), run, job, "in_progress")
+		s.scheduleJobCheck(run, job, "in_progress")
 	}
 	// Audit auto-remediations the runner reports applying.
 	var d struct {
@@ -888,7 +884,9 @@ func (s *Server) finishJob(c *gin.Context) {
 	go func(job store.Job) {
 		defer postCancel()
 		if run, rerr := s.Store.Run(postCtx, job.RunID); rerr == nil {
+			unlock := s.lockJobCheck(job.ID)
 			s.postJobCheck(postCtx, run, job, "completed")
+			unlock()
 		}
 		if s.Orch != nil {
 			if err := s.Orch.AdvanceRun(postCtx, job.RunID); err != nil && s.Log != nil {

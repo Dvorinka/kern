@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
@@ -16,6 +17,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgconn"
 	"go.uber.org/zap"
 
 	"github.com/dvorinka/kern/internal/github"
@@ -38,6 +40,15 @@ func (s *Server) listProjects(c *gin.Context) {
 			}
 		}
 		projects = kept
+	}
+	if c.Query("summary") == "1" {
+		summaries, err := s.Store.ProjectSummaries(c.Request.Context(), user.OrgID, projects)
+		if err != nil {
+			s.internalError(c, err)
+			return
+		}
+		c.JSON(http.StatusOK, gin.H{"projects": projects, "summaries": summaries})
+		return
 	}
 	c.JSON(http.StatusOK, gin.H{"projects": projects})
 }
@@ -73,6 +84,11 @@ func (s *Server) createProject(c *gin.Context) {
 	p, err := s.Store.CreateProject(c.Request.Context(), user.OrgID, req.Slug, req.Name,
 		req.RepoURL, req.RepoFullName, req.LocalPath, req.DefaultBranch)
 	if err != nil {
+		var pgErr *pgconn.PgError
+		if errors.As(err, &pgErr) && pgErr.Code == "23505" {
+			fail(c, http.StatusConflict, "duplicate_slug", "project slug already exists")
+			return
+		}
 		s.internalError(c, err)
 		return
 	}
@@ -84,7 +100,7 @@ func (s *Server) getProject(c *gin.Context) {
 	user, _ := currentUser(c)
 	p, err := s.Store.Project(c.Request.Context(), user.OrgID, c.Param("project"))
 	if err != nil {
-		s.internalError(c, err)
+		s.writeErr(c, err)
 		return
 	}
 	wfs, err := s.Store.Workflows(c.Request.Context(), p.ID)

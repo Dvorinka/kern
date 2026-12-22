@@ -82,6 +82,131 @@ type Server struct {
 	// previews pools reverse-tunnel byte connections by preview id. In-process,
 	// like MCP sessions: a control-plane restart drops them and runners reconnect.
 	previews *previewHub
+
+	// jobCheckSem bounds background per-job check-run updates; jobCheckLocks
+	// serializes updates for a single job so an older step update never
+	// overwrites a terminal completed check.
+	jobCheckSem     chan struct{}
+	jobCheckLocksMu sync.Mutex
+	jobCheckLocks   map[uuid.UUID]*jobCheckLock
+
+	// ghSkipSHA remembers repos/SHAs that returned 422 (missing commit or
+	// GitHub's 1000-status cap) so repeat ticks/steps stop spamming warnings.
+	ghSkipMu  sync.Mutex
+	ghSkipSHA map[string]time.Time
+}
+
+type jobCheckLock struct {
+	mu   sync.Mutex
+	refs int
+}
+
+const ghSkipTTL = 15 * time.Minute
+const ghSkipMax = 512
+
+func (s *Server) lockJobCheck(jobID uuid.UUID) func() {
+	s.jobCheckLocksMu.Lock()
+	if s.jobCheckLocks == nil {
+		s.jobCheckLocks = make(map[uuid.UUID]*jobCheckLock)
+	}
+	entry := s.jobCheckLocks[jobID]
+	if entry == nil {
+		entry = &jobCheckLock{}
+		s.jobCheckLocks[jobID] = entry
+	}
+	entry.refs++
+	s.jobCheckLocksMu.Unlock()
+
+	entry.mu.Lock()
+	return func() {
+		entry.mu.Unlock()
+		s.jobCheckLocksMu.Lock()
+		entry.refs--
+		if entry.refs == 0 {
+			delete(s.jobCheckLocks, jobID)
+		}
+		s.jobCheckLocksMu.Unlock()
+	}
+}
+
+func (s *Server) isGHSkipped(kind, repo, sha string) bool {
+	key := kind + ":" + repo + ":" + sha
+	now := time.Now()
+	s.ghSkipMu.Lock()
+	defer s.ghSkipMu.Unlock()
+	exp, ok := s.ghSkipSHA[key]
+	if !ok {
+		return false
+	}
+	if now.After(exp) {
+		delete(s.ghSkipSHA, key)
+		return false
+	}
+	return true
+}
+
+func (s *Server) noteGHError(kind, repo, sha string, err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := err.Error()
+	if !strings.Contains(msg, "422") {
+		return false
+	}
+	if !strings.Contains(msg, "No commit found for SHA") && !strings.Contains(msg, "maximum number of statuses") {
+		return false
+	}
+	key := kind + ":" + repo + ":" + sha
+	now := time.Now()
+	s.ghSkipMu.Lock()
+	if s.ghSkipSHA == nil {
+		s.ghSkipSHA = make(map[string]time.Time)
+	}
+	if len(s.ghSkipSHA) >= ghSkipMax {
+		for k, exp := range s.ghSkipSHA {
+			if now.After(exp) {
+				delete(s.ghSkipSHA, k)
+			}
+		}
+		if len(s.ghSkipSHA) >= ghSkipMax {
+			clear(s.ghSkipSHA)
+		}
+	}
+	s.ghSkipSHA[key] = now.Add(ghSkipTTL)
+	s.ghSkipMu.Unlock()
+	return true
+}
+
+func shouldSkipGitHubRun(run store.Run, src map[string]any) bool {
+	if run.Event == "exec" {
+		return true
+	}
+	if b, ok := src["bundle_ref"].(string); ok && b != "" {
+		return true
+	}
+	return false
+}
+
+func (s *Server) scheduleJobCheck(run store.Run, job store.Job, state string) {
+	if s.jobCheckSem == nil {
+		return
+	}
+	select {
+	case s.jobCheckSem <- struct{}{}:
+		go func() {
+			defer func() { <-s.jobCheckSem }()
+			unlock := s.lockJobCheck(job.ID)
+			defer unlock()
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
+			s.postJobCheck(ctx, run, job, state)
+		}()
+	default:
+		if s.Log != nil {
+			s.Log.Debug("dropping intermediate job check update; worker pool full",
+				zap.String("job", job.ID.String()), zap.String("state", state))
+		}
+	}
 }
 
 // ghAppState is a pending GitHub App manifest conversion: the nonce the
@@ -123,10 +248,13 @@ func New(cfg *config.Config, st *store.Store, orch *orchestrator.Orchestrator, b
 		ghApps: make(map[uuid.UUID]*github.App), ghRepoApp: make(map[string]uuid.UUID),
 		ghAppStates:  make(map[uuid.UUID]ghAppState),
 		metrics:      newKernMetrics(),
-		webhookQueue: make(chan webhookTask, 128),
-		stepLogBus:   newLogBus(),
-		cliAuth:      newCLIAuthStore(),
-		previews:     newPreviewHub(),
+		webhookQueue:  make(chan webhookTask, 128),
+		stepLogBus:    newLogBus(),
+		cliAuth:       newCLIAuthStore(),
+		previews:      newPreviewHub(),
+		jobCheckSem:   make(chan struct{}, 8),
+		jobCheckLocks: make(map[uuid.UUID]*jobCheckLock),
+		ghSkipSHA:     make(map[string]time.Time),
 	}
 	s.wireCommitStatus()
 	s.Engine = s.buildRouter()
@@ -156,7 +284,7 @@ func (s *Server) wireCommitStatus() {
 		var src map[string]any
 		_ = json.Unmarshal(run.Source, &src)
 		repo, _ := src["repo_full_name"].(string)
-		if repo == "" || run.SHA == "" {
+		if repo == "" || run.SHA == "" || shouldSkipGitHubRun(run, src) {
 			return
 		}
 		cl, err := s.githubClientForOrg(ctx, run.OrgID, repo)
@@ -170,20 +298,27 @@ func (s *Server) wireCommitStatus() {
 			jobs = nil
 		}
 		target := s.runPageURL(ctx, run)
-		// Commit statuses accept only error|failure|pending|success —
+		// Commit statuses accept only error|failure|pending|success -
 		// "cancelled" is a check-run conclusion, not a status state, and
-		// GitHub 422s the post (#incident: cancelled runs spammed warn logs).
-		ghState := state
-		if ghState == "cancelled" {
-			ghState = "error"
-		}
-		if err := cl.PostCommitStatus(ctx, repo, run.SHA, ghState,
-			"kern/"+run.WorkflowName, target, statusDescription(run, state, jobs)); err != nil {
-			s.Log.Warn("commit status failed", zap.String("repo", repo), zap.Error(err))
+		// GitHub 422s the post. Scheduled workflows use check runs only so
+		// repeated cron runs on the same SHA never hit GitHub's 1000-status cap.
+		if run.Event != "schedule" && !s.isGHSkipped("status", repo, run.SHA) {
+			ghState := state
+			if ghState == "cancelled" {
+				ghState = "error"
+			}
+			if err := cl.PostCommitStatus(ctx, repo, run.SHA, ghState,
+				"kern/"+run.WorkflowName, target, statusDescription(run, state, jobs)); err != nil {
+				if s.noteGHError("status", repo, run.SHA, err) {
+					s.Log.Info("commit status suppressed for 15m after GitHub 422", zap.String("repo", repo), zap.String("sha", run.SHA), zap.Error(err))
+				} else {
+					s.Log.Warn("commit status failed", zap.String("repo", repo), zap.Error(err))
+				}
+			}
 		}
 		status, conclusion := githubCheck(state, run)
 		// Annotations append across check-run updates, so they post only on
-		// the terminal state — earlier posts would duplicate them.
+		// the terminal state - earlier posts would duplicate them.
 		var anns []github.CheckAnnotation
 		if status == "completed" {
 			var skipped int
@@ -199,13 +334,19 @@ func (s *Server) wireCommitStatus() {
 		if conclusion == "failure" {
 			text = s.checkLogExcerpt(ctx, jobs)
 		}
-		if err := cl.UpsertCheckRun(ctx, repo, github.CheckRun{
-			Name: "kern/" + run.WorkflowName, HeadSHA: run.SHA,
-			Status: status, Conclusion: conclusion, DetailsURL: target,
-			ExternalID: run.ID.String(), Title: checkTitle(run, state),
-			Summary: checkSummary(run, jobs), Text: text, Annotations: anns,
-		}); err != nil {
-			s.Log.Warn("check run failed", zap.String("repo", repo), zap.Error(err))
+		if !s.isGHSkipped("check", repo, run.SHA) {
+			if err := cl.UpsertCheckRun(ctx, repo, github.CheckRun{
+				Name: "kern/" + run.WorkflowName, HeadSHA: run.SHA,
+				Status: status, Conclusion: conclusion, DetailsURL: target,
+				ExternalID: run.ID.String(), Title: checkTitle(run, state),
+				Summary: checkSummary(run, jobs), Text: text, Annotations: anns,
+			}); err != nil {
+				if s.noteGHError("check", repo, run.SHA, err) {
+					s.Log.Info("check run suppressed for 15m after GitHub 422", zap.String("repo", repo), zap.String("sha", run.SHA), zap.Error(err))
+				} else {
+					s.Log.Warn("check run failed", zap.String("repo", repo), zap.Error(err))
+				}
+			}
 		}
 		// Terminal sweep: post each job's final check so paths that never
 		// reported mid-run (fail-fast sibling cancels, run-level cancels,

@@ -28,7 +28,8 @@ func Open(ctx context.Context, dsn string) (*Store, error) {
 		return nil, fmt.Errorf("parse database url: %w", err)
 	}
 	cfg.MaxConnLifetime = 30 * time.Minute
-	cfg.MaxConns = 16
+	cfg.MaxConnIdleTime = 5 * time.Minute
+	cfg.MaxConns = 32
 	// No-op until an OTLP endpoint is configured; then every query gets a span.
 	cfg.ConnConfig.Tracer = otelpgx.NewTracer()
 	pool, err := pgxpool.NewWithConfig(ctx, cfg)

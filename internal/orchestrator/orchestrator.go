@@ -75,6 +75,7 @@ type Orchestrator struct {
 	// just transitioned offline — alerting on the edge, not the state.
 	RunnerOffline     func(ctx context.Context, runners []store.OfflineRunner)
 	lastScheduleCheck time.Time
+	lastCronPoll      time.Time
 
 	leaderMu sync.Mutex
 	leader   *store.LeaderSession // held while this replica leads ticks
@@ -396,6 +397,9 @@ func (o *Orchestrator) Tick(ctx context.Context) {
 			}
 		}
 	}
+	if err := o.Store.ExpireStaleExecs(ctx); err != nil {
+		o.Log.Error("expire stale execs", zap.Error(err))
+	}
 	ids, err := o.Store.ActiveRunIDs(ctx, 1000)
 	if err != nil {
 		o.Log.Error("list active runs", zap.Error(err))
@@ -406,7 +410,10 @@ func (o *Orchestrator) Tick(ctx context.Context) {
 			o.Log.Error("advance run", zap.String("run_id", id.String()), zap.Error(err))
 		}
 	}
-	o.MintScheduledRuns(ctx, time.Now())
+	if o.lastCronPoll.IsZero() || time.Since(o.lastCronPoll) >= 15*time.Second {
+		o.lastCronPoll = time.Now()
+		o.MintScheduledRuns(ctx, o.lastCronPoll)
+	}
 	if o.NotifySweep != nil {
 		o.NotifySweep(ctx)
 	}
