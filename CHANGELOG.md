@@ -5,6 +5,57 @@ versions follow [SemVer](https://semver.org/) — minor bumps for features, patc
 
 ## [Unreleased]
 
+## [0.30.0] - 2026-12-22
+
+### Added
+
+- Unified Fan console design across the web app (`Overview`, `Runs`,
+  `Run detail`, `Projects`, `Project detail`, `Fleet`, and `Login`),
+  including shared pattern marks, interactive `LiveFan` topology,
+  push-grouped dispatch ledger and activity strip, side-by-side timeline
+  recorder with error-line focus and copy confirmation, portfolio health
+  strip with workflow fan-out cards, fleet slot matrix with dark-stage
+  world map filtering and CPU sparklines, and `WorkspaceNav` across
+  secondary pages.
+- Appearance controls in `Settings`: theme (`System`, `Light`, `Dark`),
+  interface density (`Comfortable`, `Compact`), live refresh cadence
+  (`Fast`, `Balanced`, `Manual`), and reduced-motion preference, all
+  persisted across reloads and restored before first paint.
+- Batched `GET /api/v1/projects?summary=1` summaries (run aggregates,
+  recent runs, default-branch run, and jobs) and additive
+  `active_job_list` on `GET /api/v1/runners`, documented in
+  `openapi.yaml` and synced in `apps/web/src/lib/api.gen.ts`.
+- Migration `migrations/0048_hot_path_perf.sql` adding partial indexes
+  for latest valid trusted workflow versions, pending exec requests, and
+  in-progress jobs per runner, plus Postgres tuning defaults in
+  `deployments/docker-compose.yml`.
+- Postgres integration tests covering latest-only `ScheduledWorkflows`,
+  `RunProjects`, org-scoped `JobsForRunsInOrg`, `ProjectSummaries`, and
+  `RunnerActiveJobSummaries`, plus down/re-up verification of the
+  latest migration in `TestMigrationsApply`.
+
+### Fixed
+
+- Rewrote `ScheduledWorkflows` with `JOIN LATERAL (... ORDER BY
+  created_at DESC LIMIT 1)` to eliminate full-table TOAST scans and
+  prevent removed cron schedules from firing; throttled cron polling to
+  15s and moved `ExpireStaleExecs` to leader-only ticks.
+- Eliminated heartbeat and step-finish stalls by loading `OrgSettings`
+  once per heartbeat, detaching non-terminal `postJobCheck` calls with
+  per-job locking, and coalescing release checks with singleflight
+  stale-while-revalidate.
+- Suppressed repeated GitHub 422 status errors for 15 minutes, skipped
+  status posts for `bundle_ref`/`exec` runs and commit-status writes for
+  scheduled runs, and rate-limited OpenTelemetry export errors.
+- Fixed `RunProjects` querying `workflow_runs` instead of `runs`,
+  org-scoped `runsJobs`, mapped duplicate project slugs to HTTP 409 and
+  missing projects to HTTP 404, and cancelled background scheduler
+  context on HTTP startup failure.
+- Fixed `/runners` world map endpoint (`/instance/map`), project detail
+  variables endpoint (`/vars?project=...`), empty-array null guards on
+  `Usage`, world map label collision avoidance, and responsive header
+  layout across `320px`-`1440px`.
+
 ## [0.29.0] - 2026-12-16
 
 ### Added
