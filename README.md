@@ -24,7 +24,7 @@ per-minute billing, no code leaving your machines.
   metrics, audit log, AES-256-GCM secrets, environment approvals,
   self-healing retries, signed auto-updates.
 
-Status: **v0.5.x, running production workloads.** The honest GitHub Actions
+Status: **v0.30.0, running production workloads.** The honest GitHub Actions
 feature matrix is [docs/compatibility.md](docs/compatibility.md).
 
 ## Screenshots
@@ -33,9 +33,17 @@ feature matrix is [docs/compatibility.md](docs/compatibility.md).
 | --- | --- |
 | ![Overview](docs/screenshots/overview.png) | ![Runs](docs/screenshots/runs.png) |
 
-| Runners | Run detail |
+| Projects | Fleet |
 | --- | --- |
-| ![Runners](docs/screenshots/runners.png) | ![Run detail](docs/screenshots/run-detail.png) |
+| ![Projects](docs/screenshots/projects.png) | ![Fleet](docs/screenshots/runners.png) |
+
+| Run detail | Settings |
+| --- | --- |
+| ![Run detail](docs/screenshots/run-detail.png) | ![Settings](docs/screenshots/settings.png) |
+
+| Usage | Mobile |
+| --- | --- |
+| ![Usage](docs/screenshots/usage.png) | ![Mobile overview](docs/screenshots/overview-phone.png) |
 
 ## Install the CLI
 
