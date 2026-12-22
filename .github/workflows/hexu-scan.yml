@@ -24,7 +24,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - name: Run HEXU CI scan
-        uses: Dvorinka/hexu@39d9fbc3416821cfda7455647973486e6707e64e
+        uses: Dvorinka/hexu@67f8e27a0a5ec30ed494eddd656b2e048ccc4f4c
         with:
           fail-on: critical
           upload: ${{ secrets.HEXU_TOKEN != '' }}
