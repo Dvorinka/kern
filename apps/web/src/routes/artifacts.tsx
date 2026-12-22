@@ -5,6 +5,7 @@ import { Link } from "react-router-dom";
 import { api } from "../lib/api";
 import type { Artifact } from "../lib/types";
 import { EmptyState, PageHeader, Spinner } from "../components/ui";
+import { WorkspaceNav } from "../components/fan/workspace-nav";
 import { bytes, projectColor, relTime } from "../lib/format";
 
 export function ArtifactsPage() {
@@ -40,6 +41,7 @@ export function ArtifactsPage() {
 
 	return (
 		<>
+			<WorkspaceNav />
 			<PageHeader mark="web"
 				title="Artifacts"
 				sub="Files uploaded by actions/upload-artifact, stored as compressed archives"

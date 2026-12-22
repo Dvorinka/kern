@@ -4,6 +4,7 @@ import { Trash2 } from "lucide-react";
 import { api } from "../lib/api";
 import type { CacheEntry, Project } from "../lib/types";
 import { Button, PageHeader, Spinner } from "../components/ui";
+import { WorkspaceNav } from "../components/fan/workspace-nav";
 import { bytes, projectColor, relTime } from "../lib/format";
 
 export function CachePage() {
@@ -40,6 +41,7 @@ export function CachePage() {
 
 	return (
 		<>
+			<WorkspaceNav />
 			<PageHeader mark="lint"
 				title="Cache"
 				sub={`${entryCount} entr${entryCount === 1 ? "y" : "ies"} · ${bytes(totalBytes)} stored · entries unused for 7 days are evicted`}

@@ -1,7 +1,9 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState, type FormEvent } from "react";
 import { Check, Copy, PlugZap, RefreshCw, Trash2 } from "lucide-react";
-import { Link } from "react-router-dom";
+import { Link, useOutletContext } from "react-router-dom";
+import type { DensityChoice, RefreshChoice, ShellContext, ThemeChoice } from "../components/layout";
+import { WorkspaceNav } from "../components/fan/workspace-nav";
 import { api } from "../lib/api";
 import { client, unwrap } from "../lib/client";
 import { connectGitHubApp } from "../lib/github";
@@ -20,6 +22,7 @@ import { Row } from "../components/layout";
 import { relTime } from "../lib/format";
 
 const SECTIONS: { id: string; label: string }[] = [
+	{ id: "s-appearance", label: "Appearance" },
 	{ id: "s-github", label: "GitHub" },
 	{ id: "s-public", label: "Public runs" },
 	{ id: "s-heal", label: "Self-heal" },
@@ -36,9 +39,10 @@ const SECTIONS: { id: string; label: string }[] = [
 ];
 
 export function SettingsPage() {
-	const [active, setActive] = useState("s-github");
+	const [active, setActive] = useState("s-appearance");
 	return (
 		<>
+			<WorkspaceNav />
 			<PageHeader mark="ok"
 				title="Settings"
 				sub="Access tokens, automation policy, and instance information"
@@ -56,6 +60,7 @@ export function SettingsPage() {
 					</a>
 				))}
 			</div>
+			<div id="s-appearance"><AppearanceCard /></div>
 			<div id="s-github"><GitHubCard /></div>
 			<div id="s-public"><PublicCICard /></div>
 			<div id="s-heal"><SelfHealCard /></div>
@@ -70,6 +75,111 @@ export function SettingsPage() {
 			<div id="s-instance"><InstanceCard /></div>
 			<div id="s-audit"><AuditCard /></div>
 		</>
+	);
+}
+
+function AppearanceCard() {
+	const {
+		theme,
+		chooseTheme,
+		reduceMotion,
+		chooseMotion,
+		density,
+		chooseDensity,
+		refreshMode,
+		chooseRefreshMode,
+	} = useOutletContext<ShellContext>();
+	return (
+		<Card className="mb-4">
+			<CardHeader title="Appearance" sub="Theme, density, refresh cadence, and motion preferences" />
+			<div className="appearance-body">
+				<div className="appearance-row">
+					<div>
+						<b>Theme</b>
+						<p>Follow system appearance or pin light paper / dark ink.</p>
+					</div>
+					<div className="seg" role="group" aria-label="Theme">
+						{(
+							[
+								["system", "System"],
+								["paper", "Light"],
+								["ink", "Dark"],
+							] as [ThemeChoice, string][]
+						).map(([id, label]) => (
+							<button
+								key={id}
+								type="button"
+								aria-pressed={theme === id}
+								className={theme === id ? "on" : ""}
+								onClick={() => chooseTheme(id)}
+							>
+								{label}
+							</button>
+						))}
+					</div>
+				</div>
+				<div className="appearance-row">
+					<div>
+						<b>Interface density</b>
+						<p>Switch between spacious reading layout and compact operator spacing.</p>
+					</div>
+					<div className="seg" role="group" aria-label="Interface density">
+						{(
+							[
+								["comfortable", "Comfortable"],
+								["compact", "Compact"],
+							] as [DensityChoice, string][]
+						).map(([id, label]) => (
+							<button
+								key={id}
+								type="button"
+								aria-pressed={density === id}
+								className={density === id ? "on" : ""}
+								onClick={() => chooseDensity(id)}
+							>
+								{label}
+							</button>
+						))}
+					</div>
+				</div>
+				<div className="appearance-row">
+					<div>
+						<b>Live refresh cadence</b>
+						<p>Control how frequently live run, fleet, and topology views poll the API.</p>
+					</div>
+					<div className="seg" role="group" aria-label="Live refresh cadence">
+						{(
+							[
+								["fast", "Fast"],
+								["balanced", "Balanced"],
+								["manual", "Manual"],
+							] as [RefreshChoice, string][]
+						).map(([id, label]) => (
+							<button
+								key={id}
+								type="button"
+								aria-pressed={refreshMode === id}
+								className={refreshMode === id ? "on" : ""}
+								onClick={() => chooseRefreshMode(id)}
+							>
+								{label}
+							</button>
+						))}
+					</div>
+				</div>
+				<label className="appearance-row cursor-pointer">
+					<div>
+						<b>Reduce interface motion</b>
+						<p>Disables animated halos, flowing topology pulses, and transitions.</p>
+					</div>
+					<input
+						type="checkbox"
+						checked={reduceMotion}
+						onChange={(e) => chooseMotion(e.target.checked)}
+					/>
+				</label>
+			</div>
+		</Card>
 	);
 }
 

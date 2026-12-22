@@ -101,7 +101,17 @@ export function fleetSites(runners: FleetMapPin[]): Site[] {
 	});
 }
 
-export function FleetMap({ data }: { data: FleetMapResponse }) {
+export function FleetMap({
+	data,
+	tone = "paper",
+	activeSiteKey,
+	onSelectSite,
+}: {
+	data: FleetMapResponse;
+	tone?: "paper" | "stage";
+	activeSiteKey?: string | null;
+	onSelectSite?: (site: Site) => void;
+}) {
 	const nav = useNavigate();
 	const svgRef = useRef<SVGSVGElement>(null);
 	const wrapRef = useRef<HTMLDivElement>(null);
@@ -176,7 +186,11 @@ export function FleetMap({ data }: { data: FleetMapResponse }) {
 	const hovered = hover ? sites.find((s) => s.key === hover) : null;
 
 	// Position the control-plane label away from nearby site rings so short
-	// codes never sit on top of a marker.
+	// codes never sit on top of a marker. Hide it if a site shares the exact hub cell.
+	const hubSharedWithSite = useMemo(
+		() => sites.some((s) => Math.abs(s.x - hx) < 12 * mk && Math.abs(s.y - hy) < 12 * mk),
+		[sites, hx, hy, mk],
+	);
 	const controlLabel = useMemo(() => {
 		const leftBlocked = sites.some(
 			(s) => Math.abs(s.x - (hx - 24 * mk)) < 36 * mk && Math.abs(s.y - hy) < 22 * mk,
@@ -187,43 +201,63 @@ export function FleetMap({ data }: { data: FleetMapResponse }) {
 		return { x: hx - 16 * mk, y: hy + 6 * mk, an: "end" as const };
 	}, [sites, hx, hy, mk]);
 
-	// label side with collision avoidance: sites clustered tightly (e.g.
-	// Prague + Frankfurt) alternate left/right/vertical offsets so short codes
-	// never collide into illegible text.
+	// label side with collision avoidance: check candidate label boxes against
+	// both other site pins and already-placed label boxes so close cities
+	// (e.g. Prague + Frankfurt) never collide.
 	const labelPositions = useMemo(() => {
-		const map = new Map<string, { x: number; y: number; an: "start" | "end" }>();
+		type Box = { x1: number; y1: number; x2: number; y2: number };
+		const boxFor = (c: { x: number; y: number; an: "start" | "middle" | "end" }): Box => {
+			const w = 48 * mk;
+			const h = 20 * mk;
+			const x1 = c.an === "start" ? c.x : c.an === "end" ? c.x - w : c.x - w / 2;
+			return { x1, y1: c.y - h * 0.78, x2: x1 + w, y2: c.y + h * 0.22 };
+		};
+		const overlaps = (a: Box, b: Box) =>
+			a.x1 < b.x2 && a.x2 > b.x1 && a.y1 < b.y2 && a.y2 > b.y1;
+
+		const map = new Map<string, { x: number; y: number; an: "start" | "middle" | "end" }>();
 		const sorted = [...sites].sort((a, b) => a.x - b.x || a.y - b.y);
-		const placed: { x: number; y: number }[] = [];
-		if (control) placed.push({ x: controlLabel.x, y: controlLabel.y });
+		const placed: Box[] = sites.map((s) => ({
+			x1: s.x - 14 * mk,
+			y1: s.y - 14 * mk,
+			x2: s.x + 14 * mk,
+			y2: s.y + 14 * mk,
+		}));
+		if (control && !hubSharedWithSite) placed.push(boxFor(controlLabel));
 		for (const s of sorted) {
-			const preferLeft = s.x > MW * 0.7;
-			const cands: { x: number; y: number; an: "start" | "end" }[] = preferLeft
+			const preferLeft = s.x > MW * 0.7 || sites.some((o) => o.key !== s.key && o.x > s.x && o.x - s.x < 60 * mk && Math.abs(o.y - s.y) < 30 * mk);
+			const cands: { x: number; y: number; an: "start" | "middle" | "end" }[] = preferLeft
 				? [
-						{ x: s.x - 16 * mk, y: s.y + 5 * mk, an: "end" },
-						{ x: s.x + 16 * mk, y: s.y + 5 * mk, an: "start" },
-						{ x: s.x - 14 * mk, y: s.y - 14 * mk, an: "end" },
-						{ x: s.x + 14 * mk, y: s.y + 20 * mk, an: "start" },
+						{ x: s.x - 18 * mk, y: s.y + 5 * mk, an: "end" },
+						{ x: s.x + 18 * mk, y: s.y + 5 * mk, an: "start" },
+						{ x: s.x, y: s.y - 20 * mk, an: "middle" },
+						{ x: s.x, y: s.y + 30 * mk, an: "middle" },
+						{ x: s.x - 14 * mk, y: s.y - 20 * mk, an: "end" },
+						{ x: s.x + 14 * mk, y: s.y + 30 * mk, an: "start" },
 					]
 				: [
-						{ x: s.x + 16 * mk, y: s.y + 5 * mk, an: "start" },
-						{ x: s.x - 16 * mk, y: s.y + 5 * mk, an: "end" },
-						{ x: s.x + 14 * mk, y: s.y - 14 * mk, an: "start" },
-						{ x: s.x - 14 * mk, y: s.y + 20 * mk, an: "end" },
+						{ x: s.x + 18 * mk, y: s.y + 5 * mk, an: "start" },
+						{ x: s.x - 18 * mk, y: s.y + 5 * mk, an: "end" },
+						{ x: s.x, y: s.y - 20 * mk, an: "middle" },
+						{ x: s.x, y: s.y + 30 * mk, an: "middle" },
+						{ x: s.x + 14 * mk, y: s.y - 20 * mk, an: "start" },
+						{ x: s.x - 14 * mk, y: s.y + 30 * mk, an: "end" },
 					];
-			const clear = (c: { x: number; y: number }) =>
-				placed.every((p) => Math.abs(p.x - c.x) > 46 * mk || Math.abs(p.y - c.y) > 18 * mk);
-			const chosen = cands.find(clear) ?? cands[0]!;
-			placed.push({ x: chosen.x, y: chosen.y });
+			const chosen = cands.find((c) => {
+				const b = boxFor(c);
+				return placed.every((p) => !overlaps(b, p));
+			}) ?? cands[0]!;
+			placed.push(boxFor(chosen));
 			map.set(s.key, chosen);
 		}
 		return map;
-	}, [sites, control, controlLabel, mk]);
+	}, [sites, control, hubSharedWithSite, controlLabel, mk]);
 
 	const labelFor = (s: Site) =>
 		labelPositions.get(s.key) ?? { x: s.x + 16 * mk, y: s.y + 5 * mk, an: "start" as const };
 
 	return (
-		<div className="fleetmap" ref={wrapRef}>
+		<div className={tone === "stage" ? "fleetmap fm-stage" : "fleetmap"} ref={wrapRef}>
 			<svg
 				ref={svgRef}
 				viewBox={`${view.x} ${view.y} ${view.w} ${view.h}`}
@@ -313,7 +347,7 @@ export function FleetMap({ data }: { data: FleetMapResponse }) {
 							className="fm-hub"
 							transform={`rotate(45 ${hx} ${hy})`}
 						/>
-						{showLabels && (
+						{showLabels && !hubSharedWithSite && (
 							<text
 								x={controlLabel.x}
 								y={controlLabel.y}
@@ -330,22 +364,43 @@ export function FleetMap({ data }: { data: FleetMapResponse }) {
 				{sites.map((s) => {
 					const l = labelFor(s);
 					const isHover = hover === s.key;
+					const isActive = activeSiteKey === s.key;
+					const markerBg = tone === "stage" ? "var(--stage)" : "var(--paper)";
+					const idleStroke = tone === "stage" ? "var(--stage-text)" : "var(--ink)";
+					const offStroke = tone === "stage" ? "var(--stage-dim)" : "var(--faint)";
+					const selectSite = () => {
+						if (onSelectSite) onSelectSite(s);
+						else nav("/runners");
+					};
 					return (
 						<g
 							key={s.key}
-							className={isHover ? "fm-site-hi" : ""}
+							className={isHover || isActive ? "fm-site-hi" : ""}
+							tabIndex={0}
+							role="button"
+							aria-pressed={onSelectSite ? isActive : undefined}
+							aria-label={`${s.city}: ${s.runners.length} runner${s.runners.length === 1 ? "" : "s"}, ${s.st}`}
 							onPointerEnter={(e) => {
 								e.stopPropagation();
 								setHover(s.key);
 							}}
 							onPointerLeave={() => setHover((h) => (h === s.key ? null : h))}
+							onFocus={() => setHover(s.key)}
+							onBlur={() => setHover((h) => (h === s.key ? null : h))}
+							onKeyDown={(e) => {
+								if (e.key === "Enter" || e.key === " ") {
+									e.preventDefault();
+									e.stopPropagation();
+									selectSite();
+								}
+							}}
 							onClick={(e) => {
 								e.stopPropagation();
 								if (suppressClick.current) {
 									suppressClick.current = false;
 									return;
 								}
-								nav("/runners");
+								selectSite();
 							}}
 							style={{ cursor: "pointer" }}
 						>
@@ -356,15 +411,26 @@ export function FleetMap({ data }: { data: FleetMapResponse }) {
 								height={28 * mk}
 								className="fm-hit"
 							/>
+							{isActive && (
+								<circle
+									cx={s.x}
+									cy={s.y}
+									r={14 * mk}
+									fill="none"
+									stroke={tone === "stage" ? "var(--stage-live-soft)" : "var(--live)"}
+									strokeWidth={2.5 * mk}
+									strokeDasharray={`${4 * mk} ${3 * mk}`}
+								/>
+							)}
 							{s.st === "live" && (
 								<>
-									<circle className="halosvg" cx={s.x} cy={s.y} r={8 * mk} fill="var(--live)" />
+									<circle className="halosvg" cx={s.x} cy={s.y} r={8 * mk} fill={tone === "stage" ? "var(--stage-live-soft)" : "var(--live)"} />
 									<circle
 										cx={s.x}
 										cy={s.y}
 										r={8 * mk}
-										fill="var(--paper)"
-										stroke="var(--live)"
+										fill={markerBg}
+										stroke={tone === "stage" ? "var(--stage-live-soft)" : "var(--live)"}
 										strokeWidth={4 * mk}
 									/>
 								</>
@@ -374,8 +440,8 @@ export function FleetMap({ data }: { data: FleetMapResponse }) {
 									cx={s.x}
 									cy={s.y}
 									r={7 * mk}
-									fill="var(--paper)"
-									stroke="var(--ink)"
+									fill={markerBg}
+									stroke={idleStroke}
 									strokeWidth={3 * mk}
 								/>
 							)}
@@ -384,8 +450,8 @@ export function FleetMap({ data }: { data: FleetMapResponse }) {
 									cx={s.x}
 									cy={s.y}
 									r={7 * mk}
-									fill="var(--paper)"
-									stroke="var(--faint)"
+									fill={markerBg}
+									stroke={offStroke}
 									strokeWidth={2 * mk}
 									strokeDasharray={`${3 * mk} ${3 * mk}`}
 								/>
@@ -405,7 +471,7 @@ export function FleetMap({ data }: { data: FleetMapResponse }) {
 								<text
 									x={l.x}
 									y={l.y}
-									textAnchor={l.an as "start" | "end"}
+									textAnchor={l.an}
 									className="fm-label"
 									style={{ fontSize: 16 * mk }}
 								>
@@ -451,7 +517,13 @@ export function FleetMap({ data }: { data: FleetMapResponse }) {
 							{hovered.jobs.length > 4 && <div>+{hovered.jobs.length - 4} more</div>}
 						</div>
 					)}
-					<div className="fm-tip-hint">click for runners →</div>
+					<div className="fm-tip-hint">
+						{onSelectSite
+							? activeSiteKey === hovered.key
+								? "click to clear site filter"
+								: "click to filter runners"
+							: "click for runners"}
+					</div>
 				</div>
 			)}
 			{unlocated > 0 && (

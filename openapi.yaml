@@ -377,6 +377,12 @@ paths:
     get:
       tags: [projects]
       summary: List projects in the caller's org
+      parameters:
+        - name: summary
+          in: query
+          required: false
+          description: Set to 1 to include batched per-project run summaries and latest default-branch jobs.
+          schema: { type: string, enum: ["1"] }
       responses:
         "200":
           description: Projects
@@ -386,6 +392,9 @@ paths:
                 type: object
                 properties:
                   projects: { type: array, items: { $ref: "#/components/schemas/Project" } }
+                  summaries:
+                    type: object
+                    additionalProperties: true
     post:
       tags: [projects]
       summary: Create a project (admin)
@@ -1839,6 +1848,9 @@ components:
         labels: { type: array, items: { type: string } }
         last_heartbeat_at: { type: string, format: date-time, nullable: true }
         draining: { type: boolean }
+        active_jobs: { type: integer }
+        active_job_list: { type: array, items: { type: object, additionalProperties: true } }
+        egress_24h_bytes: { type: integer, format: int64 }
         icon: { type: string }
         created_at: { type: string, format: date-time }
     SecretSummary:

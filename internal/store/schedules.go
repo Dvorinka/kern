@@ -22,15 +22,21 @@ type ScheduledWorkflow struct {
 // a schedule trigger. Triggers live in plan JSON at parsed->'triggers'.
 func (s *Store) ScheduledWorkflows(ctx context.Context) ([]ScheduledWorkflow, error) {
 	rows, err := s.pool.Query(ctx, `
-		SELECT DISTINCT ON (w.id)
-		       w.id, v.id, v.commit_sha, v.parsed->'triggers'->'schedule',
+		SELECT w.id, v.id, v.commit_sha, v.parsed->'triggers'->'schedule',
 		       p.id, p.org_id, p.slug, p.name, p.provider, p.repo_full_name, p.repo_url,
 		       p.default_branch, p.local_path, p.created_at, p.updated_at
 		FROM workflows w
-		JOIN workflow_versions v ON v.workflow_id = w.id AND v.valid AND v.trusted
 		JOIN projects p ON p.id = w.project_id
-		WHERE v.parsed->'triggers' ? 'schedule' AND NOT w.disabled
-		ORDER BY w.id, v.created_at DESC`)
+		JOIN LATERAL (
+			SELECT id, commit_sha, parsed
+			FROM workflow_versions
+			WHERE workflow_id = w.id AND valid AND trusted
+			ORDER BY created_at DESC
+			LIMIT 1
+		) v ON true
+		WHERE NOT w.disabled
+		  AND v.parsed->'triggers' ? 'schedule'
+		ORDER BY w.id`)
 	if err != nil {
 		return nil, err
 	}

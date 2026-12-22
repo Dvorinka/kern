@@ -6,6 +6,7 @@ import { api } from "../lib/api";
 import { useAuth } from "../lib/auth";
 import type { Deployment, Environment, Project } from "../lib/types";
 import { Button, Card, EmptyState, Input, PageHeader, Spinner } from "../components/ui";
+import { WorkspaceNav } from "../components/fan/workspace-nav";
 import { Row } from "../components/layout";
 import { StatusSq } from "../components/status";
 import { catColor, refName, relTime, shortSha } from "../lib/format";
@@ -46,6 +47,7 @@ export function EnvironmentsPage() {
 
 	return (
 		<>
+			<WorkspaceNav />
 			<PageHeader mark="live"
 				title="Environments"
 				sub="A protected environment can require reviewers, a wait, and a branch pattern"

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -341,6 +342,53 @@ func (s *Store) InFlightJobs(ctx context.Context, orgID uuid.UUID) ([]LiveJob, e
 			return nil, err
 		}
 		out = append(out, j)
+	}
+	return out, rows.Err()
+}
+
+// ActiveJobSummary describes an in-progress job currently leased to a runner.
+type ActiveJobSummary struct {
+	ID           uuid.UUID  `json:"id"`
+	RunID        uuid.UUID  `json:"run_id"`
+	JobKey       string     `json:"job_key"`
+	Key          string     `json:"key"`
+	Name         string     `json:"name"`
+	ProjectSlug  string     `json:"project_slug"`
+	WorkflowName string     `json:"workflow_name"`
+	StartedAt    *time.Time `json:"started_at"`
+	QueuedAt     time.Time  `json:"queued_at"`
+	Status       string     `json:"status"`
+	Environment  string     `json:"environment"`
+}
+
+// RunnerActiveJobSummaries loads in-progress job summaries grouped by runner id in one query.
+func (s *Store) RunnerActiveJobSummaries(ctx context.Context, orgID uuid.UUID, runnerIDs []uuid.UUID) (map[uuid.UUID][]ActiveJobSummary, error) {
+	out := make(map[uuid.UUID][]ActiveJobSummary, len(runnerIDs))
+	if len(runnerIDs) == 0 {
+		return out, nil
+	}
+	rows, err := s.pool.Query(ctx, `
+		SELECT j.runner_id, j.id, j.run_id, j.job_key, j.key, j.name,
+		       p.slug, w.name, j.started_at, j.queued_at, j.status, j.environment
+		FROM jobs j
+		JOIN workflow_runs r ON r.id = j.run_id
+		JOIN workflows w ON w.id = r.workflow_id
+		JOIN projects p ON p.id = r.project_id
+		WHERE p.org_id = $1 AND j.runner_id = ANY($2) AND j.status = 'in_progress'
+		ORDER BY j.started_at ASC NULLS LAST, j.queued_at ASC`, orgID, runnerIDs)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var rid uuid.UUID
+		var sum ActiveJobSummary
+		if err := rows.Scan(&rid, &sum.ID, &sum.RunID, &sum.JobKey, &sum.Key, &sum.Name,
+			&sum.ProjectSlug, &sum.WorkflowName, &sum.StartedAt, &sum.QueuedAt,
+			&sum.Status, &sum.Environment); err != nil {
+			return nil, err
+		}
+		out[rid] = append(out[rid], sum)
 	}
 	return out, rows.Err()
 }

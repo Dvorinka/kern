@@ -135,4 +135,10 @@ func TestMigrationsApply(t *testing.T) {
 	if err := goose.Up(db, "."); err != nil {
 		t.Fatalf("goose up: %v", err)
 	}
+	if err := goose.Down(db, "."); err != nil {
+		t.Fatalf("goose down (latest migration): %v", err)
+	}
+	if err := goose.Up(db, "."); err != nil {
+		t.Fatalf("goose re-up (latest migration): %v", err)
+	}
 }

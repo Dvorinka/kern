@@ -86,7 +86,8 @@ func (s *Server) runsJobs(c *gin.Context) {
 		}
 		ids = append(ids, id)
 	}
-	jobs, err := s.Store.JobsForRuns(c.Request.Context(), ids)
+	user, _ := currentUser(c)
+	jobs, err := s.Store.JobsForRunsInOrg(c.Request.Context(), user.OrgID, ids)
 	if err != nil {
 		s.internalError(c, err)
 		return

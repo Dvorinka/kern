@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -53,6 +54,141 @@ func (s *Store) Projects(ctx context.Context, orgID uuid.UUID) ([]Project, error
 		out = append(out, p)
 	}
 	return out, rows.Err()
+}
+
+// ProjectSummary carries card-level health, latest runs, and the latest
+// default-branch run's jobs so the Projects page loads in a single request.
+type ProjectSummary struct {
+	TotalRuns     int    `json:"total_runs"`
+	CompletedRuns int    `json:"completed_runs"`
+	SuccessRuns   int    `json:"success_runs"`
+	FailedRuns    int    `json:"failed_runs"`
+	ActiveRuns    int    `json:"active_runs"`
+	WorkflowCount int    `json:"workflow_count"`
+	IconPath      string `json:"icon_path,omitempty"`
+	RecentRuns    []Run  `json:"recent_runs"`
+	MainRun       *Run   `json:"main_run,omitempty"`
+	MainJobs      []Job  `json:"main_jobs"`
+}
+
+func (s *Store) ProjectSummaries(ctx context.Context, orgID uuid.UUID, projects []Project) (map[string]ProjectSummary, error) {
+	out := make(map[string]ProjectSummary, len(projects))
+	if len(projects) == 0 {
+		return out, nil
+	}
+	ids := make([]uuid.UUID, len(projects))
+	branchBySlug := make(map[string]string, len(projects))
+	for i, p := range projects {
+		ids[i] = p.ID
+		branchBySlug[p.Slug] = p.DefaultBranch
+		out[p.Slug] = ProjectSummary{RecentRuns: []Run{}, MainJobs: []Job{}}
+	}
+
+	rows, err := s.pool.Query(ctx, `
+		SELECT p.slug,
+		       COALESCE(p.settings->>'icon_path', ''),
+		       (SELECT count(*) FROM workflows w WHERE w.project_id = p.id AND w.path NOT LIKE '.kern/exec/%'),
+		       count(r.id) FILTER (WHERE r.cleared_at IS NULL),
+		       count(r.id) FILTER (WHERE r.cleared_at IS NULL AND r.status = 'completed'),
+		       count(r.id) FILTER (WHERE r.cleared_at IS NULL AND r.conclusion = 'success'),
+		       count(r.id) FILTER (WHERE r.cleared_at IS NULL AND r.conclusion = 'failure'),
+		       count(r.id) FILTER (WHERE r.cleared_at IS NULL AND r.status IN ('awaiting_approval', 'queued', 'in_progress'))
+		FROM projects p
+		LEFT JOIN workflow_runs r ON r.project_id = p.id
+		WHERE p.org_id = $1 AND p.id = ANY($2)
+		GROUP BY p.id, p.slug, p.settings`, orgID, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var slug string
+		sum := ProjectSummary{RecentRuns: []Run{}, MainJobs: []Job{}}
+		if err := rows.Scan(&slug, &sum.IconPath, &sum.WorkflowCount, &sum.TotalRuns,
+			&sum.CompletedRuns, &sum.SuccessRuns, &sum.FailedRuns, &sum.ActiveRuns); err != nil {
+			return nil, err
+		}
+		out[slug] = sum
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+
+	runRows, err := s.pool.Query(ctx, `
+		SELECT `+runSelectCols+`
+		FROM (
+			SELECT id, ROW_NUMBER() OVER (PARTITION BY project_id ORDER BY created_at DESC) AS rn
+			FROM workflow_runs
+			WHERE project_id = ANY($1) AND cleared_at IS NULL
+		) picked
+		JOIN workflow_runs r ON r.id = picked.id
+		JOIN workflows w ON w.id = r.workflow_id
+		JOIN projects p ON p.id = r.project_id
+		WHERE picked.rn <= 10 AND p.org_id = $2
+		ORDER BY r.project_id, r.created_at DESC`, ids, orgID)
+	if err != nil {
+		return nil, err
+	}
+	defer runRows.Close()
+	for runRows.Next() {
+		r, err := scanRun(runRows)
+		if err != nil {
+			return nil, err
+		}
+		sum := out[r.ProjectSlug]
+		sum.RecentRuns = append(sum.RecentRuns, r)
+		out[r.ProjectSlug] = sum
+	}
+	if err := runRows.Err(); err != nil {
+		return nil, err
+	}
+
+	mainIDs := make([]uuid.UUID, 0, len(projects))
+	for slug, sum := range out {
+		if len(sum.RecentRuns) == 0 {
+			continue
+		}
+		branch := branchBySlug[slug]
+		if branch == "" {
+			branch = "main"
+		}
+		var picked *Run
+		for i := range sum.RecentRuns {
+			r := &sum.RecentRuns[i]
+			onBranch := r.Ref == "refs/heads/"+branch || r.Ref == branch
+			if onBranch && strings.EqualFold(r.WorkflowName, "ci") {
+				picked = r
+				break
+			}
+			if onBranch && picked == nil {
+				picked = r
+			}
+		}
+		if picked == nil {
+			picked = &sum.RecentRuns[0]
+		}
+		cp := *picked
+		sum.MainRun = &cp
+		out[slug] = sum
+		mainIDs = append(mainIDs, cp.ID)
+	}
+	if len(mainIDs) > 0 {
+		jobs, err := s.JobsForRunsInOrg(ctx, orgID, mainIDs)
+		if err != nil {
+			return nil, err
+		}
+		byRun := make(map[uuid.UUID][]Job, len(mainIDs))
+		for _, j := range jobs {
+			byRun[j.RunID] = append(byRun[j.RunID], j)
+		}
+		for slug, sum := range out {
+			if sum.MainRun != nil && len(byRun[sum.MainRun.ID]) > 0 {
+				sum.MainJobs = byRun[sum.MainRun.ID]
+				out[slug] = sum
+			}
+		}
+	}
+	return out, nil
 }
 
 // ProjectsByRepoFullName finds projects bound to a provider repo across orgs.

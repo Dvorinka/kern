@@ -140,6 +140,7 @@ func run() int {
 	select {
 	case <-ctx.Done():
 	case err := <-errCh:
+		cancel()
 		log.Error("http server failed", zap.Error(err))
 		return 1
 	}

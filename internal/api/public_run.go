@@ -49,6 +49,9 @@ func (s *Server) getPublicRun(c *gin.Context) {
 }
 
 func (s *Server) publicCIEnabled(ctx context.Context, projectID uuid.UUID) bool {
+	if s.Store == nil {
+		return false
+	}
 	orgID, err := s.Store.ProjectOrg(ctx, projectID)
 	if err != nil {
 		return false
@@ -292,7 +295,12 @@ func (s *Server) postJobCheck(ctx context.Context, run store.Run, job store.Job,
 	var src map[string]any
 	_ = json.Unmarshal(run.Source, &src)
 	repo, _ := src["repo_full_name"].(string)
-	if repo == "" || run.SHA == "" {
+	if repo == "" || run.SHA == "" || shouldSkipGitHubRun(run, src) {
+		return
+	}
+	unlock := s.lockJobCheck(job.ID)
+	defer unlock()
+	if s.isGHSkipped("check", repo, run.SHA) {
 		return
 	}
 	cl, err := s.githubClientForOrg(ctx, run.OrgID, repo)
@@ -318,6 +326,11 @@ func (s *Server) postJobCheck(ctx context.Context, run store.Run, job store.Job,
 		Title:      title, Summary: summary, Text: text,
 		StartedAt: job.StartedAt, CompletedAt: job.CompletedAt,
 	}); err != nil {
+		if s.noteGHError("check", repo, run.SHA, err) {
+			s.Log.Info("job check run suppressed for 15m after GitHub 422",
+				zap.String("repo", repo), zap.String("sha", run.SHA), zap.String("job", job.Key), zap.Error(err))
+			return
+		}
 		s.Log.Warn("job check run failed",
 			zap.String("repo", repo), zap.String("job", job.Key), zap.Error(err))
 	}

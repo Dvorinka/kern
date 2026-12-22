@@ -445,7 +445,7 @@ func (s *Store) RunCounts(ctx context.Context, orgID uuid.UUID, projectID *uuid.
 	var all, running, failed, cancelled, completed, success, median int
 	err := s.pool.QueryRow(ctx, `
 		SELECT count(*),
-		       count(*) FILTER (WHERE r.status IN ('queued', 'in_progress')),
+		       count(*) FILTER (WHERE r.status IN ('awaiting_approval', 'queued', 'in_progress')),
 		       count(*) FILTER (WHERE r.conclusion = 'failure'),
 		       count(*) FILTER (WHERE r.status = 'cancelled' OR r.conclusion = 'cancelled'),
 		       count(*) FILTER (WHERE r.status = 'completed'),
@@ -511,7 +511,7 @@ func (s *Store) RunProjects(ctx context.Context, ids []uuid.UUID) (map[uuid.UUID
 		return out, nil
 	}
 	rows, err := s.pool.Query(ctx,
-		`SELECT id, project_id FROM runs WHERE id = ANY($1)`, ids)
+		`SELECT id, project_id FROM workflow_runs WHERE id = ANY($1)`, ids)
 	if err != nil {
 		return nil, err
 	}
@@ -522,6 +522,37 @@ func (s *Store) RunProjects(ctx context.Context, ids []uuid.UUID) (map[uuid.UUID
 			return nil, err
 		}
 		out[id] = pid
+	}
+	return out, rows.Err()
+}
+
+// JobsForRunsInOrg loads jobs for many runs in one query, scoped to one org.
+func (s *Store) JobsForRunsInOrg(ctx context.Context, orgID uuid.UUID, runIDs []uuid.UUID) ([]Job, error) {
+	if len(runIDs) == 0 {
+		return nil, nil
+	}
+	rows, err := s.pool.Query(ctx, `
+		SELECT j.id, j.run_id, j.job_key, j.key, j.name, j.status, j.conclusion, j.needs, j.runs_on, j.image, j.matrix, j.env,
+		       j.if_condition, j.timeout_seconds, j.continue_on_error, j.fail_fast, j.priority, j.attempt, j.runner_id,
+		       j.queued_at, j.started_at, j.completed_at, j.lease_expires_at, j.error, j.outputs, j.outputs_spec,
+		       j.environment, j.environment_url, j.inputs, j.services, j.permissions, j.metrics, j.classification,
+		       j.runner_name, j.runner_version, j.config_warnings
+		FROM jobs j
+		JOIN workflow_runs r ON r.id = j.run_id
+		JOIN projects p ON p.id = r.project_id
+		WHERE j.run_id = ANY($1) AND p.org_id = $2
+		ORDER BY j.run_id, j.queued_at, j.key`, runIDs, orgID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []Job{}
+	for rows.Next() {
+		j, err := scanJob(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, j)
 	}
 	return out, rows.Err()
 }

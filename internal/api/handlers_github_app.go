@@ -242,6 +242,9 @@ func (s *Server) dbAppClient(ctx context.Context, orgID uuid.UUID, repo string) 
 // repo. Successful resolutions are cached per org+repo so one tenant's app
 // can never be selected for another tenant's repository (#368).
 func (s *Server) dbAppForRepo(ctx context.Context, orgID uuid.UUID, repo string) (*github.App, error) {
+	if s.Store == nil {
+		return nil, nil
+	}
 	key := orgID.String() + "|" + repo
 	s.ghAppsMu.Lock()
 	if id, ok := s.ghRepoApp[key]; ok {
