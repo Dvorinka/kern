@@ -187,6 +187,7 @@ func applyBlock(info updateInfo) string {
 }
 
 func (s *Server) cachedRelease(ctx context.Context, repo string, force bool) updateInfo {
+	const maxStaleAge = 24 * time.Hour
 	for {
 		updateCache.mu.Lock()
 		fresh := !force && time.Now().Before(updateCache.until) && updateCache.info.Repo == repo && !updateCache.info.CheckedAt.IsZero()
@@ -195,7 +196,7 @@ func (s *Server) cachedRelease(ctx context.Context, repo string, force bool) upd
 			updateCache.mu.Unlock()
 			return info
 		}
-		hasStale := !force && updateCache.info.Repo == repo && !updateCache.info.CheckedAt.IsZero()
+		hasStale := !force && updateCache.info.Repo == repo && !updateCache.info.CheckedAt.IsZero() && time.Since(updateCache.info.CheckedAt) < maxStaleAge
 		if hasStale {
 			info := updateCache.info
 			if !updateCache.refreshing {

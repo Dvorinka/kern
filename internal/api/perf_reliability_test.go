@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"sync"
@@ -59,6 +60,78 @@ func TestGHSkipCacheOn422(t *testing.T) {
 	s.ghSkipMu.Unlock()
 	if s.isGHSkipped("check", "o/r", "abc") {
 		t.Fatal("expired entry must be cleared")
+	}
+
+	// Fill cache to ghSkipMax with valid unexpired entries and verify only the
+	// earliest-expiry entry is evicted on overflow.
+	s.ghSkipMu.Lock()
+	s.ghSkipSHA = make(map[string]time.Time, ghSkipMax)
+	now := time.Now()
+	s.ghSkipSHA["check:o/r:oldest"] = now.Add(time.Minute)
+	for i := 1; i < ghSkipMax; i++ {
+		s.ghSkipSHA[fmt.Sprintf("check:o/r:sha-%d", i)] = now.Add(10 * time.Minute)
+	}
+	s.ghSkipMu.Unlock()
+	if !s.noteGHError("check", "o/r", "newest", errors.New("422 No commit found for SHA: newest")) {
+		t.Fatal("expected newest 422 to enter skip cache")
+	}
+	s.ghSkipMu.Lock()
+	gotLen := len(s.ghSkipSHA)
+	s.ghSkipMu.Unlock()
+	if gotLen != ghSkipMax {
+		t.Fatalf("expected cache size %d after single eviction, got %d", ghSkipMax, gotLen)
+	}
+	if s.isGHSkipped("check", "o/r", "oldest") {
+		t.Fatal("expected earliest-expiry entry to be evicted")
+	}
+	if !s.isGHSkipped("check", "o/r", "sha-1") || !s.isGHSkipped("check", "o/r", "newest") {
+		t.Fatal("expected newer valid entries and newly added entry to remain skipped")
+	}
+}
+
+func TestPostJobCheckSerializesPerJob(t *testing.T) {
+	var inFlight, maxInFlight atomic.Int32
+	ghSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		cur := inFlight.Add(1)
+		for {
+			prev := maxInFlight.Load()
+			if cur <= prev || maxInFlight.CompareAndSwap(prev, cur) {
+				break
+			}
+		}
+		time.Sleep(80 * time.Millisecond)
+		inFlight.Add(-1)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"id":1}`))
+	}))
+	defer ghSrv.Close()
+
+	s := &Server{
+		Cfg: &config.Config{},
+		Log: zap.NewNop(),
+		GH:  &github.Resolver{PAT: github.New(ghSrv.URL, "tok")},
+	}
+	src, _ := json.Marshal(map[string]any{"repo_full_name": "owner/repo"})
+	run := store.Run{
+		ID:           uuid.New(),
+		OrgID:        uuid.New(),
+		WorkflowName: "CI",
+		SHA:          "cafebabe",
+		Source:       src,
+	}
+	job := store.Job{ID: uuid.New(), Key: "test", Name: "test", Status: "completed"}
+
+	var wg sync.WaitGroup
+	for range 2 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			s.postJobCheck(context.Background(), run, job, "completed")
+		}()
+	}
+	wg.Wait()
+	if maxInFlight.Load() != 1 {
+		t.Fatalf("expected concurrent postJobCheck calls for the same job to serialize (max 1), got %d", maxInFlight.Load())
 	}
 }
 

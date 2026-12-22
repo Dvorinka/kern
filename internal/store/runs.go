@@ -445,7 +445,7 @@ func (s *Store) RunCounts(ctx context.Context, orgID uuid.UUID, projectID *uuid.
 	var all, running, failed, cancelled, completed, success, median int
 	err := s.pool.QueryRow(ctx, `
 		SELECT count(*),
-		       count(*) FILTER (WHERE r.status IN ('queued', 'in_progress')),
+		       count(*) FILTER (WHERE r.status IN ('awaiting_approval', 'queued', 'in_progress')),
 		       count(*) FILTER (WHERE r.conclusion = 'failure'),
 		       count(*) FILTER (WHERE r.status = 'cancelled' OR r.conclusion = 'cancelled'),
 		       count(*) FILTER (WHERE r.status = 'completed'),

@@ -884,9 +884,7 @@ func (s *Server) finishJob(c *gin.Context) {
 	go func(job store.Job) {
 		defer postCancel()
 		if run, rerr := s.Store.Run(postCtx, job.RunID); rerr == nil {
-			unlock := s.lockJobCheck(job.ID)
 			s.postJobCheck(postCtx, run, job, "completed")
-			unlock()
 		}
 		if s.Orch != nil {
 			if err := s.Orch.AdvanceRun(postCtx, job.RunID); err != nil && s.Log != nil {

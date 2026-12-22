@@ -169,7 +169,16 @@ func (s *Server) noteGHError(kind, repo, sha string, err error) bool {
 			}
 		}
 		if len(s.ghSkipSHA) >= ghSkipMax {
-			clear(s.ghSkipSHA)
+			var oldestKey string
+			var oldestExp time.Time
+			for k, exp := range s.ghSkipSHA {
+				if oldestKey == "" || exp.Before(oldestExp) {
+					oldestKey, oldestExp = k, exp
+				}
+			}
+			if oldestKey != "" {
+				delete(s.ghSkipSHA, oldestKey)
+			}
 		}
 	}
 	s.ghSkipSHA[key] = now.Add(ghSkipTTL)
@@ -195,8 +204,6 @@ func (s *Server) scheduleJobCheck(run store.Run, job store.Job, state string) {
 	case s.jobCheckSem <- struct{}{}:
 		go func() {
 			defer func() { <-s.jobCheckSem }()
-			unlock := s.lockJobCheck(job.ID)
-			defer unlock()
 			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 			defer cancel()
 			s.postJobCheck(ctx, run, job, state)
