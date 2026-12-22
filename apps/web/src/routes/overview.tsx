@@ -1,519 +1,484 @@
-import { useQuery } from "@tanstack/react-query";
-import { Link, useNavigate } from "react-router-dom";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useMemo, useState } from "react";
+import { Link, useNavigate, useOutletContext } from "react-router-dom";
+import { Play } from "lucide-react";
 import { api } from "../lib/api";
-import type { DayCount, FleetMapResponse, OverviewResponse, QueuedJob, Run } from "../lib/types";
+import {
+	fmtSecs,
+	groupRunsByPush,
+	isFanActive,
+	pushFanState,
+	runElapsedSeconds,
+	runFanState,
+	waitingReason,
+	type PushGroup,
+} from "../lib/fan-adapter";
+import { refName, relTime, shortSha } from "../lib/format";
+import type {
+	DayCount,
+	Notification,
+	OverviewResponse,
+	QueuedJob,
+	Run,
+	Runner,
+	UsageResponse,
+} from "../lib/types";
+import type { ShellContext } from "../components/layout";
+import { useRunDetails } from "../components/fingerprint";
+import { LiveFan } from "../components/fan/stage";
+import { ProjectTile, RunGlyph, StateNode, STATE_WORD } from "../components/fan/marks";
 import { Spinner } from "../components/ui";
-import { Fingerprint, jobTint, useRunDetails } from "../components/fingerprint";
-import { FleetMap, fleetSites } from "../components/fleetmap";
-import { RunsChart, type DayPoint } from "../components/runschart";
-import { ActivityMap, type DayTotals } from "../components/activitymap";
-import { duration, projectColor, refName, relTime, seconds, shortSha } from "../lib/format";
 
-const live = (r: Run) => r.status === "in_progress" || r.status === "queued";
+const plural = (n: number, w: string) => `${n} ${w}${n === 1 ? "" : "s"}`;
 
-/* ── run graph: a commit-graph spine behind the recent list.
-	 main/master rides lane 0; every other ref gets its own lane and merges
-	 back into the spine below, like the git log you already read. ── */
-const RH = 68;
-const LX = [16, 40, 64];
-const GW = 80;
-
-function laneOf(runs: Run[]): number[] {
-	const lanes = new Map<string, number>();
-	let next = 1;
-	return runs.map((r) => {
-		const b = refName(r.ref || "") || "main";
-		if (b === "main" || b === "master") return 0;
-		if (!lanes.has(b)) lanes.set(b, Math.min(next++, LX.length - 1));
-		return lanes.get(b)!;
-	});
+interface AttentionItem {
+	id: string;
+	tone: "fail" | "hold" | "off";
+	title: string;
+	why: string;
+	to: string;
+	action?: { label: string; run: () => void };
 }
-
-function graphSVG(runs: Run[], lanes: number[], selId: string | null) {
-	const H = runs.length * RH;
-	const rr = 14;
-	const y = (i: number) => i * RH + RH / 2;
-	let p = "";
-	runs.forEach((_, i) => {
-		const a = lanes[i]!;
-		// continue the lane to the next run on the same ref
-		const same = runs.findIndex((_, j) => j > i && lanes[j] === a);
-		if (same > i) {
-			p += `<path d="M${LX[a]!} ${y(i)}V${y(same)}" fill="none" stroke="var(--ink)" stroke-opacity="${a === 0 ? 1 : 0.5}" stroke-width="${a === 0 ? 3 : 2}" stroke-linecap="round"/>`;
-		} else if (a > 0) {
-			// no more runs on this ref — merge into the next main-lane run below
-			const m = runs.findIndex((_, j) => j > i && lanes[j] === 0);
-			const yb = m > i ? y(m) : H;
-			p += `<path d="M${LX[a]!} ${y(i)}V${yb - rr}Q${LX[a]!} ${yb} ${LX[a]! - rr} ${yb}H${LX[0]}" fill="none" stroke="var(--ink)" stroke-opacity="0.5" stroke-width="2" stroke-linecap="round"/>`;
-		} else if (i === runs.length - 1) {
-			p += `<path d="M${LX[0]} ${y(i)}V${y(i) + 40}" fill="none" stroke="url(#gfade)" stroke-width="3" stroke-linecap="round"/>`;
-		}
-	});
-	let n = "";
-	runs.forEach((r, i) => {
-		const cx = LX[lanes[i]!]!;
-		const cy = y(i);
-		if (r.id === selId) {
-			n += `<circle cx="${cx}" cy="${cy}" r="15" fill="none" stroke="var(--ink)" stroke-width="2"/>`;
-		}
-		if (live(r)) {
-			n += `<circle class="halosvg" cx="${cx}" cy="${cy}" r="8" fill="var(--live)"/><circle cx="${cx}" cy="${cy}" r="8" fill="var(--paper)" stroke="var(--live)" stroke-width="4"/>`;
-		} else if (r.conclusion === "failure" || r.status === "cancelled") {
-			n += `<circle cx="${cx}" cy="${cy}" r="9" fill="var(--err)"/><path d="M${cx - 3.4} ${cy - 3.4}l6.8 6.8M${cx + 3.4} ${cy - 3.4}l-6.8 6.8" stroke="#fff" stroke-width="2.2" stroke-linecap="round"/>`;
-		} else if (r.conclusion === "success" || r.status === "completed") {
-			n += `<circle cx="${cx}" cy="${cy}" r="9" fill="var(--ink)"/><path d="M${cx - 3.6} ${cy + 0.2}l2.6 2.8 4.6-5.6" stroke="var(--paper)" stroke-width="2.2" fill="none" stroke-linecap="round" stroke-linejoin="round"/>`;
-		} else {
-			n += `<circle cx="${cx}" cy="${cy}" r="8" fill="var(--paper)" stroke="var(--ink)" stroke-width="3"/>`;
-		}
-	});
-	return `<svg width="${GW}" height="${H}" viewBox="0 0 ${GW} ${H}" aria-hidden="true"><defs><linearGradient id="gfade" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="var(--ink)"/><stop offset="1" stop-color="var(--ink)" stop-opacity="0"/></linearGradient></defs>${p}${n}</svg>`;
-}
-
-const mmss = (ms: number) =>
-	`${Math.floor(ms / 60000)}:${String(Math.floor((ms % 60000) / 1000)).padStart(2, "0")}`;
-
-const SEL_KEY = "kern-sel-run";
 
 export function OverviewPage() {
 	const nav = useNavigate();
-	const [selRun, setSelRun] = useState<string | null>(() => sessionStorage.getItem(SEL_KEY));
-	const { data, isLoading, dataUpdatedAt } = useQuery({
+	const qc = useQueryClient();
+	const { openRun, paused, togglePlayback, pollMs } = useOutletContext<ShellContext>();
+
+	const { data, isLoading } = useQuery({
 		queryKey: ["overview"],
 		queryFn: () => api.get<OverviewResponse>("/overview"),
-		refetchInterval: 5000,
+		refetchInterval: pollMs(5000),
 	});
 	const { data: runsData } = useQuery({
-		queryKey: ["runs", "all"],
-		queryFn: () => api.get<{ runs: Run[]; total: number }>("/runs?limit=100"),
-		refetchInterval: 8000,
+		queryKey: ["runs", "overview"],
+		queryFn: () => api.get<{ runs: Run[]; total: number }>("/runs?limit=60"),
+		refetchInterval: pollMs(5000),
 	});
-	const { data: fleetMap } = useQuery({
-		queryKey: ["fleetmap"],
-		queryFn: () => api.get<FleetMapResponse>("/instance/map"),
-		refetchInterval: 4000,
+	const { data: runnersData } = useQuery({
+		queryKey: ["runners"],
+		queryFn: () => api.get<{ runners: Runner[] }>("/runners"),
+		refetchInterval: pollMs(5000),
 	});
-	const { data: meta } = useQuery({
-		queryKey: ["meta"],
-		queryFn: () => api.get<{ name: string; version: string; env: string }>("/meta"),
-		staleTime: Number.POSITIVE_INFINITY,
-	});
-	// Per-day aggregates come from the table — the chart and activity map
-	// show real history instead of the tail of the paged runs list.
-	const { data: dayCounts } = useQuery({
-		queryKey: ["day-counts", 70],
-		queryFn: () => api.get<{ days: DayCount[] }>("/runs/day-counts?days=70"),
-		refetchInterval: 30000,
-	});
-	// The live queue, server-side — replaces per-run detail fan-out.
 	const { data: queueData } = useQuery({
 		queryKey: ["queue"],
 		queryFn: () => api.get<{ jobs: QueuedJob[] }>("/jobs?status=queued"),
-		refetchInterval: 4000,
+		refetchInterval: pollMs(4000),
+	});
+	const { data: notifData } = useQuery({
+		queryKey: ["notifications"],
+		queryFn: () => api.get<{ notifications: Notification[] }>("/notifications"),
+		refetchInterval: pollMs(15000),
+	});
+	const { data: dayCounts } = useQuery({
+		queryKey: ["day-counts", 14],
+		queryFn: () => api.get<{ days: DayCount[] }>("/runs/day-counts?days=14"),
+		refetchInterval: pollMs(30000),
+	});
+	const { data: usageData } = useQuery({
+		queryKey: ["usage", 14],
+		queryFn: () => api.get<UsageResponse>("/usage?days=14"),
+		refetchInterval: pollMs(60000),
+	});
+
+	const approveRun = useMutation({
+		mutationFn: (runId: string) => api.post(`/runs/${runId}/approve`),
+		onSuccess: () => {
+			qc.invalidateQueries({ queryKey: ["runs"] });
+			qc.invalidateQueries({ queryKey: ["overview"] });
+			qc.invalidateQueries({ queryKey: ["notifications"] });
+		},
+	});
+	const approveFix = useMutation({
+		mutationFn: (n: Notification) => api.post(`/jobs/${n.job_id}/remediate`, { step: n.step }),
+		onSuccess: () => {
+			qc.invalidateQueries({ queryKey: ["notifications"] });
+			qc.invalidateQueries({ queryKey: ["runs"] });
+		},
 	});
 
 	const runs = useMemo(() => runsData?.runs ?? [], [runsData]);
-	const liveRuns = useMemo(() => runs.filter(live), [runs]);
-	const recent = useMemo(() => runs.slice(0, 7), [runs]);
-	// job timings power the mini traces and the queue — fan out detail reads
-	const detailRuns = useMemo(
-		() => [...new Map([...liveRuns, ...recent].map((r) => [r.id, r])).values()],
-		[liveRuns, recent],
-	);
-	const details = useRunDetails(detailRuns);
-	const detailOf = (id: string) => details[detailRuns.findIndex((r) => r.id === id)]?.data;
+	const detailSlice = useMemo(() => runs.slice(0, 40), [runs]);
+	const details = useRunDetails(detailSlice);
+	const jobsByRun = useMemo(() => {
+		const m = new Map<string, ReturnType<typeof useRunDetails>[number]["data"]["jobs"]>();
+		detailSlice.forEach((r, i) => {
+			const jobs = details[i]?.data?.jobs;
+			if (jobs) m.set(r.id, jobs);
+		});
+		return m;
+	}, [detailSlice, details]);
 
-	// The legend mirrors the actual job names on screen — collapsing shard
-	// suffixes ("test (shard 1/3)" -> "test") so sharded runs don't duplicate.
-	const legendJobs = useMemo(() => {
-		const seen = new Set<string>();
-		for (const d of details) {
-			for (const j of d.data?.jobs ?? []) {
-				if (j.name) {
-					const base = j.name
-						.replace(/\s*@\s+\S+$/i, "")
-						.replace(/\s*\(shard\s+\d+\/\d+\)$/i, "")
-						.trim();
-					if (base) seen.add(base);
-				}
+	const pushes = useMemo(
+		() =>
+			groupRunsByPush(
+				runs,
+				jobsByRun as Map<string, NonNullable<ReturnType<typeof useRunDetails>[number]["data"]["jobs"]>>,
+			),
+		[runs, jobsByRun],
+	);
+	const runners = useMemo(() => runnersData?.runners ?? [], [runnersData]);
+	const queued = useMemo(() => queueData?.jobs ?? [], [queueData]);
+	const finished = useMemo(() => pushes.filter((p) => !isFanActive(pushFanState(p))).slice(0, 7), [pushes]);
+
+	const attention = useMemo<AttentionItem[]>(() => {
+		const out: AttentionItem[] = [];
+		const seenRun = new Set<string>();
+		for (const r of runs) {
+			if (r.status === "awaiting_approval") {
+				seenRun.add(r.id);
+				out.push({
+					id: `appr-${r.id}`,
+					tone: "hold",
+					title: `${r.project_slug} awaits approval`,
+					why: `${r.workflow_name} #${r.run_number} on ${refName(r.ref)}, ${relTime(r.created_at)}.`,
+					to: `/runs/${r.id}`,
+					action: { label: "Approve", run: () => approveRun.mutate(r.id) },
+				});
 			}
 		}
-		return [...seen].slice(0, 4);
-	}, [details]);
-
-	// Server aggregates → chart points + activity cells. Buckets are UTC
-	// days; the ?day= drill-down parses the same instant server-side.
-	const { day, totals } = useMemo(() => {
-		const byDay = new Map<string, DayPoint>();
-		const tmap = new Map<string, DayTotals>();
-		for (const c of dayCounts?.days ?? []) {
-			const p =
-				byDay.get(c.day) ??
-				(() => {
-					const d: DayPoint = {
-						label: new Date(`${c.day}T00:00:00Z`).toLocaleDateString(undefined, {
-							month: "short",
-							day: "numeric",
-						}),
-						dayISO: `${c.day}T00:00:00Z`,
-						total: 0,
-						failed: 0,
-						cancelled: 0,
-						projects: [],
-						today: false,
-					};
-					byDay.set(c.day, d);
-					return d;
-				})();
-			p.total += c.total;
-			p.failed += c.failed;
-			p.cancelled += c.cancelled;
-			p.projects.push({ slug: c.project, count: c.total });
-			const t = tmap.get(c.day) ?? { date: c.day, total: 0, failed: 0, cancelled: 0, live: 0 };
-			t.total += c.total;
-			t.failed += c.failed;
-			t.cancelled += c.cancelled;
-			t.live += c.live;
-			tmap.set(c.day, t);
+		for (const n of notifData?.notifications ?? []) {
+			if (n.kind === "remediation" && n.job_id) {
+				out.push({
+					id: n.id,
+					tone: "hold",
+					title: n.title,
+					why: `${n.sub || "Suggested fix ready"} / ${relTime(n.created_at)}`,
+					to: n.href,
+					action: { label: "Approve fix", run: () => approveFix.mutate(n) },
+				});
+			} else if (n.kind === "webhook_failed") {
+				out.push({
+					id: n.id,
+					tone: "fail",
+					title: n.title,
+					why: `${n.sub || "Inbound delivery failed"} / ${relTime(n.created_at)}`,
+					to: "/deliveries",
+				});
+			}
 		}
-		const todayKey = new Date().toISOString().slice(0, 10);
-		const days = [...byDay.values()]
-			.sort((a, b) => a.dayISO.localeCompare(b.dayISO))
-			.slice(-14);
-		days.forEach((d) => {
-			d.today = d.dayISO.slice(0, 10) === todayKey;
-			d.projects.sort((a, b) => b.count - a.count);
-		});
-		return { day: days, totals: [...tmap.values()] };
-	}, [dayCounts]);
-	const lanes = useMemo(() => laneOf(recent), [recent]);
-	const sites = useMemo(() => fleetSites(fleetMap?.runners ?? []), [fleetMap]);
+		// Surface broken main/default-branch workflows until a newer run passes.
+		const seenWf = new Set<string>();
+		for (const r of runs) {
+			const branch = refName(r.ref);
+			if (branch !== "main" && branch !== "master") continue;
+			const key = `${r.project_slug}/${r.workflow_name}`;
+			if (seenWf.has(key)) continue;
+			const st = runFanState(r, jobsByRun.get(r.id));
+			if (st === "live" || st === "queued" || st === "cancelled") continue;
+			seenWf.add(key);
+			if (st === "failed" && !seenRun.has(r.id)) {
+				out.push({
+					id: `fail-${r.id}`,
+					tone: "fail",
+					title: `${r.project_slug} ${branch} is broken`,
+					why: `${r.workflow_name} #${r.run_number} failed, ${relTime(r.completed_at ?? r.created_at)}.`,
+					to: `/runs/${r.id}`,
+				});
+			}
+		}
+		for (const r of runners) {
+			if (r.status === "offline") {
+				out.push({
+					id: `off-${r.id}`,
+					tone: "off",
+					title: `${r.name} is offline`,
+					why: `Last seen ${relTime(r.last_heartbeat_at)}. ${r.os} ${r.arch}.`,
+					to: `/runners?runner=${r.id}`,
+				});
+			} else if (r.claims_paused) {
+				out.push({
+					id: `gate-${r.id}`,
+					tone: "hold",
+					title: `${r.name} paused claims`,
+					why: `Gate active: ${r.claims_paused}.`,
+					to: `/runners?runner=${r.id}`,
+				});
+			}
+		}
+		if ((data?.webhooks?.failed_24h ?? 0) > 0 && !out.some((x) => x.to === "/deliveries")) {
+			out.push({
+				id: "wh-fail",
+				tone: "fail",
+				title: `${plural(data!.webhooks!.failed_24h, "webhook")} failed in 24h`,
+				why: data?.webhooks?.last_error || "Check inbound deliveries.",
+				to: "/deliveries",
+			});
+		}
+		return out.slice(0, 8);
+	}, [runs, notifData, runners, data, jobsByRun, approveRun, approveFix]);
 
-	if (isLoading || !data) return <Spinner />;
-	const o = data.overview;
-	// Same UTC-day bucket the chart marks "today" — counting the fetched
-	// run page would cap this KPI at the list's limit.
-	const todayKey = new Date().toISOString().slice(0, 10);
-	const runsToday = totals.find((t) => t.date === todayKey)?.total ?? 0;
-	const successRate = o.runs_total ? Math.round((o.runs_success / o.runs_total) * 100) : null;
+	if (isLoading && !data) return <Spinner />;
 
-	const kpis: { k: string; v: string; vs?: string; c: string; to: string }[] = [
-		{ k: "runs today", v: String(runsToday), c: `${o.runs_total} total`, to: "/runs" },
-		{
-			k: "passed",
-			v: successRate != null ? `${successRate}%` : "—",
-			c: `${o.runs_failure} failed of ${o.runs_total}`,
-			to: "/usage",
-		},
-		{
-			k: "median run",
-			v: o.avg_run_seconds ? seconds(o.avg_run_seconds) : "—",
-			c: `queue p95 ${o.p95_queue_seconds ? seconds(o.p95_queue_seconds) : "—"}`,
-			to: "/runs?tab=running",
-		},
-		{
-			k: "queue wait",
-			v: o.jobs_queued ? String(o.jobs_queued) : "0",
-			c: o.jobs_queued ? "jobs waiting" : "clear",
-			to: "/runs?tab=running",
-		},
-		{
-			k: "runners",
-			v: `${o.runners_online}`,
-			vs: `/${o.runners_total}`,
-			c: o.jobs_running ? `${o.jobs_running} jobs running` : "fleet idle",
-			to: "/runners",
-		},
-	];
-
-	// the real queue, server-side claim order
-	const queued = queueData?.jobs ?? [];
-
-	const pick = (id: string) => {
-		sessionStorage.setItem(SEL_KEY, id);
-		setSelRun(id);
-		nav(`/runs/${id}`);
-	};
+	const running =
+		data?.overview.jobs_running ?? runners.reduce((n, r) => n + (r.active_jobs ?? 0), 0);
+	const free = runners.reduce(
+		(n, r) =>
+			n +
+			(r.status === "online" && !r.draining
+				? Math.max(0, (r.concurrency ?? 1) - (r.active_jobs ?? 0))
+				: 0),
+		0,
+	);
 
 	return (
 		<>
-			{(data.webhooks?.failed_24h ?? 0) > 0 && (
-				<div
-					className="panel rowlink mb-4 flex flex-wrap cursor-pointer items-center gap-3 px-5 py-3.5"
-					onClick={() => nav("/deliveries")}
-				>
-					<span className="sq bad shrink-0" />
-					<span className="min-w-0 flex-1 text-[13px] text-[var(--dim)]">
-						<span className="font-medium text-[var(--err)]">
-							{data.webhooks!.failed_24h} webhook{data.webhooks!.failed_24h === 1 ? "" : "s"}
-						</span>{" "}
-						failed in the last 24h — pushes may not have become runs.
-						{data.webhooks!.last_error && (
-							<span className="block truncate font-mono text-[11px] text-[var(--faint)]">
-								{data.webhooks!.last_error}
-							</span>
+			<header className="fan-head overview-head">
+				<div>
+					<h1>
+						{running ? `${plural(running, "job")} running` : "The fleet is idle"}
+						{queued.length > 0 && (
+							<>
+								, <span className="overview-waiting">{queued.length} waiting</span>
+							</>
 						)}
-					</span>
-					<button className="lnk ml-auto shrink-0" onClick={() => nav("/deliveries")}>
-						Deliveries
+					</h1>
+					<p>
+						{queued.length
+							? waitingReason(queued, runners)
+							: `Nothing is waiting. ${plural(free, "slot")} free for the next push.`}
+					</p>
+				</div>
+				<div className="acts">
+					<button type="button" className="btn solid" onClick={() => openRun()}>
+						<Play size={15} aria-hidden="true" /> Run a workflow
 					</button>
 				</div>
-			)}
+			</header>
 
-			<div className="panel kpis">
-				{kpis.map((k) => (
-					<Link className="kpi rowlink" key={k.k} to={k.to}>
-						<div className="k">{k.k}</div>
-						<div className="v">
-							{k.v}
-							{k.vs ? <small>{k.vs}</small> : null}
-						</div>
-						<div className="c fl">{k.c}</div>
-					</Link>
-				))}
-			</div>
+			<LiveFan
+				pushes={pushes}
+				runners={runners}
+				queued={queued}
+				paused={paused}
+				togglePlayback={togglePlayback}
+			/>
 
-			<div className="ov">
-				{/* left — recent runs on the commit graph */}
-				<div className="panel ovl">
-					<div className="phead">
-						<span className="pt">Recent runs</span>
-						<span className="r">
-							live, newest first
-							<span className="hidden sm:inline">
-								· updated {relTime(new Date(dataUpdatedAt).toISOString())}
-							</span>
-							{meta?.name && <span className="hidden sm:inline">· {meta.name.toLowerCase()}</span>}
-						</span>
+			<div className="fan-split overview-split">
+				<section className="sheet attention-sheet">
+					<div className="sheethead">
+						<h2>
+							Needs you <span className="section-count">{attention.length}</span>
+						</h2>
 					</div>
-					<div className="key">
-						{legendJobs.map((name, i) => (
-							<span key={name}>
-								<i className={`sw h${(i % 3) + 1}`} />
-								{name}
-							</span>
-						))}
-						<Link to="/runs" className="keygo">
-							All runs
-						</Link>
-					</div>
-					{recent.length === 0 && (
-						<div className="emptynote">
-							No runs yet — push to a wired repo or trigger a workflow.
-						</div>
+					{attention.length === 0 && (
+						<p className="fan-empty-inline">Nothing needs a decision right now.</p>
 					)}
-					<div className="rl">
-						<div
-							className="rlg"
-							dangerouslySetInnerHTML={{ __html: graphSVG(recent, lanes, selRun) }}
-						/>
-						{recent.map((r) => (
-							<div
-								key={r.id}
-								className={`rw${r.id === selRun ? " sel" : ""}`}
-								role="link"
-								tabIndex={0}
-								onClick={() => pick(r.id)}
-								onKeyDown={(e) => {
-									if (e.key === "Enter") pick(r.id);
-								}}
-							>
-								<div style={{ minWidth: 0 }}>
-									<div className="t">
-										<span>
-											{r.commit_message?.split("\n")[0] ||
-												`${r.workflow_name} #${r.run_number}`}
-										</span>
-									</div>
-									<div className="m">
-										<b>
-											<span style={{ color: jobTint(r.workflow_name) }}>
-												{r.workflow_name}
-											</span>{" "}
-											#{r.run_number}
-										</b>
-										<span>{refName(r.ref)}</span>
-										<code className="font-mono">{shortSha(r.sha)}</code>
-										<Link
-											to={`/projects/${r.project_slug}`}
-											onClick={(e) => e.stopPropagation()}
-											className="lnk"
-											style={{ color: projectColor(r.project_slug) }}
-										>
-											{r.project_slug}
-										</Link>
-									</div>
-								</div>
-								<div
-									className={`du ${live(r) ? "live" : r.conclusion === "failure" ? "fail" : ""}`}
-								>
-									{duration(r.started_at, r.completed_at)}
-									<small>{live(r) ? "now" : relTime(r.created_at)}</small>
-								</div>
-								<Fingerprint run={r} jobs={detailOf(r.id)?.jobs} small tinted className="fp" />
+					{attention.map((n) => (
+						<div className={`need ${n.tone}`} key={n.id}>
+							<i aria-hidden="true" />
+							<div>
+								<Link to={n.to}>{n.title}</Link>
+								<small>{n.why}</small>
 							</div>
-						))}
-					</div>
-				</div>
-
-				{/* right — live runs, the fleet, and the shape of the work */}
-				<div className="stack">
-					{liveRuns.length > 0 && (
-						<div className="panel">
-							<div className="phead">
-								<span className="pt">Live now</span>
-								<span className="r">
-									{liveRuns.length} run{liveRuns.length === 1 ? "" : "s"} across the fleet
-								</span>
-							</div>
-							{liveRuns.slice(0, 10).map((r) => (
-								<div
-									key={r.id}
-									className="lrow"
-									role="link"
-									tabIndex={0}
-									onClick={() => pick(r.id)}
-									onKeyDown={(e) => {
-										if (e.key === "Enter") pick(r.id);
-									}}
-								>
-									<i className="sq live" />
-									<div className="lt2">
-										<div className="t">
-											{r.commit_message?.split("\n")[0] ||
-												`${r.workflow_name} #${r.run_number}`}
-										</div>
-										<div className="m">
-											{r.workflow_name} #{r.run_number} · {refName(r.ref)} · {shortSha(r.sha)} ·{" "}
-											{r.project_slug}
-											{(detailOf(r.id)?.jobs ?? []).filter(
-												(j) => j.status === "in_progress" || j.status === "waiting",
-											).length > 0 &&
-												` · ${(detailOf(r.id)?.jobs ?? [])
-													.filter((j) => j.status === "in_progress" || j.status === "waiting")
-													.map((j) => j.name)
-													.join(", ")} running`}
-										</div>
-									</div>
-									<div className="du live">
-										{duration(r.started_at ?? r.created_at, null)}
-										<small>now</small>
-									</div>
-									<Fingerprint
-										run={r}
-										jobs={detailOf(r.id)?.jobs}
-										small
-										tinted
-										className="fp"
-									/>
-								</div>
-							))}
-							{liveRuns.length > 10 && (
-								<Link className="qrow rowlink dim" to="/runs?tab=running">
-									+{liveRuns.length - 10} more live — watch them all
-								</Link>
+							{n.action && (
+								<button type="button" className="btn" onClick={n.action.run}>
+									{n.action.label}
+								</button>
 							)}
 						</div>
-					)}
+					))}
+				</section>
 
-					{fleetMap && (
-						<div className="panel">
-							<div className="phead">
-								<span className="pt">Fleet</span>
-								<span className="r">
-									{`${sites.length} site${sites.length === 1 ? "" : "s"} · arcs are live jobs`}
-									<Link to="/runners" className="keygo">
-										Manage
-									</Link>
-								</span>
-							</div>
-							<div className="map">
-								<FleetMap data={fleetMap} />
-							</div>
-							<div className="mapfoot">
-								{sites.map((s) => (
-									<span className="chip2" key={s.key}>
-										<i
-											className={`sq ${s.st === "live" ? "live" : s.st === "idle" ? "idle" : "dim"}`}
-										/>
-										{s.code} · {s.runners.length} runner{s.runners.length === 1 ? "" : "s"}
-										{s.st === "live" ? ` · ${s.jobs.length} live` : s.st === "off" ? " · down" : ""}
-									</span>
-								))}
-								{fleetMap.control && (
-									<span className="chip2">
-										<i className="sq ok" />
-										{siteLabel(fleetMap.control.city)} · control plane
-									</span>
-								)}
-							</div>
-							{o.jobs_queued ? (
-								<Link className="emptynote rowlink block" to="/runs?tab=running">
-									{o.jobs_queued} job{o.jobs_queued === 1 ? "" : "s"} queued for a runner —
-									click to watch.
-								</Link>
-							) : null}
-						</div>
-					)}
-
-					<div className="duo">
-						<div className="panel">
-							<div className="phead">
-								<span className="pt">Runs per day</span>
-								<span className="r">14d bars · 10w grid</span>
-							</div>
-							<RunsChart days={day} version={meta?.version} />
-							<ActivityMap counts={totals} weeks={10} />
-						</div>
-						<div className="panel">
-							<div className="phead">
-								<span className="pt">Queue</span>
-								<span className="r">
-									{o.jobs_queued} job{o.jobs_queued === 1 ? "" : "s"} waiting
-								</span>
-							</div>
-							<div className="qwrap">
-								{queued.length === 0 && (
-									<div className="qrow dim">nothing waiting — the fleet is clear</div>
-								)}
-								{queued.slice(0, 5).map((j) => (
-									<Link
-										to={`/runs/${j.run_id}?job=${encodeURIComponent(j.job_key || j.id)}`}
-										className="qrow rowlink"
-										key={j.id}
-									>
-										<i
-											className="sw"
-											style={{
-												background: jobTint(j.job_key || j.name),
-												borderColor: jobTint(j.job_key || j.name),
-											}}
-										/>
-										<div>
-											<b>{j.name}</b>
-											<small>
-												{j.status === "waiting_approval"
-													? "needs an approval"
-													: j.needs.length
-														? `waits for ${j.needs.join(", ")}`
-														: `waiting for a runner · ${j.project_slug}`}
-											</small>
-										</div>
-										<span className="wt">
-											~{mmss(Date.now() - Date.parse(j.queued_at))}
-										</span>
-									</Link>
-								))}
-								{queued.length > 5 && (
-									<div className="qrow dim">+{queued.length - 5} more waiting</div>
-								)}
-							</div>
-						</div>
+				<section className="sheet recent-sheet">
+					<div className="sheethead">
+						<h2>Recent pushes</h2>
+						<Link to="/runs">All runs</Link>
 					</div>
-				</div>
+					{finished.length === 0 && <p className="fan-empty-inline">No completed pushes yet.</p>}
+					{finished.map((p) => (
+						<CompactPushRow key={p.id} push={p} onOpen={(id) => nav(`/runs/${id}`)} />
+					))}
+				</section>
+
+				<FortnightChart
+					dayCounts={dayCounts?.days ?? []}
+					usageDays={usageData?.usage.days ?? []}
+					onPickDay={(dayKey) => nav(`/runs?day=${encodeURIComponent(`${dayKey}T00:00:00Z`)}`)}
+				/>
 			</div>
 		</>
 	);
 }
 
-const siteLabel = (city: string) => city.replace(/\s.*/, "").slice(0, 3).toLowerCase() || "hub";
+export function CompactPushRow({
+	push,
+	onOpen,
+	inProject,
+}: {
+	push: PushGroup;
+	onOpen: (runId: string) => void;
+	inProject?: boolean;
+}) {
+	const s = pushFanState(push);
+	const main = push.runs.find((r) => runFanState(r, push.jobsByRun.get(r.id)) === s) ?? push.runs[0]!;
+	return (
+		<div
+			className={inProject ? "fan-push compact bare" : "fan-push compact"}
+			role="link"
+			tabIndex={0}
+			onClick={() => onOpen(main.id)}
+			onKeyDown={(e) => {
+				if (e.key === "Enter" || e.key === " ") {
+					e.preventDefault();
+					onOpen(main.id);
+				}
+			}}
+		>
+			<StateNode state={s} size={19} />
+			{!inProject && <ProjectTile slug={push.project} size={30} />}
+			<div className="two">
+				<Link to={`/runs/${main.id}`} className="t" onClick={(e) => e.stopPropagation()}>
+					{push.title}
+				</Link>
+				<small>
+					{!inProject && <b>{push.project}</b>}
+					<span>{refName(push.ref)}</span>
+					{inProject && <code>{shortSha(push.sha)}</code>}
+					<span>{relTime(new Date(push.at).toISOString())}</span>
+				</small>
+			</div>
+			<div className="chips">
+				{push.runs.slice(0, 3).map((r) => {
+					const rs = runFanState(r, push.jobsByRun.get(r.id));
+					return (
+						<Link
+							key={r.id}
+							to={`/runs/${r.id}`}
+							className={`chip ${rs}`}
+							onClick={(e) => e.stopPropagation()}
+							title={`${r.workflow_name} #${r.run_number}: ${STATE_WORD[rs]}`}
+						>
+							<RunGlyph run={r} jobs={push.jobsByRun.get(r.id)} height={26} />
+							<span>
+								<b>{r.workflow_name}</b>
+								<small>{rs === "failed" ? "failed" : fmtSecs(runElapsedSeconds(r))}</small>
+							</span>
+						</Link>
+					);
+				})}
+				{push.runs.length > 3 && <span className="chip-more">+{push.runs.length - 3}</span>}
+			</div>
+		</div>
+	);
+}
+
+type ChartMeasure = "runs" | "minutes" | "failed";
+
+function FortnightChart({
+	dayCounts,
+	usageDays,
+	onPickDay,
+}: {
+	dayCounts: DayCount[];
+	usageDays: UsageResponse["usage"]["days"];
+	onPickDay: (dayKey: string) => void;
+}) {
+	const [measure, setMeasure] = useState<ChartMeasure>("runs");
+	const [hover, setHover] = useState<number | null>(null);
+	const [selected, setSelected] = useState<number | null>(null);
+
+	const points = useMemo(() => {
+		const map = new Map<string, { day: string; total: number; failed: number; minutes: number }>();
+		for (let i = 13; i >= 0; i--) {
+			const d = new Date(Date.now() - i * 86_400_000).toISOString().slice(0, 10);
+			map.set(d, { day: d, total: 0, failed: 0, minutes: 0 });
+		}
+		for (const c of dayCounts) {
+			const slot = map.get(c.day);
+			if (slot) {
+				slot.total += c.total;
+				slot.failed += c.failed;
+			}
+		}
+		for (const u of usageDays) {
+			const key = u.date.slice(0, 10);
+			const slot = map.get(key);
+			if (slot) slot.minutes += u.billable_minutes;
+		}
+		return [...map.values()];
+	}, [dayCounts, usageDays]);
+
+	const valueOf = (p: (typeof points)[number]) =>
+		measure === "runs" ? p.total : measure === "minutes" ? p.minutes : p.failed;
+	const top = Math.max(1, ...points.map(valueOf));
+	const idx = hover ?? selected ?? points.length - 1;
+	const cur = points[idx]!;
+	const fmtDay = (d: string) =>
+		new Date(`${d}T00:00:00Z`).toLocaleDateString("en", { month: "short", day: "numeric" });
+	const describe = (p: (typeof points)[number]) =>
+		measure === "runs"
+			? `${p.total} runs, ${p.failed} failed`
+			: measure === "minutes"
+				? `${p.minutes} runner min`
+				: `${p.failed} failed runs`;
+
+	return (
+		<section className="sheet history-sheet">
+			<div className="sheethead">
+				<h2>Last 14 days</h2>
+				<div className="seg" role="group" aria-label="Measure">
+					{(
+						[
+							["runs", "Runs"],
+							["minutes", "Minutes"],
+							["failed", "Failures"],
+						] as const
+					).map(([id, label]) => (
+						<button key={id} type="button" aria-pressed={measure === id} onClick={() => setMeasure(id)}>
+							{label}
+						</button>
+					))}
+				</div>
+			</div>
+			<p className="chartsay">
+				<b>{idx === points.length - 1 && hover == null && selected == null ? "Today" : fmtDay(cur.day)}</b>{" "}
+				{describe(cur)}
+				<Link to="/usage" className="chart-usage-link">
+					Full usage
+				</Link>
+			</p>
+			<div className="chart" onMouseLeave={() => setHover(null)}>
+				{points.map((d, i) => {
+					const val = valueOf(d);
+					const failH = measure === "runs" ? (d.failed / top) * 100 : measure === "failed" ? (d.failed / top) * 100 : 0;
+					const mainH =
+						measure === "runs"
+							? ((d.total - d.failed) / top) * 100
+							: measure === "minutes"
+								? (d.minutes / top) * 100
+								: 0;
+					return (
+						<button
+							key={d.day}
+							type="button"
+							className={idx === i && (hover != null || selected != null) ? "on" : hover == null && selected == null ? "" : "off"}
+							aria-pressed={selected === i}
+							aria-label={`${fmtDay(d.day)}: ${describe(d)}`}
+							onMouseEnter={() => setHover(i)}
+							onFocus={() => setHover(i)}
+							onBlur={() => setHover(null)}
+							onClick={() => {
+								setSelected(selected === i ? null : i);
+								if (val > 0 && selected === i) onPickDay(d.day);
+							}}
+						>
+							{failH > 0 && <i className="bad" style={{ height: `${Math.max(4, failH)}%` }} />}
+							{mainH > 0 && <i style={{ height: `${Math.max(4, mainH)}%` }} />}
+							{val === 0 && <i className="zero" style={{ height: "3px" }} />}
+						</button>
+					);
+				})}
+			</div>
+			<div className="chartaxis">
+				<span>{fmtDay(points[0]!.day)}</span>
+				{measure === "runs" && (
+					<span className="keys">
+						<i /> Passed <i className="bad" /> Failed
+					</span>
+				)}
+				<span>Today</span>
+			</div>
+		</section>
+	);
+}

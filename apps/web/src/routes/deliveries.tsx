@@ -4,6 +4,7 @@ import { ChevronDown, ChevronRight, Webhook } from "lucide-react";
 import { api } from "../lib/api";
 import type { WebhookDelivery } from "../lib/types";
 import { EmptyState, PageHeader, Spinner, cn } from "../components/ui";
+import { WorkspaceNav } from "../components/fan/workspace-nav";
 import { StatusSq } from "../components/status";
 import { CopyButton } from "./settings";
 import { catColor, relTime } from "../lib/format";
@@ -35,6 +36,7 @@ export function DeliveriesPage() {
 
 	return (
 		<>
+			<WorkspaceNav />
 			<PageHeader mark="build" title="Webhooks" sub="Provider deliveries received by the control plane" />
 			{isLoading ? (
 				<Spinner />

@@ -104,10 +104,14 @@ export function LogView({
 	stepId,
 	active,
 	header,
+	focusErrorSeq,
+	seekShare,
 }: {
 	stepId: string;
 	active: boolean;
 	header?: string;
+	focusErrorSeq?: number;
+	seekShare?: number | null;
 }) {
 	const [text, setText] = useState("");
 	const [lines, setLines] = useState<LLine[]>([]);
@@ -306,6 +310,38 @@ export function LogView({
 		setFollow(false);
 		logRef.current?.querySelector(`#L${CSS.escape(String(n))}`)?.scrollIntoView();
 	}, [parsed]);
+
+	// Jump to the first error line (fallback last line) when requested.
+	useEffect(() => {
+		if (!focusErrorSeq || focusErrorSeq <= 0 || parsed.length === 0) return;
+		const target = parsed.find((l) => l.lvl === "err") ?? parsed[parsed.length - 1]!;
+		setQ("");
+		setLvl("");
+		setSelLine(target.n);
+		setFollow(false);
+		requestAnimationFrame(() => {
+			logRef.current?.querySelector(`#L${CSS.escape(String(target.n))}`)?.scrollIntoView({
+				block: "center",
+			});
+		});
+	}, [focusErrorSeq, parsed]);
+
+	// Seek proportionally into the loaded log when the timeline slider or click sets a share.
+	useEffect(() => {
+		if (seekShare == null || parsed.length === 0) return;
+		const clamped = Math.max(0, Math.min(1, seekShare));
+		const lineNo = Math.max(
+			1,
+			Math.min(parsed.length, Math.round(clamped * (parsed.length - 1)) + 1),
+		);
+		setSelLine(lineNo);
+		setFollow(false);
+		requestAnimationFrame(() => {
+			logRef.current?.querySelector(`#L${CSS.escape(String(lineNo))}`)?.scrollIntoView({
+				block: "center",
+			});
+		});
+	}, [seekShare, parsed]);
 
 	const copyAll = async () => {
 		try {

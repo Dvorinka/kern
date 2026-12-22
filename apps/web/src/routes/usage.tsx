@@ -4,6 +4,7 @@ import { useMemo, useState } from "react";
 import { api } from "../lib/api";
 import type { UsageResponse } from "../lib/types";
 import { ActivityMap } from "../components/activitymap";
+import { WorkspaceNav } from "../components/fan/workspace-nav";
 import { Card, CardHeader, EmptyState, PageHeader, Spinner, cn } from "../components/ui";
 import { projectColor, seconds } from "../lib/format";
 
@@ -43,6 +44,10 @@ export function UsagePage() {
 	}, new Map<string, import("../components/activitymap").DayTotals>());
 
 	const u = data?.usage;
+	const uDays = u?.days ?? [];
+	const uProjects = u?.projects ?? [];
+	const uRunners = u?.runners ?? [];
+	const uFailures = u?.failures ?? [];
 	const t = u?.totals;
 	const successRate = t && t.runs > 0 ? `${Math.round((t.runs_success / t.runs) * 100)}%` : "—";
 
@@ -90,6 +95,7 @@ export function UsagePage() {
 
 	return (
 		<>
+			<WorkspaceNav />
 			<PageHeader mark="web"
 				title="Usage"
 				sub="What the fleet consumed — and what GitHub-hosted runners would have billed for the same work. Billable minutes round each job up to the whole minute, exactly as GitHub meters."
@@ -118,7 +124,7 @@ export function UsagePage() {
 						))}
 					</div>
 
-					<MinutesChart u={u} days={days} />
+					<MinutesChart daysList={uDays} days={days} />
 
 					<div className="mt-4 grid grid-cols-[3fr_2fr] items-stretch gap-4 max-lg:grid-cols-1">
 						<div className="panel">
@@ -128,10 +134,10 @@ export function UsagePage() {
 							</div>
 							<ActivityMap counts={[...dayTotals.values()]} weeks={14} />
 						</div>
-						<ShareDonut u={u} />
+						<ShareDonut projects={uProjects} />
 					</div>
 
-					{u.failures.length > 0 && (
+					{uFailures.length > 0 && (
 						<Card className="mt-4">
 							<CardHeader
 								title="Failure causes"
@@ -151,7 +157,7 @@ export function UsagePage() {
 									</tr>
 								</thead>
 								<tbody>
-									{u.failures.map((f) => (
+									{uFailures.map((f) => (
 										<tr key={f.kind}>
 											<td className="lead font-mono text-xs">
 												<Link
@@ -173,7 +179,7 @@ export function UsagePage() {
 					<div className="mt-4 grid grid-cols-2 items-start gap-4 max-lg:grid-cols-1">
 						<Card>
 							<CardHeader title="By project" sub="runner time" />
-							{u.projects.length === 0 ? (
+							{uProjects.length === 0 ? (
 								<EmptyState title="No completed jobs in this window." />
 							) : (
 								<table className="tbl">
@@ -186,7 +192,7 @@ export function UsagePage() {
 										</tr>
 									</thead>
 									<tbody>
-										{u.projects.map((p) => (
+										{uProjects.map((p) => (
 											<tr key={p.slug}>
 												<td className="lead">
 													<Link
@@ -219,7 +225,7 @@ export function UsagePage() {
 						</Card>
 						<Card>
 							<CardHeader title="By runner" sub="jobs claimed" />
-							{u.runners.length === 0 ? (
+							{uRunners.length === 0 ? (
 								<EmptyState title="No runner activity in this window." />
 							) : (
 								<table className="tbl">
@@ -231,7 +237,7 @@ export function UsagePage() {
 										</tr>
 									</thead>
 									<tbody>
-										{u.runners.map((r) => (
+										{uRunners.map((r) => (
 											<tr key={r.name}>
 												<td className="lead">
 													<Link to="/runners" className="lnk">
@@ -253,11 +259,11 @@ export function UsagePage() {
 	);
 }
 
-function MinutesChart({ u, days }: { u: UsageResponse["usage"]; days: number }) {
+function MinutesChart({ daysList, days }: { daysList: UsageResponse["usage"]["days"]; days: number }) {
 	const nav = useNavigate();
 	// Backfill days the fleet was idle so the axis reads as a real calendar.
 	const buckets = useMemo(() => {
-		const byDate = new Map(u.days.map((d) => [d.date.slice(0, 10), d]));
+		const byDate = new Map(daysList.map((d) => [d.date.slice(0, 10), d]));
 		const out: { label: string; date: string; mins: number; failed: number; today: boolean }[] = [];
 		for (let i = days - 1; i >= 0; i--) {
 			const d = new Date();
@@ -273,7 +279,7 @@ function MinutesChart({ u, days }: { u: UsageResponse["usage"]; days: number }) 
 			});
 		}
 		return out;
-	}, [u, days]);
+	}, [daysList, days]);
 
 	const max = Math.max(...buckets.map((b) => b.mins), 1);
 	const yMax = Math.max(Math.ceil(max / 5) * 5, 5);
@@ -332,17 +338,17 @@ function MinutesChart({ u, days }: { u: UsageResponse["usage"]; days: number }) 
 // Runner-time share by project as a donut — each slice wears the project's
 // identity colour, same as the runs chart and the project links everywhere.
 // Hover or legend-focus isolates a slice; click opens the project.
-function ShareDonut({ u }: { u: UsageResponse["usage"] }) {
+function ShareDonut({ projects }: { projects: UsageResponse["usage"]["projects"] }) {
 	const nav = useNavigate();
 	const [active, setActive] = useState<number | null>(null);
 	const total = Math.max(
-		u.projects.reduce((n, p) => n + p.seconds, 0),
+		projects.reduce((n, p) => n + p.seconds, 0),
 		1,
 	);
 	const R = 42;
 	const C = 2 * Math.PI * R;
 	let acc = 0;
-	const sel = active != null ? u.projects[active] : null;
+	const sel = active != null ? projects[active] : null;
 	return (
 		<div className="panel">
 			<div className="phead">
@@ -352,7 +358,7 @@ function ShareDonut({ u }: { u: UsageResponse["usage"] }) {
 			<div className="donut">
 				<svg viewBox="0 0 120 120" className="dsvg">
 					<circle cx="60" cy="60" r={R} fill="none" stroke="var(--raise2)" strokeWidth="18" />
-					{u.projects.map((p, i) => {
+					{projects.map((p, i) => {
 						const frac = p.seconds / total;
 						const dash = frac * C;
 						const dim = active != null && active !== i;
@@ -395,13 +401,13 @@ function ShareDonut({ u }: { u: UsageResponse["usage"] }) {
 								{minutes(total)}
 							</text>
 							<text x="60" y="70" textAnchor="middle" className="dk">
-								{u.projects.length} project{u.projects.length === 1 ? "" : "s"}
+								{projects.length} project{projects.length === 1 ? "" : "s"}
 							</text>
 						</>
 					)}
 				</svg>
 				<div className="dleg">
-					{u.projects.slice(0, 6).map((p, i) => (
+					{projects.slice(0, 6).map((p, i) => (
 						<Link
 							key={p.slug}
 							to={`/projects/${p.slug}`}

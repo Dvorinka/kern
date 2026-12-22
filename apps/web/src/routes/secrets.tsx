@@ -5,6 +5,7 @@ import { Code2, Copy, KeyRound, Pencil, Trash2 } from "lucide-react";
 import { api } from "../lib/api";
 import type { Environment, Project, ProjectVar, SecretSummary } from "../lib/types";
 import { Button, Card, EmptyState, Input, PageHeader, Spinner } from "../components/ui";
+import { WorkspaceNav } from "../components/fan/workspace-nav";
 import { catColor, projectColor, relTime } from "../lib/format";
 
 // Secrets are scoped org → project → environment. The API filters by
@@ -146,6 +147,7 @@ export function SecretsPage() {
 
 	return (
 		<>
+			<WorkspaceNav />
 			<PageHeader mark="ok"
 				title="Secrets"
 				sub={`Encrypted at rest; delivered only to trusted runs and masked in logs — showing ${scopeLabel}`}

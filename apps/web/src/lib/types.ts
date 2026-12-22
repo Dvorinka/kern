@@ -24,6 +24,19 @@ export interface Project {
   updated_at: string;
 }
 
+export interface ProjectSummary {
+  total_runs: number;
+  completed_runs: number;
+  success_runs: number;
+  failed_runs: number;
+  active_runs: number;
+  workflow_count: number;
+  icon_path?: string;
+  recent_runs: Run[];
+  main_run?: Run | null;
+  main_jobs: Job[];
+}
+
 export interface Workflow {
   id: string;
   project_id: string;
@@ -227,6 +240,20 @@ export interface RunDetail {
   workflow: { id: string; path: string; name: string; commit_sha: string };
 }
 
+export interface ActiveJobSummary {
+  id: string;
+  run_id: string;
+  job_key: string;
+  key: string;
+  name: string;
+  project_slug: string;
+  workflow_name: string;
+  started_at: string | null;
+  queued_at: string;
+  status: string;
+  environment: string;
+}
+
 export interface Runner {
   id: string;
   name: string;
@@ -262,6 +289,7 @@ export interface Runner {
   env: Record<string, string>;
   created_at: string;
   active_jobs?: number;
+  active_job_list?: ActiveJobSummary[];
   // Live claim-gate reasons (disk,memory,overload); '' = claiming normally.
   claims_paused?: string;
   // Fork-tier proxy traffic this runner carried in the last 24h, summed

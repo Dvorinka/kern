@@ -985,7 +985,10 @@ export interface paths {
         /** List projects in the caller's org */
         get: {
             parameters: {
-                query?: never;
+                query?: {
+                    /** @description Set to 1 to include batched per-project run summaries and latest default-branch jobs. */
+                    summary?: "1";
+                };
                 header?: never;
                 path?: never;
                 cookie?: never;
@@ -1000,6 +1003,9 @@ export interface paths {
                     content: {
                         "application/json": {
                             projects?: components["schemas"]["Project"][];
+                            summaries?: {
+                                [key: string]: unknown;
+                            };
                         };
                     };
                 };
@@ -5761,6 +5767,12 @@ export interface components {
             /** Format: date-time */
             last_heartbeat_at?: string | null;
             draining?: boolean;
+            active_jobs?: number;
+            active_job_list?: {
+                [key: string]: unknown;
+            }[];
+            /** Format: int64 */
+            egress_24h_bytes?: number;
             icon?: string;
             /** Format: date-time */
             created_at?: string;
