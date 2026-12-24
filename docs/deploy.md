@@ -28,11 +28,19 @@ Copy `.env.example` to `/opt/kern/.env` and fill in:
   `KERN_GITHUB_WEBHOOK_SECRET` — see section 3.
 - Optional: `KERN_RUNNER_CONCURRENCY` (jobs in parallel on this runner; unset
   means one worker per CPU, and `1` gives that single job every CPU unless
-  `KERN_JOB_CPUS` is set), `KERN_RUNNER_LOAD_GATE` (pause claiming above n×CPU
-  load), `KERN_JOB_CPUS` (unset shares the host equally across the workers),
-  `KERN_JOB_MEMORY`, `KERN_LOG_RETENTION`, `KERN_CACHE_MAX_AGE`. A job opts
-  into several runners with `strategy.split` (a count, or `auto` for the sum
-  of online CPUs that match `runs-on`). Each shard is a full checkout.
+  `KERN_JOB_CPUS` is set), `KERN_RUNNER_LOAD_GATE` (pause claiming above n*CPU
+  load), `KERN_RUNNER_PSI_GATE` (Linux cgroup v2 PSI `some avg10` gate; pair
+  with `--cgroupns host` on containerized agents),
+  `KERN_RUNNER_MEM_LIMIT_BYTES` (explicit memory budget for runners inside
+  memory-capped containers/VMs), `KERN_RUNNER_CACHE_MAX_BYTES`,
+  `KERN_CACHE_CODEC` (`zstd` or `gzip`), `KERN_GIT_MIRRORS` (toggle bare-mirror
+  checkouts), `KERN_JOB_CPUS` (unset shares the host equally across the
+  workers), `KERN_JOB_MEMORY`, `KERN_LOG_RETENTION`, `KERN_SOURCE_RETENTION`,
+  `KERN_CACHE_MAX_AGE`, `SENTRY_DSN`/`SENTRY_ENVIRONMENT` (Rustrak/Sentry error
+  reporting), and `OTEL_EXPORTER_OTLP_ENDPOINT`/`OTEL_EXPORTER_OTLP_PROTOCOL`/
+  `OTEL_EXPORTER_OTLP_HEADERS` (OTLP/HTTP tracing). A job opts into several
+  runners with `strategy.split` (a count, or `auto` for the sum of free slots
+  matching `runs-on`). Each shard is a full checkout.
 - `KERN_GEOIP_URL` — egress-IP lookup for the dashboard fleet map (default
   `https://ipwho.is/{ip}`; ipapi.co-shaped endpoints also parse). The API
   resolves each runner's connecting

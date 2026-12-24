@@ -27,6 +27,26 @@ capabilities, and web UI/UX.
 | [#377](https://github.com/Dvorinka/kern/issues/377) | Agentic CI & MCP Superpowers: Streamable HTTP MCP (2025-03-26/06-18), annotations/resources/prompts, failure bundles, sandboxed repro/exec, scoped agent tokens & autonomous CI-fixer loop | enhancement, bug, go |
 | [#378](https://github.com/Dvorinka/kern/issues/378) | Web UI/UX: Fix broken rerun/undrain/log-truncation/SSE bugs, eliminate 150-request fan-out storm, improve accessibility & polish run/fleet UX | bug, enhancement, accessibility, javascript |
 
+## Resolution Ledger (Updated 2026-12-24, `v0.30.0`)
+
+All 11 audit issues (`#368`-`#378`) were closed through the `v0.18.0`-`v0.30.0`
+PR waves (`#380`-`#519`), with the following residual sub-items carried into
+[ROADMAP.md](../../ROADMAP.md) so agents never re-implement closed work:
+
+| Issue | Status as of `v0.30.0` | Remaining Items Mapped to `ROADMAP.md` |
+| --- | --- | --- |
+| `#368` Security & isolation | Shipped (PR `#380`, `#517`, migration `0047`) | `GET /api/v1/exec/:id` moved to `admin` (`R1.7`); exhaustive two-org test suite (`R7.2`) |
+| `#369` Cache & storage | Shipped (PR `#394`, `#400`, `#402`, `#403`) | Streaming `S3.Append` part-manifest + HA `ghcache` persistence (`R4.4`) |
+| `#370` Runner reliability | Shipped (PR `#386`, `#387`, `#432`, `#436`) | Lease renewal timeout/retry hardening (`R1.5`); optional PTY for `kern ssh` (`R8.2`) |
+| `#371` Workflow & GHA compat | Shipped (PR `#388`, `#390`) | Dynamic `fromJSON` matrix (`R3.1`), `max-parallel` + job concurrency (`R3.2`), `merge_group` + PR `paths` (`R3.3`), caller `strategy`/`concurrency` + dispatch defaults (`R3.4`), OIDC `id-token` (`R3.5`), extra shells + cache paths (`R3.6`), GitHub Deployments sync (`R6.1`) |
+| `#372` Parallelism & speed | Shipped (PR `#391`, `#456`, `#519`, migration `0048`) | Pull policy + cached image metadata + parallel boot (`R4.1`), bridge-privileged services (`R4.2`), cache-aware affinity + warm pool (`R4.3`), phase timings (`R4.5`) |
+| `#373` Auto-healing & resilience | Shipped (PR `#393`, `#415`, `#457`, `#458`, `#487`) | DB-backed rolling runner rollout + version quarantine (`R5.1`), service TCP probes + recreate (`R5.2`), authoritative OOM + sharper `network` rules (`R5.3`), flaky test ingestion/quarantine (`R5.4`) |
+| `#374` API, DB & observability | Shipped (`0039`/`0048`, `stepLogBus`, Sentry/OTel) | `ClaimJob` `LISTEN/NOTIFY` (`R1.1`), tick HTTP decoupling (`R1.2`), `workflow_versions` dedup (`R1.3`), ignored webhook trimming (`R1.4`), `runners` HOT updates (`R1.5`), OTLP/traceparent + `prometheus/client_golang` (`R7.4`) |
+| `#375` CLI bugs & contract | Shipped (PR `#383`, `#384`, `#385`, `#448`, `#449`) | `docsync` cleanup (`R1.7`); `kern compose up` (`R8.2`) |
+| `#376` CLI v2 power-user | Shipped (PR `#395`, `#399`, `#401`, `#477`) | `optimize --profile` flamegraph (`R4.5`); `kern tests flakes` (`R5.4`); `kern deployments`/`releases` (`R6.2`, `R6.3`) |
+| `#377` Agentic CI & MCP | Shipped (PR `#396`, `#398`, `#447`, 27 tools) | `ci.failure.actionable` dispatch + `kern_exec_repro` (`R8.1`) |
+| `#378` Web UI/UX | Shipped (PR `#397`, Fan console `#519`) | `oxfmt` + Vitest + CI `web` job (`R1.6`), OpenAPI client migration (`R2.1`), invites/notify/bulk runner UI + member gating (`R2.2`), Playwright E2E (`R2.3`) |
+
 ## Issue #368 — Security: Fix multi-tenant org isolation bypasses, fork token exposure, grant/RBAC holes, and secret masking gaps
 
 ### Summary

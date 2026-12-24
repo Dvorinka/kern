@@ -6,8 +6,10 @@ Every row below names the code that enforces it. Where a guarantee does not
 exist, this document says so.
 
 Scope: single KERN control plane, jobs executed by `kern-runner` agents on
-Docker hosts. Multi-org tenant isolation is a separate audit (see
-`docs/production.md` roadmap).
+Docker or host executors. Multi-org `org_id` tenant isolation landed across
+store/API/MCP/exec/artifacts (`#368`); tightening `GET /api/v1/exec/:id` to
+`admin` (`R1.7`) and the exhaustive two-org test suite (`R7.2`) are tracked
+in [ROADMAP.md](../ROADMAP.md).
 
 ## Trust tiers
 
@@ -15,11 +17,11 @@ Trust is assigned when a run is created and stored on `runs.trust_level`.
 
 | Tier | Assigned when | Executor profile |
 | --- | --- | --- |
-| `trusted` | `push`, `schedule`, `release`-class triggers, `pull_request_target`, manual/API runs (default), same-repo `pull_request` when the project's `pr_trust` setting is on | **privileged** — see below |
+| `trusted` | `push`, `schedule`, `release`-class triggers, `pull_request_target`, manual/API runs (default), same-repo `pull_request` when the project's `pr_trust` setting is on | **privileged** - see below |
 | `protected` | manual/API opt-in only | **privileged** |
 | `deployment` | manual/API opt-in only | sandboxed, but secrets-eligible |
-| `pull_request` | `pull_request` event, same-repo head, `pr_trust` off | sandboxed, no secrets, no token, full egress |
-| `fork` | `pull_request` event, fork head (`head.repo.fork` or different full name) | sandboxed, no secrets, no token, **allowlisted egress** |
+| `pull_request` | `pull_request` event, same-repo head, `pr_trust` off | sandboxed, no repo secrets, forced read-only `GITHUB_TOKEN`, full egress |
+| `fork` | `pull_request` event, fork head (`head.repo.fork` or different full name) | sandboxed, no repo secrets, forced read-only `GITHUB_TOKEN`, **allowlisted egress** |
 
 `pull_request_target` cannot be subscribed as a GitHub App event; a
 `pull_request` delivery synthesizes it and the run executes the base repo's
@@ -196,10 +198,21 @@ For trust levels where `secretsEligibleTrust` holds (everything except
   downward (`admin`→`write`→`read`). A workflow can narrow, never widen.
   A ceiling granting nothing the installation holds fails the mint; the
   job then runs without `GITHUB_TOKEN` (logged, not faked).
-- No `permissions:` block → the token carries the installation's default
+- No `permissions:` block -> the token carries the installation's default
   grants for that repository (GitHub's permissive-default parity).
-- `fork`/`pull_request` runs receive no token and no secrets —
-  `jobSecrets` returns `blocked: true`.
+- `fork`/`pull_request` runs receive NO repository secrets (`jobSecrets`
+  returns `blocked: true`), while they DO receive a forced **read-only**
+  `GITHUB_TOKEN` (`permissions:` block ignored, GitHub parity so API-backed
+  actions such as `paths-filter` or `github-script` work).
+
+Additional hardening shipped since `v0.18`:
+- `workflow_versions.trusted` isolates untrusted PR and ad-hoc `kern exec`
+  YAML from `LatestWorkflowVersion`, cron schedules, and runner prime runs.
+- `::add-mask::` and chunked boundary masking prevent split-chunk secret leaks.
+- `KERN_RUNNER_MEM_LIMIT_BYTES` bounds memory claim gates inside memory-capped
+  containers/VMs.
+- `KERN_GIT_MOUNT` exposes the bare-mirror cache read-only to sibling scanner
+  containers (`#459`).
 
 The runner injects `GITHUB_TOKEN` through the same env-file path as
 secrets, so shell steps, JS actions and docker-action containers all see

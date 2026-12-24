@@ -15,13 +15,13 @@ repository to the first end-to-end milestone (M0–M3) and sketches the later ph
 | Backend | Go 1.27, modular monolith, Gin, zap | `cmd/api`, `cmd/runner`; scheduler runs in-process until multi-instance control planes are tested |
 | Database | PostgreSQL 16+, versioned SQL migrations (goose) | Source of truth for workflow/job state; transactional claiming |
 | Query layer | pgx v5, hand-written typed store | Deviation from the skill default (sqlc): the query surface is still moving. ADR in `docs/architecture.md`; sqlc adoption deferred, not rejected |
-| Queue | PostgreSQL only | `FOR UPDATE SKIP LOCKED`, leases, heartbeats. No in-memory authoritative queue |
-| Execution | Docker, one container per job | no host socket, read-only root, dropped capabilities, resource limits |
-| Blobs | `blobs.Store` interface; filesystem driver now, S3/MinIO driver next | Logs and artifacts are never stored in relational columns |
-| Frontend | **React 19 + Vite + TypeScript strict + Tailwind + TanStack Query + Lucide** | React per user instruction, overriding the SolidJS line in `project.md` |
-| API contract | OpenAPI 3.1 spec → generated TypeScript client (`openapi-typescript` + `openapi-fetch`) | Deferred: the spec was never written; `apps/web/src/lib/api.ts` is hand-maintained. Tracked in `docs/production.md` |
-| Auth | argon2id passwords, HMAC-signed HttpOnly session cookie, hashed API tokens | Better Auth (Node) cannot run inside a Go control plane; ADR required |
-| Observability | zap structured logs, Prometheus text `/metrics`, OTel hooks | OTel collector is optional, not required to run |
+| Queue | PostgreSQL only | `FOR UPDATE SKIP LOCKED`, leases, heartbeats, `not_before` retry backoff. No in-memory authoritative queue (`ClaimJob` `LISTEN/NOTIFY` tracked in `ROADMAP.md` `R1.1`) |
+| Execution | Docker, one container per job | no host socket on untrusted tiers, read-only root, dropped capabilities, resource limits; host executor for trusted macOS/Windows |
+| Blobs | `blobs.Store` interface; filesystem driver and S3/MinIO driver | `internal/blobs/s3.go` supports streaming multipart `Put` and presigned transfers; streaming `Append` part-manifest tracked in `ROADMAP.md` `R4.4` |
+| Frontend | **React 19 + Vite + TypeScript strict + Tailwind v4 + TanStack Query + Lucide** | React per user instruction, overriding the SolidJS line in `project.md`. Fan console design live across 15 routes |
+| API contract | OpenAPI 3.1 spec -> generated TypeScript client (`openapi-typescript` + `openapi-fetch`) | Implemented (`openapi.yaml`, `TestOpenAPIRouteParity`, `apps/web/src/lib/api.gen.ts`). Remaining migration off hand-maintained `lib/api.ts` tracked in `ROADMAP.md` `R2.1` |
+| Auth | argon2id passwords, HMAC-signed HttpOnly session cookie, hashed API tokens | Better Auth (Node) cannot run inside a Go control plane; ADR-002. Generic OIDC planned in `ROADMAP.md` `R7.1` |
+| Observability | zap structured logs, Prometheus text `/metrics`, Sentry/Rustrak, OTLP/HTTP Maple | Both Sentry and OTLP are opt-in via env (`SENTRY_DSN`, `OTEL_EXPORTER_OTLP_ENDPOINT`); hardening tracked in `ROADMAP.md` `R7.4` |
 | Task runner | `just` + Docker Compose | `just dev`, `just test`, `just migrate` |
 
 ## 3. Architecture
@@ -73,19 +73,7 @@ JobResult{conclusion,exitCode,outputs,stepResults,error}
 
 ## 6. GitHub Actions compatibility scope
 
-See `docs/compatibility.md` for the maintained matrix. v1 implements: triggers `push`,
-`pull_request`, `workflow_dispatch`, `schedule` (model only), `repository_dispatch`; `needs`,
-outputs, `env`, `secrets`, `vars`, matrices with include/exclude/fail-fast, `if`/expressions,
-`continue-on-error`, `timeout-minutes`, `concurrency`, `run` steps, checkout, job containers
-later, step and job outputs, file commands (`GITHUB_ENV`, `GITHUB_OUTPUT`, `GITHUB_PATH`,
-`GITHUB_STEP_SUMMARY`), annotations, masking.
-
-Done since: composite actions (local + remote), JavaScript actions (`node*` → pinned Node 20), Docker actions (`docker://` + Dockerfile), reusable workflows (`jobs.<id>.uses`, inputs/outputs/boundary job), service containers (per-job network + health waits). Not yet: caller `strategy`/`concurrency`/secrets-maps, OIDC.
-
-Operator updates: org setting `auto_update` (`off`|`on`, default off). A release is applied only when it carries `kern-update.json` signed by the compiled-in ed25519 key. The API does not replace its own container. Compose profile `update` runs `deployments/kern-updater.sh`, which fast-forwards `master` and rebuilds the API and the compose runner. Runners with `KERN_RUNNER_UPDATE=1` pull the manifest's GHCR digest and replace themselves, one at a time. A `dev` stamp and an unsigned release are not applied.
-Environment protection is implemented: approvals, a reviewer list, a wait, and selected branch patterns (see `docs/compatibility.md`);
-artifact and cache actions are partial. Each unsupported construct produces an explicit
-diagnostic; it is never silently ignored.
+See `docs/compatibility.md` for the maintained matrix and `ROADMAP.md` Phase 3 for remaining gaps. Implemented: triggers `push`, `pull_request`, `pull_request_target`, `workflow_dispatch`, `release`, `repository_dispatch`, `workflow_run`, `schedule` (5-field UTC cron), `each_runner`; `needs`, outputs, `env`, `secrets`, `vars`, matrices with include/exclude/fail-fast, `strategy.split`, `if`/expressions, `continue-on-error`, `timeout-minutes`, `concurrency` (including `cancel-in-progress` and auto-concurrency), `permissions:` clamping, `run` steps, native `checkout`/`cache`/artifact actions, file commands (`GITHUB_ENV`, `GITHUB_OUTPUT`, `GITHUB_PATH`, `GITHUB_STEP_SUMMARY`), annotations (`::error::`/`::warning::`/`::notice::`/`::debug::`), masking (`::add-mask::`, chunked masker), fork-tier egress allowlist, composite actions (local + remote), JavaScript actions (`node*` -> pinned Node), Docker actions (`docker://` + trusted `Dockerfile`), reusable workflows (`jobs.<id>.uses`, inputs/outputs/boundary job, `secrets: inherit` + explicit maps), service containers (per-job network + `ports` + `credentials` + health waits), and environment protection (approvals, reviewers, wait timer, branch patterns). Not yet: dynamic `fromJSON` matrix, `strategy.max-parallel`, `jobs.<id>.concurrency`, `merge_group`, PR `paths` filters, caller `strategy`/`concurrency`, OIDC `id-token` (all tracked in `ROADMAP.md` Phase 3). Each unsupported construct produces an explicit diagnostic; it is never silently ignored.
 
 ## 7. Milestones
 
@@ -97,9 +85,13 @@ diagnostic; it is never silently ignored.
 | M3 | React dashboard: overview, runs, run detail with DAG and live logs, runners | DONE — overview, projects, runs (+DAG/SSE logs/summaries), runners, secrets, artifacts, cache, environments, usage, audit, settings all live |
 | M4 | GitHub App: install, webhooks, discovery, checks, summaries, rerun/cancel | DONE — RS256 JWT → installation tokens, push/pull_request/pull_request_target deliveries, statuses + check-runs as `kern-ci[bot]`, manifest Connect flow, fork approval gate. Verified live on `kern.example.com` (2026-11-04/05) |
 | M5 | Actions (composite/JS/Docker), reusable workflows, services, artifacts, caches, environments | DONE — composite local+remote, `node*` on pinned Node 20 (pre/post lifecycle hooks), `docker://` + Dockerfile actions, `jobs.<id>.uses` with inputs/outputs, per-job service networks with health waits. Residual diagnostics documented in `docs/compatibility.md` (caller strategy/secrets-maps, service ports/volumes) |
-| M6 | Distributed cache, BuildKit, warm pools, cache-aware placement | measured queue-wait and cache-hit improvements |
-| M7 | Registry, releases, packages, deployments, approvals, rollback | idempotent publish retries proven |
-| M8 | Hardening, backup/restore, docs, upgrade path, security audit | operational runbooks + scorecard |
+| M6 | Distributed cache, BuildKit, warm pools, cache-aware placement | IN PROGRESS - persistent tool caches, bare mirrors, shared BuildKit, zstd/S3 `Put`/presigned transfers done; pull policy, parallel boot, bridge-privileged services, affinity/warm pool, S3 `Append` part-manifest, phase profiling tracked in `ROADMAP.md` Phase 4 |
+| M7 | Registry, releases, packages, deployments, approvals, rollback | IN PROGRESS - environments, approvals, wait timers, branch policies, artifacts, and GHCR release workflows done; GitHub Deployments API sync, promotion/rollback, health hooks, releases ledger, provenance attestations tracked in `ROADMAP.md` Phase 6 |
+| M8 | Hardening, backup/restore, docs, upgrade path, security audit | IN PROGRESS - tenant isolation (`#368`), signed auto-update, backups doc + dev drill, OpenAPI parity, Fan console, Sentry/OTel hooks done; `R1.1`-`R1.7` reliability/RBAC/tooling fixes, OIDC (`R7.1`), multi-org UI (`R7.2`), HA (`R7.3`), OTLP/Prometheus/backup.sh (`R7.4`), and `v1.0.0` gate (`R8.4`) tracked in `ROADMAP.md` |
+
+## 7a. Platform Waves (`v0.18.0` - `v0.30.0`)
+
+Post-M5 waves shipped through `v0.30.0` (PRs `#380`-`#523`): tenant `org_id` isolation and secret/grant/path hardening (`#368`), zstd streaming + S3 multipart `Put` + presigned cache/artifacts (`#369`), runner reliability/exec/cancel/log fixes (`#370`), orchestrator/workflow/expression fixes (`#371`), slot-aware `runners.concurrency` scheduling + bare-mirror checkouts + persistent BuildKit (`#372`), PSI/memory claim gates + disk auto-heal (`#373`), hot-path indexes + `LISTEN/NOTIFY` `stepLogBus` + Sentry/OTel hooks (`#374`), CLI v2 (`exec`, `ssh`, `testbox`, `split`, `lint`, `optimize`, `init`, `upgrade`, `invite`, `top`) (`#375`-`#376`), Streamable HTTP MCP with 27 tools + sessions + resources + prompts + annotations (`#377`), shared live previews (reverse tunnel + Cloudflare quick tunnels), migration `0048_hot_path_perf.sql`, and unified Fan console UI (`#519`). Remaining execution ledger: [ROADMAP.md](ROADMAP.md).
 
 ## 8. Risks
 
@@ -111,9 +103,9 @@ diagnostic; it is never silently ignored.
 
 ## 9. Decisions taken
 
-- Module path `github.com/dvorinka/kern`; repo stays local, no remote configured.
-- React dashboard (user instruction) instead of SolidJS.
-- Filesystem blob driver first, S3/MinIO driver behind the same interface next.
+- Module path `github.com/dvorinka/kern`; public repository `https://github.com/Dvorinka/kern` (current release `v0.30.0`).
+- React 19 dashboard (user instruction) instead of SolidJS.
+- Filesystem blob driver and S3/MinIO driver behind the same `blobs.Store` interface.
 - Single-tenant default org bootstrapped from `KERN_BOOTSTRAP_EMAIL`/`KERN_BOOTSTRAP_PASSWORD`.
 - The scheduler loop lives in `cmd/api` for M0–M3 and moves to `cmd/scheduler` when multi-instance behaviour is tested.
 

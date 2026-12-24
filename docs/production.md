@@ -26,20 +26,22 @@ diffs with a large security delta.
 | Gap | State | What it takes |
 | --- | --- | --- |
 | ~~Backup story is one line~~ | **DONE** — `docs/backups.md`: nightly `pg_dump` + blob-dir sync script, retention, and a restore drill | Remaining: verify a restore once per quarter, not just write it |
-| ~~Blob store is filesystem-only~~ | **DONE** — `internal/blobs/s3.go` (minio-go): `KERN_BLOB_S3_BUCKET` switches the driver; verified live against an S3-compatible endpoint. `Append` is read-modify-write — live log streaming rules out multipart | Remaining: part-manifest scheme if single logs regularly exceed tens of MB |
+| `Blob store is filesystem-only` (resolved) | **DONE** - `internal/blobs/s3.go` (minio-go): `KERN_BLOB_S3_BUCKET` switches the driver; streaming multipart `Put` + presigned transfers implemented (`#369`) | Remaining: streaming part-manifest scheme for `S3.Append` + Postgres/S3-backed HA `ghcache` uploads (`ROADMAP.md` `R4.4`) |
 | ~~Single control-plane replica~~ | **DONE** — `orchestrator.Tick` wraps all scheduler work (promotion, deployment release, advancement, lease/runner reaping, retention sweeps, notify delivery) in a Postgres advisory lock (`LeaderLockKey`); exactly one replica ticks at a time, a dead leader's lock dies with its connection. Job claiming was already `SKIP LOCKED`-safe | Remaining: the login limiter stays in-process (row above) — per-replica limits under multi-replica deploys |
 | ~~Notifications are pull-only~~ | **DONE** — org `notify_url`/`notify_secret`/`notify_events`/`notify_format`, per-project `notify_url` override (`off` opts out): finished runs enqueue a `notify_deliveries` row; the leader-gated tick retries with exponential backoff (3 attempts, dead-letters beyond). `kern` envelope or Slack `{"text"}` shape, `X-Kern-Signature` HMAC | Remaining: no delivery-status UI beyond `/notifications`; no Slack slash-command surface |
 | ~~No quotas~~ | **PARTIAL** — project `artifact_quota_mb` enforced atomically at upload: `Store.CreateArtifactIfQuota` locks the project row `FOR UPDATE` inside the insert transaction, so concurrent uploads serialize and the byte sum can never exceed the cap (`internal/store/artifact_quota_test.go` covers the race). Same-name overwrites replace rather than add; over-quota uploads get `413 quota_exceeded` and the blob is dropped. `artifact_bytes`/`artifact_quota_mb` exposed on project settings; editable in the project page. Project `max_concurrent_jobs` caps in-progress job slots fleet-wide, enforced inside `ClaimJob`'s claim CTE (`proj_caps`) so one project's burst cannot starve the queue; capped jobs surface QueueReason `project concurrency cap reached` (`internal/store/concurrency_cap_test.go`) | Remaining: run-rate quotas; blob-store-wide cap (artifacts are the dominant blob class today) |
-| Runner drain is one-way | `drain` stops new claims; nothing cordons the api's queue or reports drain progress | Minor: a "draining" runner badge exists; an in-flight-job ETA would be nice, not required |
-| ~~No macOS execution path~~ | **DONE (code)** — `KERN_RUNNER_EXECUTOR=host` runs steps as local processes; `runners.executor` persists the mode; `ClaimJob` refuses `fork`/`pull_request` tiers for host runners (mandatory trust gate, tested). Darwin runners default to host and advertise `macos` labels — the old `linux-*` leak is fixed. Docker actions/`services:`/`container:` emit diagnostics on host | Remaining: launchd packaging on VM + the Proxmox host `qm` scaler live-verified (`deployments/macos-vm-scaler.sh`, see `docs/autoscaling.md`) |
+| Hot-path scheduler & DB scale | **IN PROGRESS** - migration `0048_hot_path_perf.sql` added partial indexes and fixed `ScheduledWorkflows` TOAST scans | Remaining (`ROADMAP.md` Phase 1, P0): replace 500ms `claimJob` polling with `LISTEN/NOTIFY` (`R1.1`), decouple GitHub/notify HTTP from `Orchestrator.Tick` (`R1.2`), deduplicate/prune `workflow_versions` (`R1.3`), trim/expire `ignored` `webhook_deliveries` (`R1.4`), harden lease renewal & `runners` HOT updates (`R1.5`) |
+| `GET /api/v1/exec/:id` RBAC | **OPEN (P0)** - currently on `auth` group instead of `admin` | Move to `admin` group in `ROADMAP.md` `R1.7` |
+| Runner drain is one-way | `drain` stops new claims; nothing cordons the api's queue or reports drain progress | Minor: a "draining" runner badge exists; in-flight ETA + bulk rollout UI tracked in `ROADMAP.md` `R2.2` / `R5.1` |
+| ~~No macOS execution path~~ | **DONE** - `KERN_RUNNER_EXECUTOR=host` runs steps as local processes; `ClaimJob` refuses `fork`/`pull_request` tiers for host runners; launchd + `deployments/vm-scaler.sh` verified live | Remaining: cross-compile / arm64 fleet capacity is an operator choice |
 
 ## Enterprise surface
 
 | Gap | State | What it takes |
 | --- | --- | --- |
 | No SSO/OIDC | Local argon2id only (ADR-002). The biggest real enterprise blocker | Scoped in `docs/sso-oidc.md` (generic OIDC, Dex/Keycloak/Authentik, group→role onto `org_members`, local break-glass, JIT with `email_verified` link guard). Implementation waits on an IdP choice — do not build against a hypothetical provider |
-| Single-org effectively | `orgs`/`org_members` exist; no org switching, creation, or cross-org admin in UI or API | Multi-org UI is mostly frontend; untested multi-tenancy means scoping bugs are likely — audit `org_id` filters when it matters |
-| ~~No OpenAPI contract~~ | **DONE** — `openapi.yaml` (OpenAPI 3.1) covers the `/api/v1` surface; `apps/web/src/lib/api.gen.ts` generated via `openapi-typescript` + `openapi-fetch` (`src/lib/client.ts`), sessions domain migrated as the first consumer | Remaining: migrate remaining domains off `lib/api.ts` incrementally; regenerate on spec changes |
+| Multi-org switching & UI | Store/API tenant isolation enforced (`#368`); `orgs`/`org_members` exist; no org switching or creation UI yet | Multi-org API + UI switcher + exhaustive two-org isolation test tracked in `ROADMAP.md` `R7.2` |
+| ~~No OpenAPI contract~~ | **DONE** - `openapi.yaml` (OpenAPI 3.1) enforced by `TestOpenAPIRouteParity`; `apps/web/src/lib/api.gen.ts` generated via `openapi-typescript` + `openapi-fetch` (`src/lib/client.ts`) | Remaining: migrate 18 remaining frontend files off `lib/api.ts` (`ROADMAP.md` `R2.1`) |
 | ~~Audit log has no export or retention knob~~ | **DONE** — `GET /audit/export?from=&to=` streams JSONL (admin, RFC3339/YYYY-MM-DD bounds, oldest-first); `KERN_AUDIT_RETENTION` (default 365d) sweeps `audit_events` in the hourly retention pass | — |
 | ~~MCP endpoint in flight~~ | **DONE** — merged as PR #36; scope/role gates applied in the same PR as HTTP enforcement | — |
 
@@ -67,23 +69,23 @@ they bound which workflows run unmodified.
   `KERN_CACHE_MAX_BYTES` (default 10 GiB) and per-project total cap via
   `KERN_CACHE_PROJECT_MAX_BYTES` (default 10 GiB, least-recently-used eviction).
 
-## Milestones not started
+## Milestones remaining (`ROADMAP.md`)
 
-| Milestone | Scope |
-| --- | --- |
-| M6 | Distributed cache backend, BuildKit builds, warm runner pools, cache-aware placement |
-| M7 | Registry, releases, packages, deployment tracking, rollback |
-| M8 | Backup/restore automation, security audit, upgrade runbooks (this document is the first artefact) |
+See [ROADMAP.md](../ROADMAP.md) for the full 36-task ordered backlog (`R1.1`..`R8.4`) covering:
 
-## Suggested order
+| Milestone | Scope | Active Roadmap Phases |
+| --- | --- | --- |
+| P0 Reliability & Hygiene | `LISTEN/NOTIFY` claiming, tick HTTP isolation, `workflow_versions` dedup, ignored webhook trimming, lease hardening, `oxfmt`/Vitest/CI, `exec` RBAC | Phase 1 (`R1.1`..`R1.7`) |
+| UI & Compat | OpenAPI client migration, missing UI cards, Playwright E2E, dynamic matrix, `max-parallel`/job concurrency, `merge_group`/PR `paths`, OIDC `id-token` | Phases 2-3 (`R2.1`..`R3.6`) |
+| M6 | Pull policy, parallel boot, bridge-privileged services, cache-aware placement, warm pools, S3 `Append` part-manifest, phase profiling | Phase 4 (`R4.1`..`R4.5`) |
+| Auto-heal & Flakes | DB-backed rolling runner rollout, service TCP probes, authoritative OOM retry, flaky test ingestion/quarantine | Phase 5 (`R5.1`..`R5.4`) |
+| M7 | GitHub Deployments sync, PR-close teardown, promotion/rollback/health checks, releases ledger, artifact provenance | Phase 6 (`R6.1`..`R6.3`) |
+| M8 & `v1.0.0` | Generic OIDC SSO, multi-org UI + isolation suite, HA limiter/TLS/quotas, OTLP/Prometheus/backup script, agentic CI dispatch + `kern_exec_repro`, `v1.0.0` gate | Phases 7-8 (`R7.1`..`R8.4`) |
 
-1. ~~Token-scope enforcement + role middleware + `/metrics` auth + security
-   headers~~ — **DONE**.
-2. ~~User management (create/invite/list/role)~~ — **DONE**. The instance is
-   multi-user in fact; a member invite email flow can wait for an IdP.
-3. ~~Backup runbook + S3 blob driver~~ — **DONE** (`docs/backups.md`,
-   `internal/blobs/s3.go`). The instance is recoverable; run the restore
-   drill once to prove it.
-4. OpenAPI spec — contract for everything that integrates next.
-5. OIDC — the real enterprise gate; schedule it against an actual IdP,
-   not in the abstract.
+## Completed security & ops order
+
+1. ~~Token-scope enforcement + role middleware + `/metrics` auth + security headers~~ - **DONE**.
+2. ~~User management (create/invite/list/role)~~ - **DONE**.
+3. ~~Backup runbook + S3 blob driver~~ - **DONE** (`docs/backups.md`, `internal/blobs/s3.go`).
+4. ~~OpenAPI spec + parity test~~ - **DONE** (`openapi.yaml`, `TestOpenAPIRouteParity`).
+5. **Next:** Execute `ROADMAP.md` starting at `R1.1`, then OIDC (`R7.1`) when ready for enterprise IdP integration.

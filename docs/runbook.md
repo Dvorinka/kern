@@ -50,8 +50,9 @@ labels and the failing step's log tail.
   `kern runners install`); journal shows heartbeat failures. Common causes:
   control plane unreachable (DNS/TLS/proxy), host suspend, OOM kill.
 - A runner that heartbeats but claims nothing is usually `draining` or failing
-  the load gate (`KERN_RUNNER_LOAD_GATE`) — check the runner's own log for
-  `load gate` skips.
+  a claim gate (`KERN_RUNNER_LOAD_GATE`, `KERN_RUNNER_PSI_GATE`,
+  `KERN_RUNNER_MEM_MIN_FREE_BYTES`, or `KERN_RUNNER_MEM_LIMIT_BYTES`) - check
+  the runner's own log for `load gate` / `psi pressure` / `memory` skips.
 - Version drift / self-update: runners with `auto_update` on pull the signed
   `kern-update.json` manifest published with each GitHub release; the compose
   deployment uses the `kern-updater` sidecar instead. `kern runners list`

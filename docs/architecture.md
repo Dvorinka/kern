@@ -132,11 +132,44 @@ count stays in the jobs table — the payload field only corroborates it.
 - Lease: `KERN_JOB_LEASE` (default 90s), renewed every 20s by the runner,
   including during prepare (checkout/pull) since the first implementation let
   long image pulls expire the lease mid-job.
-- Reaper: expired lease → requeue, or `completed/failure` at max attempts.
-- Concurrency groups: `PromoteQueuedRuns` serialises runs sharing a group;
-  `cancel-in-progress` is not implemented yet (see compatibility.md).
+- Placement extensions: `runners.concurrency` enables slot-aware yield
+  (`load / concurrency`), `est_seconds` enables longest-pole-first ordering
+  with a 600s FIFO starvation guard, and `not_before` provides jittered backoff
+  on transient retries. Replacing `claimJob`'s 500ms polling loop with Postgres
+  `LISTEN/NOTIFY` (`kern_jobs_ready`) is tracked in `ROADMAP.md` (`R1.1`).
+- Reaper: expired lease -> requeue, or `completed/failure` at max attempts.
+- Concurrency groups: `PromoteQueuedRunsDetail` serialises runs sharing a
+  group, honours `cancel-in-progress`, and applies platform auto-concurrency
+  defaults unless `auto_concurrency: "off"`. Job-level concurrency and
+  `strategy.max-parallel` are tracked in `ROADMAP.md` (`R3.2`).
 - Cancellation: run/job cancel flips status; the runner's `cancel-check` and
   lease renewal both observe it and kill the in-flight step.
+
+## Real-time logs, remote exec, MCP, invites, and dashboard
+
+- **Live step logs:** Appended chunks publish on Postgres `LISTEN/NOTIFY`
+  (`stepLogBus` in `internal/api/notify.go`) and stream to dashboard SSE
+  clients without tight DB polling.
+- **MCP server:** `/api/v1/mcp` implements Streamable HTTP (`2025-06-18` /
+  `2025-03-26`) with `POST`/`GET`/`DELETE`, sessions (`Mcp-Session-Id`),
+  resources, prompts, tool annotations, and 27 tools covering projects, runs,
+  diagnosis, logs, artifacts, previews, runners, remediation, deployments,
+  secrets metadata, live exec, and scoped agent token minting.
+- **Remote offload (`kern exec`) and live exec (`kern ssh`):** Content-addressed
+  workspace tarballs replace `git clone` for ad-hoc or registered workflows;
+  live exec runs `docker exec -i` inside trusted running Docker jobs via
+  heartbeat-delivered `exec_requests` rows.
+- **Contributor invites:** GitHub device-flow bound invites mint PR- or
+  project-scoped API tokens (`docs/contributor-access.md`).
+- **Workflow version trust:** `workflow_versions.trusted` isolates untrusted
+  PR and ad-hoc `kern exec` YAML from `LatestWorkflowVersion`, cron schedules,
+  and runner prime runs.
+- **Dashboard (`apps/web`):** React 19 + Vite 8 + Tailwind v4 + TanStack
+  Query SPA adopting the unified Fan console design across 15 routes.
+- **Observability:** `zap` JSON logs, Prometheus `/api/v1/metrics` (behind
+  auth), opt-in Sentry/Rustrak error reporting (`SENTRY_DSN`), and opt-in
+  OTLP/HTTP tracing (`OTEL_EXPORTER_OTLP_ENDPOINT`). Hardening tracked in
+  `ROADMAP.md` (`R7.4`).
 
 ## Secrets
 
@@ -171,8 +204,10 @@ against every secret value for the run's project + org.
 
 PostgreSQL is the single source of truth for run/job state. Logs and artifacts
 live in the blob store (`blobs.Store` interface); steps reference them by
-`log_ref`. The filesystem driver writes under `KERN_BLOB_DIR`; an S3/MinIO
-driver belongs behind the same interface when needed.
+`log_ref`. Two drivers exist: filesystem (`KERN_BLOB_DIR`) and S3/MinIO
+(`internal/blobs/s3.go`, selected by `KERN_BLOB_S3_BUCKET`, with streaming
+multipart `Put` and optional presigned transfers). A streaming part-manifest
+scheme for `S3.Append` is tracked in `ROADMAP.md` (`R4.4`).
 
 ## ADR-001: pgx with hand-written scans instead of sqlc
 

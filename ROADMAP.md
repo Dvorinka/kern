@@ -1,0 +1,825 @@
+# KERN - Master Execution Roadmap (`v0.30.0` to `v1.0.0`)
+
+Single source of truth for completing KERN to `v1.0.0`. Every AI agent working
+on this repository MUST read [AGENTS.md](AGENTS.md) first, then execute tasks
+below in order, verifying each task before marking it `[x]`.
+
+## Completed Foundation (`v0.1.0` - `v0.30.0`)
+
+- **M0 - Foundation:** Monorepo, Compose, goose migrations (`0001`..`0048`), config, auth, API skeleton, React 19 shell.
+- **M1 - Workflow engine:** YAML parser, validator, expression evaluator, static compiler, DAG, matrices, diagnostics.
+- **M2 - Scheduler & runner:** Transactional `SKIP LOCKED` claiming, leases, reaper, Docker + host executors, live logs, cancel, retry.
+- **M3 - Web dashboard:** Unified Fan console across 15 routes (`overview`, `runs`, `run-detail`, `projects`, `runners`, `secrets`, `environments`, `artifacts`, `cache`, `deliveries`, `usage`, `settings`, `login`, `cli-auth`, `public-run`), appearance controls, live topology, timeline recorder.
+- **M4 - GitHub App:** RS256 JWT, manifest Connect flow, async webhook worker, check-runs/statuses, annotations, `fork_gate`, per-run scoped `GITHUB_TOKEN`.
+- **M5 - Actions & compatibility:** Composite (local + remote), JavaScript (`node*` on pinned Node), Docker (`docker://` + trusted `Dockerfile`), reusable workflows, service containers, artifacts, `actions/cache`, `ghcache`, protected environments, `permissions:`, `vars.*`, `secrets.*`, `release`, `repository_dispatch`, `workflow_run`, `schedule`, `concurrency.cancel-in-progress`, auto-concurrency, `strategy.split`, `each_runner`, fork-tier egress allowlist.
+- **W1 - W5 & Platform Waves (`v0.18.0` - `v0.30.0`):** Full `kern` CLI (`exec`, `ssh`, `testbox`, `split`, `lint`, `optimize`, `init`, `upgrade`, `doctor`, `diagnose`, `invite`, `top`), enrollment tokens, host metrics + slot-aware placement, self-healing + curated toolset installs, multi-tenant `org_id` isolation (`#368`), streaming zstd + S3 multipart `Put` + presigned transfers (`#369`), runner hardening (`#370`), orchestrator/workflow fixes (`#371`), bare-mirror checkouts + persistent buildx (`#372`), PSI claim gate + `KERN_RUNNER_MEM_LIMIT_BYTES` + disk auto-heal (`#373`), hot-path indexes + `LISTEN/NOTIFY` `stepLogBus` + Sentry/Rustrak + OTel/Maple hooks (`#374`), Streamable HTTP MCP with **27 tools** + sessions + resources + prompts + annotations (`#377`), shared live previews (reverse tunnel + Cloudflare quick tunnel), contributor GitHub device-flow invites, OpenAPI 3.1 + `TestOpenAPIRouteParity`, Fan console UI (`#519`), migration `0048_hot_path_perf.sql`.
+
+## Progress Summary (Remaining Work to `v1.0.0`)
+
+| Phase | Priority | Scope | Tasks | Done | Status |
+| --- | --- | --- | --- | --- | --- |
+| Phase 1 | P0 | Production reliability, hot-path DB/scheduler bottlenecks, RBAC & tooling hygiene | 7 (`R1.1`..`R1.7`) | 0/7 | Not started |
+| Phase 2 | P1 | OpenAPI frontend migration, missing UI surfaces & Playwright E2E | 3 (`R2.1`..`R2.3`) | 0/3 | Not started |
+| Phase 3 | P1 | GitHub Actions compatibility completion | 6 (`R3.1`..`R3.6`) | 0/6 | Not started |
+| Phase 4 | P1 | Performance, parallelism & distributed storage (M6 completion) | 5 (`R4.1`..`R4.5`) | 0/5 | Not started |
+| Phase 5 | P1 | Auto-healing, rolling fleet updates & flaky test intelligence | 4 (`R5.1`..`R5.4`) | 0/4 | Not started |
+| Phase 6 | P2 | Publishing, releases & deployment engine (M7 completion) | 3 (`R6.1`..`R6.3`) | 0/3 | Not started |
+| Phase 7 | P2 | Enterprise auth, multi-org, HA & observability (M8 completion) | 4 (`R7.1`..`R7.4`) | 0/4 | Not started |
+| Phase 8 | P2 | Agentic CI superpowers & `v1.0.0` release gate | 4 (`R8.1`..`R8.4`) | 0/4 | Not started |
+| **Total** | - | - | **36 tasks** | **0/36** | **0%** |
+
+## Execution Rules
+
+- Work strictly in phase order (`Phase 1` -> `Phase 8`), completing `Depends on:` tasks before dependents.
+- Before starting any task, read every file listed under `Files & Symbols:`.
+- Do NOT mark a checkbox `[x]` until EVERY verification command listed in that task passes with exit code `0` (no skipped DB/migration tests counted as passes when SQL/migrations changed).
+- After completing a task, update the `Done` count in the Progress Summary table above, add a `CHANGELOG.md` entry under `## [Unreleased]`, and update `openapi.yaml` / `api.gen.ts` / `.env.example` / docs as applicable.
+- Keep all code, comments, docs, and commits strictly free of emojis and private infrastructure details (no private hostnames, container/VM IDs, LAN/mesh IPs, or secrets).
+
+---
+
+## Phase 1 (P0) - Production Reliability, Hot-Path DB/Scheduler Bottlenecks & Tooling Hygiene
+
+Addresses bottlenecks observed under sustained multi-project production traffic (periodic 10-20s heartbeat/lease stalls, lease loss under burst checkpoints, DB bloat and low buffer-cache hit rate, external DNS timeouts starving `Orchestrator.Tick`, and verified local tooling/RBAC gaps).
+
+### [ ] R1.1 - Replace 500ms `ClaimJob` polling with Postgres `LISTEN/NOTIFY` (`kern_jobs_ready`) (Priority: P0)
+- **Depends on:** None
+- **Why / Problem:** Idle runner workers keep `claimJob` looping every `500ms` against Postgres (`~22` full CTE queries/sec on an 11-slot fleet, `~1.9M` queries/day). This drives high seq-scan volume on `runners`, `projects`, and `jobs`, amplifies checkpoint I/O, and contributes to heartbeat latency spikes during bursts.
+- **Files & Symbols:**
+  - `internal/api/handlers_runner_agent.go` (`claimJob`)
+  - `internal/api/notify.go` (`logBus`, `listenStepLog`, `listenStepLogOnce` - reuse this pattern)
+  - `internal/store/jobs.go` (`SetJobQueued`, `RequeueJob`, `FinishJob`, `ClaimJob`)
+  - `internal/store/runs.go` (`PromoteQueuedRunsDetail`)
+  - `internal/store/runners.go` (`SetRunnerDraining`, `Heartbeat` when `claims_paused` clears)
+  - `internal/api/api.go` (`Server`, `New`)
+- **Implementation Specification:**
+  1. Define a Postgres notification channel `kern_jobs_ready` (constant `jobsReadyChannel = "kern_jobs_ready"`).
+  2. In the store layer, emit `SELECT pg_notify('kern_jobs_ready', $1)` (payload = org ID string, best-effort or inside the same transaction so it fires only on commit) whenever a job becomes claimable:
+     - `SetJobQueued` (or wherever jobs transition to `queued`)
+     - `RequeueJob` and `ApproveRemediation` (when `not_before` is null; if `not_before` is future, also wake on a short timer or let `Orchestrator.Tick` notify when due)
+     - `FinishJob` (a runner slot and possible project/token cap just freed)
+     - `PromoteQueuedRunsDetail` (newly promoted run)
+     - `SetRunnerDraining(..., false)` (runner resumed accepting claims)
+     - `Heartbeat` when `claims_paused` transitions from non-empty to `''`.
+  3. Add a lightweight `jobWakeBus` (or generalize `logBus` in `internal/api/notify.go`) and a background `listenJobsReady()` goroutine holding one dedicated Postgres connection with reconnect backoff (mirroring `listenStepLog`).
+  4. In `claimJob`: keep the initial immediate `ClaimJob` attempt. If `nil`, wait on `select` between `c.Request.Context().Done()`, the wake channel for `runner.OrgID`, `deadline`, and a `15s` fallback timer (covering delayed `not_before` retries and missed notifications during reconnect). On wake, add brief jitter (0-50ms) to reduce thundering herd across idle runners.
+  5. Keep `ClaimJob` SQL invariants unchanged (`org_id`, `claims_paused`, `executor`, `concurrency`, `proj_caps`, `token_caps`, `not_before`, starvation guard).
+  6. Also emit a local in-process publish after `Orchestrator.Tick` detects overdue `not_before <= now()` queued jobs (single cheap `EXISTS` check or timestamp-tracked).
+- **Acceptance Criteria & Verification:**
+  - Add unit test for wake bus fan-out + reconnect safety and an API/store test verifying that enqueueing a job wakes a parked `claimJob` request in `< 1s` (instead of waiting 15s) and that idle `claimJob` performs at most 2-3 DB queries during a 25s wait instead of 50.
+  - Run:
+    - `go build ./... && go vet ./...`
+    - `go test -race ./internal/api ./internal/store -count=1`
+    - `KERN_TEST_DATABASE_URL="postgres://kern:kern@localhost:5432/kern_test?sslmode=disable" go test ./internal/store ./internal/api -count=1`
+- **Guardrails / Non-Goals:** Do not move the queue out of Postgres. Do not weaken any `ClaimJob` filter or lock.
+
+### [ ] R1.2 - Decouple external GitHub and notify HTTP calls from `Orchestrator.Tick` (Priority: P0)
+- **Depends on:** None
+- **Why / Problem:** `schedulerLoop` runs `orch.Tick(tctx)` with a single shared `30s` context (`cmd/api/main.go`). During transient DNS or GitHub API outages, synchronous `PostStatus` / `githubClientForOrg` calls inside `PromoteQueuedRunsDetail` cancellation and `AdvanceRun` exhaust the 30s budget, aborting `MintScheduledRuns`, `ExpireStaleExecs`, `MarkStaleRunnersOffline`, and `NotifySweep`.
+- **Files & Symbols:**
+  - `cmd/api/main.go` (`schedulerLoop`)
+  - `internal/orchestrator/orchestrator.go` (`Tick`, `AdvanceRun`, `reportStatus`)
+  - `internal/api/api.go` (`wireCommitStatus`, `Server`)
+  - `internal/api/notify.go` (`DeliverNotifyBatch`)
+- **Implementation Specification:**
+  1. Split `Orchestrator.Tick` into isolated phases with independent short sub-contexts (derived from the loop's root `ctx`, NOT one shared 30s deadline):
+     - Critical DB scheduler step (`15s` cap): leader check, `PromoteQueuedRunsDetail`, `ReleaseDueDeployments`, `ReapExpiredLeases`, `CancelOrphanedJobs`, `TimeoutOverdueJobs`, `MarkStaleRunnersOffline`, `ExpireStaleExecs`, `ActiveRunIDs`, `AdvanceRun`.
+     - Cron step (`15s` cap, every 15s): `MintScheduledRuns`.
+     - Maintenance/retention step (separate goroutine or non-blocking tick with `60s` cap): artifact/cache expiry sweeps, blob disk pressure check, hourly retention prunes.
+     - Outbound notification step (`20s` cap, async bounded worker or separate loop): `NotifySweep`.
+  2. In `wireCommitStatus` / `reportStatus`, dispatch GitHub status/check-run HTTP calls asynchronously via a bounded worker pool (for example semaphore of size 4-8, matching `jobCheckSem`, with a `15s` per-call context) so a stalled DNS lookup or GitHub 5xx NEVER blocks `Tick` or `AdvanceRun`.
+  3. Add a simple per-error-message / per-repo failure cooldown or circuit breaker for repeated DNS/dial timeouts (log warning once per minute while failing, not once per job/tick).
+- **Acceptance Criteria & Verification:**
+  - Add a test with a blocking `PostStatus` hook (sleeping > tick timeout) proving `Tick`, `MintScheduledRuns`, `ReapExpiredLeases`, and `AdvanceRun` still complete promptly and do not hit `context deadline exceeded`.
+  - Run:
+    - `go build ./... && go vet ./...`
+    - `go test -race ./internal/orchestrator ./internal/api -count=1`
+- **Guardrails / Non-Goals:** Preserve `LeaderLockKey` advisory lock gating on all DB scheduler/maintenance/cron/notify loops. Do not drop terminal GitHub status updates silently; retry transient network failures with bounded backoff.
+
+### [ ] R1.3 - Deduplicate `workflow_versions` and add retention pruning (Priority: P0)
+- **Depends on:** None
+- **Why / Problem:** Production `workflow_versions` grows rapidly (hundreds of MB, >1,800 identical rows per active workflow) because every push SHA inserts a full copy of raw YAML + compiled JSONB even when content is unchanged. Heavy seq/TOAST reads depress Postgres buffer cache hit ratio (`<90%` under bursts) and lengthen checkpoints.
+- **Files & Symbols:**
+  - `migrations/0049_workflow_version_dedup.sql` (new)
+  - `internal/store/projects.go` (`CreateWorkflowVersion`, `LatestWorkflowVersion`, `WorkflowVersionBySHA` or equivalents)
+  - `internal/store/runs.go` (run foreign-key references to `workflow_versions`)
+  - `internal/orchestrator/orchestrator.go` (hourly retention sweep)
+  - `internal/config/config.go` (`WorkflowVersionRetention` / `KERN_WORKFLOW_VERSION_RETENTION`)
+- **Implementation Specification:**
+  1. Read all callers of `workflow_versions` inserts and queries before editing.
+  2. Add migration `0049_workflow_version_dedup.sql` (forward-only, idempotent, `-- +goose StatementBegin/End` if using plpgsql):
+     - Add column `content_sha256 text NOT NULL DEFAULT ''` to `workflow_versions`.
+     - Add index `workflow_versions_dedup_idx ON workflow_versions (workflow_id, content_sha256, trusted, valid, created_at DESC) WHERE content_sha256 <> ''`.
+     - Add index `workflow_versions_latest_lookup_idx ON workflow_versions (workflow_id, created_at DESC)` if not already covered by `0048`.
+     - Backfill is optional/lazy (do not run a blocking full-table rewrite in migration on large tables); compute SHA-256 of canonical `(content, deps)` on every new insert.
+  3. On insert in `internal/store/projects.go`: compute `sha256(content + canonical deps)`. Before inserting, look up the most recent row for `(workflow_id, content_sha256, trusted, valid)` whose `commit_sha` matches OR reuse the existing row ID when safe (verify whether `workflow_runs` relies on `workflow_versions.commit_sha`; if it reads `run.sha` for checkout and `version.parsed/content` for plan, reusing the version row with `commit_sha` preserved avoids breaking lookups; otherwise keep a lightweight deduped `workflow_blobs` table or update `created_at`? **Prefer safest approach:** introduce `workflow_version_bodies(content_sha256 PK, content, parsed, deps)` OR check `workflow_runs.commit_sha` vs `workflow_versions.commit_sha` directly after reading `internal/store/projects.go` and `internal/store/runs.go`).
+  4. Add hourly retention pruning `PruneWorkflowVersions(ctx, maxAge)` (default `KERN_WORKFLOW_VERSION_RETENTION=2160h` / 90d, `0` disables): delete rows older than `maxAge` that are NOT referenced by any `workflow_runs.workflow_version_id` AND are NOT the latest trusted valid version for their workflow. Delete in batches of `1000` to avoid long locks.
+  5. Document `KERN_WORKFLOW_VERSION_RETENTION` in `.env.example` and `docs/retention.md`.
+- **Acceptance Criteria & Verification:**
+  - Migration applies cleanly up/down/up on Postgres.
+  - Store integration test confirms: (a) two pushes with identical workflow YAML do not duplicate full YAML/JSONB storage, (b) `trusted = false` PRs never merge with or overwrite `trusted = true` versions, (c) `PruneWorkflowVersions` keeps latest trusted version and every version referenced by a run while deleting old unreferenced duplicates.
+  - Run:
+    - `go test ./migrations -count=1`
+    - `KERN_TEST_MIGRATIONS_URL="postgres://kern:kern@localhost:5432/kern_test?sslmode=disable" go test ./migrations -count=1`
+    - `KERN_TEST_DATABASE_URL="postgres://kern:kern@localhost:5432/kern_test?sslmode=disable" go test ./internal/store ./internal/api -count=1`
+- **Guardrails / Non-Goals:** Never merge a `fork`/`pull_request` version into a `trusted` version. Do not lose `commit_sha` audit history for any existing run.
+
+### [ ] R1.4 - Trim and expire `ignored` `webhook_deliveries` payloads (Priority: P0)
+- **Depends on:** None
+- **Why / Problem:** `webhook_deliveries` is the single largest database table in production (nearly 300 MB for ~30k rows) because full GitHub JSON payloads are stored and retained 30 days even for `ignored` events (`no project bound to ...`, `no workflows subscribed to ...`, non-rerequest `check_suite`).
+- **Files & Symbols:**
+  - `internal/config/config.go` (`WebhookIgnoredRetention` / `KERN_WEBHOOK_IGNORED_RETENTION`)
+  - `internal/store/webhooks.go` (`SaveWebhookDelivery`, `UpdateWebhookDelivery`, `PruneWebhookDeliveries`, add `PruneIgnoredWebhookDeliveries`)
+  - `internal/api/handlers_webhook.go` (`processGithubDelivery`, `actOnGithubEvent`)
+  - `internal/orchestrator/orchestrator.go` (hourly retention sweep)
+  - `.env.example`, `docs/retention.md`
+- **Implementation Specification:**
+  1. Add `KERN_WEBHOOK_IGNORED_RETENTION` (default `72h` / 3d; `0` disables) to `internal/config/config.go`.
+  2. When a delivery finishes processing with `status = 'ignored'`, clear `payload` to `'{}'::jsonb` (or `{ "trimmed": true, "event": ..., "repo": ... }` metadata stub) once processed, keeping `id`, `event`, `status`, `error`, `received_at`, `processed_at`, and `org_id` intact for diagnostics/UI.
+  3. Add `PruneIgnoredWebhookDeliveries(ctx, maxAge)` to delete `status = 'ignored'` rows older than `KERN_WEBHOOK_IGNORED_RETENTION` in batches of `1000`, keeping `processed`/`failed` deliveries on the existing `KERN_WEBHOOK_RETENTION` (30d) schedule.
+  4. Verify `GET /api/v1/webhooks/deliveries/:id` still renders cleanly when payload is trimmed.
+- **Acceptance Criteria & Verification:**
+  - Store test verifies: ignored delivery has payload trimmed to metadata stub, failed/processed deliveries retain full payload, ignored rows past `72h` are deleted while processed rows remain until 30d.
+  - Run:
+    - `go build ./... && go vet ./...`
+    - `KERN_TEST_DATABASE_URL="postgres://kern:kern@localhost:5432/kern_test?sslmode=disable" go test ./internal/store ./internal/api -count=1`
+- **Guardrails / Non-Goals:** Never trim payloads for `failed` or `processed` deliveries or before processing completes.
+
+### [ ] R1.5 - Harden runner heartbeat/lease renewal and reduce `runners` table bloat (Priority: P0)
+- **Depends on:** None
+- **Why / Problem:** Under burst checkpoints, job lease renewals hit the runner's fixed `10s` HTTP timeout (`internal/runner/executor.go`), causing transient `context deadline exceeded`, HTTP `499`s on `/runners/heartbeat`, and occasional `409 lease_lost` failures on finished jobs. Separately, `runners` has hundreds of thousands of updates with almost zero Postgres HOT updates (likely due to unoptimized `fillfactor` and indexed columns), inflating table/index churn.
+- **Files & Symbols:**
+  - `migrations/0050_runners_hot_updates.sql` (new)
+  - `internal/runner/executor.go` (`leaseHeartbeat`, `watchCancel`)
+  - `internal/runner/agent.go` (`sendHeartbeat`, `heartbeatTimeout`)
+  - `internal/store/runners.go` (`Heartbeat`)
+  - `internal/api/handlers_runner_agent.go` (`runnerHeartbeat`, `renewJobLease`)
+- **Implementation Specification:**
+  1. Add migration `0050_runners_hot_updates.sql`:
+     - `ALTER TABLE runners SET (fillfactor = 80);`
+     - `ALTER TABLE jobs SET (fillfactor = 90);`
+     - Ensure `exec_requests` has a partial index for pending lookups (`CREATE INDEX IF NOT EXISTS exec_requests_pending_idx ON exec_requests (job_id, created_at) WHERE state = 'pending';`) to stop full seq scans on `PendingExecForRunner` / `ExpireStaleExecs`.
+     - Check whether `api_tokens` has a lookup index on `token_hash` (production showed `112k` seq scans / `0` idx scans); add `CREATE INDEX IF NOT EXISTS api_tokens_token_hash_idx ON api_tokens (token_hash);` if missing.
+  2. In `internal/runner/executor.go`:
+     - Raise `leaseHeartbeat` per-request timeout from `10s` to `20s` (still well inside the `90s` default lease).
+     - Add 1 immediate short retry (`1s` backoff) on timeout/network error before counting toward `leaseRenewGiveUp`.
+     - Ensure `watchCancel` stops cleanly as soon as the last step ends (`e.stop` closed before `finishJob`) so runners stop emitting post-completion `404`s on `/cancel-check`.
+  3. In `internal/api/handlers_runner_agent.go`:
+     - Only emit `runner.Heartbeat` DB updates for `metrics_at`/`cpu_percent`/`mem_used_bytes`/`disk_free_bytes`/`last_heartbeat_at` cleanly; skip redundant `RunnerActiveJobs` query in `runnerHeartbeat` when `body.ActiveJobs == 0 && !body.Deregister && !s.hasPendingUpdateOffer(...)`? Better: keep `RunnerActiveJobs` safe when `Deregister` or update offer checks need it, and cache `OrgSettings` per org for `15s` (invalidated on `PUT /settings`) to shave repeated reads off every 10s heartbeat.
+  4. In `internal/store/jobs.go`: check `finishJob` / `renewJobLease` — when a job already transitioned cleanly after a late lease renewal race, return structured `lease_lost` cleanly and log runner latency.
+- **Acceptance Criteria & Verification:**
+  - Migration applies cleanly up/down/up.
+  - Unit tests cover `leaseHeartbeat` retry + timeout behavior and `OrgSettings` cache invalidation on write.
+  - Run:
+    - `go test ./migrations -count=1`
+    - `KERN_TEST_MIGRATIONS_URL="postgres://kern:kern@localhost:5432/kern_test?sslmode=disable" go test ./migrations -count=1`
+    - `go test -race ./internal/runner ./internal/api -count=1`
+- **Guardrails / Non-Goals:** Do not extend `KERN_JOB_LEASE` blindly; keep dead-runner detection fast. Do not run `VACUUM FULL` inside a migration (locks table).
+
+### [ ] R1.6 - Fix `apps/web` formatting config, add Vitest unit tests, and add `web` job to CI (Priority: P0)
+- **Depends on:** None
+- **Why / Problem:** `cd apps/web && pnpm format:check` currently fails on all 52 files because no `.oxfmtrc.json` exists (repo uses tabs; `oxfmt` defaults to spaces). There are zero frontend unit/component tests in `apps/web/src`, and `.github/workflows/kern.yml` only tests Go.
+- **Files & Symbols:**
+  - `apps/web/.oxfmtrc.json` (new)
+  - `apps/web/package.json`
+  - `apps/web/vite.config.ts`
+  - `apps/web/src/**/*.test.ts(x)` (new starter tests)
+  - `.github/workflows/kern.yml`
+- **Implementation Specification:**
+  1. Add `apps/web/.oxfmtrc.json` matching the existing repository style (tabs, double quotes, semicolons, 100-col width, trailing commas as used across `src/`). Run `pnpm format` only if minor diffs remain; verify `pnpm format:check` exits `0`.
+  2. Add `vitest`, `@testing-library/react`, `@testing-library/jest-dom`, and `jsdom` as devDependencies in `apps/web/package.json`, add `"test": "vitest run"`, and configure `test` block in `vite.config.ts` (or `vitest.config.ts`).
+  3. Write focused tests covering:
+     - `src/lib/format.ts` (durations, bytes, timestamps, relative time)
+     - `src/lib/fan-adapter.ts` (run/job grouping, active counts, empty/null inputs)
+     - `src/components/status.tsx` (status pills, conclusions)
+     - `src/components/log-view.tsx` (ANSI stripping, `##[group]` parsing, truncation/pagination indicator)
+  4. Add a `web` job to `.github/workflows/kern.yml` (`container: node:24` or matching setup-node, persistent pnpm cache via `/kern/cache`) running `pnpm install --frozen-lockfile`, `pnpm lint --threads=1`, `pnpm format:check`, `pnpm test`, and `pnpm build`.
+- **Acceptance Criteria & Verification:**
+  - `cd apps/web && pnpm lint --threads=1 && pnpm format:check && pnpm test && pnpm build` all exit `0`.
+  - `.github/workflows/kern.yml` passes `kern lint .github/workflows/kern.yml` (if `kern` CLI installed) or `go test ./internal/workflows`.
+- **Guardrails / Non-Goals:** Do not break existing Fan UI styles or reformat Go files. Keep CI compatible with both KERN and GitHub Actions.
+
+### [ ] R1.7 - Tighten `GET /api/v1/exec/:id` to `admin` group and fix `docsync` critical drift (Priority: P0)
+- **Depends on:** None
+- **Why / Problem:** `GET /api/v1/exec/:id` is currently registered on `auth` (`internal/api/api.go:534`) instead of `admin`, allowing any read-only org member to read stdout from an admin's live container exec session (while `createExec`, `postExecStdin`, and `cancelExec` all require `admin`). Separately, `docsync check --baseline .docsync-baseline.txt` still reports stale path/env findings.
+- **Files & Symbols:**
+  - `internal/api/api.go` (line ~534: move `GET /exec/:id` from `auth` to `admin`)
+  - `internal/api/handlers_exec.go` (`getExec` comment/behavior)
+  - `internal/api/middleware_test.go` or new `internal/api/exec_rbac_test.go`
+  - `docs/live-exec.md`, `openapi.yaml`, `.docsync-baseline.txt`
+- **Implementation Specification:**
+  1. Move `auth.GET("/exec/:id", s.getExec)` to `admin.GET("/exec/:id", s.getExec)` in `internal/api/api.go`.
+  2. Add a test verifying a `member`-role user (and a `read`-scoped token) receives `403` on `GET /api/v1/exec/:id`, while an `admin`-role user with `admin` scope succeeds (and cross-org admin receives `404`).
+  3. Update `docs/live-exec.md` and `openapi.yaml` (`/exec/{id}` security/role notes) to reflect admin-only read access.
+  4. Run `docsync check --baseline .docsync-baseline.txt`; fix remaining real broken env/doc references (do NOT just hide new bugs in the baseline) and prune resolved entries from `.docsync-baseline.txt`. Update `.docsync-baseline.txt` only for verified intentional false positives (such as shell loop variables inside deployment scripts or hypothetical example paths).
+- **Acceptance Criteria & Verification:**
+  - `go test ./internal/api -run 'TestExecRBAC|TestOpenAPIRouteParity' -count=1` passes.
+  - `docsync check --baseline .docsync-baseline.txt` reports `0` critical findings.
+- **Guardrails / Non-Goals:** Do not change `exec` wire format or `kern ssh` behavior for admins.
+
+---
+
+## Phase 2 (P1) - OpenAPI Frontend Migration, Missing UI Surfaces & Playwright E2E
+
+### [ ] R2.1 - Migrate all remaining frontend callers to generated OpenAPI client (Priority: P1)
+- **Depends on:** `R1.6`, `R1.7`
+- **Why / Problem:** Only `apps/web/src/routes/settings.tsx` uses the generated `src/lib/client.ts` (`api.gen.ts`). The other 18 files still rely on hand-maintained `src/lib/api.ts` and `src/lib/types.ts`, creating silent type drift.
+- **Files & Symbols:**
+  - `openapi.yaml`
+  - `apps/web/src/lib/api.gen.ts`
+  - `apps/web/src/lib/client.ts`
+  - `apps/web/src/lib/api.ts`, `apps/web/src/lib/types.ts`
+  - All routes/components importing `lib/api` (18 files)
+  - `.github/workflows/kern.yml`
+- **Implementation Specification:**
+  1. Ensure `openapi.yaml` response schemas match actual Go JSON responses for every endpoint consumed by `apps/web` (fix any missing fields discovered during migration, do not use `any` casts to bypass mismatches).
+  2. Regenerate `apps/web/src/lib/api.gen.ts` via `openapi-typescript`.
+  3. Migrate callers in small logical batches (overview/runs/run-detail -> projects/runners/artifacts/cache -> secrets/environments/deliveries/usage/auth/layout) to use `client` + `unwrap` from `src/lib/client.ts`, keeping SSE (`EventSource`) and raw blob downloads as typed thin helpers.
+  4. Remove duplicated types from `src/lib/types.ts` (re-exporting generated `components["schemas"][...]` where convenient) and remove dead functions from `src/lib/api.ts`.
+  5. Add a freshness check in `.github/workflows/kern.yml` `web` job that regenerates `api.gen.ts` into a temp file and diffs against the committed file.
+- **Acceptance Criteria & Verification:**
+  - Zero remaining raw `fetch` JSON wrappers in `src/lib/api.ts` for endpoints modeled in `openapi.yaml`.
+  - `cd apps/web && pnpm lint --threads=1 && pnpm format:check && pnpm test && pnpm build` exits `0`.
+  - `go test ./internal/api -run TestOpenAPIRouteParity -count=1` exits `0`.
+- **Guardrails / Non-Goals:** Preserve visual design, routes, and query cache keys.
+
+### [ ] R2.2 - Complete operator UI parity (invites, notify deliveries, runner bulk ops, member gating) (Priority: P1)
+- **Depends on:** `R2.1`
+- **Why / Problem:** Several live backend features lack full UI support: contributor invites are CLI/API-only (`docs/contributor-access.md`), notification webhook deliveries have no dead-letter inspection UI (`docs/production.md`), runners lack bulk drain/undrain/rollout controls and drain progress display, and `member`-role users see admin buttons that return `403` instead of being hidden/disabled cleanly.
+- **Files & Symbols:**
+  - `apps/web/src/routes/projects.tsx` (`ProjectDetailPage`)
+  - `apps/web/src/routes/deliveries.tsx` (or new tab for notifications)
+  - `apps/web/src/routes/runners.tsx`
+  - `apps/web/src/routes/settings.tsx`, `apps/web/src/lib/auth.tsx`
+  - `internal/api/api.go`, `internal/api/handlers_misc.go` (if notification retry endpoint is needed)
+- **Implementation Specification:**
+  1. Add an **Invites** card to `ProjectDetailPage` (create invite with GitHub login, PR #, profile, TTL, concurrency; copy one-time accept URL; list status; revoke invite). Enforce `admin`/owner visibility rules.
+  2. Add a **Notification Deliveries** tab on `DeliveriesPage` (alongside GitHub webhook deliveries) showing target URL (masked secret), event, attempts, `delivered_at`, `dead_at`, and `last_error`.
+  3. On `RunnersPage`: show in-flight job count/elapsed ETA on draining runners; add multi-select checkboxes + bulk `Drain`, `Undrain`, `Self-update on/off` actions; surface `missing_tools` and version-skew badges clearly; replace any remaining `window.confirm` with the Fan inline dialog (`components/fan/dialog.tsx`).
+  4. Gate admin-only controls across `RunnersPage`, `ProjectsPage`, `SecretsPage`, `EnvironmentsPage`, `SettingsPage`, and `RunDetailPage` (`Approve fork`) using the authenticated user's `role` and token `scopes` from `/auth/me` (hide or label disabled with tooltip, never silently 403).
+- **Acceptance Criteria & Verification:**
+  - Vitest tests cover role gating (`member` vs `admin`), invite creation/revoke state, and bulk runner actions.
+  - `cd apps/web && pnpm lint --threads=1 && pnpm format:check && pnpm test && pnpm build` exits `0`.
+  - Verify visually at `1440px` and `390px` (light and dark themes, zero horizontal overflow).
+- **Guardrails / Non-Goals:** Keep the existing Fan console visual grammar (`src/styles/fan.css`, `components/fan/*`). Zero mock data.
+
+### [ ] R2.3 - Add Playwright E2E test suite for core console flows (Priority: P1)
+- **Depends on:** `R2.2`
+- **Why / Problem:** No browser E2E suite protects the 15-route Fan console, theme/density/motion persistence, or responsive layout regressions.
+- **Files & Symbols:**
+  - `apps/web/playwright.config.ts` (new)
+  - `apps/web/e2e/*.spec.ts` (new)
+  - `apps/web/package.json` (`"test:e2e"`)
+- **Implementation Specification:**
+  1. Install `@playwright/test` in `apps/web` devDependencies.
+  2. Build tests that run against a live local `kern-api` + test Postgres (configured via `KERN_E2E_URL` and bootstrap creds) OR a clean fixture server:
+     - Login + logout + session revocation flow
+     - Overview, Runs (filter + tab switch preserving `?project=`/`?day=`), Run detail (job/step selection, log search/copy, rerun failed button)
+     - Projects list + detail + settings + invites card
+     - Fleet/Runners (filter, drain/undrain toggle, env editor validation)
+     - Settings appearance controls (theme/density/reduced-motion persist across reload)
+     - Responsive overflow assertion (`document.documentElement.scrollWidth <= window.innerWidth`) at `1440x900` and `390x844` in both light and dark modes
+     - Keyboard accessibility check for Command Palette (`Cmd/Ctrl+K`, `Escape`, focus trap, arrow keys)
+  3. Wire an optional `e2e` job or script documented in `CONTRIBUTING.md`.
+- **Acceptance Criteria & Verification:**
+  - `cd apps/web && pnpm test:e2e` passes against a running `kern-api` + disposable Postgres instance with zero console errors and zero overflow violations.
+- **Guardrails / Non-Goals:** Do not mock backend endpoints to hide real API bugs; run against a real `kern-api` instance.
+
+---
+
+## Phase 3 (P1) - GitHub Actions Compatibility Completion
+
+Closes every remaining tracked gap in [docs/compatibility.md](docs/compatibility.md) so unmodified real-world GitHub Actions workflows run cleanly.
+
+### [ ] R3.1 - Dynamic matrix (`fromJSON(needs.<id>.outputs.<key>)`) (Priority: P1)
+- **Depends on:** `R1.2`
+- **Why / Problem:** Monorepos commonly compute build matrices in a `changes` job and pass `${{ fromJSON(needs.changes.outputs.matrix) }}` into downstream jobs. Currently matrix expansion only runs statically at compile time.
+- **Files & Symbols:**
+  - `internal/workflows/matrix.go`
+  - `internal/workflows/compile.go`
+  - `internal/workflows/model.go`
+  - `internal/orchestrator/orchestrator.go` (`AdvanceRun`, `seedJob`)
+  - `internal/store/jobs.go` / `internal/store/runs.go`
+  - `migrations/0051_dynamic_matrix.sql` (if storing template spec on a placeholder job row)
+- **Implementation Specification:**
+  1. When `strategy.matrix` is a `${{ ... }}` expression referencing `needs.*` (or contains a dynamic axis value), emit a single placeholder job row with `status = 'waiting'` and `dynamic_matrix_expr` metadata (preserving `fail-fast`, `include`, `exclude`, `max-parallel`, and downstream `needs`).
+  2. In `Orchestrator.AdvanceRun`, once all `needs` of the placeholder job are terminal:
+     - Evaluate the job-level `if:` condition first; if false, mark placeholder `skipped`.
+     - Evaluate the matrix expression against `needsCtx` via `internal/expressions`. Enforce the `maxMatrixJobs = 256` cap BEFORE expanding full Cartesian products.
+     - If evaluation fails or yields empty/invalid matrix, mark the placeholder `completed/failure` with a clear diagnostic.
+     - Otherwise transactionally insert the expanded child job rows (`status = 'queued'`, sharing the logical job key for `needs` aggregation) and mark the placeholder `expanded` (or replace it cleanly so run totals and UI render only real matrix jobs).
+  3. Update `docs/compatibility.md`.
+- **Acceptance Criteria & Verification:**
+  - Unit tests cover valid dynamic array/object matrices, empty array, invalid JSON, >256 cap rejection, and `if: false` skipping.
+  - DB integration test runs a 2-job workflow (`changes` outputs JSON array -> `build` expands into 3 queued matrix jobs -> `summary` waits for all 3).
+  - Run: `go test -race ./internal/workflows ./internal/expressions ./internal/orchestrator ./internal/store -count=1` (with `KERN_TEST_DATABASE_URL`).
+- **Guardrails / Non-Goals:** Never allow unbounded Cartesian expansion in memory.
+
+### [ ] R3.2 - Enforce `strategy.max-parallel` and support job-level `jobs.<id>.concurrency` (Priority: P1)
+- **Depends on:** `R3.1`
+- **Why / Problem:** `internal/workflows/compile.go` records `strategy.max-parallel` with a warning (`not yet enforced`) and ignores job-level `concurrency:`.
+- **Files & Symbols:**
+  - `migrations/0052_job_concurrency_max_parallel.sql` (new)
+  - `internal/workflows/compile.go`, `internal/workflows/model.go`
+  - `internal/orchestrator/orchestrator.go`
+  - `internal/store/jobs.go` (`ClaimJob`, `PromoteQueuedRunsDetail`)
+  - `docs/compatibility.md`
+- **Implementation Specification:**
+  1. Persist `max_parallel int` (0 = unlimited), `matrix_group text`, `concurrency_group text`, and `cancel_in_progress bool` on `jobs` (migration `0052`).
+  2. Resolve job-level `concurrency.group` expression at enqueue time (with full `github`/`inputs`/`vars`/`matrix`/`needs` context).
+  3. In `ClaimJob` CTE:
+     - For `j.max_parallel > 0`, skip claiming if count of `in_progress` jobs sharing `(j.run_id, j.matrix_group)` is already `>= j.max_parallel`.
+     - For `j.concurrency_group <> ''`, serialize against other `in_progress` jobs in the same `(project_id, concurrency_group)`; when a newer queued job has `cancel_in_progress = true`, cancel the older in-progress job (and its steps) cleanly and keep queue depth at 1.
+  4. Remove the `strategy.max-parallel` warning in `compile.go` once enforced.
+- **Acceptance Criteria & Verification:**
+  - Store tests verify: (a) 5-way matrix with `max-parallel: 2` never has >2 concurrent `in_progress` jobs under parallel claims, (b) job-level `concurrency` serializes and cancels in-progress jobs when `cancel-in-progress: true`.
+  - Run `go test ./migrations ./internal/workflows -count=1` and `KERN_TEST_DATABASE_URL=... go test -race ./internal/store ./internal/orchestrator -count=1`.
+- **Guardrails / Non-Goals:** Keep `ClaimJob` performance tight using partial indexes on `(run_id, matrix_group) WHERE status = 'in_progress'` and `(concurrency_group) WHERE status = 'in_progress'`.
+
+### [ ] R3.3 - GitHub Merge Queue (`on: merge_group`) and PR `paths`/`paths-ignore` filters (Priority: P1)
+- **Depends on:** None
+- **Why / Problem:** Repos using GitHub Merge Queue cannot trigger CI on `merge_group` events, and `pull_request` workflows with `paths:` / `paths-ignore:` filters currently cannot filter accurately without PR changed-file fetching.
+- **Files & Symbols:**
+  - `internal/github/client.go` (add paginated `ListPullRequestFiles(ctx, repo, prNumber)`)
+  - `internal/api/handlers_webhook.go` (`actOnGithubEvent`, `parseMergeGroupTrigger`, PR `paths` evaluation)
+  - `internal/workflows/event.go` (`merge_group` trigger types matching)
+  - `internal/workflows/compile.go`
+  - `docs/compatibility.md`, `docs/deploy.md` (note App event subscription `merge_group`)
+- **Implementation Specification:**
+  1. Add `ListPullRequestFiles` in `internal/github/client.go` with pagination (`per_page=100`, capped at GitHub's 3000-file PR limit) and 429 backoff.
+  2. In `handlers_webhook.go`, lazily fetch PR changed files once per delivery when any subscribed workflow defines `paths` or `paths-ignore` on `pull_request`/`pull_request_target`, reusing the existing GitHub path-glob matcher. If API lookup fails, declare a skip diagnostic rather than blind-firing.
+  3. Add `merge_group` webhook parsing (`checks_requested` starts runs with `ref = head_ref`, `sha = head_sha`, `base_sha`, `trust_level = "trusted"` for same-repo queue commits; `destroyed` cancels active runs matching that `head_sha` / `head_ref`). Populate `github.event.merge_group.*`.
+  4. Update App manifest permissions/events list in `internal/api/handlers_github_app.go` to include `merge_group`.
+- **Acceptance Criteria & Verification:**
+  - Unit tests cover PR `paths`/`paths-ignore` (incl. `README.md` + code change, `!` negations, pagination >100 files, API error skip) and `merge_group` (`checks_requested` + `destroyed` cancellation).
+  - Run `go test -race ./internal/github ./internal/workflows ./internal/api -count=1`.
+- **Guardrails / Non-Goals:** Keep `pull_request` fork trust rules untouched.
+
+### [ ] R3.4 - Reusable workflow caller `strategy`/`concurrency`, failure propagation, and dispatch input defaults (Priority: P1)
+- **Depends on:** `R3.2`
+- **Why / Problem:** Three documented reusable-workflow/dispatch gaps remain in `docs/compatibility.md`: caller `strategy` and `concurrency` emit errors/are unimplemented, a failed called job can leave the caller reported as `skipped` instead of `failed`, and declared `on.workflow_dispatch.inputs.<name>.default` values are not applied when omitted.
+- **Files & Symbols:**
+  - `internal/workflows/reusable.go`
+  - `internal/workflows/compile.go`
+  - `internal/orchestrator/orchestrator.go` (`seedRun`, `NeedsMap`, boundary job conclusion)
+  - `internal/api/handlers_projects.go` (`triggerRun`)
+  - `docs/compatibility.md`
+- **Implementation Specification:**
+  1. Support `strategy.matrix` on caller jobs by expanding each matrix entry into a distinct prefixed subgraph (`caller_0_called`, etc.) obeying `maxMatrixJobs = 256` and `maxCalls`.
+  2. Wire caller `concurrency:` onto the subgraph's jobs (using `R3.2` job-level concurrency).
+  3. Fix boundary job synthesis/evaluation so that if any non-`continue-on-error` called job concludes `failure` (or `cancelled`), `needs.<caller>.result` reports `failure` (or `cancelled`), not `skipped`.
+  4. When seeding `workflow_dispatch` runs, fill any omitted input with its declared `on.workflow_dispatch.inputs.<name>.default` (and validate `required: true` inputs loudly with HTTP 400).
+- **Acceptance Criteria & Verification:**
+  - Compiler + orchestrator tests cover caller matrix expansion, caller concurrency wiring, failed callee -> failed caller `needs.<caller>.result`, and omitted dispatch input falling back to default.
+  - Run `go test -race ./internal/workflows ./internal/orchestrator ./internal/api -count=1`.
+- **Guardrails / Non-Goals:** Enforce recursion depth (`maxCallDepth`) and total call limits BEFORE fetching remote reusable workflows.
+
+### [ ] R3.5 - Job OIDC token issuer (`id-token: write`) (Priority: P1)
+- **Depends on:** None
+- **Why / Problem:** Cloud deploys (AWS STS, GCP Workload Identity, Azure Federated Credentials, Vault) require GitHub-compatible OIDC tokens (`ACTIONS_ID_TOKEN_REQUEST_URL` and `ACTIONS_ID_TOKEN_REQUEST_TOKEN`) instead of long-lived static cloud keys.
+- **Files & Symbols:**
+  - `internal/oidc/issuer.go` (new) - RSA/ES256 key loading, JWKS JSON, discovery document, JWT signing
+  - `internal/config/config.go` (`KERN_OIDC_ISSUER_KEY_FILE`, `KERN_OIDC_ISSUER_URL`)
+  - `internal/api/api.go` (`/.well-known/openid-configuration`, `/.well-known/jwks.json`, `/api/v1/runners/jobs/:jobID/oidc-token`)
+  - `internal/api/handlers_runner_agent.go`
+  - `internal/runner/executor.go` (`jobEnv`)
+  - `openapi.yaml`, `.env.example`, `docs/compatibility.md`, `docs/security-isolation.md`
+- **Implementation Specification:**
+  1. When `KERN_OIDC_ISSUER_KEY_FILE` is configured (empty = feature off cleanly), expose standard `GET /.well-known/openid-configuration` and `GET /.well-known/jwks.json` using `KERN_PUBLIC_URL` (or `KERN_OIDC_ISSUER_URL`) as `issuer`.
+  2. Export `ACTIONS_ID_TOKEN_REQUEST_URL` and a short-lived job-scoped HMAC/opaque `ACTIONS_ID_TOKEN_REQUEST_TOKEN` ONLY when ALL hold:
+     - issuer is enabled,
+     - `run.TrustLevel` is `trusted`, `protected`, or `deployment` (NEVER `fork` or `pull_request`),
+     - job `permissions["id-token"] == "write"`.
+  3. On `GET /api/v1/runners/jobs/:jobID/oidc-token?audience=...`, verify the request token belongs to the active `in_progress` job, mint a 5-minute signed JWT with standard claims (`iss`, `sub` = `repo:<owner/repo>:ref:<ref>` or `repo:<owner/repo>:environment:<env>`, `aud`, `iat`, `exp`, `jti`, `repository`, `ref`, `sha`, `actor`, `workflow`, `environment`, `run_id`, `run_number`), and mask the returned JWT in logs.
+- **Acceptance Criteria & Verification:**
+  - Unit + API tests verify valid RS256/ES256 signature against JWKS, claim format, audience binding, expiry, refusal on `fork`/`pull_request`, refusal without `id-token: write`, and refusal for finished/wrong jobs.
+  - Run `go test -race ./internal/oidc ./internal/api ./internal/runner -count=1` and `TestOpenAPIRouteParity`.
+- **Guardrails / Non-Goals:** Never enable silently with an ephemeral random key in production; log clearly when unconfigured.
+
+### [ ] R3.6 - Remaining compatibility polish: cache paths, extra shells, and `android-device-verify.yml` fixes (Priority: P1)
+- **Depends on:** None
+- **Why / Problem:** Three known rough edges remain: `actions/cache` rejects paths outside the workspace (for example `~/.cache/...`), `shell:` supports only `bash`/`sh` (ignoring `pwsh`/`python`/`cmd`), and `.github/workflows/android-device-verify.yml` has verified host-executor bugs (lock heartbeat keeps step pipe open, SDK discovery misses `/c/Android` under isolated HOME, hardcoded `pixel_6` AVD missing, MSYS mangling of `cmd.exe /c`).
+- **Files & Symbols:**
+  - `internal/runner/cache.go`
+  - `internal/runner/steps.go` (`renderStepScript`, shell dispatch)
+  - `.github/workflows/android-device-verify.yml`
+  - `docs/android-device-lane.md`, `docs/compatibility.md`
+- **Implementation Specification:**
+  1. In `internal/runner/cache.go`, safely support `~/` and `$HOME`-relative cache paths inside the job's isolated HOME directory (never traversing above allowed job roots; keep strict symlink escape rejection and container UID ownership).
+  2. In `internal/runner/steps.go`, support `shell: pwsh` (when `pwsh` on PATH), `shell: python` / `python3`, and `shell: cmd` (on Windows host executors), emitting a clear diagnostic if the requested interpreter is absent in the job container/host.
+  3. Fix `.github/workflows/android-device-verify.yml`:
+     - Redirect the background lock heartbeat stdout/stderr to a log file (`>/dev/null 2>&1 </dev/null` or file) so the acquire step closes its output pipe and returns immediately.
+     - Probe standard Windows/Linux SDK roots (`/c/Android`, `$LOCALAPPDATA/Android/Sdk`, `$HOME/Android/Sdk`) when `ANDROID_HOME` is unset under isolated HOME.
+     - Make default `avd_name` / fallback AVD probe existing AVDs instead of hardcoding `pixel_6`.
+     - Use `cygpath -w` and `//c` when calling Windows batch tools under Git Bash.
+- **Acceptance Criteria & Verification:**
+  - Unit tests cover safe `~/` cache paths + traversal rejection (`../../etc/passwd` rejected), `shell: pwsh`/`python`/`cmd` command rendering, and workflow compile of `android-device-verify.yml`.
+  - Run `go test -race ./internal/runner ./internal/workflows -count=1`.
+- **Guardrails / Non-Goals:** Never allow `actions/cache` to tar arbitrary host paths outside the job workspace or job `HOME`.
+
+---
+
+## Phase 4 (P1) - Performance, Parallelism & Distributed Storage (M6 Completion)
+
+### [ ] R4.1 - Image pull policy, cached image metadata, and parallel service/pre-hook boot (Priority: P1)
+- **Depends on:** None
+- **Why / Problem:** Unconditional `docker pull`, throwaway `imageUserHome` containers on unprivileged jobs, empty `docker exec` resets for `uses:` steps, and sequential `startServices`/`runPreHooks` inflate pre-first-step latency.
+- **Files & Symbols:**
+  - `internal/runner/executor.go` (`prepare`, `imageUserHome`, `pullImage`)
+  - `internal/runner/services.go` (`startServices`)
+  - `internal/runner/lifecycle.go` (`runPreHooks`)
+  - `internal/runner/composite.go` (`refPointerPath` TTL)
+  - `internal/runner/steps.go` (`runStepUnit`)
+  - `cmd/runner/main.go`, `.env.example`
+- **Implementation Specification:**
+  1. Add `KERN_RUNNER_PULL_POLICY` (`always`, `if-not-present`, `smart` default: `if-not-present` for immutable `@sha256:` digests and semver tags, 15m TTL for mutable tags).
+  2. Memoize `(imageID/digest -> PATH, uid1000Home, hasBash)` in memory + bounded JSON cache so unprivileged jobs skip spawning a throwaway `docker run --rm` probe.
+  3. Reset `/github/cmd/*` files directly from Go on the runner host before `uses:` steps instead of firing an empty `docker exec`.
+  4. Parallelize `startServices` pulls/starts/health-waits (`errgroup`) and `runPreHooks` remote action fetches (bounded concurrency 4) with a 10m TTL on `refPointerPath` before re-calling `git ls-remote`.
+- **Acceptance Criteria & Verification:**
+  - Unit tests cover pull policy matrix, image metadata cache hit/invalidation, Go-side `/github/cmd` reset, and parallel `startServices` error propagation.
+  - Run `go test -race ./internal/runner -count=1`.
+- **Guardrails / Non-Goals:** Preserve `services` credential isolation and deterministic failure reporting.
+
+### [ ] R4.2 - Parallel service-backed privileged jobs (remove `hostPortLocks` serialization) (Priority: P1)
+- **Depends on:** `R4.1`
+- **Why / Problem:** Privileged jobs currently use `--network host`, forcing concurrent jobs on a multi-slot runner that bind `:5432` or `:6379` to serialize behind `hostPortLocks`.
+- **Files & Symbols:**
+  - `internal/runner/executor.go` (network selection for privileged jobs)
+  - `internal/runner/services.go` (`hostPortLocks`, loopback forwarders)
+  - `cmd/runner/main.go` (`KERN_RUNNER_HOST_NET` opt-out for legacy workflows needing true host net)
+  - `docs/runner-contract.md`, `docs/security-isolation.md`
+- **Implementation Specification:**
+  1. Add `KERN_RUNNER_HOST_NET` (`0` default once verified, `1` restores legacy `--network host` mode).
+  2. In bridge-privileged mode, run each privileged job on its own per-job Docker bridge network with `--add-host=host.docker.internal:host-gateway` and `/var/run/docker.sock` still mounted. Attach service containers with `ports:` to the job container's netns (`--network container:<job>`) so `localhost:<port>` works concurrently across slots without colliding on the host network.
+  3. Keep `hostPortLocks` active ONLY when `KERN_RUNNER_HOST_NET=1` is set (or on host executors).
+  4. Update `docs/runner-contract.md` clearly documenting both modes.
+- **Acceptance Criteria & Verification:**
+  - Tests verify network args for privileged bridge vs legacy host-net, and verify two concurrent mocked/docker-integration jobs declaring port `5432` do not serialize under bridge mode.
+  - Run `go test -race ./internal/runner -count=1`.
+- **Guardrails / Non-Goals:** Never attach `fork` or `pull_request` jobs to `host.docker.internal` or mount `/var/run/docker.sock`.
+
+### [ ] R4.3 - Cache-aware runner placement and optional warm standby container pool (Priority: P1)
+- **Depends on:** `R1.1`, `R4.1`
+- **Why / Problem:** M6 requires cache-aware placement and warm runner pools to eliminate cold setup overhead.
+- **Files & Symbols:**
+  - `migrations/0053_runner_affinity.sql` (new)
+  - `internal/store/jobs.go` (`ClaimJob`)
+  - `internal/store/runners.go` (`Heartbeat` / `runner_project_affinity` upsert on finish)
+  - `internal/runner/warmpool.go` (new)
+  - `internal/runner/executor.go`
+  - `cmd/runner/main.go` (`KERN_RUNNER_WARM_POOL`), `.env.example`
+- **Implementation Specification:**
+  1. Track recent `(runner_id, project_id, last_job_at)` (updated on `FinishJob`) or report warm project slugs in heartbeat metadata.
+  2. Add a soft tiebreak in `ClaimJob`: among equally utilized eligible peers (same free-slot ratio and within CPU margin), prefer the peer that ran the same `project_id` most recently (so local `_cache/_repos` mirrors and BuildKit layers hit warm).
+  3. Implement optional `KERN_RUNNER_WARM_POOL=N` (default `0` = off): keep up to `N` idle containers of `KERN_DEFAULT_IMAGE` pre-created (`sleep infinity`) for `trusted` jobs only; reset `/github/cmd`, env, and workspace on borrow, destroy after job completion (never reuse a container across untrusted jobs or after a job completes to prevent cross-job contamination).
+- **Acceptance Criteria & Verification:**
+  - Store test verifies warm-affinity tiebreak yields to a warm peer at equal load, never suppressing claim when the warm peer is busy/draining/paused.
+  - Runner unit test verifies warm pool never serves `fork`/`pull_request` jobs and cleans up cleanly on shutdown.
+  - Run `KERN_TEST_DATABASE_URL=... go test -race ./internal/store ./internal/runner -count=1`.
+- **Guardrails / Non-Goals:** NEVER reuse executed containers across jobs; pre-warmed containers are single-use only.
+
+### [ ] R4.4 - Streaming S3 log-append part manifests and HA `ghcache` chunked uploads (Priority: P1)
+- **Depends on:** None
+- **Why / Problem:** `S3.Put` already streams multipart (`#369`), but `S3.Append` (`internal/blobs/s3.go`) still performs O(N^2) read-modify-write per log chunk and leaks one `*sync.Mutex` per key. Additionally, `ghcache` chunked upload state lives in API memory (breaks under multi-replica API).
+- **Files & Symbols:**
+  - `internal/blobs/s3.go` (`Append`, `ReadFrom`, `Open`, `Delete`, mutex map cleanup)
+  - `internal/api/handlers_ghcache.go`
+  - `migrations/0054_ghcache_ha_uploads.sql` (if storing upload session state in Postgres)
+  - `internal/blobs/s3_live_test.go`
+  - `docs/production.md`, `docs/architecture.md`
+- **Implementation Specification:**
+  1. Replace `S3.Append` read-modify-write with an immutable chunk/part-object scheme (`<key>.parts/<seq-padded>-<uuid>`) plus an atomic manifest or prefix listing on `ReadFrom`/`Open` (with automatic compaction into a single `<key>` object on `FinishStep` / threshold, deleting parts afterward).
+  2. Replace the unbounded per-key mutex map with a fixed-size striped mutex array (for example 256 shards) or ref-counted map deleting entries when unlocked.
+  3. Propagate caller `context.Context` timeouts inside `S3` operations.
+  4. Back `ghcache` active upload metadata in Postgres (`ghcache_uploads` table with chunk temp objects in blob store / S3 multipart upload ID) so PATCH/COMMIT work across multiple API replicas.
+- **Acceptance Criteria & Verification:**
+  - Unit tests cover concurrent `Append`, `ReadFrom` across chunk boundaries, compaction, `Delete`, and bounded lock memory (no map leak after 10k keys).
+  - Run `go test -race ./internal/blobs ./internal/api -count=1` (and `KERN_TEST_S3_*` live test if MinIO/S3 available; document honestly if skipped).
+- **Guardrails / Non-Goals:** Keep filesystem `blobs.Store` driver behavior backward compatible and zero-overhead.
+
+### [ ] R4.5 - Per-job phase timing instrumentation and `kern optimize --profile` flamegraph (Priority: P1)
+- **Depends on:** `R4.1`
+- **Why / Problem:** Operators need concrete phase breakdowns (`queue_ms`, `image_pull_ms`, `checkout_ms`, `services_ms`, `cache_restore_ms`, `exec_ms`) to prove and maintain CI speedups.
+- **Files & Symbols:**
+  - `internal/runner/executor.go` (record phase durations)
+  - `internal/api/handlers_runner_agent.go` (`finishJob` stores in `jobs.metrics`)
+  - `internal/telemetry/metrics.go` (phase histograms)
+  - `cmd/kern/cmd_optimize.go` (`--profile [run-id] --flamegraph out.json`)
+  - `apps/web/src/components/gantt.tsx`, `apps/web/src/routes/run-detail.tsx`
+- **Implementation Specification:**
+  1. Instrument each phase inside `executor.run()` and submit `phases: {queue_ms, image_pull_ms, checkout_ms, services_ms, cache_restore_ms, exec_ms, total_ms}` in `finishJob` -> persisted in `jobs.metrics`.
+  2. Export `kern_job_phase_duration_seconds{phase=...}` histogram in `/metrics`.
+  3. Render queue-wait vs prepare vs exec segments in `apps/web/src/components/gantt.tsx` with critical-path highlighting.
+  4. Add `kern optimize --profile [run-id] --flamegraph <path>` writing valid Speedscope JSON and printing right-sizing recommendations (`KERN_JOB_MEMORY`, `KERN_JOB_CPUS`, missing cache, `strategy.split`).
+- **Acceptance Criteria & Verification:**
+  - Unit tests verify phase map serialization, Speedscope JSON schema validity, and Gantt component rendering.
+  - Run `go test -race ./internal/runner ./internal/telemetry ./cmd/kern -count=1` and `cd apps/web && pnpm test && pnpm build`.
+- **Guardrails / Non-Goals:** Additive JSON keys inside `jobs.metrics`; do not break existing `egress_bytes` queries.
+
+---
+
+## Phase 5 (P1) - Auto-Healing, Rolling Fleet Updates & Flaky Test Intelligence
+
+### [ ] R5.1 - Postgres-backed rolling runner update state machine & version quarantine (Priority: P1)
+- **Depends on:** `R1.5`
+- **Why / Problem:** The current in-memory 15-minute `runnerOffer` lock stalls fleet convergence when runners are busy, does not cleanly drain before swap, and cannot auto-rollback if a newly pulled container fails to heartbeat.
+- **Files & Symbols:**
+  - `migrations/0055_runner_rollout.sql` (new)
+  - `internal/api/handlers_update.go` (`offerRunnerUpdate`, `runnerUpdateStatusReport`)
+  - `internal/store/runners.go`, `internal/store/jobs.go` (`ClaimJob` version quarantine)
+  - `internal/runner/agent.go`, `internal/runner/selfupdate.go`
+  - `docs/deploy.md`, `docs/runbook.md`
+- **Implementation Specification:**
+  1. Add rollout columns to `runners`: `update_state text DEFAULT ''` (`''`, `pending`, `draining`, `swapping`, `verifying`, `rollback`, `failed`), `update_target_version text`, `update_started_at timestamptz`, `update_error text`.
+  2. Replace the in-memory `runnerOffer` map with DB-backed coordination: allow at most 1 runner per label pool (`self-hosted` + OS/arch) in `pending/draining/swapping/verifying` at a time. Transition cleanly: `pending` -> drain new claims -> wait `active_jobs == 0` -> `swapping` -> runner restarts preserving full container config (`HostConfig`/`Mounts`/`Memory`/`CgroupnsMode`) -> `verifying` -> first healthy heartbeat with matching version clears to `''` immediately (releasing the pool lock for the next runner).
+  3. If a runner fails to heartbeat within `90s` of entering `swapping`, flag `failed`/rollback; in `selfupdate.go`, auto-restart `<name>-prev` if the new container crashes or fails startup health probe.
+  4. Add org settings `min_runner_version` and `quarantine_dev_runners` (default `off`): exclude non-compliant/`dev` runners in `ClaimJob` whenever a compliant peer covers the job's labels, and log an audit event.
+- **Acceptance Criteria & Verification:**
+  - Store/API tests verify 1-at-a-time rollout per pool, immediate release on matching-version heartbeat, timeout rollback state, and `min_runner_version` claim exclusion (with fallback only when zero compliant peers exist).
+  - Run `go test ./migrations -count=1` and `KERN_TEST_DATABASE_URL=... go test -race ./internal/api ./internal/store ./internal/runner -count=1`.
+- **Guardrails / Non-Goals:** Never leave all runners in a label pool draining simultaneously.
+
+### [ ] R5.2 - Service container TCP readiness probes, health logs, and transient recreate (Priority: P1)
+- **Depends on:** `R4.1`
+- **Why / Problem:** Service containers without a Docker `HEALTHCHECK` can pass `running` before their listening socket accepts connections, causing flaky step-1 `ECONNREFUSED`. Service crashes/OOMs also lack explicit diagnoses.
+- **Files & Symbols:**
+  - `internal/runner/services.go`
+  - `internal/runner/diagnosis.go`
+- **Implementation Specification:**
+  1. When a service container has no Docker `HEALTHCHECK` and declares `ports:`, perform active TCP dial polling (inside the job netns or loopback) until all declared TCP ports accept connections (bounded by 2m timeout).
+  2. When a service fails readiness or exits prematurely, capture `State.Health.Log`, `State.OOMKilled`, `State.ExitCode`, and the last 30 lines of container logs into the step output.
+  3. Allow 1 bounded recreate-and-retry for transient startup crashes (non-zero exit during readiness wait before step 1).
+  4. Surface `service_oom` and `service_crashed` verdicts in `internal/runner/diagnosis.go` (marked retryable when transient).
+- **Acceptance Criteria & Verification:**
+  - Unit tests cover TCP probe retry/timeout, `service_oom`/`service_crashed` diagnosis classification, and single bounded recreate.
+  - Run `go test -race ./internal/runner -count=1`.
+- **Guardrails / Non-Goals:** Do not retry indefinitely or expose service secrets in captured health logs (pass through masker).
+
+### [ ] R5.3 - Authoritative OOM inspection, memory-tier retry bump, and sharper `network` diagnoses (Priority: P1)
+- **Depends on:** None
+- **Why / Problem:** Production telemetry showed `187` `network` diagnoses in 14d (182 of them browser E2E failures in a single project, likely misclassified or noisy). OOM detection should consult authoritative container/cgroup state and prefer higher-RAM peers with a bounded memory bump on retry.
+- **Files & Symbols:**
+  - `internal/runner/executor.go` (inspect `.State.OOMKilled` and cgroup `memory.events` `oom_kill`)
+  - `internal/runner/diagnosis.go`
+  - `internal/store/jobs.go` (OOM anti-affinity + higher-RAM peer preference + `oom_mem_boost`)
+  - `internal/api/handlers_runner_agent.go`
+- **Implementation Specification:**
+  1. After a non-zero step exit in Docker mode, check `docker inspect --format '{{.State.OOMKilled}}'` and cgroup `memory.events` (`oom_kill > 0`) to emit authoritative `oom` diagnosis even when the tool swallows SIGKILL text.
+  2. On automatic `oom` retry, record `mem_boost_factor` (1.5x, capped by runner/org ceiling) on the job row and prefer eligible peers with more free RAM (`memory_bytes - mem_used_bytes`) in `ClaimJob`.
+  3. Audit `internal/runner/diagnosis.go` `network` rules against real Playwright/Chrome E2E failure patterns (`ERR_CONNECTION_REFUSED` to `localhost` / `127.0.0.1` is an app server failure, NOT an external `network` outage) so local app-boot bugs do not pollute transient `network` retries.
+- **Acceptance Criteria & Verification:**
+  - Unit tests verify authoritative `OOMKilled` detection, localhost `ECONNREFUSED` NOT classified as retryable external `network`, and `mem_boost_factor` clamping.
+  - Run `go test -race ./internal/runner ./internal/store -count=1`.
+- **Guardrails / Non-Goals:** Never allow `mem_boost_factor` to bypass host memory caps or apply to untrusted `fork` jobs.
+
+### [ ] R5.4 - Flaky test ingestion, quarantine tracking, CLI, MCP, and Run detail tab (Priority: P1)
+- **Depends on:** `R1.6`
+- **Why / Problem:** Teams need automatic visibility into flaky tests (fail-then-pass on the same SHA or high flip rate across 14d) instead of blindly retrying entire jobs.
+- **Files & Symbols:**
+  - `migrations/0056_test_results.sql` (new)
+  - `internal/store/tests.go` (new)
+  - `internal/api/handlers_tests.go` (new), `internal/api/api.go`, `internal/api/handlers_mcp.go`
+  - `internal/runner/testreport.go` (new: parse JUnit XML, `go test -json`, Playwright JSON - reuse parsers from `cmd/kern/cmd_split.go` where possible)
+  - `cmd/kern/cmd_tests.go` (new: `kern tests flakes`)
+  - `apps/web/src/routes/run-detail.tsx` (`Tests` tab)
+  - `openapi.yaml`, `apps/web/src/lib/api.gen.ts`
+- **Implementation Specification:**
+  1. Add `test_results` table (`project_id`, `workflow_id`, `run_id`, `job_id`, `sha`, `job_key`, `test_name`, `status` [`pass|fail|skip`], `duration_ms`, `created_at`) plus retention pruning (30d default).
+  2. Expose `POST /runners/jobs/:jobID/tests` and auto-ingest recognized test result artifacts on job completion (best-effort, capped size).
+  3. Compute flake scores (same-SHA fail->pass flips or flip rate > threshold over 14d). Expose `GET /projects/:project/flakes`, `GET /runs/:id/tests`, CLI `kern tests flakes [--project P]`, and MCP tool `kern_list_flakes` (`read`).
+  4. Export comma-separated `KERN_QUARANTINED_TESTS` into trusted/CI job environments when project setting `flaky_quarantine = on`.
+  5. Add a compact `Tests` tab in `RunDetailPage` showing passed/failed/flaky counts and failure messages.
+- **Acceptance Criteria & Verification:**
+  - Parser tests cover JUnit XML, `go test -json`, and Playwright JSON fixtures; store test verifies same-SHA flip detection and org isolation.
+  - `go test ./migrations -count=1`, `KERN_TEST_DATABASE_URL=... go test -race ./internal/store ./internal/api ./internal/runner ./cmd/kern -count=1`, `TestOpenAPIRouteParity`, and `cd apps/web && pnpm test && pnpm build` pass.
+- **Guardrails / Non-Goals:** Quarantine MUST be opt-in per project (`off` by default) so failures are never silently masked.
+
+---
+
+## Phase 6 (P2) - Publishing, Releases & Deployment Engine (M7 Completion)
+
+### [ ] R6.1 - Bidirectional GitHub Deployments API sync and PR `closed` teardown (Priority: P2)
+- **Depends on:** `R1.2`, `R3.3`
+- **Why / Problem:** KERN tracks `deployments` internally, but GitHub PRs do not yet receive native Deployment / Deployment Status updates with preview URLs, and closed PRs do not automatically trigger preview-environment teardown workflows.
+- **Files & Symbols:**
+  - `internal/github/deployments.go` (new)
+  - `internal/api/handlers_environments.go`, `internal/api/handlers_webhook.go`, `internal/api/handlers_previews.go`
+  - `internal/orchestrator/orchestrator.go`
+  - `migrations/0057_github_deployment_id.sql` (new)
+  - `docs/compatibility.md`
+- **Implementation Specification:**
+  1. Add `github_deployment_id bigint` column on `deployments` (nullable).
+  2. When a deployment job transitions (`waiting_approval` -> `queued` -> `in_progress` -> `success|failure|cancelled`), create/update the corresponding GitHub Deployment and Deployment Status (including `environment_url` from job `environment.url` or active preview URL, and `log_url` pointing to KERN).
+  3. On `pull_request` `closed` webhooks, find any active ephemeral environments matching the PR ref/number, expire linked previews, and optionally dispatch a teardown workflow if configured (`on_pr_close` setting).
+  4. Require `deployments: write` in GitHub App manifest permissions (degrade gracefully with warning on pre-existing Apps missing the permission).
+- **Acceptance Criteria & Verification:**
+  - Unit + httptest tests verify GitHub Deployment creation, status transitions, preview URL attachment, graceful degradation on HTTP 403, and PR-close teardown.
+  - Run `go test ./migrations -count=1` and `go test -race ./internal/github ./internal/api ./internal/orchestrator -count=1`.
+- **Guardrails / Non-Goals:** Never block scheduler ticks on GitHub Deployment API calls (use async worker from `R1.2`).
+
+### [ ] R6.2 - Deployment promotion, rollback, health-check hooks, and deploy helpers (Priority: P2)
+- **Depends on:** `R6.1`
+- **Why / Problem:** M7 calls for safe promotion, rollback to the last known good artifact/SHA, health verification, and repeatable deployment integrations (Docker Compose, SSH, HTTP webhook, Kubernetes apply).
+- **Files & Symbols:**
+  - `migrations/0058_deployment_history.sql` (new)
+  - `internal/store/environments.go`
+  - `internal/api/handlers_environments.go`, `internal/api/api.go`
+  - `cmd/kern/cmd_deployments.go` (or existing deployment commands in `cmd/kern/`)
+  - `apps/web/src/routes/environments.tsx`
+  - `docs/deploy.md`, `openapi.yaml`, `apps/web/src/lib/api.gen.ts`
+- **Implementation Specification:**
+  1. Extend `deployments` with `previous_deployment_id`, `rollback_of`, `health_url`, `health_status`, and `promoted_from_env`.
+  2. Add endpoints:
+     - `POST /deployments/:id/rollback` (admin/write, respects environment protection rules): dispatches a new deployment run pinned to the target SHA/artifact of the last green deployment in that environment (audited `deployment.rollback`).
+     - `POST /projects/:project/environments/:name/promote` (`from_env`, `sha`/run ID): triggers deployment into target environment respecting approvals and branch policies.
+  3. Add optional post-deploy HTTP health check (`health_url` + timeout + expected status, SSRF-guarded like `notify_url` - block private/loopback/metadata unless explicitly allowlisted via `KERN_DEPLOY_ALLOW_PRIVATE`).
+  4. Ship documented reusable workflow templates under `deployments/examples/` for Docker Compose, SSH, webhook, and Kubernetes (`kubectl apply`) deployments using OIDC (`R3.5`) or secrets.
+  5. Update `EnvironmentsPage` and `kern deployments` CLI with history timeline, `Promote`, and `Rollback` actions.
+- **Acceptance Criteria & Verification:**
+  - DB + API tests verify rollback targets the last green deployment, respects environment approval rules and org isolation, and audits every promotion/rollback.
+  - Run `go test ./migrations -count=1`, `KERN_TEST_DATABASE_URL=... go test -race ./internal/store ./internal/api ./cmd/kern -count=1`, `TestOpenAPIRouteParity`, and `cd apps/web && pnpm test && pnpm build`.
+- **Guardrails / Non-Goals:** Never execute SSH or `kubectl` from `cmd/api`; deployments always run on runners.
+
+### [ ] R6.3 - Releases ledger and artifact SHA-256 / provenance attestations (Priority: P2)
+- **Depends on:** `R2.1`
+- **Why / Problem:** The `releases` table exists in schema design (`plan.md`), but operators lack a unified Releases ledger and machine-verifiable artifact provenance attestations inside KERN.
+- **Files & Symbols:**
+  - `migrations/0059_releases_provenance.sql` (new)
+  - `internal/store/artifacts.go`, `internal/store/releases.go` (new)
+  - `internal/api/handlers_artifacts.go`, `internal/api/handlers_releases.go` (new), `internal/api/api.go`
+  - `cmd/kern/cmd_releases.go` (new)
+  - `apps/web/src/routes/artifacts.tsx` (add Releases tab + provenance viewer)
+  - `openapi.yaml`, `apps/web/src/lib/api.gen.ts`
+- **Implementation Specification:**
+  1. Ensure `releases` table exists/matches schema (`id`, `org_id`, `project_id`, `tag`, `name`, `sha`, `run_id`, `prerelease`, `draft`, `notes`, `published_at`). Auto-record a release row on `on: release` webhooks and expose `GET /projects/:project/releases` (and optional `GET /releases`).
+  2. For every uploaded artifact, generate an in-toto/SLSA-style JSON provenance document (`subject` name + SHA-256, `builder` runner ID/version, `invocation` repo/ref/sha/workflow/run ID/actor/timestamps) and expose `GET /artifacts/:id/provenance`.
+  3. Surface provenance download/inspection in `ArtifactsPage` and add `kern releases list` + `kern artifacts provenance <id>`.
+- **Acceptance Criteria & Verification:**
+  - Tests verify SHA-256 provenance accuracy, org isolation on releases/provenance, and CLI JSON output.
+  - Run `go test ./migrations -count=1`, `KERN_TEST_DATABASE_URL=... go test -race ./internal/store ./internal/api ./cmd/kern -count=1`, `TestOpenAPIRouteParity`, and `cd apps/web && pnpm test && pnpm build`.
+- **Guardrails / Non-Goals:** Do not claim cryptographic Sigstore/cosign signing unless an actual signing key is configured (label unsigned JSON as metadata attestation).
+
+---
+
+## Phase 7 (P2) - Enterprise Auth, Multi-Org, HA & Observability (M8 Completion)
+
+### [ ] R7.1 - Generic OIDC / SSO authentication (Priority: P2)
+- **Depends on:** `R2.1`
+- **Why / Problem:** Local argon2id accounts only (ADR-002) block enterprise adoption. Full design is already scoped in [docs/sso-oidc.md](docs/sso-oidc.md).
+- **Files & Symbols:**
+  - `internal/oidc/client.go` (new: discovery, JWKS cache with `kid` rotation, PKCE S256, ID token verify)
+  - `migrations/0060_oidc_sso.sql` (new: `oidc_flows`, `auth_identities`, `users.auth_source`)
+  - `internal/store/oidc.go` (new)
+  - `internal/api/handlers_oidc.go` (new), `internal/api/api.go`, `internal/config/config.go`
+  - `apps/web/src/routes/login.tsx`, `apps/web/src/routes/settings.tsx`
+  - `.env.example`, `docs/sso-oidc.md`, `docs/deploy.md`, `openapi.yaml`, `apps/web/src/lib/api.gen.ts`
+- **Implementation Specification:**
+  1. Follow [docs/sso-oidc.md](docs/sso-oidc.md) verbatim: `KERN_OIDC_ISSUER`, `KERN_OIDC_CLIENT_ID`, `KERN_OIDC_CLIENT_SECRET`, `KERN_OIDC_REDIRECT_URL`, `KERN_OIDC_SCOPES`, `KERN_OIDC_ROLE_CLAIM`, `KERN_OIDC_ROLE_MAP`, `KERN_OIDC_DEFAULT_ROLE`, `KERN_OIDC_JIT`. Empty issuer = feature off; local break-glass login stays enabled.
+  2. `GET /api/v1/auth/oidc/login` persists PKCE verifier + `state` + `nonce` in `oidc_flows` (10m TTL, single-use) and redirects to IdP.
+  3. `GET /api/v1/auth/oidc/callback` consumes `oidc_flows`, exchanges code, validates ID token (issuer, audience, expiry, signature via JWKS, `alg` allowlist - never `none`), enforces `email_verified=true` before linking to an existing local account, resolves highest mapped role (`owner > admin > member`), optionally JIT-provisions user, and creates a normal revocable `kern_session` cookie.
+  4. Render "Sign in with SSO" button on `LoginPage` when `/api/v1/meta` reports `oidc_enabled: true`, plus read-only SSO status card in `SettingsPage`.
+- **Acceptance Criteria & Verification:**
+  - Tests against a mock OIDC/JWKS httptest server cover: happy-path PKCE login, state/nonce mismatch rejection, JWKS `kid` rotation, unverified-email link refusal, role precedence, JIT on vs off, and break-glass local login.
+  - Run `go test ./migrations -count=1`, `KERN_TEST_DATABASE_URL=... go test -race ./internal/oidc ./internal/store ./internal/api -count=1`, `TestOpenAPIRouteParity`, and `cd apps/web && pnpm test && pnpm build`.
+- **Guardrails / Non-Goals:** SAML, SCIM, and IdP back-channel logout are out of scope for v1.0.0.
+
+### [ ] R7.2 - Multi-org management API, UI org switcher, and exhaustive isolation test suite (Priority: P2)
+- **Depends on:** `R2.1`, `R1.7`
+- **Why / Problem:** Store/API tenant isolation landed in `#368`, but users still cannot create/switch orgs in the UI, and there is no single exhaustive test covering every route + MCP tool across two orgs.
+- **Files & Symbols:**
+  - `internal/store/accounts.go` (multi-org memberships, active org selection)
+  - `internal/api/handlers_orgs.go` (new), `internal/api/api.go`, `internal/api/middleware.go`
+  - `internal/store/tenant_isolation_test.go` + new `internal/api/tenant_isolation_full_test.go`
+  - `apps/web/src/components/layout.tsx` (org switcher), `apps/web/src/routes/settings.tsx`
+  - `openapi.yaml`, `apps/web/src/lib/api.gen.ts`
+- **Implementation Specification:**
+  1. Support `GET /orgs`, `POST /orgs` (optional via `KERN_ALLOW_ORG_CREATE`, default `true` for owners), `POST /auth/switch-org` (verifies membership, updates session's active `org_id`).
+  2. Add a clean org switcher in the web shell (shown when the user belongs to >1 org).
+  3. Build `internal/api/tenant_isolation_full_test.go`: seed Org A and Org B with full data (projects, workflows, runs, jobs, steps, logs, artifacts, cache, secrets, vars, environments, deployments, runners, exec sessions, previews, invites, webhook deliveries, audit events) and assert Org B cannot read, modify, delete, claim, stream, or invoke ANY REST route or MCP tool targeting Org A (expecting `404` or empty filtered lists, never Org A data).
+- **Acceptance Criteria & Verification:**
+  - Exhaustive two-org isolation test passes with zero leaks across all registered routes and MCP tools.
+  - Run `KERN_TEST_DATABASE_URL=... go test -race ./internal/store ./internal/api -count=1`, `TestOpenAPIRouteParity`, and `cd apps/web && pnpm test && pnpm build`.
+- **Guardrails / Non-Goals:** Cross-org global super-admin panel is not required for v1.0.0.
+
+### [ ] R7.3 - Multi-replica HA completeness, native TLS, and org quotas (Priority: P2)
+- **Depends on:** `R4.4`
+- **Why / Problem:** `loginLimiter` is still in-process memory (weakens per-replica under HA), `cmd/api` lacks optional native TLS (`KERN_TLS_CERT`/`KERN_TLS_KEY`), and org-wide blob/run-rate quotas are missing (`docs/production.md`).
+- **Files & Symbols:**
+  - `migrations/0061_login_rate_limits.sql` (new)
+  - `internal/api/middleware.go` (DB-backed login limiter with periodic cleanup)
+  - `cmd/api/main.go`, `internal/config/config.go` (`KERN_TLS_CERT`, `KERN_TLS_KEY`, `KERN_ORG_BLOB_QUOTA_MB`, `KERN_ORG_MAX_RUNS_PER_HOUR`)
+  - `internal/api/handlers_artifacts.go`, `internal/api/handlers_projects.go`
+  - `deployments/docker-compose.ha.yml` (new 2-replica test compose)
+  - `.env.example`, `docs/deploy.md`, `docs/production.md`
+- **Implementation Specification:**
+  1. Persist login failure buckets in Postgres (`login_attempts` keyed by `(bucket_key, window_start)`) so rate limits hold uniformly across N API replicas, with in-memory fast-path fallback only for tests.
+  2. Add optional `KERN_TLS_CERT` + `KERN_TLS_KEY` in `cmd/api/main.go` switching `httpServer.ListenAndServe()` to `ListenAndServeTLS`.
+  3. Enforce optional org-wide `KERN_ORG_BLOB_QUOTA_MB` and `KERN_ORG_MAX_RUNS_PER_HOUR` (`0` = unlimited) returning `413` / `429`.
+  4. Add `deployments/docker-compose.ha.yml` running 2 `api` replicas behind a minimal reverse proxy against shared Postgres + MinIO for reproducible HA smoke checks.
+- **Acceptance Criteria & Verification:**
+  - Tests verify distributed login rate limiting across two `Server` instances sharing Postgres, TLS startup with a self-signed test cert, and quota enforcement (`413`/`429`).
+  - Run `go test ./migrations -count=1` and `KERN_TEST_DATABASE_URL=... go test -race ./internal/api ./internal/store -count=1`.
+- **Guardrails / Non-Goals:** Keep single-replica `deployments/docker-compose.yml` unchanged as the default lightweight deploy.
+
+### [ ] R7.4 - Observability hardening: OTLP compatibility, traceparent propagation, Prometheus client, backup script (Priority: P2)
+- **Depends on:** `R4.5`
+- **Why / Problem:** Production currently keeps `OTEL_EXPORTER_OTLP_ENDPOINT` disabled due to OTLP schema incompatibility with its collector; spans do not propagate `traceparent` from API runs/jobs to `kern-runner`; custom `internal/api/metrics.go` should use `prometheus/client_golang` with an async background collector to guarantee valid Prometheus 0.0.4 exposition; and `deployments/backup.sh` is referenced in docs without existing in-repo.
+- **Files & Symbols:**
+  - `internal/telemetry/tracing.go` (configurable OTel semconv / protocol / graceful batching)
+  - `internal/telemetry/metrics.go`, `internal/api/metrics.go`, `internal/api/handlers_misc.go` (`prometheus`)
+  - `internal/runner/executor.go`, `internal/api/handlers_runner_agent.go` (`traceparent` propagation)
+  - `deployments/backup.sh` (new, executable, `shellcheck`-clean)
+  - `docs/backups.md`, `docs/deploy.md`, `deployments/grafana/*`
+- **Implementation Specification:**
+  1. Persist `traceparent` on `workflow_runs` / `jobs` (or include in claim response) and start child spans inside `kern-runner` steps when `OTEL_EXPORTER_OTLP_ENDPOINT` is configured. Pin compatible OTel semantic conventions (`semconv`) and expose a quick smoke test against an httptest OTLP/HTTP collector verifying HTTP 200 protobuf payload decoding.
+  2. Replace hand-rolled Prometheus text formatting with `github.com/prometheus/client_golang` (`prometheus.NewRegistry()` + `promhttp.HandlerFor`) fed by a background DB collector (refreshing every `15s` instead of running 7 heavy DB queries on every scrape).
+  3. Commit `deployments/backup.sh` matching `docs/backups.md` (custom-format `pg_dump`, optional blob tar, `.env` backup, configurable retention, `set -euo pipefail`, zero secrets hardcoded).
+- **Acceptance Criteria & Verification:**
+  - Prometheus output parses cleanly with `github.com/prometheus/common/expfmt` (or `promtool check metrics` if installed).
+  - OTLP httptest test confirms valid protobuf export and `traceparent` propagation; `shellcheck deployments/backup.sh` exits `0`.
+  - Run `go test -race ./internal/telemetry ./internal/api ./internal/runner -count=1`.
+- **Guardrails / Non-Goals:** Keep `/api/v1/metrics` behind `requireAuth` (`read` scope).
+
+---
+
+## Phase 8 (P2) - Agentic CI Superpowers & `v1.0.0` Release Gate
+
+### [ ] R8.1 - Autonomous CI-fixer dispatch (`ci.failure.actionable`) and sandboxed `kern_exec_repro` MCP tool (Priority: P2)
+- **Depends on:** `R1.2`, `R5.3`, `R5.4`
+- **Why / Problem:** Coding agents want event-driven wakeups only on actionable code/config failures (not transient infra flakes), plus a safe pre-push repro tool to validate candidate patches in the real CI environment without polluting `workflows`.
+- **Files & Symbols:**
+  - `internal/api/notify.go`, `internal/api/handlers_events.go` (new: `GET /api/v1/events/stream` SSE)
+  - `internal/api/handlers_mcp.go` (add `kern_exec_repro`, update tool docs)
+  - `internal/api/api.go`, `openapi.yaml`, `apps/web/src/lib/api.gen.ts`
+  - `docs/connect.md`, `skills/kern-offload/SKILL.md`
+- **Implementation Specification:**
+  1. Add org/project settings `agent_webhook_url` and `agent_webhook_secret` (encrypted via `Cipher`, SSRF-guarded like `notify_url`).
+  2. When a run concludes `failure` with a non-retryable `code`/`config` verdict (suppressing transient `network`/`oom`/retrying failures until retries exhaust), emit a signed `ci.failure.actionable` event to both `agent_webhook_url` and the authenticated `GET /api/v1/events/stream` SSE bus containing the compact failure bundle (`kern_diagnose_run` shape) plus an optional auto-minted short-TTL PR-scoped MCP token (`ttl_minutes=60`, `profile=ci-fixer`, opt-in via setting `agent_auto_token=on`).
+  3. Add MCP tool `kern_exec_repro` (`write` scope): accepts `{project, ref, sha, patch_diff, command, runs_on, timeout_seconds}`, stores the ephemeral workflow digest-scoped (never adding a permanent row to `workflows`), forces `trust_level = "fork"` (read-only rootfs, dropped caps, no docker socket, no production secrets, egress-filtered), and returns run/job IDs so the agent validates fixes safely before pushing.
+- **Acceptance Criteria & Verification:**
+  - Tests verify transient retryable failures do NOT emit `ci.failure.actionable`, actionable code failures DO emit it with valid HMAC, and `kern_exec_repro` enforces `fork` trust level + refuses escaping patches + does not insert into `workflows`.
+  - Run `go test -race ./internal/api -count=1` and `TestOpenAPIRouteParity`.
+- **Guardrails / Non-Goals:** `agent_auto_token` defaults to `off` and never outranks the project owner's role.
+
+### [ ] R8.2 - Optional PTY framing for `kern ssh --tty` and `kern compose up` image-load wrapper (Priority: P2)
+- **Depends on:** `R1.7`
+- **Why / Problem:** `kern ssh` currently runs line-mode without a PTY (no `vim`/`top`/colors/resize), and `docs/remote-exec.md` notes `kern compose up` (load remote-built image artifact then run local compose) is not yet implemented.
+- **Files & Symbols:**
+  - `internal/runner/exec.go` (PTY support via `script` / `docker exec -it` when requested, resize message)
+  - `internal/api/handlers_exec.go` (optional `tty` + resize endpoint)
+  - `cmd/kern/cmd_ssh.go` (`--tty` flag, clean `term.Restore` on every exit path)
+  - `cmd/kern/cmd_compose.go` (new: `kern compose up --run <id> [--artifact name] [--file docker-compose.yml]`)
+  - `docs/live-exec.md`, `docs/remote-exec.md`, `openapi.yaml`
+- **Implementation Specification:**
+  1. Add opt-in `tty: true` on `exec_requests` (keeping line-mode default for scripted `-c` calls). When `tty=true`, allocate a PTY (`docker exec -it` or POSIX PTY bridge), forward terminal resize events, and guarantee `term.Restore` runs before exit via `defer` (never calling `os.Exit` past `defer`).
+  2. Add `kern compose up`: download the specified image tarball artifact(s) from a KERN run, run `docker load`, and exec `docker compose up` with the loaded image tag(s).
+- **Acceptance Criteria & Verification:**
+  - Unit tests cover `cmd_ssh` flag handling + guaranteed restore helper, and `cmd_compose` artifact selection + dry-run command construction.
+  - Run `go test -race ./internal/runner ./internal/api ./cmd/kern -count=1` and `TestOpenAPIRouteParity`.
+- **Guardrails / Non-Goals:** Keep `exec` strictly restricted to `admin` role and `trusted`/`protected` Docker jobs.
+
+### [ ] R8.3 - Auto-connect repositories on GitHub App `installation` webhooks (Priority: P2)
+- **Depends on:** `R1.2`, `R7.2`
+- **Why / Problem:** `docs/porting.md` notes that installing the GitHub App on "All repositories" still requires manual `kern projects create` + initial sync per repo.
+- **Files & Symbols:**
+  - `internal/api/handlers_webhook.go` (`installation`, `installation_repositories`)
+  - `internal/api/handlers_projects.go` (reuse project creation + async sync helper)
+  - `docs/connect.md`, `docs/deploy.md`
+- **Implementation Specification:**
+  1. Add opt-in org setting `auto_connect_repos` (default `off`).
+  2. When `auto_connect_repos = on`, handle GitHub `installation` (`created`) and `installation_repositories` (`added`) webhooks by idempotently creating missing projects (slug derived safely from repo name, collision-safe suffix) and queueing initial workflow discovery for repos owned by the matching org.
+  3. On `removed`/`deleted`, audit the event without deleting historical run data.
+- **Acceptance Criteria & Verification:**
+  - Webhook tests cover `auto_connect_repos=off` (ignored), `on` (idempotent create + duplicate slug handling), and org isolation.
+  - Run `go test -race ./internal/api -count=1`.
+- **Guardrails / Non-Goals:** Never delete existing projects or run history automatically on uninstall.
+
+### [ ] R8.4 - `v1.0.0` Release Gate & Final Verification (Priority: P2)
+- **Depends on:** ALL tasks `R1.1`..`R8.3`
+- **Why / Problem:** Formal gate proving every claim before tagging `v1.0.0`.
+- **Files & Symbols:**
+  - `CHANGELOG.md`
+  - `README.md`
+  - `docs/kpi-baseline.md`
+  - `docs/compatibility.md`
+  - `docs/production.md`
+  - `docs/backups.md`
+- **Implementation Specification:**
+  1. Run the FULL test & quality suite with zero skips on required environments:
+     - `go build ./... && go vet ./... && go test ./... -count=1`
+     - `go test -race ./internal/... ./cmd/... -count=1`
+     - `KERN_TEST_MIGRATIONS_URL=... go test ./migrations -count=1`
+     - `KERN_TEST_DATABASE_URL=... go test ./internal/store ./internal/api -count=1`
+     - `cd apps/web && pnpm lint --threads=1 && pnpm format:check && pnpm test && pnpm build && pnpm test:e2e`
+     - `docsync check --baseline .docsync-baseline.txt` (0 critical findings)
+  2. Run security scans: `govulncheck ./...`, `trivy fs --scanners vuln,misconfig,secret --severity HIGH,CRITICAL .`, `osv-scanner scan source --recursive .`, `gitleaks dir --redact .` (fix or document every real HIGH/CRITICAL finding).
+  3. Execute a fresh backup + restore drill (using `deployments/backup.sh` and `docs/backups.md`) against a scratch Postgres instance and record date/results in `docs/backups.md`.
+  4. Record fresh post-optimization KPI measurements (`kern_job_queue_wait_seconds`, `kern_claim_query_seconds`, `kern_job_phase_duration_seconds`, DB cache hit ratio, table sizes) in `docs/kpi-baseline.md`.
+  5. Update `CHANGELOG.md` (`[1.0.0]`), `README.md` status banner (`v1.0.0`), `docs/compatibility.md`, `docs/production.md`, and mark `plan.md` `M6`/`M7`/`M8` `DONE`.
+  6. Present final readiness summary to the repository owner for `git tag v1.0.0` approval (do NOT push or tag without explicit user instruction).
+- **Acceptance Criteria & Verification:**
+  - Every command in step 1-2 exits `0`.
+  - All 36 tasks in `ROADMAP.md` are marked `[x]` with verification evidence.
+  - Zero private infrastructure details, secrets, or emojis anywhere in `git diff`.
+- **Guardrails / Non-Goals:** Do not push, tag, or deploy `v1.0.0` automatically without owner confirmation.

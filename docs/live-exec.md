@@ -19,17 +19,19 @@ runner:    POST /runners/exec/:id/start → docker exec -i <container> sh -c CMD
             │  4. stdin poll   → GET  /runners/exec/:id/stdin?after=N
             │     exec/<job>/<exec>.stdin (user appends via API)
             ▼
-user:    5. GET /exec/:id?after=N every 400ms → stream output, exit code
+user:    5. GET /exec/:id?after=N every 400ms -> stream output, next_offset, exit code
+            DELETE /exec/:id cancels a pending/running exec session
 ```
 
 All state lives in Postgres + the blob store, so the channel works across
-API replicas — no session pinning needed.
+API replicas - no session pinning needed.
 
 ## Gates
 
-- **Role**: create + stdin require `admin`; reading state/output is member
-  (same as step logs).
-- **Trust**: fork/pull_request runs are refused at creation — an operator
+- **Role**: create, stdin, and cancel require `admin`. Read (`GET /exec/:id`)
+  is currently on the authenticated org group and is tracked to tighten to
+  `admin` in [ROADMAP.md](../ROADMAP.md) (`R1.7`).
+- **Trust**: fork/pull_request runs are refused at creation - an operator
   shell must never be invited into a sandbox running untrusted code.
 - **Executor**: docker only. Host executors have no container boundary;
   the create call returns `host_executor`.

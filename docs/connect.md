@@ -42,11 +42,13 @@ Two things people trip on:
 
 - **`runs-on` is label-matching, not image selection.** The OS/toolchain
   comes from the job's `container:` (or `KERN_DEFAULT_IMAGE`, and the
-  compiler's label→image map for common GitHub labels). `ubuntu-latest` as a
+  compiler's label->image map for common GitHub labels). `ubuntu-latest` as a
   *label* says "any self-hosted box answers this," nothing more.
-- **KERN does not emulate GitHub's runner images.** Pick the toolchain image
-  you want (`container: golang:1.26`); don't rely on a preinstalled
-  `ubuntu-latest` toolcache — there isn't one.
+- **Baseline job image:** Point `KERN_DEFAULT_IMAGE` at the published
+  `ghcr.io/dvorinka/kern-ubuntu:26.04` image (see `.env.example`) for the
+  common GitHub-hosted toolset (`curl`, `make`, `gcc`, `cmake`, `jq`, `sudo`,
+  `git-lfs`, `python3`, `gh`, Playwright dependencies); bare `ubuntu:24.04`
+  lacks those packages. Language toolchains remain with `setup-*` actions.
 
 ## What does NOT change
 
@@ -83,10 +85,11 @@ Client config:
 
 Tools cover project inspection, the run/job lifecycle, logs, runners, diagnostics, and scoped agent token minting:
 
-| Domain | Tools |
+| Domain | Tools (27 total) |
 | --- | --- |
 | Projects | `kern_list_projects`, `kern_get_project`, `kern_sync_project`, `kern_optimize_project` |
 | Runs | `kern_list_runs`, `kern_get_run`, `kern_trigger_run`, `kern_rerun_run`, `kern_approve_run`, `kern_cancel_run`, `kern_diagnose_run`, `kern_wait_run`, `kern_predict_run` |
+| Offload & Previews | `kern_exec_command`, `kern_create_preview`, `kern_list_previews`, `kern_revoke_preview` |
 | Jobs & Deployments | `kern_remediate_job`, `kern_approve_deployment`, `kern_exec_job` |
 | Logs & Artifacts | `kern_step_log` (tail by default, `offset` to page), `kern_search_logs`, `kern_list_artifacts` |
 | Runners & Health | `kern_list_runners`, `kern_set_runner_drain`, `kern_doctor` |

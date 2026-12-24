@@ -129,6 +129,8 @@ Production-style deployment: `docker compose -f deployments/docker-compose.yml u
 
 | Doc | Contents |
 | --- | --- |
+| [AGENTS.md](AGENTS.md) | Mandatory operating handbook, invariants, and verification gates for AI agents |
+| [ROADMAP.md](ROADMAP.md) | Ordered 36-task execution roadmap (`R1.1`..`R8.4`) from `v0.30.0` to `v1.0.0` |
 | [docs/architecture.md](docs/architecture.md) | Processes, request flow, isolation, scheduler, ADRs |
 | [docs/compatibility.md](docs/compatibility.md) | GitHub Actions feature matrix — what works today |
 | [docs/connect.md](docs/connect.md) | Bind a repo to the fleet; `runs-on` label matching |
@@ -159,10 +161,12 @@ npx skills add Dvorinka/kern@kern-offload
 
 ## Contributing
 
-Issues and PRs welcome. `just build` / `just test` / `just vet`, and
-`cd apps/web && pnpm lint && pnpm build` before pushing. Store integration
-tests need `KERN_TEST_DATABASE_URL` pointing at a throwaway Postgres
-database whose name contains `kern_test`.
+Issues and PRs welcome. Read [AGENTS.md](AGENTS.md) and
+[ROADMAP.md](ROADMAP.md) before starting work. Run `just build` / `just test`
+/ `just vet`, and `cd apps/web && pnpm lint && pnpm build` before pushing.
+Store integration tests need `KERN_TEST_DATABASE_URL` pointing at a throwaway
+Postgres database whose name contains `kern_test`; migration up/down tests use
+`KERN_TEST_MIGRATIONS_URL`.
 
 ## License
 
