@@ -333,14 +333,9 @@ function MinutesChart({
 						))}
 					</div>
 					<div className="bax">
-						{buckets.map((b, i) => (
-							<span
-								key={i}
-								style={{ visibility: b.today || i % skip === 0 ? undefined : "hidden" }}
-							>
-								{b.today ? "today" : b.label}
-							</span>
-						))}
+						{buckets.map((b, i) =>
+							b.today || i % skip === 0 ? <span key={i}>{b.today ? "today" : b.label}</span> : null,
+						)}
 					</div>
 				</div>
 			)}

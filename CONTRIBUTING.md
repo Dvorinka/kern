@@ -22,6 +22,32 @@ Store integration tests require `KERN_TEST_DATABASE_URL` pointing at a throwaway
 Postgres database whose name contains `kern_test`. Migration up/down tests
 require `KERN_TEST_MIGRATIONS_URL`.
 
+## Browser E2E tests
+
+The Playwright suite (`apps/web/e2e/console.spec.ts`, script `pnpm test:e2e`)
+runs against a real `kern-api` with a disposable Postgres database and the
+built web bundle (`KERN_WEB_DIR=apps/web/dist`), never mocked endpoints. It
+uses the bootstrap admin credentials and drives a real runner claim/step/log
+session through the runner HTTP protocol to seed a failed and passed run.
+
+```sh
+cd apps/web && pnpm install && pnpm exec playwright install chromium
+# Start a disposable Postgres + kern-api (for example on :8082 with
+# KERN_WEB_DIR=apps/web/dist, KERN_DATABASE_URL pointing at the throwaway DB,
+# and KERN_BOOTSTRAP_EMAIL/PASSWORD set), then:
+KERN_E2E_URL=http://127.0.0.1:8082 \
+KERN_E2E_EMAIL=admin@kern.local \
+KERN_E2E_PASSWORD=kern-admin-password \
+  pnpm test:e2e
+```
+
+`KERN_E2E_URL`, `KERN_E2E_EMAIL`, `KERN_E2E_PASSWORD` and
+`KERN_E2E_RUNNER_JOIN_TOKEN` (default `kern-runner-join`) configure the run.
+`KERN_E2E_CHROMIUM_PATH` optionally points Playwright at an installed
+Chrome/Chromium binary when browser downloads are unavailable. The suite
+asserts zero unexpected console errors and zero horizontal overflow at
+`1440x900` and `390x844` in both light and dark themes.
+
 ## Rules
 
 - All schema changes via versioned goose migrations only.

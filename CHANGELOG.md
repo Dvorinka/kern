@@ -7,6 +7,15 @@ versions follow [SemVer](https://semver.org/) — minor bumps for features, patc
 
 ### Changed
 
+- Added a live-backend Playwright E2E suite (`apps/web/playwright.config.ts`,
+  `apps/web/e2e/`, `pnpm test:e2e`) covering login/logout and session
+  revocation, overview/runs filters, run detail job/step/log search/copy and
+  rerun-failed, projects/settings/Invites, fleet filters/drain/env validation,
+  appearance persistence, command palette keyboard/focus behavior, and
+  responsive overflow at 1440x900 and 390x844 in light/dark themes. Fixed the
+  usage chart's 30-day axis labels to render only every Nth label so mobile
+  width stays within the viewport. Documented the disposable API/Postgres E2E
+  setup in `CONTRIBUTING.md`.
 - Added operator UI parity: a project-detail Invites card (create one-time
   GitHub-verified invite links, copy the accept URL/command, list invite
   state, revoke), a Notification deliveries tab on `/deliveries` backed by

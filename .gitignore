@@ -20,3 +20,6 @@ coverage/
 
 # local agent handoff notes: host names, LAN/mesh addresses, credentials
 .devin/
+test-results/
+playwright-report/
+blob-report/

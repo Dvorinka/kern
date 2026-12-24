@@ -19,14 +19,14 @@ below in order, verifying each task before marking it `[x]`.
 | Phase | Priority | Scope | Tasks | Done | Status |
 | --- | --- | --- | --- | --- | --- |
 | Phase 1 | P0 | Production reliability, hot-path DB/scheduler bottlenecks, RBAC & tooling hygiene | 7 (`R1.1`..`R1.7`) | 7/7 | Done |
-| Phase 2 | P1 | OpenAPI frontend migration, missing UI surfaces & Playwright E2E | 3 (`R2.1`..`R2.3`) | 2/3 | In progress |
+| Phase 2 | P1 | OpenAPI frontend migration, missing UI surfaces & Playwright E2E | 3 (`R2.1`..`R2.3`) | 3/3 | Done |
 | Phase 3 | P1 | GitHub Actions compatibility completion | 6 (`R3.1`..`R3.6`) | 0/6 | Not started |
 | Phase 4 | P1 | Performance, parallelism & distributed storage (M6 completion) | 5 (`R4.1`..`R4.5`) | 0/5 | Not started |
 | Phase 5 | P1 | Auto-healing, rolling fleet updates & flaky test intelligence | 4 (`R5.1`..`R5.4`) | 0/4 | Not started |
 | Phase 6 | P2 | Publishing, releases & deployment engine (M7 completion) | 3 (`R6.1`..`R6.3`) | 0/3 | Not started |
 | Phase 7 | P2 | Enterprise auth, multi-org, HA & observability (M8 completion) | 4 (`R7.1`..`R7.4`) | 0/4 | Not started |
 | Phase 8 | P2 | Agentic CI superpowers & `v1.0.0` release gate | 4 (`R8.1`..`R8.4`) | 0/4 | Not started |
-| **Total** | - | - | **36 tasks** | **9/36** | **25%** |
+| **Total** | - | - | **36 tasks** | **10/36** | **28%** |
 
 ## Execution Rules
 
@@ -272,7 +272,7 @@ Addresses bottlenecks observed under sustained multi-project production traffic 
 - **Guardrails / Non-Goals:** Keep the existing Fan console visual grammar (`src/styles/fan.css`, `components/fan/*`). Zero mock data.
 - **Verified:** `cd apps/web && pnpm lint --threads=1 && pnpm format:check && pnpm test && pnpm build` (8 test files, 21 tests); `npx -y -p openapi-typescript@7.13.0 -p typescript@5.9.3 openapi-typescript ../../openapi.yaml -o /tmp/kern-api.gen.ts && diff -u src/lib/api.gen.ts /tmp/kern-api.gen.ts`; `go build ./... && go vet ./... && go test ./... -count=1`; `KERN_TEST_MIGRATIONS_URL="postgres://kern:kern@localhost:5432/kern_test?sslmode=disable" go test ./migrations -count=1`; `KERN_TEST_DATABASE_URL="postgres://kern:kern@localhost:5432/kern_test?sslmode=disable" go test ./internal/store ./internal/api -count=1`; `go test -race ./internal/api ./internal/store -count=1`; `docsync check --baseline .docsync-baseline.txt`; headless browser sweep at 1440x900 and 390x844 in paper/ink across overview, runs, projects, project detail/invites, runners, settings, secrets, environments, deliveries + notification tab, usage: zero horizontal overflow (`scrollWidth <= innerWidth`).
 
-### [ ] R2.3 - Add Playwright E2E test suite for core console flows (Priority: P1)
+### [x] R2.3 - Add Playwright E2E test suite for core console flows (Priority: P1)
 - **Depends on:** `R2.2`
 - **Why / Problem:** No browser E2E suite protects the 15-route Fan console, theme/density/motion persistence, or responsive layout regressions.
 - **Files & Symbols:**
@@ -293,6 +293,7 @@ Addresses bottlenecks observed under sustained multi-project production traffic 
 - **Acceptance Criteria & Verification:**
   - `cd apps/web && pnpm test:e2e` passes against a running `kern-api` + disposable Postgres instance with zero console errors and zero overflow violations.
 - **Guardrails / Non-Goals:** Do not mock backend endpoints to hide real API bugs; run against a real `kern-api` instance.
+- **Verified:** `cd apps/web && pnpm lint --threads=1 && pnpm format:check && pnpm test && pnpm build`; `cd apps/web && KERN_E2E_URL=http://127.0.0.1:18082 KERN_E2E_CHROMIUM_PATH=/usr/bin/google-chrome pnpm test:e2e` against a disposable Postgres + live `kern-api` (8 Playwright tests passed, zero unexpected console errors, zero overflow violations); `go test ./internal/api -run TestOpenAPIRouteParity -count=1`; `docsync check --baseline .docsync-baseline.txt`.
 
 ---
 
