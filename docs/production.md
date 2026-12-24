@@ -43,6 +43,7 @@ diffs with a large security delta.
 | Multi-org switching & UI | Store/API tenant isolation enforced (`#368`); `orgs`/`org_members` exist; no org switching or creation UI yet | Multi-org API + UI switcher + exhaustive two-org isolation test tracked in `ROADMAP.md` `R7.2` |
 | OpenAPI contract | **DONE** - `openapi.yaml` (OpenAPI 3.1) enforced by `TestOpenAPIRouteParity`; `apps/web/src/lib/api.gen.ts` generated via `openapi-typescript` + `openapi-fetch` (`apps/web/src/lib/client.ts`); all web routes and components consume the generated client (`R2.1`) with a CI freshness check | - |
 | ~~Audit log has no export or retention knob~~ | **DONE** — `GET /audit/export?from=&to=` streams JSONL (admin, RFC3339/YYYY-MM-DD bounds, oldest-first); `KERN_AUDIT_RETENTION` (default 365d) sweeps `audit_events` in the hourly retention pass | — |
+| Operator UI parity | **DONE** — project detail Invites card (admin/owner), Notification deliveries tab on `/deliveries` backed by masked `GET /notifications/deliveries`, runner bulk drain/undrain/self-update actions with draining progress and missing-tools/version-skew badges, Fan dialogs for bulk confirmation, and admin role + token-scope gating across Projects, Secrets, Environments, Settings, Runners, and Run detail (`R2.2`) | — |
 | ~~MCP endpoint in flight~~ | **DONE** — merged as PR #36; scope/role gates applied in the same PR as HTTP enforcement | — |
 
 ## Compatibility tail (workflow surface)

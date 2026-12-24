@@ -23,6 +23,7 @@ type NotifyDelivery struct {
 	LastError   string     `json:"last_error"`
 	CreatedAt   time.Time  `json:"created_at"`
 	DeliveredAt *time.Time `json:"delivered_at"`
+	DeadAt      *time.Time `json:"dead_at"`
 }
 
 // EnqueueNotify inserts a run.completed delivery due immediately.
@@ -47,7 +48,7 @@ func (s *Store) DueNotifyDeliveries(ctx context.Context, limit int) ([]NotifyDel
 	}
 	rows, err := s.pool.Query(ctx, `
 		SELECT id, org_id, project_id, run_id, event, url, payload, attempts,
-		       next_attempt_at, last_error, created_at, delivered_at
+		       next_attempt_at, last_error, created_at, delivered_at, dead_at
 		FROM notify_deliveries
 		WHERE delivered_at IS NULL AND next_attempt_at <= now()
 		ORDER BY next_attempt_at
@@ -60,7 +61,7 @@ func (s *Store) DueNotifyDeliveries(ctx context.Context, limit int) ([]NotifyDel
 	for rows.Next() {
 		var d NotifyDelivery
 		if err := rows.Scan(&d.ID, &d.OrgID, &d.ProjectID, &d.RunID, &d.Event, &d.URL, &d.Payload,
-			&d.Attempts, &d.NextAttempt, &d.LastError, &d.CreatedAt, &d.DeliveredAt); err != nil {
+			&d.Attempts, &d.NextAttempt, &d.LastError, &d.CreatedAt, &d.DeliveredAt, &d.DeadAt); err != nil {
 			return nil, err
 		}
 		out = append(out, d)
@@ -68,9 +69,13 @@ func (s *Store) DueNotifyDeliveries(ctx context.Context, limit int) ([]NotifyDel
 	return out, rows.Err()
 }
 
-// MarkNotifySent records a successful delivery.
+// MarkNotifySent records a successful delivery and clears stale failure text
+// from earlier retry attempts.
 func (s *Store) MarkNotifySent(ctx context.Context, id uuid.UUID) error {
-	_, err := s.pool.Exec(ctx, `UPDATE notify_deliveries SET delivered_at = now() WHERE id = $1`, id)
+	_, err := s.pool.Exec(ctx, `
+		UPDATE notify_deliveries
+		SET delivered_at = now(), dead_at = NULL, last_error = ''
+		WHERE id = $1`, id)
 	return err
 }
 
@@ -88,13 +93,45 @@ func (s *Store) MarkNotifyFailed(ctx context.Context, id uuid.UUID, attempts int
 	return err
 }
 
-// MarkNotifyDead gives up on a delivery after max attempts.
+// MarkNotifyDead gives up on a delivery after max attempts or a disabled
+// target. delivered_at remains the terminal timestamp for due/retention
+// queries; dead_at records that the terminal state is a dead letter.
 func (s *Store) MarkNotifyDead(ctx context.Context, id uuid.UUID, attempts int, cause string) error {
 	_, err := s.pool.Exec(ctx, `
 		UPDATE notify_deliveries
-		SET attempts = $2, last_error = $3, delivered_at = now()
+		SET attempts = $2, last_error = $3, delivered_at = now(),
+		    dead_at = COALESCE(dead_at, now())
 		WHERE id = $1`, id, attempts, cause)
 	return err
+}
+
+// NotifyDeliveries lists the org's outbound notification deliveries newest
+// first without loading payloads (the UI never displays payload bodies).
+func (s *Store) NotifyDeliveries(ctx context.Context, orgID uuid.UUID, limit int) ([]NotifyDelivery, error) {
+	if limit <= 0 || limit > 200 {
+		limit = 100
+	}
+	rows, err := s.pool.Query(ctx, `
+		SELECT id, org_id, project_id, run_id, event, url, attempts,
+		       next_attempt_at, last_error, created_at, delivered_at, dead_at
+		FROM notify_deliveries
+		WHERE org_id = $1
+		ORDER BY created_at DESC
+		LIMIT $2`, orgID, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []NotifyDelivery{}
+	for rows.Next() {
+		var d NotifyDelivery
+		if err := rows.Scan(&d.ID, &d.OrgID, &d.ProjectID, &d.RunID, &d.Event, &d.URL,
+			&d.Attempts, &d.NextAttempt, &d.LastError, &d.CreatedAt, &d.DeliveredAt, &d.DeadAt); err != nil {
+			return nil, err
+		}
+		out = append(out, d)
+	}
+	return out, rows.Err()
 }
 
 // PruneNotifyDeliveries removes terminal rows older than maxAge.

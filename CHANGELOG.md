@@ -7,6 +7,20 @@ versions follow [SemVer](https://semver.org/) — minor bumps for features, patc
 
 ### Changed
 
+- Added operator UI parity: a project-detail Invites card (create one-time
+  GitHub-verified invite links, copy the accept URL/command, list invite
+  state, revoke), a Notification deliveries tab on `/deliveries` backed by
+  `GET /notifications/deliveries` with server-masked target URLs and
+  `delivered_at`/`dead_at`/attempts/`last_error` timestamps, and an admin
+  dead-letter inspection log. Migration
+  `migrations/0051_notify_deliveries_dead_at.sql` records terminal dead
+  letters separately; success clears stale failure text. Runners now show
+  draining in-flight counts and elapsed time, bulk Drain/Undrain/Self-update
+  actions with a Fan delete dialog, and clear missing-tools/version-skew
+  badges. Admin-only controls across Runners, Projects, Secrets,
+  Environments, Settings, and Run detail are gated by the authenticated
+  user's role and `/auth/me` token scopes, with disabled tooltips and
+  read-only labels.
 - Migrated every `apps/web` route and component from the hand-maintained
   `src/lib/api.ts` fetch wrapper to the generated OpenAPI client
   (`src/lib/client.ts` + `api.gen.ts`), re-exported the generated schema

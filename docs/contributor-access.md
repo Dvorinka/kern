@@ -4,7 +4,8 @@ A maintainer, or the maintainer's agent, can give an outside contributor
 temporary access to one project's CI, or to just one pull request. The
 contributor can then use it from the `kern` CLI or MCP. The access is tied
 to the contributor's GitHub account: anyone else who sees the invite link
-cannot use it.
+cannot use it. Operators can also create, copy, list, and revoke invites from
+the project detail page's Invites card (admin role and admin token scope).
 
 ## Flow
 
@@ -118,7 +119,7 @@ Without it, `invite create` still works but warns, and `accept` fails with
 
 ## Not in this version
 
-- Web UI for invites (CLI and API only); email delivery of invites.
+- Email delivery of invites.
 - Owner/role checks against the GitHub repository itself (for example
   requiring the claimant to still be the PR author at claim time).
 - Infrastructure redaction of logs (runner names, internal hosts) beyond

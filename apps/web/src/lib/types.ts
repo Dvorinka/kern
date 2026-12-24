@@ -46,3 +46,7 @@ export type PublicStep = Schemas["PublicStep"];
 export type PublicJob = Schemas["PublicJob"];
 export type PublicRunResponse = Schemas["PublicRunResponse"];
 export type ProjectSettingsWrite = Schemas["ProjectSettingsWrite"];
+export type AuthGrant = NonNullable<Schemas["AuthMeResponse"]["grant"]>;
+export type Invite = Schemas["Invite"];
+export type InviteCreateResponse = Schemas["InviteCreateResponse"];
+export type NotificationDelivery = Schemas["NotificationDelivery"];

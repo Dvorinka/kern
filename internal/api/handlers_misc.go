@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -25,6 +26,96 @@ import (
 	"github.com/dvorinka/kern/internal/store"
 	"github.com/dvorinka/kern/internal/telemetry"
 )
+
+// notificationDeliveryView is the operator-facing dead-letter log row. The
+// destination URL is masked server-side so webhook tokens never leave the API.
+type notificationDeliveryView struct {
+	ID            uuid.UUID  `json:"id"`
+	ProjectID     *uuid.UUID `json:"project_id"`
+	RunID         *uuid.UUID `json:"run_id"`
+	Event         string     `json:"event"`
+	TargetURL     string     `json:"target_url"`
+	Attempts      int        `json:"attempts"`
+	NextAttemptAt time.Time  `json:"next_attempt_at"`
+	LastError     string     `json:"last_error"`
+	CreatedAt     time.Time  `json:"created_at"`
+	DeliveredAt   *time.Time `json:"delivered_at"`
+	DeadAt        *time.Time `json:"dead_at"`
+}
+
+func notifyURLSegmentSensitive(seg string) bool {
+	if len(seg) >= 24 {
+		return true
+	}
+	if len(seg) < 8 {
+		return false
+	}
+	letters, digits := false, false
+	for _, r := range seg {
+		switch {
+		case r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z':
+			letters = true
+		case r >= '0' && r <= '9':
+			digits = true
+		default:
+			return false
+		}
+	}
+	return (letters && digits) || len(seg) >= 16
+}
+
+// maskNotifyTargetURL shows enough of the configured target to recognize it
+// while masking credentials, query values and token-like path segments.
+func maskNotifyTargetURL(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme == "" || u.Host == "" {
+		return "(invalid url)"
+	}
+	u.Fragment = ""
+	if u.User != nil {
+		u.User = url.UserPassword("***", "***")
+	}
+	if u.RawQuery != "" {
+		q := u.Query()
+		for k := range q {
+			q.Set(k, "***")
+		}
+		u.RawQuery = q.Encode()
+	}
+	trimmed := strings.Trim(u.Path, "/")
+	if trimmed != "" {
+		segs := strings.Split(trimmed, "/")
+		for i, seg := range segs {
+			if notifyURLSegmentSensitive(seg) {
+				segs[i] = "***"
+			}
+		}
+		u.Path = "/" + strings.Join(segs, "/")
+	}
+	return strings.ReplaceAll(u.String(), "%2A%2A%2A", "***")
+}
+
+// listNotificationDeliveries exposes the org's outbound notification queue
+// (including dead letters) for inspection; payloads are never returned.
+func (s *Server) listNotificationDeliveries(c *gin.Context) {
+	user, _ := currentUser(c)
+	rows, err := s.Store.NotifyDeliveries(c.Request.Context(), user.OrgID,
+		parseInt(c.DefaultQuery("limit", "100"), 100))
+	if err != nil {
+		s.internalError(c, err)
+		return
+	}
+	out := make([]notificationDeliveryView, 0, len(rows))
+	for _, d := range rows {
+		out = append(out, notificationDeliveryView{
+			ID: d.ID, ProjectID: d.ProjectID, RunID: d.RunID, Event: d.Event,
+			TargetURL: maskNotifyTargetURL(d.URL), Attempts: d.Attempts,
+			NextAttemptAt: d.NextAttempt, LastError: d.LastError, CreatedAt: d.CreatedAt,
+			DeliveredAt: d.DeliveredAt, DeadAt: d.DeadAt,
+		})
+	}
+	c.JSON(http.StatusOK, gin.H{"deliveries": out})
+}
 
 func (s *Server) overview(c *gin.Context) {
 	user, _ := currentUser(c)

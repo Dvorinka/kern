@@ -1,15 +1,18 @@
 import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
-import { ChevronDown, ChevronRight, Webhook } from "lucide-react";
+import { Bell, ChevronDown, ChevronRight, Webhook } from "lucide-react";
 import { client, unwrap } from "../lib/client";
-import type { WebhookDelivery } from "../lib/types";
+import type { NotificationDelivery, WebhookDelivery } from "../lib/types";
 import { EmptyState, PageHeader, Spinner, cn } from "../components/ui";
 import { WorkspaceNav } from "../components/fan/workspace-nav";
 import { StatusSq } from "../components/status";
 import { CopyButton } from "./settings";
 import { catColor, relTime } from "../lib/format";
 
+type DeliveryTab = "github" | "notifications";
+
 export function DeliveriesPage() {
+	const [tab, setTab] = useState<DeliveryTab>("github");
 	const [statusF, setStatusF] = useState("");
 	const [eventF, setEventF] = useState("");
 	// filters run server-side; total/counts/events count the whole table
@@ -33,10 +36,31 @@ export function DeliveriesPage() {
 			<WorkspaceNav />
 			<PageHeader
 				mark="build"
-				title="Webhooks"
-				sub="Provider deliveries received by the control plane"
+				title="Deliveries"
+				sub="Inbound GitHub webhooks and outbound notification attempts"
 			/>
-			{isLoading ? (
+			<div className="detail-tabs" role="tablist" aria-label="Delivery logs">
+				{(
+					[
+						["github", "GitHub webhooks"],
+						["notifications", "Notification deliveries"],
+					] as [DeliveryTab, string][]
+				).map(([id, label]) => (
+					<button
+						key={id}
+						type="button"
+						role="tab"
+						aria-selected={tab === id}
+						className={tab === id ? "on" : ""}
+						onClick={() => setTab(id)}
+					>
+						{label}
+					</button>
+				))}
+			</div>
+			{tab === "notifications" ? (
+				<NotificationDeliveries />
+			) : isLoading ? (
 				<Spinner />
 			) : (
 				<>
@@ -118,6 +142,106 @@ export function DeliveriesPage() {
 				</>
 			)}
 		</>
+	);
+}
+
+function NotificationDeliveries() {
+	const { data, isLoading, error } = useQuery({
+		queryKey: ["notification-deliveries"],
+		queryFn: async () =>
+			unwrap(await client.GET("/notifications/deliveries", { params: { query: { limit: 100 } } })),
+		refetchInterval: 5000,
+	});
+	const deliveries = data?.deliveries ?? [];
+	const dead = deliveries.filter((d) => d.dead_at != null).length;
+	const pending = deliveries.filter((d) => d.delivered_at == null && d.dead_at == null).length;
+	const delivered = deliveries.filter((d) => d.delivered_at != null && d.dead_at == null).length;
+	return (
+		<>
+			{deliveries.length > 0 && (
+				<div className="panel kpis mb-4">
+					<div className="kpi">
+						<div className="k">attempts</div>
+						<div className="v">{deliveries.length}</div>
+						<div className="c">recent outbound notifications</div>
+					</div>
+					<div className="kpi">
+						<div className="k">delivered</div>
+						<div className="v">{delivered}</div>
+						<div className="c">accepted by target</div>
+					</div>
+					<div className="kpi">
+						<div className="k">dead</div>
+						<div className="v" style={dead ? { color: "var(--err)" } : undefined}>
+							{dead}
+						</div>
+						<div className="c">gave up after retries</div>
+					</div>
+					<div className="kpi">
+						<div className="k">pending</div>
+						<div className="v">{pending}</div>
+						<div className="c">awaiting next attempt</div>
+					</div>
+				</div>
+			)}
+			<div className="panel">
+				<div className="phead">
+					<span className="pt">Notification deliveries</span>
+					<span className="r">target URL secrets masked by server · payloads hidden</span>
+				</div>
+				{isLoading ? (
+					<Spinner />
+				) : error ? (
+					<div className="px-4 py-3 text-xs text-[var(--err)]">{error.message}</div>
+				) : deliveries.length === 0 ? (
+					<EmptyState
+						icon={<Bell size={19} />}
+						title="No notification deliveries"
+						hint="Outbound webhook attempts appear after a run finishes and KERN_NOTIFY_URL is configured."
+					/>
+				) : (
+					deliveries.map((d) => <NotificationDeliveryRow key={d.id} d={d} />)
+				)}
+			</div>
+		</>
+	);
+}
+
+function NotificationDeliveryRow({ d }: { d: NotificationDelivery }) {
+	const state = d.dead_at
+		? { label: "dead", cls: "err" }
+		: d.delivered_at
+			? { label: "delivered", cls: "ok" }
+			: { label: "pending", cls: "warn" };
+	return (
+		<div className="border-b border-[var(--line)] px-4 py-3 text-xs last:border-0">
+			<div className="flex flex-wrap items-center gap-2">
+				<span className={`rpill ${state.cls}`}>{state.label}</span>
+				<span className="font-mono font-medium" style={{ color: catColor(d.event) }}>
+					{d.event}
+				</span>
+				<span className="text-[var(--faint)]">
+					{d.attempts} attempt{d.attempts === 1 ? "" : "s"}
+				</span>
+				<span className="ml-auto text-[var(--faint)]">created {relTime(d.created_at)}</span>
+			</div>
+			<div
+				className="mt-1.5 min-w-0 break-all rounded border border-[var(--line)] bg-[var(--bg)] px-2 py-1 font-mono text-[11px] text-[var(--dim)]"
+				title="Target URL with credentials and token-like segments masked"
+			>
+				{d.target_url}
+			</div>
+			<div className="mt-1.5 flex flex-wrap gap-x-4 gap-y-1 text-[11px] text-[var(--faint)]">
+				<span>delivered {d.delivered_at ? relTime(d.delivered_at) : "-"}</span>
+				<span>dead {d.dead_at ? relTime(d.dead_at) : "-"}</span>
+				{!d.delivered_at && !d.dead_at && <span>next attempt {relTime(d.next_attempt_at)}</span>}
+			</div>
+			{d.last_error && (
+				<div className="mt-1.5 break-words text-[11px] text-[var(--err)]">
+					last error: {d.last_error}
+				</div>
+			)}
+		</div>
 	);
 }
 

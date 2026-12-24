@@ -351,7 +351,7 @@ paths:
   /notifications:
     get:
       tags: [notifications]
-      summary: Recent outbound notification deliveries
+      summary: Attention feed (approvals, remediations, failed runs, offline runners)
       responses:
         "200":
           description: Notifications
@@ -359,6 +359,19 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/NotificationsResponse"
+  /notifications/deliveries:
+    get:
+      tags: [notifications]
+      summary: Outbound notification delivery log (target URLs masked)
+      parameters:
+        - { name: limit, in: query, schema: { type: integer } }
+      responses:
+        "200":
+          description: Notification deliveries
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/NotificationDeliveriesResponse"
   /metrics:
     get:
       tags: [meta]
@@ -930,7 +943,12 @@ paths:
       summary: List contributor invites for a project
       parameters: [{ name: project, in: path, required: true, schema: { type: string } }]
       responses:
-        "200": { description: "{invites: [...]} with state pending|claimed|revoked|expired" }
+        "200":
+          description: Contributor invites with computed state
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/InvitesResponse"
     post:
       tags: [invites]
       summary: Invite one GitHub account to a project or one pull request
@@ -955,7 +973,12 @@ paths:
                 invite_ttl: { type: string, description: "Go duration, default 168h, max 720h" }
                 max_concurrent_jobs: { type: integer, minimum: 1, maximum: 8, default: 1 }
       responses:
-        "201": { description: "{invite, url, accept_command, device_flow}" }
+        "201":
+          description: Invite created with its one-time secret link
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/InviteCreateResponse"
         "400": { $ref: "#/components/responses/Error" }
         "403": { $ref: "#/components/responses/Error" }
   /projects/{project}/invites/{id}:
@@ -966,7 +989,12 @@ paths:
         - { name: project, in: path, required: true, schema: { type: string } }
         - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
       responses:
-        "200": { description: Revoked }
+        "200":
+          description: Revoked
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/InviteRevokedResponse"
         "404": { $ref: "#/components/responses/Error" }
   /invites/{id}/start:
     post:
@@ -3055,6 +3083,16 @@ components:
       properties:
         user: { $ref: "#/components/schemas/User" }
         prefs: { type: object, additionalProperties: true }
+        grant:
+          type: object
+          description: Present only for API-token authentication; sessions have full scopes.
+          properties:
+            scopes: { type: array, items: { type: string } }
+            projects: { type: array, items: { type: string } }
+            labels: { type: array, items: { type: string } }
+            max_concurrent_jobs: { type: integer }
+            pull_request: { type: integer }
+            github_login: { type: string }
     CliLookupResponse:
       type: object
       required: [user_code, name, hostname, days, status, expires_at]
@@ -3225,3 +3263,60 @@ components:
       properties:
         url: { type: string }
         manifest: { type: object, additionalProperties: true }
+    Invite:
+      type: object
+      required: [id, project_id, project, created_by, profile, pull_request, github_login, token_ttl_seconds, max_concurrent_jobs, expires_at, created_at, state]
+      properties:
+        id: { type: string, format: uuid }
+        project_id: { type: string, format: uuid }
+        project: { type: string }
+        created_by: { type: string, format: uuid }
+        profile: { type: string, enum: [viewer, contributor, maintainer] }
+        pull_request: { type: integer }
+        github_login: { type: string }
+        token_ttl_seconds: { type: integer }
+        max_concurrent_jobs: { type: integer }
+        expires_at: { type: string, format: date-time }
+        claimed_at: { type: string, format: date-time, nullable: true }
+        token_id: { type: string, format: uuid, nullable: true }
+        revoked_at: { type: string, format: date-time, nullable: true }
+        created_at: { type: string, format: date-time }
+        state: { type: string, enum: [pending, claimed, revoked, expired] }
+    InvitesResponse:
+      type: object
+      required: [invites]
+      properties:
+        invites: { type: array, items: { $ref: "#/components/schemas/Invite" } }
+    InviteCreateResponse:
+      type: object
+      required: [invite, url, accept_command, device_flow]
+      properties:
+        invite: { $ref: "#/components/schemas/Invite" }
+        url: { type: string }
+        accept_command: { type: string }
+        device_flow: { type: boolean }
+    InviteRevokedResponse:
+      type: object
+      required: [revoked]
+      properties:
+        revoked: { type: boolean }
+    NotificationDelivery:
+      type: object
+      required: [id, project_id, run_id, event, target_url, attempts, next_attempt_at, last_error, created_at, delivered_at, dead_at]
+      properties:
+        id: { type: string, format: uuid }
+        project_id: { type: string, format: uuid, nullable: true }
+        run_id: { type: string, format: uuid, nullable: true }
+        event: { type: string }
+        target_url: { type: string }
+        attempts: { type: integer }
+        next_attempt_at: { type: string, format: date-time }
+        last_error: { type: string }
+        created_at: { type: string, format: date-time }
+        delivered_at: { type: string, format: date-time, nullable: true }
+        dead_at: { type: string, format: date-time, nullable: true }
+    NotificationDeliveriesResponse:
+      type: object
+      required: [deliveries]
+      properties:
+        deliveries: { type: array, items: { $ref: "#/components/schemas/NotificationDelivery" } }

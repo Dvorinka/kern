@@ -815,7 +815,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Recent outbound notification deliveries */
+        /** Attention feed (approvals, remediations, failed runs, offline runners) */
         get: {
             parameters: {
                 query?: never;
@@ -832,6 +832,44 @@ export interface paths {
                     };
                     content: {
                         "application/json": components["schemas"]["NotificationsResponse"];
+                    };
+                };
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/notifications/deliveries": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Outbound notification delivery log (target URLs masked) */
+        get: {
+            parameters: {
+                query?: {
+                    limit?: number;
+                };
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Notification deliveries */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["NotificationDeliveriesResponse"];
                     };
                 };
             };
@@ -2309,12 +2347,14 @@ export interface paths {
             };
             requestBody?: never;
             responses: {
-                /** @description {invites: [...]} with state pending|claimed|revoked|expired */
+                /** @description Contributor invites with computed state */
                 200: {
                     headers: {
                         [name: string]: unknown;
                     };
-                    content?: never;
+                    content: {
+                        "application/json": components["schemas"]["InvitesResponse"];
+                    };
                 };
             };
         };
@@ -2352,12 +2392,14 @@ export interface paths {
                 };
             };
             responses: {
-                /** @description {invite, url, accept_command, device_flow} */
+                /** @description Invite created with its one-time secret link */
                 201: {
                     headers: {
                         [name: string]: unknown;
                     };
-                    content?: never;
+                    content: {
+                        "application/json": components["schemas"]["InviteCreateResponse"];
+                    };
                 };
                 400: components["responses"]["Error"];
                 403: components["responses"]["Error"];
@@ -2397,7 +2439,9 @@ export interface paths {
                     headers: {
                         [name: string]: unknown;
                     };
-                    content?: never;
+                    content: {
+                        "application/json": components["schemas"]["InviteRevokedResponse"];
+                    };
                 };
                 404: components["responses"]["Error"];
             };
@@ -6816,6 +6860,15 @@ export interface components {
             prefs?: {
                 [key: string]: unknown;
             };
+            /** @description Present only for API-token authentication; sessions have full scopes. */
+            grant?: {
+                scopes?: string[];
+                projects?: string[];
+                labels?: string[];
+                max_concurrent_jobs?: number;
+                pull_request?: number;
+                github_login?: string;
+            };
         };
         CliLookupResponse: {
             user_code: string;
@@ -6950,6 +7003,68 @@ export interface components {
             manifest: {
                 [key: string]: unknown;
             };
+        };
+        Invite: {
+            /** Format: uuid */
+            id: string;
+            /** Format: uuid */
+            project_id: string;
+            project: string;
+            /** Format: uuid */
+            created_by: string;
+            /** @enum {string} */
+            profile: "viewer" | "contributor" | "maintainer";
+            pull_request: number;
+            github_login: string;
+            token_ttl_seconds: number;
+            max_concurrent_jobs: number;
+            /** Format: date-time */
+            expires_at: string;
+            /** Format: date-time */
+            claimed_at?: string | null;
+            /** Format: uuid */
+            token_id?: string | null;
+            /** Format: date-time */
+            revoked_at?: string | null;
+            /** Format: date-time */
+            created_at: string;
+            /** @enum {string} */
+            state: "pending" | "claimed" | "revoked" | "expired";
+        };
+        InvitesResponse: {
+            invites: components["schemas"]["Invite"][];
+        };
+        InviteCreateResponse: {
+            invite: components["schemas"]["Invite"];
+            url: string;
+            accept_command: string;
+            device_flow: boolean;
+        };
+        InviteRevokedResponse: {
+            revoked: boolean;
+        };
+        NotificationDelivery: {
+            /** Format: uuid */
+            id: string;
+            /** Format: uuid */
+            project_id: string | null;
+            /** Format: uuid */
+            run_id: string | null;
+            event: string;
+            target_url: string;
+            attempts: number;
+            /** Format: date-time */
+            next_attempt_at: string;
+            last_error: string;
+            /** Format: date-time */
+            created_at: string;
+            /** Format: date-time */
+            delivered_at: string | null;
+            /** Format: date-time */
+            dead_at: string | null;
+        };
+        NotificationDeliveriesResponse: {
+            deliveries: components["schemas"]["NotificationDelivery"][];
         };
     };
     responses: {

@@ -2,6 +2,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState, type FormEvent } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { Globe, Trash2 } from "lucide-react";
+import { ADMIN_ONLY_TITLE, WRITE_ONLY_TITLE } from "../lib/access";
 import { client, unwrap } from "../lib/client";
 import { useAuth } from "../lib/auth";
 import type { Deployment, Environment } from "../lib/types";
@@ -12,6 +13,7 @@ import { StatusSq } from "../components/status";
 import { catColor, refName, relTime, shortSha } from "../lib/format";
 
 export function EnvironmentsPage() {
+	const { canAdmin } = useAuth();
 	const [params, setParams] = useSearchParams();
 	const projects = useQuery({
 		queryKey: ["projects"],
@@ -74,20 +76,33 @@ export function EnvironmentsPage() {
 									project
 								</Link>
 							)}
-							<Button size="sm" variant="primary" onClick={() => setAdding((a) => !a)}>
+							<Button
+								size="sm"
+								variant="primary"
+								onClick={() => setAdding((a) => !a)}
+								disabled={!canAdmin}
+								title={!canAdmin ? ADMIN_ONLY_TITLE : "Add an environment"}
+							>
 								Add environment
 							</Button>
 						</>
 					)
 				}
 			/>
+			{!canAdmin && (
+				<p className="mb-3 text-xs text-[var(--dim)]" role="note">
+					Read-only - {ADMIN_ONLY_TITLE} to edit environment protection rules.
+				</p>
+			)}
 			{list.length === 0 ? (
 				<Card>
 					<EmptyState title="No projects" hint="Create a project before naming environments." />
 				</Card>
 			) : (
 				<>
-					{adding && slug && <AddEnvironment slug={slug} onClose={() => setAdding(false)} />}
+					{adding && canAdmin && slug && (
+						<AddEnvironment slug={slug} onClose={() => setAdding(false)} />
+					)}
 					{envs.isLoading ? (
 						<Spinner />
 					) : (
@@ -226,6 +241,7 @@ function splitList(raw: string) {
 }
 
 function EnvRow({ slug, env }: { slug: string; env: Environment }) {
+	const { canAdmin } = useAuth();
 	const qc = useQueryClient();
 	const put = useMutation({
 		mutationFn: async (body: EnvRule) =>
@@ -291,7 +307,8 @@ function EnvRow({ slug, env }: { slug: string; env: Environment }) {
 				<select
 					className="h-7 rounded-lg border border-[var(--ctl)] bg-transparent px-1.5 text-xs"
 					value={env.required_approvals}
-					disabled={put.isPending}
+					disabled={put.isPending || !canAdmin}
+					title={!canAdmin ? ADMIN_ONLY_TITLE : undefined}
 					aria-label={`Approvals for ${env.name}`}
 					onChange={(e) => put.mutate(rule({ required_approvals: Number(e.target.value) }))}
 				>
@@ -304,7 +321,8 @@ function EnvRow({ slug, env }: { slug: string; env: Environment }) {
 			</label>
 			<Button
 				size="sm"
-				disabled={put.isPending}
+				disabled={put.isPending || !canAdmin}
+				title={!canAdmin ? ADMIN_ONLY_TITLE : undefined}
 				onClick={() => put.mutate(rule({ protected: !env.protected }))}
 			>
 				{env.protected ? "Open" : "Protect"}
@@ -312,7 +330,8 @@ function EnvRow({ slug, env }: { slug: string; env: Environment }) {
 			<Button
 				size="sm"
 				variant="ghost"
-				disabled={del.isPending}
+				disabled={del.isPending || !canAdmin}
+				title={!canAdmin ? ADMIN_ONLY_TITLE : "Delete environment"}
 				onClick={() => {
 					if (confirm(`Delete environment ${env.name}? Deployment history for it goes with it.`)) {
 						del.mutate();
@@ -330,10 +349,12 @@ function EnvRow({ slug, env }: { slug: string; env: Environment }) {
 							min={0}
 							max={43200}
 							value={wait}
+							disabled={!canAdmin}
+							title={!canAdmin ? ADMIN_ONLY_TITLE : undefined}
 							aria-label={`Wait minutes for ${env.name}`}
 							className="w-20"
 							onChange={(e) => setWait(e.target.value)}
-							onBlur={() => put.mutate(rule({}))}
+							onBlur={() => canAdmin && put.mutate(rule({}))}
 						/>
 						<span className="text-[var(--faint)]">min</span>
 					</label>
@@ -342,10 +363,12 @@ function EnvRow({ slug, env }: { slug: string; env: Environment }) {
 						<Input
 							value={emails}
 							placeholder="any member"
+							disabled={!canAdmin}
+							title={!canAdmin ? ADMIN_ONLY_TITLE : undefined}
 							aria-label={`Reviewers for ${env.name}`}
 							className="min-w-0 flex-1"
 							onChange={(e) => setEmails(e.target.value)}
-							onBlur={() => put.mutate(rule({}))}
+							onBlur={() => canAdmin && put.mutate(rule({}))}
 						/>
 					</label>
 					<label className="flex items-center gap-1.5 text-xs text-[var(--dim)]">
@@ -353,11 +376,13 @@ function EnvRow({ slug, env }: { slug: string; env: Environment }) {
 						<select
 							className="h-7 rounded-lg border border-[var(--ctl)] bg-transparent px-1.5 text-xs"
 							value={policy}
+							disabled={!canAdmin}
+							title={!canAdmin ? ADMIN_ONLY_TITLE : undefined}
 							aria-label={`Branch policy for ${env.name}`}
 							onChange={(e) => {
 								const branch_policy = e.target.value as EnvRule["branch_policy"];
 								setPolicy(branch_policy);
-								put.mutate(rule({ branch_policy }));
+								if (canAdmin) put.mutate(rule({ branch_policy }));
 							}}
 						>
 							<option value="all">all</option>
@@ -368,10 +393,12 @@ function EnvRow({ slug, env }: { slug: string; env: Environment }) {
 						<Input
 							value={patterns}
 							placeholder="main, release/*"
+							disabled={!canAdmin}
+							title={!canAdmin ? ADMIN_ONLY_TITLE : undefined}
 							aria-label={`Branch patterns for ${env.name}`}
 							className="w-44"
 							onChange={(e) => setPatterns(e.target.value)}
-							onBlur={() => put.mutate(rule({}))}
+							onBlur={() => canAdmin && put.mutate(rule({}))}
 						/>
 					)}
 				</div>
@@ -400,13 +427,14 @@ function waitLeft(until: string | null) {
 }
 
 function DeploymentRow({ d, slug }: { d: Deployment; slug: string }) {
-	const { user } = useAuth();
+	const { user, canWrite } = useAuth();
 	const qc = useQueryClient();
 	const approvals = d.approvals ?? [];
 	const waitingOnPeople = approvals.length < d.required_approvals;
 	const timer = waitLeft(d.wait_until);
 	const waiting = d.status === "queued" && (waitingOnPeople || timer !== "");
 	const allowed = reviewerCanAct(d.reviewer_emails, user?.email ?? "", user?.role ?? "");
+	const canAct = allowed && canWrite;
 	const act = useMutation({
 		mutationFn: async (op: "approve" | "reject") => {
 			if (op === "approve") {
@@ -456,7 +484,8 @@ function DeploymentRow({ d, slug }: { d: Deployment; slug: string }) {
 						<Button
 							size="sm"
 							variant="primary"
-							disabled={act.isPending}
+							disabled={act.isPending || !canAct}
+							title={!canWrite ? WRITE_ONLY_TITLE : "Approve deployment"}
 							onClick={() => act.mutate("approve")}
 						>
 							Approve
@@ -465,7 +494,8 @@ function DeploymentRow({ d, slug }: { d: Deployment; slug: string }) {
 					<Button
 						size="sm"
 						variant="danger"
-						disabled={act.isPending}
+						disabled={act.isPending || !canAct}
+						title={!canWrite ? WRITE_ONLY_TITLE : "Reject deployment"}
 						onClick={() => act.mutate("reject")}
 					>
 						Reject

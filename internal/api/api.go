@@ -707,6 +707,7 @@ func (s *Server) buildRouter() *gin.Engine {
 		admin.PUT("/settings", s.putOrgSettings)
 		auth.GET("/usage", s.usage)
 		auth.GET("/notifications", s.notifications)
+		auth.GET("/notifications/deliveries", s.listNotificationDeliveries)
 		admin.GET("/audit", s.listAudit)
 		admin.GET("/audit/export", s.exportAudit)
 		auth.GET("/instance/update", s.updateCheck)

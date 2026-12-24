@@ -16,6 +16,7 @@ import {
 	Wrench,
 	X,
 } from "lucide-react";
+import { ADMIN_ONLY_TITLE, WRITE_ONLY_TITLE } from "../lib/access";
 import { client, unwrap } from "../lib/client";
 import {
 	fmtSecs,
@@ -37,6 +38,7 @@ type ConsoleTab = "logs" | "summary" | "annotations" | "artifacts" | "details";
 
 export function RunDetailPage() {
 	const { id } = useParams<{ id: string }>();
+	const { canAdmin, canWrite } = useAuth();
 	const qc = useQueryClient();
 	const nav = useNavigate();
 	const [params, setParams] = useSearchParams();
@@ -328,7 +330,8 @@ export function RunDetailPage() {
 							type="button"
 							className="btn solid"
 							onClick={() => approve.mutate()}
-							disabled={approve.isPending}
+							disabled={approve.isPending || !canAdmin}
+							title={!canAdmin ? ADMIN_ONLY_TITLE : "Approve this fork-held run"}
 						>
 							Approve run
 						</button>
@@ -338,7 +341,8 @@ export function RunDetailPage() {
 							type="button"
 							className="btn"
 							onClick={() => cancel.mutate()}
-							disabled={cancel.isPending}
+							disabled={cancel.isPending || !canWrite}
+							title={!canWrite ? WRITE_ONLY_TITLE : "Cancel run"}
 						>
 							Cancel run
 						</button>
@@ -348,7 +352,8 @@ export function RunDetailPage() {
 							type="button"
 							className="btn"
 							onClick={() => rerun.mutate({ failed: true })}
-							disabled={rerun.isPending}
+							disabled={rerun.isPending || !canWrite}
+							title={!canWrite ? WRITE_ONLY_TITLE : "Re-run failed jobs"}
 						>
 							<RotateCw size={14} aria-hidden="true" /> Re-run failed
 						</button>
@@ -357,7 +362,8 @@ export function RunDetailPage() {
 						type="button"
 						className={failedJob ? "btn" : "btn solid"}
 						onClick={() => rerun.mutate(undefined)}
-						disabled={rerun.isPending}
+						disabled={rerun.isPending || !canWrite}
+						title={!canWrite ? WRITE_ONLY_TITLE : "Re-run every job"}
 					>
 						<RotateCw size={14} aria-hidden="true" /> Re-run all jobs
 					</button>
@@ -683,6 +689,7 @@ export function RunDetailPage() {
 }
 
 function RemediationBar({ job, step }: { job: Job; step: Step }) {
+	const { canWrite } = useAuth();
 	const qc = useQueryClient();
 	const approve = useMutation({
 		mutationFn: async () =>
@@ -723,7 +730,8 @@ function RemediationBar({ job, step }: { job: Job; step: Step }) {
 					<Button
 						size="sm"
 						variant="primary"
-						disabled={approve.isPending}
+						disabled={approve.isPending || !canWrite}
+						title={!canWrite ? WRITE_ONLY_TITLE : "Approve and retry"}
 						onClick={() => approve.mutate()}
 					>
 						<Wrench size={12} /> Approve and retry
@@ -731,7 +739,8 @@ function RemediationBar({ job, step }: { job: Job; step: Step }) {
 					<Button
 						size="sm"
 						variant="ghost"
-						disabled={dismiss.isPending}
+						disabled={dismiss.isPending || !canWrite}
+						title={!canWrite ? WRITE_ONLY_TITLE : "Dismiss remediation"}
 						onClick={() => dismiss.mutate()}
 					>
 						<X size={12} /> Dismiss
@@ -980,6 +989,7 @@ function ApprovalRow({
 	role: string;
 	onDone: () => void;
 }) {
+	const { canWrite } = useAuth();
 	const qc = useQueryClient();
 	const approvals = d.approvals ?? [];
 	const mine = approvals.some((a) => a.email === email);
@@ -1019,7 +1029,8 @@ function ApprovalRow({
 						<Button
 							size="sm"
 							variant="primary"
-							disabled={act.isPending || mine}
+							disabled={act.isPending || mine || !canWrite}
+							title={!canWrite ? WRITE_ONLY_TITLE : "Approve deployment"}
 							onClick={() => act.mutate("approve")}
 						>
 							{mine ? "Approved" : "Approve"}
@@ -1027,7 +1038,8 @@ function ApprovalRow({
 						<Button
 							size="sm"
 							variant="danger"
-							disabled={act.isPending}
+							disabled={act.isPending || !canWrite}
+							title={!canWrite ? WRITE_ONLY_TITLE : "Reject deployment"}
 							onClick={() => act.mutate("reject")}
 						>
 							Reject

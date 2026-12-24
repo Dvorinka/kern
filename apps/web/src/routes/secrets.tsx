@@ -2,6 +2,8 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useMemo, useState, type FormEvent } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { Code2, Copy, KeyRound, Pencil, Trash2 } from "lucide-react";
+import { ADMIN_ONLY_TITLE } from "../lib/access";
+import { useAuth } from "../lib/auth";
 import { client, unwrap } from "../lib/client";
 import type { SecretSummary } from "../lib/types";
 import { Button, Card, EmptyState, Input, PageHeader, Spinner } from "../components/ui";
@@ -22,6 +24,7 @@ function queryFromQs(qs: string): { project?: string; environment?: string } {
 }
 export function SecretsPage() {
 	const qc = useQueryClient();
+	const { canAdmin } = useAuth();
 	const [params, setParams] = useSearchParams();
 	const project = params.get("project") ?? "";
 	const environment = params.get("environment") ?? "";
@@ -214,12 +217,23 @@ export function SecretsPage() {
 								))}
 							</select>
 						)}
-						<Button size="sm" variant="primary" onClick={() => setAdding((a) => !a)}>
+						<Button
+							size="sm"
+							variant="primary"
+							onClick={() => setAdding((a) => !a)}
+							disabled={!canAdmin}
+							title={!canAdmin ? ADMIN_ONLY_TITLE : "Add a secret"}
+						>
 							Add secret
 						</Button>
 					</div>
 				}
 			/>
+			{!canAdmin && (
+				<p className="mb-3 text-xs text-[var(--dim)]" role="note">
+					Read-only - {ADMIN_ONLY_TITLE} to add, rotate or delete secrets.
+				</p>
+			)}
 			{allSecrets.length > 0 && (
 				<div className="panel kpis mb-4">
 					<div className="kpi">
@@ -258,7 +272,7 @@ export function SecretsPage() {
 					</p>
 				</Card>
 			)}
-			{adding && (
+			{adding && canAdmin && (
 				<Card className="mb-4 p-4">
 					<form onSubmit={submit} className="flex gap-2">
 						<Input
@@ -276,7 +290,7 @@ export function SecretsPage() {
 					{put.error && <p className="mt-2 text-xs text-[var(--err)]">{put.error.message}</p>}
 				</Card>
 			)}
-			{rotating && (
+			{rotating && canAdmin && (
 				<Card className="mb-4 p-4">
 					<RotateForm
 						name={rotating.name}
@@ -365,15 +379,16 @@ export function SecretsPage() {
 												</button>
 												<button
 													className="ract"
-													title="Rotate value"
+													title={!canAdmin ? ADMIN_ONLY_TITLE : "Rotate value"}
+													disabled={!canAdmin}
 													onClick={() => setRotating(s)}
 												>
 													<Pencil size={12} />
 												</button>
 												<button
 													className="ract err"
-													title="Delete secret"
-													disabled={del.isPending}
+													title={!canAdmin ? ADMIN_ONLY_TITLE : "Delete secret"}
+													disabled={del.isPending || !canAdmin}
 													onClick={() => {
 														if (confirm(`Delete secret ${s.name}?`))
 															del.mutate({ name: s.name, qs: rowQs(s) });
@@ -391,7 +406,7 @@ export function SecretsPage() {
 					)}
 				</Card>
 			)}
-			{slug && <VarsCard slug={slug} />}
+			{slug && <VarsCard slug={slug} canAdmin={canAdmin} />}
 		</>
 	);
 }
@@ -400,7 +415,7 @@ export function SecretsPage() {
 // expression context. Unlike secrets, values are plaintext configuration:
 // visible here, delivered to every run including untrusted pull_request runs,
 // and never masked in logs.
-function VarsCard({ slug }: { slug: string }) {
+function VarsCard({ slug, canAdmin }: { slug: string; canAdmin: boolean }) {
 	const qc = useQueryClient();
 	const { data, isLoading } = useQuery({
 		queryKey: ["vars", slug],
@@ -450,12 +465,18 @@ function VarsCard({ slug }: { slug: string }) {
 				title="Variables"
 				sub={`Project configuration for the vars context — plaintext, delivered to all runs — ${slug}`}
 				actions={
-					<Button size="sm" variant="primary" onClick={() => setAdding((a) => !a)}>
+					<Button
+						size="sm"
+						variant="primary"
+						onClick={() => setAdding((a) => !a)}
+						disabled={!canAdmin}
+						title={!canAdmin ? ADMIN_ONLY_TITLE : "Add a variable"}
+					>
 						Add variable
 					</Button>
 				}
 			/>
-			{adding && (
+			{adding && canAdmin && (
 				<Card className="mb-4 p-4">
 					<form onSubmit={submit} className="flex gap-2">
 						<Input
@@ -516,7 +537,8 @@ function VarsCard({ slug }: { slug: string }) {
 									</button>
 									<button
 										className="ract"
-										title="Edit variable"
+										title={!canAdmin ? ADMIN_ONLY_TITLE : "Edit variable"}
+										disabled={!canAdmin}
 										onClick={() => {
 											const value = prompt(`New value for ${v.name}`, v.value);
 											if (value !== null) put.mutate({ name: v.name, value });
@@ -526,8 +548,8 @@ function VarsCard({ slug }: { slug: string }) {
 									</button>
 									<button
 										className="ract err"
-										title="Delete variable"
-										disabled={del.isPending}
+										title={!canAdmin ? ADMIN_ONLY_TITLE : "Delete variable"}
+										disabled={del.isPending || !canAdmin}
 										onClick={() => {
 											if (confirm(`Delete variable ${v.name}?`)) del.mutate(v.name);
 										}}
