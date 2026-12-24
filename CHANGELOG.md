@@ -7,6 +7,16 @@ versions follow [SemVer](https://semver.org/) — minor bumps for features, patc
 
 ### Changed
 
+- Upgraded the unauthenticated landing/sign-in experience with an animated
+  interactive `HeroFanMark` SVG (cord draw-in, flowing pulses, node halos,
+  hover/focus/click branch highlighting and synced kind legend), feature
+  highlights, live `/meta` version and environment badges, a persisted
+  paper/ink theme toggle, password visibility and Caps Lock feedback,
+  accessible error wiring (`role=alert`, `aria-invalid`, `aria-describedby`),
+  responsive single-column layout from 390px through 1440px, reduced-motion
+  support, and refreshed metadata/social/theme-color tags in `index.html`.
+  Added Vitest coverage (`login.test.tsx`) and live-backend Playwright E2E
+  coverage (`e2e/landing.spec.ts`).
 - Added a live-backend Playwright E2E suite (`apps/web/playwright.config.ts`,
   `apps/web/e2e/`, `pnpm test:e2e`) covering login/logout and session
   revocation, overview/runs filters, run detail job/step/log search/copy and
