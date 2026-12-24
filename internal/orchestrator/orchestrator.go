@@ -217,6 +217,70 @@ func New(st *store.Store, log *zap.Logger, compiler workflows.Compiler) *Orchest
 // error", which read as a seed-path crash).
 var ErrWorkflowDisabled = errors.New("workflow is disabled")
 
+// jobSeedFromPlan turns one compiled job plan into the persisted seed shape,
+// resolving runs-on against matrix, workflow_call/dispatch inputs and project
+// vars. baseInputs override plan inputs (dispatch inputs / inherited caller
+// inputs) so runtime-expanded matrix children keep the placeholder's inputs.
+func jobSeedFromPlan(jp workflows.JobPlan, baseInputs map[string]string, varsCtx map[string]any) (store.JobSeed, error) {
+	inputs := make(map[string]string, len(jp.Inputs)+len(baseInputs))
+	for k, v := range jp.Inputs {
+		inputs[k] = v
+	}
+	for k, v := range baseInputs {
+		inputs[k] = v
+	}
+	if len(inputs) == 0 {
+		inputs = nil
+	}
+	inputsCtx := make(map[string]any, len(inputs))
+	for k, v := range inputs {
+		inputsCtx[k] = v
+	}
+	runsOn := workflows.ResolveRunsOn(jp.RunsOn, map[string]any{"matrix": jp.Matrix, "inputs": inputsCtx, "vars": varsCtx})
+	// A job with zero labels can never be claimed — it would sit in the
+	// queue forever. Fail the seed so the trigger reports an error.
+	if len(runsOn) == 0 {
+		return store.JobSeed{}, fmt.Errorf("job %q resolved to zero runs-on labels", jp.Key)
+	}
+	seed := store.JobSeed{
+		Key:             jp.Key,
+		JobKey:          jp.JobID,
+		Name:            jp.Name,
+		Needs:           jp.Needs,
+		RunsOn:          runsOn,
+		Image:           jp.Image,
+		Matrix:          jp.Matrix,
+		Env:             jp.Env,
+		IfCondition:     jp.If,
+		TimeoutSeconds:  jp.TimeoutSeconds,
+		ContinueOnError: jp.ContinueOnError,
+		FailFast:        jp.FailFast,
+		Priority:        jp.Priority,
+		OutputsSpec:     jp.Outputs,
+		Environment:     jp.Environment,
+		EnvironmentURL:  jp.EnvironmentURL,
+		SplitN:          jp.SplitN,
+		SplitAuto:       jp.SplitAuto,
+		Inputs:          inputs,
+		Services:        serviceSeeds(jp.Services),
+		Permissions:     jp.Permissions,
+		SecretsMap:      jp.SecretsMap,
+		NeedsDocker:     jobNeedsDocker(jp.Steps),
+	}
+	if jp.DynamicMatrix != nil {
+		raw, err := json.Marshal(jp.DynamicMatrix)
+		if err != nil {
+			return store.JobSeed{}, fmt.Errorf("dynamic matrix %q: %w", jp.Key, err)
+		}
+		seed.DynamicMatrixSpec = raw
+		seed.DynamicMatrixExpr = jp.DynamicMatrix.Expression()
+	}
+	for _, sp := range jp.Steps {
+		seed.Steps = append(seed.Steps, store.StepSeed{Key: sp.ID, Name: sp.Name, Spec: sp})
+	}
+	return seed, nil
+}
+
 // StartRun compiles the stored workflow version and persists a run plus its jobs.
 func (o *Orchestrator) StartRun(ctx context.Context, p store.CreateRunParams) (store.Run, error) {
 	wf, err := o.Store.WorkflowByID(ctx, p.WorkflowID)
@@ -283,57 +347,15 @@ func (o *Orchestrator) StartRun(ctx context.Context, p store.CreateRunParams) (s
 			p.CancelInProgress = cancel
 		}
 	}
+	dispatchInputs := make(map[string]string, len(p.Inputs))
+	for k, v := range p.Inputs {
+		dispatchInputs[k] = fmt.Sprint(v)
+	}
 	seeds := make([]store.JobSeed, 0, len(res.Plan.Jobs))
 	for _, jp := range res.Plan.Jobs {
-		// Dispatch inputs merge over plan (workflow_call) inputs and take part
-		// in a second runs-on pass: `${{ inputs.runner }}` only resolves now.
-		inputs := make(map[string]string, len(jp.Inputs)+len(p.Inputs))
-		for k, v := range jp.Inputs {
-			inputs[k] = v
-		}
-		for k, v := range p.Inputs {
-			inputs[k] = fmt.Sprint(v)
-		}
-		if len(inputs) == 0 {
-			inputs = nil
-		}
-		inputsCtx := make(map[string]any, len(inputs))
-		for k, v := range inputs {
-			inputsCtx[k] = v
-		}
-		runsOn := workflows.ResolveRunsOn(jp.RunsOn, map[string]any{"matrix": jp.Matrix, "inputs": inputsCtx, "vars": varsCtx})
-		// A job with zero labels can never be claimed — it would sit in the
-		// queue forever. Fail the seed so the trigger reports an error.
-		if len(runsOn) == 0 {
-			return store.Run{}, fmt.Errorf("job %q resolved to zero runs-on labels", jp.Key)
-		}
-		seed := store.JobSeed{
-			Key:             jp.Key,
-			JobKey:          jp.JobID,
-			Name:            jp.Name,
-			Needs:           jp.Needs,
-			RunsOn:          runsOn,
-			Image:           jp.Image,
-			Matrix:          jp.Matrix,
-			Env:             jp.Env,
-			IfCondition:     jp.If,
-			TimeoutSeconds:  jp.TimeoutSeconds,
-			ContinueOnError: jp.ContinueOnError,
-			FailFast:        jp.FailFast,
-			Priority:        jp.Priority,
-			OutputsSpec:     jp.Outputs,
-			Environment:     jp.Environment,
-			EnvironmentURL:  jp.EnvironmentURL,
-			SplitN:          jp.SplitN,
-			SplitAuto:       jp.SplitAuto,
-			Inputs:          inputs,
-			Services:        serviceSeeds(jp.Services),
-			Permissions:     jp.Permissions,
-			SecretsMap:      jp.SecretsMap,
-			NeedsDocker:     jobNeedsDocker(jp.Steps),
-		}
-		for _, sp := range jp.Steps {
-			seed.Steps = append(seed.Steps, store.StepSeed{Key: sp.ID, Name: sp.Name, Spec: sp})
+		seed, err := jobSeedFromPlan(jp, dispatchInputs, varsCtx)
+		if err != nil {
+			return store.Run{}, err
 		}
 		seeds = append(seeds, seed)
 	}
@@ -718,6 +740,74 @@ func (o *Orchestrator) AdvanceRun(ctx context.Context, runID uuid.UUID) error {
 				changed = true
 				continue
 			}
+			if job.HasDynamicMatrix() {
+				plans, expandErr := workflows.ExpandDynamicMatrix(job.DynamicMatrixSpec, ctxMap)
+				if expandErr != nil {
+					if err := o.failDynamicMatrix(ctx, run, job, "dynamic matrix: "+expandErr.Error()); err != nil {
+						return err
+					}
+					changed = true
+					continue
+				}
+				placeholderInputs, mapErr := job.InputsMap()
+				if mapErr != nil {
+					if err := o.failDynamicMatrix(ctx, run, job, "dynamic matrix: "+mapErr.Error()); err != nil {
+						return err
+					}
+					changed = true
+					continue
+				}
+				secretsMap, err := o.Store.JobSecretsMap(ctx, job.ID)
+				if err != nil {
+					return err
+				}
+				children := make([]store.JobSeed, 0, len(plans))
+				seenKeys := make(map[string]bool, len(plans))
+				var buildErr error
+				for _, jp := range plans {
+					seed, err := jobSeedFromPlan(jp, placeholderInputs, vars)
+					if err != nil {
+						buildErr = err
+						break
+					}
+					// The placeholder's if: was evaluated before matrix
+					// expansion (GitHub semantics); keep children from being
+					// re-skipped by implicit success() when a need failed and
+					// the condition passed via failure()/always().
+					seed.IfCondition = "always()"
+					seed.SecretsMap = secretsMap
+					if seed.Priority == 0 {
+						seed.Priority = job.Priority
+					}
+					if seed.TimeoutSeconds <= 0 {
+						seed.TimeoutSeconds = job.TimeoutSeconds
+					}
+					if seenKeys[seed.Key] {
+						buildErr = fmt.Errorf("duplicate expanded job key %q", seed.Key)
+						break
+					}
+					seenKeys[seed.Key] = true
+					children = append(children, seed)
+				}
+				if buildErr != nil {
+					if err := o.failDynamicMatrix(ctx, run, job, "dynamic matrix: "+buildErr.Error()); err != nil {
+						return err
+					}
+					changed = true
+					continue
+				}
+				replaced, err := o.Store.ReplaceDynamicMatrixJob(ctx, job.ID, children)
+				if err != nil {
+					return err
+				}
+				if replaced {
+					o.Log.Info("expanded dynamic matrix",
+						zap.String("run_id", runID.String()), zap.String("job", job.Key),
+						zap.Int("jobs", len(children)))
+					changed = true
+				}
+				continue
+			}
 			// Environment gate: every environment-named job leaves a deployment
 			// record. A protected environment can refuse the ref, then park the
 			// job until its approvals are in and its wait has elapsed.
@@ -793,6 +883,22 @@ func (o *Orchestrator) AdvanceRun(ctx context.Context, runID uuid.UUID) error {
 		}
 		o.runLocks.Delete(runID)
 	}
+	return nil
+}
+
+// failDynamicMatrix records a terminal dynamic-matrix expansion diagnostic on
+// the placeholder job and posts its failed check state.
+func (o *Orchestrator) failDynamicMatrix(ctx context.Context, run store.Run, job store.Job, reason string) error {
+	if err := o.Store.SetJobFailed(ctx, job.ID, reason); err != nil {
+		return err
+	}
+	failed := job
+	failed.Status = "completed"
+	failed.Conclusion = "failure"
+	failed.Error = reason
+	now := time.Now()
+	failed.CompletedAt = &now
+	o.reportJobStatus(ctx, run, failed, "completed")
 	return nil
 }
 

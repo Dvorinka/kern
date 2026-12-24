@@ -12,14 +12,14 @@ import (
 
 // Workflow is the YAML document as written by the user.
 type Workflow struct {
-	Name        string            `yaml:"name"`
-	RunName     string            `yaml:"run-name"`
-	On          Triggers          `yaml:"on"`
-	Env         map[string]any    `yaml:"env"`
-	Defaults    Defaults          `yaml:"defaults"`
-	Concurrency Concurrency       `yaml:"concurrency"`
-	Permissions Permissions       `yaml:"permissions"`
-	Jobs        map[string]*Job   `yaml:"jobs"`
+	Name        string          `yaml:"name"`
+	RunName     string          `yaml:"run-name"`
+	On          Triggers        `yaml:"on"`
+	Env         map[string]any  `yaml:"env"`
+	Defaults    Defaults        `yaml:"defaults"`
+	Concurrency Concurrency     `yaml:"concurrency"`
+	Permissions Permissions     `yaml:"permissions"`
+	Jobs        map[string]*Job `yaml:"jobs"`
 
 	// Unknown keeps top-level keys KERN does not implement so validation can report them.
 	Unknown map[string]struct{} `yaml:"-"`
@@ -186,27 +186,27 @@ func (s *StringList) UnmarshalYAML(node *yaml.Node) error {
 }
 
 type Job struct {
-	Name                string         `yaml:"name"`
-	Needs               StringList     `yaml:"needs"`
-	If                  string         `yaml:"if"`
-	RunsOn              StringList     `yaml:"runs-on"`
-	Env                 map[string]any `yaml:"env"`
-	Steps               []Step         `yaml:"steps"`
-	TimeoutMinutes      float64        `yaml:"-"`
-	TimeoutExpr         string         `yaml:"-"`
-	ContinueOnError     bool           `yaml:"-"`
-	ContinueOnErrorExpr string         `yaml:"-"`
+	Name                string            `yaml:"name"`
+	Needs               StringList        `yaml:"needs"`
+	If                  string            `yaml:"if"`
+	RunsOn              StringList        `yaml:"runs-on"`
+	Env                 map[string]any    `yaml:"env"`
+	Steps               []Step            `yaml:"steps"`
+	TimeoutMinutes      float64           `yaml:"-"`
+	TimeoutExpr         string            `yaml:"-"`
+	ContinueOnError     bool              `yaml:"-"`
+	ContinueOnErrorExpr string            `yaml:"-"`
 	Outputs             map[string]string `yaml:"outputs"`
-	Strategy            *Strategy      `yaml:"strategy"`
-	Uses                string         `yaml:"uses"`
-	With                map[string]any `yaml:"with"`
-	Secrets             any            `yaml:"secrets"`
-	Container           any            `yaml:"container"`
-	Services            map[string]any `yaml:"services"`
-	Defaults            *Defaults      `yaml:"defaults"`
-	Permissions         Permissions    `yaml:"permissions"`
-	Environment         any            `yaml:"environment"`
-	Concurrency         Concurrency    `yaml:"concurrency"`
+	Strategy            *Strategy         `yaml:"strategy"`
+	Uses                string            `yaml:"uses"`
+	With                map[string]any    `yaml:"with"`
+	Secrets             any               `yaml:"secrets"`
+	Container           any               `yaml:"container"`
+	Services            map[string]any    `yaml:"services"`
+	Defaults            *Defaults         `yaml:"defaults"`
+	Permissions         Permissions       `yaml:"permissions"`
+	Environment         any               `yaml:"environment"`
+	Concurrency         Concurrency       `yaml:"concurrency"`
 	// Priority is a KERN extension: higher jobs are claimed first when a
 	// runner polls the queue. GitHub ignores the key, so the same file
 	// stays valid on both platforms.
@@ -244,26 +244,64 @@ func (j *Job) UnmarshalYAML(node *yaml.Node) error {
 }
 
 type Strategy struct {
-	Matrix       map[string][]any `yaml:"matrix"`
-	FailFast     *bool            `yaml:"-"`
-	FailFastExpr string           `yaml:"-"`
-	MaxParallel  int              `yaml:"max-parallel"`
-	Split        Split            `yaml:"split"`
+	Matrix map[string][]any `yaml:"matrix"`
+	// MatrixRaw preserves the decoded strategy.matrix value (a whole ${{ }}
+	// expression string or a mapping whose axes/include/exclude may carry
+	// runtime expressions). MatrixDynamic marks the job for deferred
+	// expansion in AdvanceRun.
+	MatrixRaw     any    `yaml:"-"`
+	MatrixExpr    string `yaml:"-"`
+	MatrixDynamic bool   `yaml:"-"`
+	FailFast      *bool  `yaml:"-"`
+	FailFastExpr  string `yaml:"-"`
+	MaxParallel   int    `yaml:"max-parallel"`
+	Split         Split  `yaml:"split"`
 }
 
 func (s *Strategy) UnmarshalYAML(node *yaml.Node) error {
-	type plain Strategy
-	type stratWire struct {
-		plain    `yaml:",inline"`
-		FailFast any `yaml:"fail-fast"`
+	var raw struct {
+		Matrix      any   `yaml:"matrix"`
+		FailFast    any   `yaml:"fail-fast"`
+		MaxParallel int   `yaml:"max-parallel"`
+		Split       Split `yaml:"split"`
 	}
-	var w stratWire
-	if err := node.Decode(&w); err != nil {
+	if err := node.Decode(&raw); err != nil {
 		return err
 	}
-	*s = Strategy(w.plain)
-	if w.FailFast != nil {
-		b, expr, err := decodeBoolOrExpr(w.FailFast, "fail-fast")
+	*s = Strategy{MaxParallel: raw.MaxParallel, Split: raw.Split}
+	s.MatrixRaw = raw.Matrix
+	if raw.Matrix != nil {
+		switch m := raw.Matrix.(type) {
+		case string:
+			if !strings.Contains(m, "${{") {
+				return fmt.Errorf("strategy.matrix must be a mapping or expression")
+			}
+			s.MatrixDynamic = true
+			s.MatrixExpr = strings.TrimSpace(m)
+		case map[string]any:
+			static := map[string][]any{}
+			for key, v := range m {
+				if containsMatrixExpr(v) {
+					s.MatrixDynamic = true
+				}
+				list, ok := v.([]any)
+				if !ok {
+					if containsMatrixExpr(v) {
+						continue
+					}
+					return fmt.Errorf("strategy.matrix.%s must be a list", key)
+				}
+				static[key] = list
+			}
+			s.Matrix = static
+		case []any:
+			s.MatrixDynamic = true
+		default:
+			return fmt.Errorf("strategy.matrix must be a mapping or expression")
+		}
+	}
+	if raw.FailFast != nil {
+		b, expr, err := decodeBoolOrExpr(raw.FailFast, "fail-fast")
 		if err != nil {
 			return err
 		}
@@ -274,6 +312,28 @@ func (s *Strategy) UnmarshalYAML(node *yaml.Node) error {
 		}
 	}
 	return nil
+}
+
+// containsMatrixExpr reports whether a decoded matrix value carries any
+// ${{ }} expression that must be evaluated at runtime.
+func containsMatrixExpr(v any) bool {
+	switch t := v.(type) {
+	case string:
+		return strings.Contains(t, "${{")
+	case []any:
+		for _, el := range t {
+			if containsMatrixExpr(el) {
+				return true
+			}
+		}
+	case map[string]any:
+		for _, el := range t {
+			if containsMatrixExpr(el) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func decodeBoolOrExpr(raw any, field string) (bool, string, error) {
@@ -444,6 +504,10 @@ type JobPlan struct {
 	// server-side when the runner claims secrets. No omitempty: the
 	// nil/empty distinction is load-bearing.
 	SecretsMap map[string]string `json:"secrets_map"`
+	// DynamicMatrix is set only on the single placeholder plan for a job whose
+	// strategy.matrix is evaluated at runtime. The orchestrator serializes it
+	// onto the job row and replaces the placeholder with expanded child jobs.
+	DynamicMatrix *DynamicMatrixSpec `json:"-"`
 }
 
 // ServicePlan is one service container beside the job.

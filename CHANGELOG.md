@@ -68,6 +68,15 @@ versions follow [SemVer](https://semver.org/) — minor bumps for features, patc
 
 ### Added
 
+- Added dynamic `strategy.matrix` evaluation: a whole-expression matrix
+  (`${{ fromJSON(needs.<id>.outputs.<key>) }}`) or dynamic axis value now
+  compiles to one waiting placeholder carrying the raw matrix/template
+  (`migrations/0052_dynamic_matrix.sql`), and `Orchestrator.AdvanceRun`
+  evaluates the job `if:` first, then expands it against the `needs` context
+  with the 256-job cap enforced before any Cartesian allocation. Expanded
+  children are inserted transactionally to replace the placeholder, share the
+  logical `job_key` for `needs` aggregation, and fail loudly on invalid JSON,
+  empty results, duplicates, or cap overflow.
 - Frontend tooling: `apps/web/.oxfmtrc.json` codifies the repository style
   (tabs, double quotes, semicolons, 100-column width, trailing commas),
   Vitest with Testing Library and jsdom is configured with unit tests for

@@ -46,7 +46,11 @@ type JobSeed struct {
 	// eligible set, an empty non-nil map delivers none, otherwise
 	// called-name -> caller expression resolved at secrets-fetch time.
 	SecretsMap map[string]string
-	Steps      []StepSeed
+	// DynamicMatrixExpr / DynamicMatrixSpec carry a deferred strategy.matrix
+	// template on the single placeholder job row (see migrations/0052).
+	DynamicMatrixExpr string
+	DynamicMatrixSpec json.RawMessage
+	Steps             []StepSeed
 }
 
 // ServiceSeed is a service container spec persisted with the job.
@@ -186,76 +190,88 @@ func (s *Store) createRunOnce(ctx context.Context, p CreateRunParams, jobs []Job
 	medians, _ := s.StepMedians(ctx, p.WorkflowID)
 
 	for _, j := range jobs {
-		matrix, err := json.Marshal(j.Matrix)
-		if err != nil {
+		if _, err := insertJobSeedTx(ctx, tx, id, j, boost, medians); err != nil {
 			return Run{}, err
-		}
-		env, err := json.Marshal(j.Env)
-		if err != nil {
-			return Run{}, err
-		}
-		outputsSpec, err := json.Marshal(j.OutputsSpec)
-		if err != nil {
-			return Run{}, err
-		}
-		inputs, err := json.Marshal(j.Inputs)
-		if err != nil {
-			return Run{}, err
-		}
-		services, err := json.Marshal(j.Services)
-		if err != nil {
-			return Run{}, err
-		}
-		permissions, err := json.Marshal(j.Permissions)
-		if err != nil {
-			return Run{}, err
-		}
-		secretsMap, err := json.Marshal(j.SecretsMap)
-		if err != nil {
-			return Run{}, err
-		}
-		if j.TimeoutSeconds <= 0 {
-			j.TimeoutSeconds = 3600
-		}
-		if j.Priority == 0 {
-			j.Priority = boost
-		}
-		var est float64
-		for _, st := range j.Steps {
-			est += medians[j.JobKey][st.Name]
-		}
-		var jobID uuid.UUID
-		err = tx.QueryRow(ctx, `
-			INSERT INTO jobs
-				(run_id, job_key, key, name, status, needs, runs_on, image, matrix, env,
-				 if_condition, timeout_seconds, continue_on_error, fail_fast, priority, outputs_spec,
-				 environment, environment_url, inputs, services, permissions, needs_docker, secrets_map,
-				 est_seconds)
-			VALUES ($1, $2, $3, $4, 'waiting', $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23)
-			RETURNING id`,
-			id, j.JobKey, j.Key, j.Name, j.Needs, j.RunsOn, j.Image, matrix, env,
-			j.IfCondition, j.TimeoutSeconds, j.ContinueOnError, j.FailFast, j.Priority, outputsSpec,
-			j.Environment, j.EnvironmentURL, inputs, services, permissions, j.NeedsDocker, secretsMap,
-			est).Scan(&jobID)
-		if err != nil {
-			return Run{}, fmt.Errorf("insert job %s: %w", j.Key, err)
-		}
-		for i, st := range j.Steps {
-			spec, err := json.Marshal(st.Spec)
-			if err != nil {
-				return Run{}, err
-			}
-			if _, err := tx.Exec(ctx, `
-				INSERT INTO steps (job_id, number, key, name, spec) VALUES ($1, $2, $3, $4, $5)`,
-				jobID, i+1, st.Key, st.Name, spec); err != nil {
-				return Run{}, fmt.Errorf("insert step %s: %w", st.Key, err)
-			}
 		}
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return Run{}, err
 	}
 	return s.Run(ctx, id)
+}
+
+// insertJobSeedTx persists one job and its compiled steps inside tx.
+func insertJobSeedTx(ctx context.Context, tx pgx.Tx, runID uuid.UUID, j JobSeed, boost int, medians map[string]map[string]float64) (uuid.UUID, error) {
+	matrix, err := json.Marshal(j.Matrix)
+	if err != nil {
+		return uuid.Nil, err
+	}
+	env, err := json.Marshal(j.Env)
+	if err != nil {
+		return uuid.Nil, err
+	}
+	outputsSpec, err := json.Marshal(j.OutputsSpec)
+	if err != nil {
+		return uuid.Nil, err
+	}
+	inputs, err := json.Marshal(j.Inputs)
+	if err != nil {
+		return uuid.Nil, err
+	}
+	services, err := json.Marshal(j.Services)
+	if err != nil {
+		return uuid.Nil, err
+	}
+	permissions, err := json.Marshal(j.Permissions)
+	if err != nil {
+		return uuid.Nil, err
+	}
+	secretsMap, err := json.Marshal(j.SecretsMap)
+	if err != nil {
+		return uuid.Nil, err
+	}
+	dynSpec := j.DynamicMatrixSpec
+	if len(dynSpec) == 0 {
+		dynSpec = json.RawMessage("{}")
+	}
+	if j.TimeoutSeconds <= 0 {
+		j.TimeoutSeconds = 3600
+	}
+	if j.Priority == 0 {
+		j.Priority = boost
+	}
+	var est float64
+	for _, st := range j.Steps {
+		est += medians[j.JobKey][st.Name]
+	}
+	var jobID uuid.UUID
+	err = tx.QueryRow(ctx, `
+		INSERT INTO jobs
+			(run_id, job_key, key, name, status, needs, runs_on, image, matrix, env,
+			 if_condition, timeout_seconds, continue_on_error, fail_fast, priority, outputs_spec,
+			 environment, environment_url, inputs, services, permissions, needs_docker, secrets_map,
+			 est_seconds, dynamic_matrix_expr, dynamic_matrix_spec)
+		VALUES ($1, $2, $3, $4, 'waiting', $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25)
+		RETURNING id`,
+		runID, j.JobKey, j.Key, j.Name, j.Needs, j.RunsOn, j.Image, matrix, env,
+		j.IfCondition, j.TimeoutSeconds, j.ContinueOnError, j.FailFast, j.Priority, outputsSpec,
+		j.Environment, j.EnvironmentURL, inputs, services, permissions, j.NeedsDocker, secretsMap,
+		est, j.DynamicMatrixExpr, dynSpec).Scan(&jobID)
+	if err != nil {
+		return uuid.Nil, fmt.Errorf("insert job %s: %w", j.Key, err)
+	}
+	for i, st := range j.Steps {
+		spec, err := json.Marshal(st.Spec)
+		if err != nil {
+			return uuid.Nil, err
+		}
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO steps (job_id, number, key, name, spec) VALUES ($1, $2, $3, $4, $5)`,
+			jobID, i+1, st.Key, st.Name, spec); err != nil {
+			return uuid.Nil, fmt.Errorf("insert step %s: %w", st.Key, err)
+		}
+	}
+	return jobID, nil
 }
 
 const runSelectCols = `
@@ -536,7 +552,8 @@ func (s *Store) JobsForRunsInOrg(ctx context.Context, orgID uuid.UUID, runIDs []
 		       j.if_condition, j.timeout_seconds, j.continue_on_error, j.fail_fast, j.priority, j.attempt, j.runner_id,
 		       j.queued_at, j.started_at, j.completed_at, j.lease_expires_at, j.error, j.outputs, j.outputs_spec,
 		       j.environment, j.environment_url, j.inputs, j.services, j.permissions, j.metrics, j.classification,
-		       j.runner_name, j.runner_version, j.config_warnings
+		       j.runner_name, j.runner_version, j.config_warnings,
+		       j.dynamic_matrix_expr, j.dynamic_matrix_spec
 		FROM jobs j
 		JOIN workflow_runs r ON r.id = j.run_id
 		JOIN projects p ON p.id = r.project_id
@@ -568,7 +585,8 @@ func (s *Store) JobsForRuns(ctx context.Context, runIDs []uuid.UUID) ([]Job, err
 		       if_condition, timeout_seconds, continue_on_error, fail_fast, priority, attempt, runner_id,
 		       queued_at, started_at, completed_at, lease_expires_at, error, outputs, outputs_spec,
 		       environment, environment_url, inputs, services, permissions, metrics, classification,
-		       runner_name, runner_version, config_warnings
+		       runner_name, runner_version, config_warnings,
+		       dynamic_matrix_expr, dynamic_matrix_spec
 		FROM jobs WHERE run_id = ANY($1) ORDER BY run_id, queued_at, key`, runIDs)
 	if err != nil {
 		return nil, err
@@ -591,7 +609,8 @@ func (s *Store) jobsForRun(ctx context.Context, runID uuid.UUID, withSteps bool)
 		       if_condition, timeout_seconds, continue_on_error, fail_fast, priority, attempt, runner_id,
 		       queued_at, started_at, completed_at, lease_expires_at, error, outputs, outputs_spec,
 		       environment, environment_url, inputs, services, permissions, metrics, classification,
-		       runner_name, runner_version, config_warnings
+		       runner_name, runner_version, config_warnings,
+		       dynamic_matrix_expr, dynamic_matrix_spec
 		FROM jobs WHERE run_id = $1 ORDER BY queued_at, key`, runID)
 	if err != nil {
 		return nil, err
@@ -680,7 +699,8 @@ func scanJob(row pgx.Row) (Job, error) {
 		&j.ContinueOnError, &j.FailFast, &j.Priority, &j.Attempt, &j.RunnerID, &j.QueuedAt,
 		&j.StartedAt, &j.CompletedAt, &j.LeaseExpiresAt, &j.Error, &j.Outputs, &j.OutputsSpec,
 		&j.Environment, &j.EnvironmentURL, &j.Inputs, &j.Services, &j.Permissions, &j.Metrics,
-		&j.Classification, &j.RunnerName, &j.RunnerVersion, &j.ConfigWarnings)
+		&j.Classification, &j.RunnerName, &j.RunnerVersion, &j.ConfigWarnings,
+		&j.DynamicMatrixExpr, &j.DynamicMatrixSpec)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Job{}, ErrNotFound
 	}
@@ -694,7 +714,8 @@ func (s *Store) Job(ctx context.Context, id uuid.UUID) (Job, error) {
 		       j.fail_fast, j.priority, j.attempt, j.runner_id, j.queued_at, j.started_at, j.completed_at,
 		       j.lease_expires_at, j.error, j.outputs, j.outputs_spec, j.environment, j.environment_url,
 		       j.inputs, j.services, j.permissions, j.metrics, j.classification,
-		       j.runner_name, j.runner_version, j.config_warnings
+		       j.runner_name, j.runner_version, j.config_warnings,
+		       j.dynamic_matrix_expr, j.dynamic_matrix_spec
 		FROM jobs j WHERE j.id = $1`, id))
 	if err != nil {
 		return Job{}, err

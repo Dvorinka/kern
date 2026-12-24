@@ -30,7 +30,7 @@ never silently ignored.
 | --- | --- | --- |
 | `runs-on` labels | done | label subset match against runner labels; `matrix.*` expressions in labels are interpolated per combination — a whole-value expression evaluating to a list expands into labels (`runs-on: ${{ matrix.ro }}` with `ro: [a, b]` = labels a+b). `inputs.*` resolves at run seed time from workflow_dispatch inputs (trigger body / `kern runs trigger --inputs`); `vars.*` stays literal and warns. macOS runners advertise `macos`, `macos-<arch>`, `self-hosted`, `kern`, `<goos>-<arch>` — use `runs-on: macos` (or `[self-hosted, macos]`) for Xcode/iOS jobs. Windows host-executor runners advertise `windows`, `windows-latest`, `windows-<arch>`, `x64` — host execution only (no job containers or docker socket; `services:` run on a native docker daemon when present); versioned `windows-YYYY` labels are opt-in via `KERN_RUNNER_LABELS`. Runners also advertise their configured name as a label, so `runs-on: <runner-name>` pins a job to that host — used by `each_runner` fan-outs and handy for drills |
 | `needs` DAG | done | cycle detection at compile; gating in orchestrator |
-| `strategy.matrix` incl. `include`/`exclude` | done | 256-combination cap |
+| `strategy.matrix` incl. `include`/`exclude` | done | 256-combination cap. Static matrices expand at compile time; a whole-matrix `${{ ... }}` expression (for example `fromJSON(needs.changes.outputs.matrix)`) or a dynamic axis value compiles to one waiting placeholder that `AdvanceRun` evaluates once its `needs` are terminal and replaces with the queued matrix jobs (same logical job key, preserving `include`/`exclude`, `fail-fast`, `max-parallel`, and downstream `needs`). Job `if:` is evaluated before expansion; invalid JSON, empty results, and products over 256 fail the placeholder with a diagnostic |
 | `strategy.fail-fast` | done | cancels pending matrix siblings on failure |
 | `strategy.split` | done | opt-in integer 1–32 or `auto`. Expanded at run start into N jobs that share a job key, so fail-fast and `needs` wait for every shard. Each shard checks out on its own runner and receives `KERN_SHARD` (1-based), `KERN_SHARDS`, and `matrix.shard`. `auto` sums CPUs of online runners whose labels cover `runs-on` (a runner reporting under 1 CPU counts as 1), capped at 16; zero runners yields one shard. The product with the matrix width stays ≤ 256. Refuses `environment` and a matrix axis named `shard`. Shard outputs merge last-wins. A script that ignores `KERN_SHARD` runs the whole job N times. `kern split` prints the key and the file buckets |
 | `if:` on jobs | done | evaluated server-side with `needs.*` results; implicit `success()` when no status function is used |
@@ -125,7 +125,6 @@ never silently ignored.
 
 ## Not implemented (tracked in [ROADMAP.md](../ROADMAP.md) Phase 3)
 
-- Dynamic matrix (`strategy.matrix: ${{ fromJSON(needs.<id>.outputs.<key>) }}`) - `R3.1`
 - `strategy.max-parallel` enforcement and job-level `jobs.<id>.concurrency` - `R3.2`
 - `on: merge_group` webhook trigger and PR `paths`/`paths-ignore` evaluation - `R3.3`
 - Reusable-workflow caller `strategy`/`concurrency`, failed-callee propagation, and `workflow_dispatch.inputs.<name>.default` - `R3.4`

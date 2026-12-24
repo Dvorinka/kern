@@ -108,6 +108,27 @@ func Evaluate(body string, ctx map[string]any) (any, error) {
 	return unwrap(v), nil
 }
 
+// EvaluateWhole evaluates tmpl when it is a single ${{ ... }} expression, so
+// callers that need the typed result (arrays, objects, numbers) do not have to
+// parse the template themselves. ok is false when literal text surrounds the
+// expression; err is returned for a whole-expression failure.
+func EvaluateWhole(tmpl string, ctx map[string]any) (any, bool, error) {
+	t := strings.TrimSpace(tmpl)
+	if !strings.HasPrefix(t, "${{") || !strings.HasSuffix(t, "}}") {
+		return nil, false, nil
+	}
+	inner := t[3:]
+	end := findClose(inner)
+	if end != len(inner)-2 {
+		return nil, false, nil
+	}
+	v, err := Evaluate(strings.TrimSpace(inner[:end]), ctx)
+	if err != nil {
+		return nil, true, err
+	}
+	return v, true, nil
+}
+
 // stripOuterExpr unwraps a single outer `${{ ... }}` only when the opening
 // `${{` closes at the very end of s (respecting string literals), so
 // `${{ a }} && ${{ b }}` is never sliced across the middle.

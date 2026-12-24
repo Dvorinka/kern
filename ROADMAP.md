@@ -20,13 +20,13 @@ below in order, verifying each task before marking it `[x]`.
 | --- | --- | --- | --- | --- | --- |
 | Phase 1 | P0 | Production reliability, hot-path DB/scheduler bottlenecks, RBAC & tooling hygiene | 7 (`R1.1`..`R1.7`) | 7/7 | Done |
 | Phase 2 | P1 | OpenAPI frontend migration, missing UI surfaces & Playwright E2E | 3 (`R2.1`..`R2.3`) | 3/3 | Done |
-| Phase 3 | P1 | GitHub Actions compatibility completion | 6 (`R3.1`..`R3.6`) | 0/6 | Not started |
+| Phase 3 | P1 | GitHub Actions compatibility completion | 6 (`R3.1`..`R3.6`) | 1/6 | In progress |
 | Phase 4 | P1 | Performance, parallelism & distributed storage (M6 completion) | 5 (`R4.1`..`R4.5`) | 0/5 | Not started |
 | Phase 5 | P1 | Auto-healing, rolling fleet updates & flaky test intelligence | 4 (`R5.1`..`R5.4`) | 0/4 | Not started |
 | Phase 6 | P2 | Publishing, releases & deployment engine (M7 completion) | 3 (`R6.1`..`R6.3`) | 0/3 | Not started |
 | Phase 7 | P2 | Enterprise auth, multi-org, HA & observability (M8 completion) | 4 (`R7.1`..`R7.4`) | 0/4 | Not started |
 | Phase 8 | P2 | Agentic CI superpowers & `v1.0.0` release gate | 4 (`R8.1`..`R8.4`) | 0/4 | Not started |
-| **Total** | - | - | **36 tasks** | **10/36** | **28%** |
+| **Total** | - | - | **36 tasks** | **11/36** | **31%** |
 
 ## Execution Rules
 
@@ -301,7 +301,7 @@ Addresses bottlenecks observed under sustained multi-project production traffic 
 
 Closes every remaining tracked gap in [docs/compatibility.md](docs/compatibility.md) so unmodified real-world GitHub Actions workflows run cleanly.
 
-### [ ] R3.1 - Dynamic matrix (`fromJSON(needs.<id>.outputs.<key>)`) (Priority: P1)
+### [x] R3.1 - Dynamic matrix (`fromJSON(needs.<id>.outputs.<key>)`) (Priority: P1)
 - **Depends on:** `R1.2`
 - **Why / Problem:** Monorepos commonly compute build matrices in a `changes` job and pass `${{ fromJSON(needs.changes.outputs.matrix) }}` into downstream jobs. Currently matrix expansion only runs statically at compile time.
 - **Files & Symbols:**
@@ -310,7 +310,7 @@ Closes every remaining tracked gap in [docs/compatibility.md](docs/compatibility
   - `internal/workflows/model.go`
   - `internal/orchestrator/orchestrator.go` (`AdvanceRun`, `seedJob`)
   - `internal/store/jobs.go` / `internal/store/runs.go`
-  - `migrations/0051_dynamic_matrix.sql` (if storing template spec on a placeholder job row)
+  - `migrations/0052_dynamic_matrix.sql` (stores template spec on a placeholder job row)
 - **Implementation Specification:**
   1. When `strategy.matrix` is a `${{ ... }}` expression referencing `needs.*` (or contains a dynamic axis value), emit a single placeholder job row with `status = 'waiting'` and `dynamic_matrix_expr` metadata (preserving `fail-fast`, `include`, `exclude`, `max-parallel`, and downstream `needs`).
   2. In `Orchestrator.AdvanceRun`, once all `needs` of the placeholder job are terminal:
@@ -324,18 +324,19 @@ Closes every remaining tracked gap in [docs/compatibility.md](docs/compatibility
   - DB integration test runs a 2-job workflow (`changes` outputs JSON array -> `build` expands into 3 queued matrix jobs -> `summary` waits for all 3).
   - Run: `go test -race ./internal/workflows ./internal/expressions ./internal/orchestrator ./internal/store -count=1` (with `KERN_TEST_DATABASE_URL`).
 - **Guardrails / Non-Goals:** Never allow unbounded Cartesian expansion in memory.
+- **Verified:** `KERN_TEST_DATABASE_URL="postgres://kern:kern@localhost:5432/kern_test?sslmode=disable" go test -race ./internal/workflows ./internal/expressions ./internal/orchestrator ./internal/store -count=1`; `KERN_TEST_MIGRATIONS_URL="postgres://kern:kern@localhost:5432/kern_test?sslmode=disable" go test ./migrations -count=1`; `go build ./... && go vet ./... && KERN_TEST_DATABASE_URL="postgres://kern:kern@localhost:5432/kern_test?sslmode=disable" go test ./... -count=1`; `docsync check --baseline .docsync-baseline.txt`.
 
 ### [ ] R3.2 - Enforce `strategy.max-parallel` and support job-level `jobs.<id>.concurrency` (Priority: P1)
 - **Depends on:** `R3.1`
 - **Why / Problem:** `internal/workflows/compile.go` records `strategy.max-parallel` with a warning (`not yet enforced`) and ignores job-level `concurrency:`.
 - **Files & Symbols:**
-  - `migrations/0052_job_concurrency_max_parallel.sql` (new)
+  - `migrations/0053_job_concurrency_max_parallel.sql` (new)
   - `internal/workflows/compile.go`, `internal/workflows/model.go`
   - `internal/orchestrator/orchestrator.go`
   - `internal/store/jobs.go` (`ClaimJob`, `PromoteQueuedRunsDetail`)
   - `docs/compatibility.md`
 - **Implementation Specification:**
-  1. Persist `max_parallel int` (0 = unlimited), `matrix_group text`, `concurrency_group text`, and `cancel_in_progress bool` on `jobs` (migration `0052`).
+  1. Persist `max_parallel int` (0 = unlimited), `matrix_group text`, `concurrency_group text`, and `cancel_in_progress bool` on `jobs` (migration `0053`).
   2. Resolve job-level `concurrency.group` expression at enqueue time (with full `github`/`inputs`/`vars`/`matrix`/`needs` context).
   3. In `ClaimJob` CTE:
      - For `j.max_parallel > 0`, skip claiming if count of `in_progress` jobs sharing `(j.run_id, j.matrix_group)` is already `>= j.max_parallel`.

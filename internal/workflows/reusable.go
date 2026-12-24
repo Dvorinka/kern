@@ -243,6 +243,12 @@ func expandCallInto(plan *Plan, called *Plan, calledWf *Workflow, spec callSpec,
 			needs = append(needs, spec.needs...)
 		}
 		nj := jp
+		if jp.DynamicMatrix != nil {
+			ds := *jp.DynamicMatrix
+			ds.JobIDPrefix = spec.id + "_" + ds.JobIDPrefix
+			ds.KeyPrefix = spec.id + "/" + ds.KeyPrefix
+			nj.DynamicMatrix = &ds
+		}
 		nj.JobID = prefix + jp.JobID
 		nj.Key = spec.id + "/" + jp.Key
 		nj.Name = spec.id + "/" + jp.Name

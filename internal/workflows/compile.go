@@ -237,8 +237,12 @@ func compile(content string, c Compiler, depth int, calls *int, deps map[string]
 			d.warnf("strategy", "jobs."+id+".strategy.max-parallel",
 				"strategy.max-parallel is recorded but not yet enforced by the scheduler")
 		}
-		if job.Strategy != nil && len(job.Strategy.Matrix) > 0 {
-			d.info("matrix", "jobs."+id+".strategy.matrix", "matrix expansion is limited to 256 combinations")
+		if job.Strategy != nil {
+			if job.Strategy.MatrixDynamic {
+				d.info("matrix", "jobs."+id+".strategy.matrix", "dynamic matrix expression is evaluated at run time")
+			} else if len(job.Strategy.Matrix) > 0 {
+				d.info("matrix", "jobs."+id+".strategy.matrix", "matrix expansion is limited to 256 combinations")
+			}
 		}
 		if job.Strategy != nil && (job.Strategy.Split.N > 0 || job.Strategy.Split.Auto) {
 			if job.Environment != nil {
@@ -294,6 +298,21 @@ func compile(content string, c Compiler, depth int, calls *int, deps map[string]
 				id: id, name: job.Name, needs: []string(job.Needs),
 				ifCond: job.If, with: job.With, secrets: job.Secrets,
 			}, content, c, depth, calls, deps)
+			continue
+		}
+		if job.Strategy != nil && job.Strategy.MatrixDynamic {
+			jp, err := compileDynamicMatrixJob(wf, id, job, c)
+			if err != nil {
+				d.errorf("compile", "jobs."+id, err.Error())
+				continue
+			}
+			for name, raw := range job.Services {
+				if err := validateService(name, raw); err == nil {
+					jp.Services = append(jp.Services,
+						compileService(d, "jobs."+id+".services."+name, name, raw))
+				}
+			}
+			plan.Jobs = append(plan.Jobs, jp)
 			continue
 		}
 		combos, err := expandMatrix(job)
@@ -474,6 +493,27 @@ func compileJob(wf Workflow, id string, job *Job, matrix map[string]any, c Compi
 		Steps:           steps,
 		Permissions:     effectivePermissions(wf, job),
 	}, nil
+}
+
+func compileDynamicMatrixJob(wf Workflow, id string, job *Job, c Compiler) (JobPlan, error) {
+	jp, err := compileJob(wf, id, job, nil, c)
+	if err != nil {
+		return JobPlan{}, err
+	}
+	jp.Key, jp.JobID = id, id
+	jp.SplitN, jp.SplitAuto = 0, false
+	jp.DynamicMatrix = &DynamicMatrixSpec{
+		JobID:               id,
+		MatrixRaw:           job.Strategy.MatrixRaw,
+		MatrixExpr:          job.Strategy.MatrixExpr,
+		Job:                 job,
+		WorkflowEnv:         wf.Env,
+		WorkflowDefaults:    wf.Defaults,
+		WorkflowPermissions: wf.Permissions,
+		DefaultImage:        c.DefaultImage,
+		LabelImages:         c.LabelImages,
+	}
+	return jp, nil
 }
 
 // effectivePermissions resolves the job's `permissions:` ceiling: a

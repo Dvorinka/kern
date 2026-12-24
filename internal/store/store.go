@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/exaring/otelpgx"
@@ -189,16 +190,20 @@ type Job struct {
 	RunnerVersion string `json:"runner_version"`
 	// ConfigWarnings lists secrets.*/vars.* references that resolved to
 	// nothing at claim time ("secrets:FOO", "vars:BAR").
-	ConfigWarnings []string        `json:"config_warnings,omitempty"`
-	QueuedAt       time.Time       `json:"queued_at"`
-	StartedAt      *time.Time      `json:"started_at"`
-	CompletedAt    *time.Time      `json:"completed_at"`
-	LeaseExpiresAt *time.Time      `json:"lease_expires_at"`
-	Error          string          `json:"error"`
-	Outputs        json.RawMessage `json:"outputs"`
-	OutputsSpec    json.RawMessage `json:"outputs_spec"`
-	Inputs         json.RawMessage `json:"inputs"`
-	Services       json.RawMessage `json:"services"`
+	ConfigWarnings []string `json:"config_warnings,omitempty"`
+	// DynamicMatrixExpr and DynamicMatrixSpec carry the runtime matrix
+	// template on the single waiting placeholder row before expansion.
+	DynamicMatrixExpr string          `json:"-"`
+	DynamicMatrixSpec json.RawMessage `json:"-"`
+	QueuedAt          time.Time       `json:"queued_at"`
+	StartedAt         *time.Time      `json:"started_at"`
+	CompletedAt       *time.Time      `json:"completed_at"`
+	LeaseExpiresAt    *time.Time      `json:"lease_expires_at"`
+	Error             string          `json:"error"`
+	Outputs           json.RawMessage `json:"outputs"`
+	OutputsSpec       json.RawMessage `json:"outputs_spec"`
+	Inputs            json.RawMessage `json:"inputs"`
+	Services          json.RawMessage `json:"services"`
 	// Permissions is the job's GitHub Actions permissions ceiling, used to
 	// scope the per-run GITHUB_TOKEN at claim time.
 	Permissions    json.RawMessage `json:"permissions"`
@@ -226,6 +231,13 @@ func (j Job) InputsMap() (map[string]string, error) {
 	}
 	err := json.Unmarshal(j.Inputs, &out)
 	return out, err
+}
+
+// HasDynamicMatrix reports whether the job row is an unexpanded dynamic
+// matrix placeholder awaiting evaluation in AdvanceRun.
+func (j Job) HasDynamicMatrix() bool {
+	spec := strings.TrimSpace(string(j.DynamicMatrixSpec))
+	return spec != "" && spec != "{}" && spec != "null"
 }
 
 // EnvMap decodes the job environment.

@@ -924,6 +924,74 @@ func (s *Store) SetJobSkipped(ctx context.Context, jobID uuid.UUID, reason strin
 	return tx.Commit(ctx)
 }
 
+// SetJobFailed marks a waiting job failed before it could queue (for example a
+// dynamic matrix expression that cannot be evaluated) and cancels its pending
+// steps so the diagnostic surfaces on the job row.
+func (s *Store) SetJobFailed(ctx context.Context, jobID uuid.UUID, reason string) error {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	tag, err := tx.Exec(ctx, `
+		UPDATE jobs SET status = 'completed', conclusion = 'failure', completed_at = now(),
+			error = $2
+		WHERE id = $1 AND status = 'waiting'`, jobID, reason)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() > 0 {
+		if _, err := tx.Exec(ctx, `
+			UPDATE steps SET status = 'cancelled', conclusion = 'cancelled', completed_at = now()
+			WHERE job_id = $1 AND status IN ('queued', 'running')`, jobID); err != nil {
+			return err
+		}
+	}
+	return tx.Commit(ctx)
+}
+
+// ReplaceDynamicMatrixJob atomically removes a waiting dynamic-matrix
+// placeholder and inserts its expanded child jobs (status waiting, queued by
+// the same AdvanceRun fixpoint) sharing the placeholder's logical job_key.
+// Returns false when the placeholder is gone or no longer waiting so callers
+// stay idempotent.
+func (s *Store) ReplaceDynamicMatrixJob(ctx context.Context, placeholderID uuid.UUID, children []JobSeed) (bool, error) {
+	if len(children) == 0 {
+		return false, fmt.Errorf("dynamic matrix expanded to zero jobs")
+	}
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback(ctx)
+	var runID uuid.UUID
+	var status string
+	err = tx.QueryRow(ctx, `
+		SELECT run_id, status FROM jobs WHERE id = $1 FOR UPDATE`, placeholderID).
+		Scan(&runID, &status)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if status != "waiting" {
+		return false, nil
+	}
+	if _, err := tx.Exec(ctx, `DELETE FROM jobs WHERE id = $1`, placeholderID); err != nil {
+		return false, err
+	}
+	for _, child := range children {
+		if _, err := insertJobSeedTx(ctx, tx, runID, child, 0, nil); err != nil {
+			return false, err
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
 // DueRetryOrgs returns orgs with a backed-off queued job whose not_before has
 // elapsed after since. Tick calls it to wake claim long-polls for retries that
 // become claimable without a write-path notification.
