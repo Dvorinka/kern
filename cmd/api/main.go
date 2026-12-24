@@ -118,6 +118,7 @@ func run() int {
 	orch.SourceRetention = cfg.SourceRetention
 	orch.LogRetention = cfg.LogRetention
 	orch.WebhookRetention = cfg.WebhookRetention
+	orch.WebhookIgnoredRetention = cfg.WebhookIgnoredRetention
 	orch.AuditRetention = cfg.AuditRetention
 	orch.NotifyRetention = cfg.NotifyRetention
 	orch.WorkflowVersionRetention = cfg.WorkflowVersionRetention

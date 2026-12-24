@@ -44,6 +44,9 @@ type Orchestrator struct {
 	// WebhookRetention drops webhook_deliveries rows older than this
 	// (KERN_WEBHOOK_RETENTION). Zero disables pruning.
 	WebhookRetention time.Duration
+	// WebhookIgnoredRetention drops ignored webhook_deliveries rows older
+	// than this (KERN_WEBHOOK_IGNORED_RETENTION). Zero disables it.
+	WebhookIgnoredRetention time.Duration
 	// AuditRetention drops audit_events rows older than this
 	// (KERN_AUDIT_RETENTION). Zero disables pruning.
 	AuditRetention time.Duration
@@ -467,7 +470,7 @@ func (o *Orchestrator) hasMaintenanceWork() bool {
 	if o.Blobs != nil {
 		return true
 	}
-	return o.WebhookRetention > 0 || o.AuditRetention > 0 || o.NotifyRetention > 0 || o.WorkflowVersionRetention > 0
+	return o.WebhookRetention > 0 || o.WebhookIgnoredRetention > 0 || o.AuditRetention > 0 || o.NotifyRetention > 0 || o.WorkflowVersionRetention > 0
 }
 
 // scheduleMaintenance launches the artifact/cache/retention sweeps in a
@@ -520,7 +523,7 @@ func (o *Orchestrator) runMaintenance(ctx context.Context) {
 	// and the webhook prune, checked second, never ran while log retention
 	// was enabled (the default).
 	if time.Since(o.lastRetentionSweep) > time.Hour &&
-		(o.LogRetention > 0 || o.WebhookRetention > 0 || o.AuditRetention > 0 || o.NotifyRetention > 0 || o.SourceRetention > 0 || o.CacheProjectMaxBytes > 0 || o.WorkflowVersionRetention > 0) {
+		(o.LogRetention > 0 || o.WebhookRetention > 0 || o.WebhookIgnoredRetention > 0 || o.AuditRetention > 0 || o.NotifyRetention > 0 || o.SourceRetention > 0 || o.CacheProjectMaxBytes > 0 || o.WorkflowVersionRetention > 0) {
 		o.lastRetentionSweep = time.Now()
 		if o.Blobs != nil && o.CacheProjectMaxBytes > 0 {
 			if refs, err := o.Store.DeleteAllProjectCacheOverflow(ctx, o.CacheProjectMaxBytes); err != nil {
@@ -544,6 +547,13 @@ func (o *Orchestrator) runMaintenance(ctx context.Context) {
 				if len(refs) > 0 {
 					o.Log.Info("log retention pruned step blobs", zap.Int("blobs", len(refs)))
 				}
+			}
+		}
+		if o.WebhookIgnoredRetention > 0 {
+			if n, err := o.Store.PruneIgnoredWebhookDeliveries(ctx, o.WebhookIgnoredRetention); err != nil {
+				o.Log.Error("prune ignored webhook deliveries", zap.Error(err))
+			} else if n > 0 {
+				o.Log.Info("ignored webhook retention pruned deliveries", zap.Int64("rows", n))
 			}
 		}
 		if o.WebhookRetention > 0 {

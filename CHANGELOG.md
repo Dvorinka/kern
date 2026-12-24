@@ -21,6 +21,12 @@ versions follow [SemVer](https://semver.org/) — minor bumps for features, patc
   posting onto a bounded async worker pool outside `Tick` and `AdvanceRun`
   with 15s per-call contexts, bounded transient retry/backoff, and throttled
   failure warnings so DNS/GitHub outages cannot starve scheduling.
+- Ignored GitHub webhook deliveries now trim their stored payload to a
+  `{"trimmed": true, "event": ..., "repo": ...}` metadata stub once
+  processing finishes, and ignored rows expire after
+  `KERN_WEBHOOK_IGNORED_RETENTION` (default `72h`, batched 1000 deletes)
+  while processed/failed deliveries keep full payloads under
+  `KERN_WEBHOOK_RETENTION`.
 
 ### Added
 

@@ -14,6 +14,7 @@ that class.
 | `KERN_CACHE_PROJECT_MAX_BYTES` | `10737418240` | Total `actions/cache` bytes per project (10 GiB); least-recently-used entries are evicted after saves and in the hourly retention sweep (including startup) |
 | `KERN_BLOB_MIN_FREE_PERCENT` | `15` | Free-space floor of the blob filesystem. Checked every minute; below it, least-recently-used `actions/cache` entries are evicted across all projects until the floor holds. Artifacts and logs are never evicted for space. `kern doctor` reports the disk as `storage` |
 | `KERN_WEBHOOK_RETENTION` | `720h` | `webhook_deliveries` rows |
+| `KERN_WEBHOOK_IGNORED_RETENTION` | `72h` | `ignored` `webhook_deliveries` rows (payloads are trimmed to a metadata stub once processing finishes; processed/failed rows keep the 30d `KERN_WEBHOOK_RETENTION`) |
 | `KERN_AUDIT_RETENTION` | `8760h` | `audit_events` rows (one year) |
 | `KERN_NOTIFY_RETENTION` | `720h` | `notify_deliveries` rows |
 | `KERN_WORKFLOW_VERSION_RETENTION` | `2160h` | Unreferenced `workflow_versions` rows older than 90d (the latest trusted valid version per workflow and any version referenced by a run are always kept); content bodies are deduplicated by SHA-256 across commits |

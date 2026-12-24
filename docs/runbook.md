@@ -153,6 +153,7 @@ either `toolset heal failed` or `toolset tool has no windows install plan`.
 | --- | --- | --- |
 | Step logs + run summaries | `KERN_LOG_RETENTION` | 30d |
 | `webhook_deliveries` rows | `KERN_WEBHOOK_RETENTION` | 30d |
+| `ignored` `webhook_deliveries` rows | `KERN_WEBHOOK_IGNORED_RETENTION` | 3d |
 | `audit_events` rows | `KERN_AUDIT_RETENTION` | 365d |
 | `notify_deliveries` rows | `KERN_NOTIFY_RETENTION` | 30d |
 | Unreferenced `workflow_versions` rows | `KERN_WORKFLOW_VERSION_RETENTION` | 90d |

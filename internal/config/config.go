@@ -51,8 +51,11 @@ type Config struct {
 	// ceiling; 0 disables the server-side cap.
 	SourceMaxBytes   int64
 	WebhookRetention time.Duration
-	AuditRetention   time.Duration
-	NotifyRetention  time.Duration
+	// WebhookIgnoredRetention drops ignored webhook_deliveries rows
+	// (KERN_WEBHOOK_IGNORED_RETENTION). 0 disables it.
+	WebhookIgnoredRetention time.Duration
+	AuditRetention          time.Duration
+	NotifyRetention         time.Duration
 	// WorkflowVersionRetention prunes unreferenced old workflow_versions rows
 	// (KERN_WORKFLOW_VERSION_RETENTION). 0 disables pruning.
 	WorkflowVersionRetention time.Duration
@@ -133,6 +136,7 @@ func Load() (*Config, error) {
 		BlobMinFreePercent:       integer("KERN_BLOB_MIN_FREE_PERCENT", 15),
 		SourceMaxBytes:           int64Env("KERN_SOURCE_MAX_BYTES", 100_000_000),
 		WebhookRetention:         duration("KERN_WEBHOOK_RETENTION", 30*24*time.Hour),
+		WebhookIgnoredRetention:  duration("KERN_WEBHOOK_IGNORED_RETENTION", 72*time.Hour),
 		AuditRetention:           duration("KERN_AUDIT_RETENTION", 365*24*time.Hour),
 		NotifyRetention:          duration("KERN_NOTIFY_RETENTION", 30*24*time.Hour),
 		WorkflowVersionRetention: duration("KERN_WORKFLOW_VERSION_RETENTION", 90*24*time.Hour),
