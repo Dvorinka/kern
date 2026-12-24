@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent } from "react";
 import { useNavigate } from "react-router-dom";
 import { Minus, Plus, RotateCcw } from "lucide-react";
-import type { FleetMapPin, FleetMapResponse } from "../lib/types";
+import type { FleetMapResponse } from "../lib/types";
 import { WORLD_DOTS } from "../lib/world-dots";
 import { WORLD_BORDERS_PATH, WORLD_GRATICULE_PATH, WORLD_LAND_PATH } from "../lib/world-land";
 import { jobTint } from "./fingerprint";
+import { LON, LAT, fleetSites, siteCode, type Site } from "./fleet-sites";
 
 // Dot-matrix world, rasterized from Natural Earth 110m land — the mockup's
 // map verbatim. Equirectangular, cropped above 83°N and below 58°S.
@@ -22,9 +23,6 @@ const MAX_W = 1600;
 const LAND_TF = "matrix(1.2 0 0 1.2 0 -23.3333333)";
 
 const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
-
-const LON = (l: number) => ((l + 180) / 360) * MW;
-const LAT = (l: number) => ((LAT_T - l) / (LAT_T - LAT_B)) * MH;
 
 // one <circle> per "1" cell — the same dot grid the mockup renders
 const DOTS: { x: number; y: number }[] = [];
@@ -54,52 +52,8 @@ const clampView = (v: View): View =>
 		? { ...v, x: (MW - v.w) / 2, y: (MH - v.h) / 2 }
 		: { ...v, x: clamp(v.x, 0, MW - v.w), y: clamp(v.y, 0, MH - v.h) };
 
-export interface Site {
-	key: string;
-	x: number;
-	y: number;
-	runners: FleetMapPin[];
-	jobs: { runner_id: string; key: string; name: string }[];
-	/** live = a job is running here, idle = reachable, off = every runner down */
-	st: "live" | "idle" | "off";
-	city: string;
-	code: string;
-}
-
-// short site code like the mockup's hel/osl/fra — first three of the city
-const siteCode = (city: string, fallback: string) =>
-	(city.trim() || fallback).replace(/\s.*/, "").slice(0, 3).toLowerCase();
-
-// runners sharing one egress resolve to one point — group them into a site.
-// Exported so the overview can draw the same sites as chips under the map.
-export function fleetSites(runners: FleetMapPin[]): Site[] {
-	const cells = new Map<string, FleetMapPin[]>();
-	for (const r of runners) {
-		if (r.lat == null || r.lng == null) continue;
-		const k = `${r.lat.toFixed(1)}|${r.lng.toFixed(1)}`;
-		(cells.get(k) ?? cells.set(k, []).get(k)!).push(r);
-	}
-	return [...cells.entries()].map(([key, rs]) => {
-		const lat = rs.reduce((a, r) => a + r.lat!, 0) / rs.length;
-		const lng = rs.reduce((a, r) => a + r.lng!, 0) / rs.length;
-		const jobs = rs.flatMap((r) => r.jobs);
-		const st: Site["st"] = jobs.length
-			? "live"
-			: rs.some((r) => r.status === "online" || r.status === "draining")
-				? "idle"
-				: "off";
-		return {
-			key,
-			x: LON(lng),
-			y: LAT(lat),
-			runners: rs,
-			jobs,
-			st,
-			city: rs.find((r) => r.city)?.city ?? rs[0]!.name,
-			code: siteCode(rs.find((r) => r.city)?.city ?? rs[0]!.name, rs[0]!.name),
-		};
-	});
-}
+export { fleetSites };
+export type { Site };
 
 export function FleetMap({
 	data,

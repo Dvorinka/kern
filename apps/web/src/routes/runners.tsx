@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import { lazy, Suspense, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { Link, useOutletContext, useSearchParams } from "react-router-dom";
 import {
 	AlertTriangle,
@@ -27,8 +27,18 @@ import { Button, EmptyState, Input, RunnerIcon, Spinner, cn } from "../component
 import { CopyButton, Dialog } from "../components/fan/dialog";
 import { Swatch } from "../components/fan/marks";
 import { fmtSecs, inferJobKind } from "../lib/fan-adapter";
-import { FleetMap, GeoPicker, fleetSites, type Site } from "../components/fleetmap";
+import { fleetSites, type Site } from "../components/fleet-sites";
 import { bytes, relTime } from "../lib/format";
+
+// FleetMap and GeoPicker pull in ~164KB of world-land SVG path data. Lazy-load
+// them so the runners route chunk stays small; the map only renders when
+// fleet data is available and the geo editor only when opened.
+const FleetMap = lazy(() =>
+	import("../components/fleetmap").then((m) => ({ default: m.FleetMap })),
+);
+const GeoPicker = lazy(() =>
+	import("../components/fleetmap").then((m) => ({ default: m.GeoPicker })),
+);
 
 type FleetFilter = "all" | "online" | "busy" | "issues";
 type FleetSort = "name" | "active" | "cpu" | "disk" | "seen";
@@ -407,7 +417,7 @@ export function RunnersPage() {
 								<b>Slot matrix</b>
 								<span>Select a runner to inspect live jobs</span>
 							</div>
-							<div className="fleet-matrix" role="list" aria-label="Runner slot matrix">
+							<div className="fleet-matrix" role="group" aria-label="Runner slot matrix">
 								{allRunners.map((r) => {
 									const slots = Math.max(1, r.concurrency || 1, r.active_jobs ?? 0);
 									const active = r.active_jobs ?? 0;
@@ -426,7 +436,6 @@ export function RunnersPage() {
 										<button
 											key={r.id}
 											type="button"
-											role="listitem"
 											aria-pressed={isSel}
 											className={isSel ? "frail on" : "frail"}
 											title={
@@ -472,12 +481,14 @@ export function RunnersPage() {
 								</span>
 							</div>
 							{mapData ? (
-								<FleetMap
-									data={mapData}
-									tone="stage"
-									activeSiteKey={siteFilter}
-									onSelectSite={handleSelectSite}
-								/>
+								<Suspense fallback={<div className="mapstage-empty">Loading map...</div>}>
+									<FleetMap
+										data={mapData}
+										tone="stage"
+										activeSiteKey={siteFilter}
+										onSelectSite={handleSelectSite}
+									/>
+								</Suspense>
 							) : (
 								<div className="mapstage-empty">Loading topology...</div>
 							)}
@@ -534,6 +545,7 @@ export function RunnersPage() {
 										type="button"
 										className="btn"
 										disabled={drain.isPending}
+										aria-pressed={selectedRunner.draining || selectedRunner.status === "draining"}
 										onClick={() =>
 											drain.mutate({ id: selectedRunner.id, draining: !selectedRunner.draining })
 										}
@@ -681,6 +693,8 @@ export function RunnersPage() {
 				<input
 					className="find"
 					placeholder="Filter name, label, host..."
+					aria-label="Filter runners by name, label, or host"
+					type="search"
 					value={search}
 					onChange={(e) => setSearch(e.target.value)}
 				/>
@@ -876,6 +890,7 @@ export function RunnersPage() {
 												type="button"
 												className="btn"
 												disabled={drain.isPending}
+												aria-pressed={r.draining || r.status === "draining"}
 												onClick={() => drain.mutate({ id: r.id, draining: !r.draining })}
 											>
 												{r.draining ? <Play size={12} /> : <Pause size={12} />}
@@ -1391,11 +1406,13 @@ function GeoEditor({ runner, onDone }: { runner: Runner; onDone: () => void }) {
 
 	return (
 		<div className="rack-editor geopanel">
-			<GeoPicker
-				lat={Number.isNaN(geoLat) ? null : geoLat}
-				lng={Number.isNaN(geoLng) ? null : geoLng}
-				onPick={onPick}
-			/>
+			<Suspense fallback={<div className="mapstage-empty">Loading map...</div>}>
+				<GeoPicker
+					lat={Number.isNaN(geoLat) ? null : geoLat}
+					lng={Number.isNaN(geoLng) ? null : geoLng}
+					onPick={onPick}
+				/>
+			</Suspense>
 			<form onSubmit={submit} className="mt-2 flex flex-wrap items-center gap-2">
 				<Input
 					name="lat"
@@ -1598,12 +1615,24 @@ function Meter({
 					? "var(--hold)"
 					: "var(--ink)";
 	return (
-		<span className="flex items-center gap-2 text-[11px] leading-4 text-[var(--dim)]">
-			<span className="w-7 text-[10px] uppercase tracking-wider text-[var(--faint)]">{label}</span>
-			<span className="h-1.5 w-20 overflow-hidden rounded-full bg-[var(--line)]">
+		<span
+			className="flex items-center gap-2 text-[11px] leading-4 text-[var(--dim)]"
+			role="meter"
+			aria-label={`${label} usage`}
+			aria-valuenow={pct != null ? Math.round(pct) : undefined}
+			aria-valuemin={0}
+			aria-valuemax={100}
+		>
+			<span
+				className="w-7 text-[10px] uppercase tracking-wider text-[var(--faint)]"
+				aria-hidden="true"
+			>
+				{label}
+			</span>
+			<span className="h-1.5 w-20 overflow-hidden rounded-full bg-[var(--line)]" aria-hidden="true">
 				{pct != null && (
 					<span
-						className="block h-1.5 rounded-full transition-[width] duration-200"
+						className="meter-fill block h-1.5 rounded-full transition-[width] duration-200"
 						style={{
 							width: `${Math.min(100, Math.max(3, pct))}%`,
 							background: barColor,
@@ -1611,7 +1640,7 @@ function Meter({
 					/>
 				)}
 			</span>
-			<span className="min-w-[68px] truncate font-mono text-[10.5px]">
+			<span className="min-w-[68px] truncate font-mono text-[10.5px]" aria-hidden="true">
 				{pct != null ? `${Math.round(pct)}%` : "-"}
 				{sub ? <span className="text-[var(--faint)]"> {sub}</span> : ""}
 			</span>
