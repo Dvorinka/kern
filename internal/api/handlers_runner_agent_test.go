@@ -2,12 +2,15 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"slices"
 	"testing"
 
 	"github.com/gin-gonic/gin"
+
+	"github.com/dvorinka/kern/internal/store"
 )
 
 func TestIsClientCanceledHeartbeat(t *testing.T) {
@@ -40,6 +43,48 @@ env:
 	want := []string{"secrets.MISSING_SECRET", "vars.MISSING_VAR"}
 	if !slices.Equal(got, want) {
 		t.Fatalf("missing refs = %v, want %v", got, want)
+	}
+}
+
+func TestRetryMemBoostFactorClamping(t *testing.T) {
+	job := store.Job{Env: json.RawMessage(`{"KERN_JOB_MEMORY":"1g"}`)}
+	runner := store.Runner{MemoryBytes: 8 << 30}
+	if got := retryMemBoostFactor(job, runner, "trusted"); got != 1.5 {
+		t.Fatalf("trusted boost = %v, want 1.5", got)
+	}
+	if got := retryMemBoostFactor(job, runner, "fork"); got != 1 {
+		t.Fatalf("fork boost = %v, want 1", got)
+	}
+	if got := retryMemBoostFactor(job, runner, "pull_request"); got != 1 {
+		t.Fatalf("pull_request boost = %v, want 1", got)
+	}
+	// Runner memory_bytes ceiling caps the factor against the requested base.
+	runner.MemoryBytes = 1 << 30
+	if got := retryMemBoostFactor(job, runner, "trusted"); got != 1 {
+		t.Fatalf("ceiling equal base boost = %v, want 1", got)
+	}
+	runner.MemoryBytes = int64(1.25 * float64(1<<30))
+	if got := retryMemBoostFactor(job, runner, "trusted"); got != 1.25 {
+		t.Fatalf("runner-capped boost = %v, want 1.25", got)
+	}
+	// A stored factor is clamped to the 2x policy ceiling.
+	job.MemBoostFactor = 5
+	runner.MemoryBytes = 16 << 30
+	if got := retryMemBoostFactor(job, runner, "trusted"); got != 2 {
+		t.Fatalf("clamped boost = %v, want 2", got)
+	}
+}
+
+func TestClaimMemBoostFactorSkipsUntrusted(t *testing.T) {
+	claimed := &store.ClaimedJob{}
+	claimed.Run.TrustLevel = "trusted"
+	claimed.Job.MemBoostFactor = 1.5
+	if got := claimMemBoostFactor(claimed); got != 1.5 {
+		t.Fatalf("trusted claim boost = %v, want 1.5", got)
+	}
+	claimed.Run.TrustLevel = "fork"
+	if got := claimMemBoostFactor(claimed); got != 1 {
+		t.Fatalf("fork claim boost = %v, want 1", got)
 	}
 }
 

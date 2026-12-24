@@ -57,6 +57,9 @@ type Claim struct {
 		// cache-service endpoints; empty against pre-kc1 servers, where the
 		// runner token is the fallback.
 		CacheToken string `json:"cache_token"`
+		// MemBoostFactor is the OOM-retry memory multiplier recorded by the
+		// control plane (1 = none); ignored for untrusted fork/pull_request.
+		MemBoostFactor float64 `json:"mem_boost_factor"`
 		// OIDCToken is the short-lived job-scoped ACTIONS_ID_TOKEN_REQUEST_TOKEN,
 		// present only when the issuer is enabled, the trust tier is eligible
 		// and the job declares id-token: write.

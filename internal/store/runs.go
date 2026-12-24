@@ -596,7 +596,7 @@ func (s *Store) JobsForRunsInOrg(ctx context.Context, orgID uuid.UUID, runIDs []
 		       j.runner_name, j.runner_version, j.config_warnings,
 		       j.dynamic_matrix_expr, j.dynamic_matrix_spec,
 		       j.max_parallel, j.matrix_group, j.concurrency_group, j.cancel_in_progress,
-		       j.concurrency_group_expr, j.concurrency_cancel_expr, j.boundary
+		       j.concurrency_group_expr, j.concurrency_cancel_expr, j.boundary, j.mem_boost_factor
 		FROM jobs j
 		JOIN workflow_runs r ON r.id = j.run_id
 		JOIN projects p ON p.id = r.project_id
@@ -631,7 +631,7 @@ func (s *Store) JobsForRuns(ctx context.Context, runIDs []uuid.UUID) ([]Job, err
 		       runner_name, runner_version, config_warnings,
 		       dynamic_matrix_expr, dynamic_matrix_spec,
 		       max_parallel, matrix_group, concurrency_group, cancel_in_progress,
-		       concurrency_group_expr, concurrency_cancel_expr, boundary
+		       concurrency_group_expr, concurrency_cancel_expr, boundary, mem_boost_factor
 		FROM jobs WHERE run_id = ANY($1) ORDER BY run_id, queued_at, key`, runIDs)
 	if err != nil {
 		return nil, err
@@ -657,7 +657,7 @@ func (s *Store) jobsForRun(ctx context.Context, runID uuid.UUID, withSteps bool)
 		       runner_name, runner_version, config_warnings,
 		       dynamic_matrix_expr, dynamic_matrix_spec,
 		       max_parallel, matrix_group, concurrency_group, cancel_in_progress,
-		       concurrency_group_expr, concurrency_cancel_expr, boundary
+		       concurrency_group_expr, concurrency_cancel_expr, boundary, mem_boost_factor
 		FROM jobs WHERE run_id = $1 ORDER BY queued_at, key`, runID)
 	if err != nil {
 		return nil, err
@@ -749,7 +749,7 @@ func scanJob(row pgx.Row) (Job, error) {
 		&j.Classification, &j.RunnerName, &j.RunnerVersion, &j.ConfigWarnings,
 		&j.DynamicMatrixExpr, &j.DynamicMatrixSpec,
 		&j.MaxParallel, &j.MatrixGroup, &j.ConcurrencyGroup, &j.CancelInProgress,
-		&j.ConcurrencyGroupExpr, &j.ConcurrencyCancelExpr, &j.Boundary)
+		&j.ConcurrencyGroupExpr, &j.ConcurrencyCancelExpr, &j.Boundary, &j.MemBoostFactor)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Job{}, ErrNotFound
 	}
@@ -766,7 +766,7 @@ func (s *Store) Job(ctx context.Context, id uuid.UUID) (Job, error) {
 		       j.runner_name, j.runner_version, j.config_warnings,
 		       j.dynamic_matrix_expr, j.dynamic_matrix_spec,
 		       j.max_parallel, j.matrix_group, j.concurrency_group, j.cancel_in_progress,
-		       j.concurrency_group_expr, j.concurrency_cancel_expr, j.boundary
+		       j.concurrency_group_expr, j.concurrency_cancel_expr, j.boundary, j.mem_boost_factor
 		FROM jobs j WHERE j.id = $1`, id))
 	if err != nil {
 		return Job{}, err

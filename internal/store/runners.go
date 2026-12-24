@@ -414,7 +414,7 @@ func (s *Store) RunnerActiveJobsBatch(ctx context.Context, runnerIDs []uuid.UUID
 		       j.runner_name, j.runner_version, j.config_warnings,
 		       j.dynamic_matrix_expr, j.dynamic_matrix_spec,
 		       j.max_parallel, j.matrix_group, j.concurrency_group, j.cancel_in_progress,
-		       j.concurrency_group_expr, j.concurrency_cancel_expr, j.boundary
+		       j.concurrency_group_expr, j.concurrency_cancel_expr, j.boundary, j.mem_boost_factor
 		FROM jobs j WHERE j.runner_id = ANY($1) AND j.status = 'in_progress'`, runnerIDs)
 	if err != nil {
 		return nil, err
@@ -444,7 +444,7 @@ func (s *Store) RunnerActiveJobs(ctx context.Context, runnerID uuid.UUID) ([]Job
 		       j.runner_name, j.runner_version, j.config_warnings,
 		       j.dynamic_matrix_expr, j.dynamic_matrix_spec,
 		       j.max_parallel, j.matrix_group, j.concurrency_group, j.cancel_in_progress,
-		       j.concurrency_group_expr, j.concurrency_cancel_expr, j.boundary
+		       j.concurrency_group_expr, j.concurrency_cancel_expr, j.boundary, j.mem_boost_factor
 		FROM jobs j WHERE j.runner_id = $1 AND j.status = 'in_progress'`, runnerID)
 	if err != nil {
 		return nil, err

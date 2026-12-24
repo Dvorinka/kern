@@ -86,7 +86,8 @@ func warmClaimEligible(claim *Claim) bool {
 		return false
 	}
 	if strings.TrimSpace(claim.Job.Env["KERN_JOB_MEMORY"]) != "" ||
-		strings.TrimSpace(claim.Job.Env["KERN_JOB_CPUS"]) != "" {
+		strings.TrimSpace(claim.Job.Env["KERN_JOB_CPUS"]) != "" ||
+		claim.Job.MemBoostFactor > 1 {
 		return false
 	}
 	return true

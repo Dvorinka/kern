@@ -153,6 +153,19 @@ An explicit `KERN_JOB_*` value in `env:` wins over the block. Limits only
 apply on trusted tiers (trusted/protected runs); a fork pull_request job
 declaring `resources:` keeps the runner defaults. GitHub ignores the key.
 
+An automatic `oom` retry records `mem_boost_factor` (1.5x, capped at 2x and
+at the runner's reported memory ceiling) on the job row, keeps the last-host
+anti-affinity, and `ClaimJob` prefers eligible peers with more free RAM
+(`memory_bytes - mem_used_bytes`). The runner clamps the boosted `--memory`
+to `KERN_RUNNER_MEM_LIMIT_BYTES` (or host total RAM when unset), ignores the
+factor for untrusted `fork`/`pull_request` runs, and skips the warm pool for
+boosted jobs. After any non-zero Docker step exit the runner also checks
+`docker inspect .State.OOMKilled` and the container cgroup's `oom_kill`
+counter so a swallowed SIGKILL still yields an `oom` diagnosis. A loopback
+`ERR_CONNECTION_REFUSED`/`ECONNREFUSED` (`localhost`, `127.0.0.1`, `::1`)
+is diagnosed as `local_connection_refused` (app server did not start, not
+retryable); only external network failures stay transient `network`.
+
 With no `KERN_JOB_DISK` on the job or runner, the disk budget defaults to
 half the free space on the work-root filesystem at job start — a runaway
 job dies on `disk_quota` instead of pushing the host to mid-write ENOSPC

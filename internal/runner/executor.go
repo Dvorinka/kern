@@ -200,7 +200,9 @@ type executor struct {
 	// one-time throwaway metadata probe in tests.
 	imageInspectFn func(context.Context, string) (string, string, error)
 	imageProbeFn   func(context.Context, string) (imageProbeResult, error)
-	enc            *envBuilder
+	// oomInspectFn stubs the authoritative Docker/cgroup OOM probe in tests.
+	oomInspectFn func(context.Context, string) bool
+	enc          *envBuilder
 	// stepEnvExtra holds the multi-line vars docker's env-file cannot carry;
 	// set per step by writeStepEnv and passed as -e args.
 	stepEnvExtra map[string]string
@@ -1232,11 +1234,135 @@ func (e *executor) dockerEnvArgs() []string {
 // jobMemoryLimit / jobCPUsLimit honor per-job resource hints declared in
 // the workflow env (KERN_JOB_MEMORY / KERN_JOB_CPUS). Trusted runs only —
 // a fork could otherwise pin the host's cgroup ceilings.
+//
+// An automatic OOM retry may carry a bounded memory multiplier
+// (mem_boost_factor). It is honored only for non-untrusted tiers (never
+// fork/pull_request), never pushes a request above the runner/host memory
+// ceiling, and falls back to the base limit when the multiplier or ceiling
+// cannot be established.
 func (e *executor) jobMemoryLimit() string {
+	limit := valueOr(e.cfg.JobMemory, "1g")
 	if v := e.claim.Job.Env["KERN_JOB_MEMORY"]; e.privileged() && v != "" {
-		return v
+		limit = v
 	}
-	return valueOr(e.cfg.JobMemory, "1g")
+	factor := e.memBoostFactor()
+	if factor <= 1 {
+		return limit
+	}
+	base := parseHumanBytes(limit)
+	if base <= 0 {
+		return limit
+	}
+	boosted := boostedMemoryBytes(base, factor, e.hostMemoryCeilingBytes())
+	if boosted <= base {
+		return limit
+	}
+	return fmt.Sprintf("%d", boosted)
+}
+
+const maxMemBoostFactor = 2.0
+
+func clampMemBoostFactor(f float64) float64 {
+	if !(f > 1) { // false for NaN and sub-1 values
+		return 1
+	}
+	if f > maxMemBoostFactor {
+		return maxMemBoostFactor
+	}
+	return f
+}
+
+// boostedMemoryBytes applies the multiplier and clamps to the host ceiling.
+// An unknown ceiling (<= 0) refuses the boost entirely so the factor can
+// never bypass an unmeasured host memory cap.
+func boostedMemoryBytes(base int64, factor float64, ceiling int64) int64 {
+	f := clampMemBoostFactor(factor)
+	if base <= 0 || f <= 1 || ceiling <= 0 {
+		return base
+	}
+	boosted := int64(float64(base) * f)
+	if boosted > ceiling {
+		boosted = ceiling
+	}
+	if boosted < base {
+		boosted = base
+	}
+	return boosted
+}
+
+// hostMemoryCeilingBytes is the maximum job-container memory this runner may
+// grant: the operator-declared runner budget (KERN_RUNNER_MEM_LIMIT_BYTES)
+// when set, otherwise the host's total RAM probe.
+func (e *executor) hostMemoryCeilingBytes() int64 {
+	if e.cfg.MemLimitBytes > 0 {
+		return e.cfg.MemLimitBytes
+	}
+	total, _, ok := memInfo()
+	if ok && total > 0 {
+		return total
+	}
+	return 0
+}
+
+func (e *executor) memBoostFactor() float64 {
+	if e.host || e.claim == nil || !memBoostTrustAllowed(e.claim.Run.TrustLevel) {
+		return 1
+	}
+	return clampMemBoostFactor(e.claim.Job.MemBoostFactor)
+}
+
+// memBoostTrustAllowed mirrors the secrets trust boundary: fork and
+// pull_request runs are untrusted and never receive the OOM memory bump.
+func memBoostTrustAllowed(level string) bool {
+	return level != "fork" && level != "pull_request"
+}
+
+// authoritativeOOM probes authoritative Docker/cgroup state after a non-zero
+// step exit in Docker mode. The cgroup oom_kill counter catches process-level
+// kills inside the still-running job container, where .State.OOMKilled stays
+// false because the container's init is alive.
+func (e *executor) authoritativeOOM(ctx context.Context) bool {
+	if e.host || e.container == "" {
+		return false
+	}
+	fn := e.oomInspectFn
+	if fn == nil {
+		fn = inspectContainerOOM
+	}
+	return fn(ctx, e.container)
+}
+
+func inspectContainerOOM(ctx context.Context, container string) bool {
+	cctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(cctx, "docker", "inspect",
+		"--format", "{{.State.OOMKilled}}", container).Output()
+	if err == nil && strings.EqualFold(strings.TrimSpace(string(out)), "true") {
+		return true
+	}
+	events, err := exec.CommandContext(cctx, "docker", "exec", "--user", "0:0", container,
+		"sh", "-c", "cat /sys/fs/cgroup/memory.events 2>/dev/null || cat /sys/fs/cgroup/memory/memory.oom_control 2>/dev/null").Output()
+	if err != nil {
+		return false
+	}
+	return parseOOMKillCount(string(events)) > 0
+}
+
+// parseOOMKillCount reads cgroup v2 memory.events / v1 memory.oom_control
+// and returns the oom_kill counter, 0 when absent or unreadable.
+func parseOOMKillCount(out string) int64 {
+	var n int64
+	for _, line := range strings.Split(out, "\n") {
+		fields := strings.Fields(line)
+		if len(fields) != 2 || fields[0] != "oom_kill" {
+			continue
+		}
+		var v int64
+		if _, err := fmt.Sscanf(fields[1], "%d", &v); err == nil && v > n {
+			n = v
+		}
+	}
+	return n
 }
 
 func (e *executor) jobCPUsLimit() string {

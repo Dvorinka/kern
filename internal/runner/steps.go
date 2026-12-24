@@ -76,6 +76,12 @@ func (e *executor) runStep(ctx context.Context, step StepSpec) (string, error) {
 			errText = stepErr.Error()
 		}
 		diag = diagnose(step, code, e.lastTail, errText, e.jobMemoryLimit(), e.claim.Run.TrustLevel, hostDaemonAlive)
+		// Authoritative kernel/Docker OOM state outranks log heuristics: a
+		// tool can catch SIGKILL, print a benign error, and exit non-zero
+		// while cgroup memory.events records oom_kill > 0.
+		if !e.host && e.authoritativeOOM(ctx) {
+			diag = applyAuthoritativeOOM(diag, true, e.jobMemoryLimit())
+		}
 		// Watchdog kills outrank the log-based rules: a hung or quota-breaching
 		// step's tail is whatever noise preceded the kill.
 		switch {

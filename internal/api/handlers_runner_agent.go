@@ -608,7 +608,8 @@ func (s *Server) respondWithClaim(c *gin.Context, claimed *store.ClaimedJob, run
 			"oidc_token":  oidcToken,
 			"permissions": claimed.Job.Permissions,
 			"name":        claimed.Job.Name, "attempt": claimed.Attempt, "image": s.jobImageFor(runner, claimed.Job.Image),
-			"env": claimed.Job.Env, "matrix": claimed.Job.Matrix, "runs_on": claimed.Job.RunsOn,
+			"mem_boost_factor": claimMemBoostFactor(claimed),
+			"env":              claimed.Job.Env, "matrix": claimed.Job.Matrix, "runs_on": claimed.Job.RunsOn,
 			"timeout_seconds": claimed.Job.TimeoutSeconds, "continue_on_error": claimed.Job.ContinueOnError,
 			"outputs_spec": claimed.Job.OutputsSpec,
 			"inputs":       claimed.Job.Inputs,
@@ -1116,7 +1117,8 @@ func observeJobPhases(metrics json.RawMessage) {
 // ENOSPC on the runner host. disk_full/disk_quota retry too: the requeue
 // lands on a different runner (claim anti-affinity) or on the same host
 // after its GC pass. script_failure-class results are deterministic;
-// retrying them only doubles the bill.
+// retrying them only doubles the bill. local_connection_refused (the step's
+// own app server never listened on loopback) stays out: it is an app bug.
 var transientRetryKinds = map[string]bool{
 	"network": true, "oom": true, "daemon_gone": true,
 	"disk_full": true, "disk_quota": true,
@@ -1128,6 +1130,80 @@ var transientRetryKinds = map[string]bool{
 	// Service containers crashing/OOM-killed during startup are transient
 	// infra failures (bounded by max_transient_retries).
 	"service_oom": true, "service_crashed": true,
+}
+
+// claimMemBoostFactor is the memory multiplier sent to the runner in a claim
+// payload. Fork/pull_request runs never receive a boost even if a stale row
+// carries one.
+func claimMemBoostFactor(claimed *store.ClaimedJob) float64 {
+	if claimed == nil || !secretsEligibleTrust(claimed.Run.TrustLevel) {
+		return 1
+	}
+	return store.ClampMemBoostFactor(claimed.Job.MemBoostFactor)
+}
+
+// retryMemBoostFactor decides the memory multiplier recorded for an automatic
+// oom retry: a one-step 1.5x bump capped at 2x and at the runner's reported
+// memory_bytes ceiling when the job's requested memory is known. Untrusted
+// runs and fork/pull_request tiers are refused.
+func retryMemBoostFactor(job store.Job, runner store.Runner, trust string) float64 {
+	if !secretsEligibleTrust(trust) {
+		return 1
+	}
+	ceiling := float64(store.MaxMemBoostFactor)
+	if base := jobRequestedMemoryBytes(job); base > 0 && runner.MemoryBytes > 0 {
+		if runnerCap := float64(runner.MemoryBytes) / float64(base); runnerCap < ceiling {
+			ceiling = runnerCap
+		}
+	}
+	if ceiling < 1 {
+		ceiling = 1
+	}
+	requested := job.MemBoostFactor
+	if requested < store.OOMRetryMemBoostFactor {
+		requested = store.OOMRetryMemBoostFactor
+	}
+	factor := store.ClampMemBoostFactor(requested)
+	if factor > ceiling {
+		factor = ceiling
+	}
+	if factor < 1 {
+		factor = 1
+	}
+	return factor
+}
+
+// jobRequestedMemoryBytes parses the job's KERN_JOB_MEMORY override, if any.
+func jobRequestedMemoryBytes(job store.Job) int64 {
+	env, err := job.EnvMap()
+	if err != nil {
+		return 0
+	}
+	s := strings.TrimSpace(strings.ToLower(env["KERN_JOB_MEMORY"]))
+	i := 0
+	for i < len(s) && (s[i] == '.' || (s[i] >= '0' && s[i] <= '9')) {
+		i++
+	}
+	n, err := strconv.ParseFloat(s[:i], 64)
+	if err != nil {
+		return 0
+	}
+	var mult float64
+	switch strings.TrimSpace(s[i:]) {
+	case "", "b":
+		mult = 1
+	case "k", "kb", "kib":
+		mult = 1 << 10
+	case "m", "mb", "mib":
+		mult = 1 << 20
+	case "g", "gb", "gib":
+		mult = 1 << 30
+	case "t", "tb", "tib":
+		mult = 1 << 40
+	default:
+		return 0
+	}
+	return int64(n * mult)
 }
 
 // maybeRequeueTransient puts a failed job back on the queue when every
@@ -1145,9 +1221,12 @@ func (s *Server) maybeRequeueTransient(c *gin.Context, job store.Job, runner sto
 		return false
 	}
 	disk := false
+	oomRetry := false
 	if len(kinds) == 0 {
-		if class := classifyJobError(jobErr); transientRetryKinds[class] {
+		class := classifyJobError(jobErr)
+		if transientRetryKinds[class] {
 			disk = class == "disk_full" || class == "disk_quota"
+			oomRetry = class == "oom"
 		} else if !looksTransientError(jobErr) {
 			return false
 		}
@@ -1157,13 +1236,25 @@ func (s *Server) maybeRequeueTransient(c *gin.Context, job store.Job, runner sto
 				return false
 			}
 			disk = disk || k == "disk_full" || k == "disk_quota"
+			oomRetry = oomRetry || k == "oom"
 		}
 	}
 	reason := "transient failure (" + strings.Join(kinds, ",") + "): auto-requeued"
 	if len(kinds) == 0 {
 		reason = "transient failure: auto-requeued"
 	}
-	ok, err := s.Store.RequeueJob(c.Request.Context(), runner.ID, job.ID, reason)
+	memBoost := 1.0
+	if oomRetry {
+		if run, rerr := s.Store.Run(c.Request.Context(), job.RunID); rerr == nil {
+			memBoost = retryMemBoostFactor(job, runner, run.TrustLevel)
+		}
+	}
+	var ok bool
+	if memBoost > 1 {
+		ok, err = s.Store.RequeueJobWithMemBoost(c.Request.Context(), runner.ID, job.ID, reason, memBoost)
+	} else {
+		ok, err = s.Store.RequeueJob(c.Request.Context(), runner.ID, job.ID, reason)
+	}
 	if err != nil {
 		s.Log.Warn("transient requeue failed", zap.String("job", job.ID.String()), zap.Error(err))
 		return false
@@ -1177,9 +1268,14 @@ func (s *Server) maybeRequeueTransient(c *gin.Context, job store.Job, runner sto
 			s.Store.AuditMeta(c.Request.Context(), runner.OrgID, nil, "runner.disk_requeue", runner.Name,
 				map[string]any{"job_id": job.ID.String(), "kinds": kinds, "attempt": job.Attempt})
 		}
-		log("job requeued after transient failure",
+		fields := []zap.Field{
 			zap.String("job", job.ID.String()), zap.Strings("kinds", kinds),
-			zap.String("runner", runner.Name), zap.Int("attempt", job.Attempt))
+			zap.String("runner", runner.Name), zap.Int("attempt", job.Attempt),
+		}
+		if memBoost > 1 {
+			fields = append(fields, zap.Float64("mem_boost_factor", memBoost))
+		}
+		log("job requeued after transient failure", fields...)
 		_ = s.Store.FailExecsForJob(c.Request.Context(), job.ID, "job requeued")
 	}
 	return ok
@@ -1210,6 +1306,9 @@ func classifyJobError(msg string) string {
 		return "service_oom"
 	case strings.Contains(m, "service_crashed"), strings.Contains(m, "service exited during startup"):
 		return "service_crashed"
+	case strings.Contains(m, "out of memory"), strings.Contains(m, "oomkilled"),
+		strings.Contains(m, "signal: killed"):
+		return "oom"
 	case strings.Contains(m, "docker daemon"), strings.Contains(m, "error during connect"),
 		strings.Contains(m, "docker.sock: connect:"):
 		return "daemon_gone"

@@ -22,11 +22,11 @@ below in order, verifying each task before marking it `[x]`.
 | Phase 2 | P1 | OpenAPI frontend migration, missing UI surfaces & Playwright E2E | 3 (`R2.1`..`R2.3`) | 3/3 | Done |
 | Phase 3 | P1 | GitHub Actions compatibility completion | 6 (`R3.1`..`R3.6`) | 6/6 | Done |
 | Phase 4 | P1 | Performance, parallelism & distributed storage (M6 completion) | 5 (`R4.1`..`R4.5`) | 5/5 | Done |
-| Phase 5 | P1 | Auto-healing, rolling fleet updates & flaky test intelligence | 4 (`R5.1`..`R5.4`) | 2/4 | In progress |
+| Phase 5 | P1 | Auto-healing, rolling fleet updates & flaky test intelligence | 4 (`R5.1`..`R5.4`) | 3/4 | In progress |
 | Phase 6 | P2 | Publishing, releases & deployment engine (M7 completion) | 3 (`R6.1`..`R6.3`) | 0/3 | Not started |
 | Phase 7 | P2 | Enterprise auth, multi-org, HA & observability (M8 completion) | 4 (`R7.1`..`R7.4`) | 0/4 | Not started |
 | Phase 8 | P2 | Agentic CI superpowers & `v1.0.0` release gate | 4 (`R8.1`..`R8.4`) | 0/4 | Not started |
-| **Total** | - | - | **36 tasks** | **23/36** | **64%** |
+| **Total** | - | - | **36 tasks** | **24/36** | **67%** |
 
 ## Execution Rules
 
@@ -579,7 +579,7 @@ Closes every remaining tracked gap in [docs/compatibility.md](docs/compatibility
 - **Guardrails / Non-Goals:** Do not retry indefinitely or expose service secrets in captured health logs (pass through masker).
 - **Verified:** `go test -race ./internal/runner -count=1`; `go build ./... && go vet ./...`; `KERN_TEST_DATABASE_URL="postgres://kern:kern@localhost:5432/kern_test?sslmode=disable" go test ./... -count=1`; `go test ./migrations -count=1`; `docsync check --baseline .docsync-baseline.txt`.
 
-### [ ] R5.3 - Authoritative OOM inspection, memory-tier retry bump, and sharper `network` diagnoses (Priority: P1)
+### [x] R5.3 - Authoritative OOM inspection, memory-tier retry bump, and sharper `network` diagnoses (Priority: P1)
 - **Depends on:** None
 - **Why / Problem:** Production telemetry showed `187` `network` diagnoses in 14d (182 of them browser E2E failures in a single project, likely misclassified or noisy). OOM detection should consult authoritative container/cgroup state and prefer higher-RAM peers with a bounded memory bump on retry.
 - **Files & Symbols:**
@@ -595,12 +595,13 @@ Closes every remaining tracked gap in [docs/compatibility.md](docs/compatibility
   - Unit tests verify authoritative `OOMKilled` detection, localhost `ECONNREFUSED` NOT classified as retryable external `network`, and `mem_boost_factor` clamping.
   - Run `go test -race ./internal/runner ./internal/store -count=1`.
 - **Guardrails / Non-Goals:** Never allow `mem_boost_factor` to bypass host memory caps or apply to untrusted `fork` jobs.
+- **Verified:** `go test -race ./internal/runner ./internal/store -count=1`; `go build ./... && go vet ./...`; `go test ./... -count=1`; `KERN_TEST_MIGRATIONS_URL=... go test ./migrations -count=1`; `docsync check --baseline .docsync-baseline.txt`.
 
 ### [ ] R5.4 - Flaky test ingestion, quarantine tracking, CLI, MCP, and Run detail tab (Priority: P1)
 - **Depends on:** `R1.6`
 - **Why / Problem:** Teams need automatic visibility into flaky tests (fail-then-pass on the same SHA or high flip rate across 14d) instead of blindly retrying entire jobs.
 - **Files & Symbols:**
-  - `migrations/0056_test_results.sql` (new)
+  - `migrations/0059_test_results.sql` (new)
   - `internal/store/tests.go` (new)
   - `internal/api/handlers_tests.go` (new), `internal/api/api.go`, `internal/api/handlers_mcp.go`
   - `internal/runner/testreport.go` (new: parse JUnit XML, `go test -json`, Playwright JSON - reuse parsers from `cmd/kern/cmd_split.go` where possible)
@@ -629,7 +630,7 @@ Closes every remaining tracked gap in [docs/compatibility.md](docs/compatibility
   - `internal/github/deployments.go` (new)
   - `internal/api/handlers_environments.go`, `internal/api/handlers_webhook.go`, `internal/api/handlers_previews.go`
   - `internal/orchestrator/orchestrator.go`
-  - `migrations/0057_github_deployment_id.sql` (new)
+  - `migrations/0060_github_deployment_id.sql` (new)
   - `docs/compatibility.md`
 - **Implementation Specification:**
   1. Add `github_deployment_id bigint` column on `deployments` (nullable).
@@ -645,7 +646,7 @@ Closes every remaining tracked gap in [docs/compatibility.md](docs/compatibility
 - **Depends on:** `R6.1`
 - **Why / Problem:** M7 calls for safe promotion, rollback to the last known good artifact/SHA, health verification, and repeatable deployment integrations (Docker Compose, SSH, HTTP webhook, Kubernetes apply).
 - **Files & Symbols:**
-  - `migrations/0058_deployment_history.sql` (new)
+  - `migrations/0061_deployment_history.sql` (new)
   - `internal/store/environments.go`
   - `internal/api/handlers_environments.go`, `internal/api/api.go`
   - `cmd/kern/cmd_deployments.go` (or existing deployment commands in `cmd/kern/`)

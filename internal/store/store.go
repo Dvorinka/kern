@@ -228,6 +228,10 @@ type Job struct {
 	// step's diagnosis kind, or a class derived from the job error for
 	// prepare-phase failures that never reached a step.
 	Classification string `json:"classification"`
+	// MemBoostFactor is the OOM-retry memory multiplier (1 = none, 1.5x
+	// capped at 2x); internal scheduling state, sent only to the claiming
+	// runner payload where the host ceiling and trust gate still apply.
+	MemBoostFactor float64 `json:"-"`
 	// QueueReason is advisory, computed at read time (never stored): why a
 	// queued job cannot be claimed, e.g. no online runner matches runs-on.
 	QueueReason string `json:"queue_reason,omitempty"`

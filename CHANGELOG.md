@@ -7,6 +7,20 @@ versions follow [SemVer](https://semver.org/) — minor bumps for features, patc
 
 ### Changed
 
+- Added authoritative OOM inspection, memory-tier retry boost, and sharper
+  `network` diagnoses (`R5.3`): migration `0058_job_mem_boost.sql` adds
+  `jobs.mem_boost_factor` (default 1). After a non-zero Docker step exit the
+  runner checks `docker inspect .State.OOMKilled` and cgroup `memory.events`
+  `oom_kill > 0` to emit an authoritative `oom` diagnosis even when the tool
+  swallowed SIGKILL. Automatic `oom` retries record a clamped 1.5x boost
+  (max 2x, capped by the runner's reported memory ceiling and host memory at
+  execution), keep OOM anti-affinity, and prefer eligible peers with more
+  free RAM; untrusted `fork`/`pull_request` runs never receive the boost and
+  boosted jobs bypass the warm pool. Loopback `ERR_CONNECTION_REFUSED` /
+  `ECONNREFUSED` on `localhost`/`127.0.0.1`/`::1` is classified
+  `local_connection_refused` (app boot failure) instead of transient
+  `network`; external network failures keep their retryable classification.
+  Updated `docs/compatibility.md` and `docs/runner-contract.md`.
 - Added service container TCP readiness probes, health diagnostics, and a single bounded recreate (`R5.2`): services without a Docker `HEALTHCHECK` that declare `ports:` are actively TCP-dialed on every published port over IPv4/IPv6 loopback or the job container's bridge addresses until all accept connections, bounded at 2 minutes and honoring cancellation. Unhealthy/exited services retain state until cleanup, capture masked `State.Health.Log`, `State.OOMKilled`, `State.ExitCode`, and the last 30 log lines into the first step log and structured `service_oom`/`service_crashed` diagnosis (marked retryable when transient), and get one bounded recreate-and-retry on a transient non-zero startup crash before step 1. Both verdicts join transient auto-requeue classification and docs/compatibility.md and docs/runner-contract.md document the behavior.
 - Added Postgres-backed rolling runner self-update coordination and version
   quarantine (`R5.1`): migration `0057_runner_rollout.sql` adds

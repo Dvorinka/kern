@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"time"
 
 	"github.com/google/uuid"
@@ -39,6 +40,26 @@ const claimCPUMarginPct = 15.0
 // makespan, but under a steady stream of long builds a 40s lint job never
 // reaches the head. Past this age jobs claim FIFO ahead of fresher work.
 const claimStarveAfterSeconds = 600
+
+// OOM retry memory boost (R5.3): an automatic oom requeue records a one-step
+// memory multiplier on the job row. The multiplier is capped at 2x and the
+// runner still bounds the resulting limit to its host memory ceiling.
+const (
+	OOMRetryMemBoostFactor = 1.5
+	MaxMemBoostFactor      = 2.0
+)
+
+// ClampMemBoostFactor bounds a memory boost factor to [1, MaxMemBoostFactor].
+// Non-finite or sub-1 values disable the boost.
+func ClampMemBoostFactor(f float64) float64 {
+	if math.IsNaN(f) || f <= 1 {
+		return 1
+	}
+	if f > MaxMemBoostFactor {
+		return MaxMemBoostFactor
+	}
+	return f
+}
 
 // ClaimedJob is everything a runner needs to execute a job. It deliberately excludes
 // anything the runner must not know (secrets are delivered separately, per job).
@@ -98,6 +119,9 @@ func (s *Store) ClaimJob(ctx context.Context, runnerID uuid.UUID, lease time.Dur
 				CASE WHEN r.memory_bytes > 0 AND r.mem_used_bytes IS NOT NULL
 				     THEN GREATEST(0, LEAST(100, (r.mem_used_bytes::float8 / r.memory_bytes::float8) * 100.0))
 				     ELSE NULL END AS mem_pct,
+				CASE WHEN r.memory_bytes > 0
+				     THEN GREATEST(0, r.memory_bytes - COALESCE(r.mem_used_bytes, 0))
+				     ELSE NULL END AS free_mem_bytes,
 				(SELECT count(*) FROM jobs a
 				 WHERE a.runner_id = r.id AND a.status = 'in_progress') AS load,
 				-- Version policy (R5.1): compliant means at least
@@ -343,7 +367,14 @@ func (s *Store) ClaimJob(ctx context.Context, runnerID uuid.UUID, lease time.Dur
 				  -- packed hosts avoid OOM while cool peers sit idle.
 				  AND o.load < o.concurrency
 				  AND (
-					o.load * me_f.concurrency < me_f.load * o.concurrency
+					-- OOM-retry memory preference (R5.3): a boosted job
+					-- prefers the eligible peer with more free RAM
+					-- (memory_bytes - mem_used_bytes), even when the two
+					-- hosts' load ratios differ within their slots.
+					(j.mem_boost_factor > 1 AND r.trust_level NOT IN ('fork', 'pull_request')
+						AND o.free_mem_bytes IS NOT NULL AND me_f.free_mem_bytes IS NOT NULL
+						AND o.free_mem_bytes > me_f.free_mem_bytes)
+					OR o.load * me_f.concurrency < me_f.load * o.concurrency
 					OR (o.load * me_f.concurrency = me_f.load * o.concurrency
 						AND (
 							COALESCE(o.cpu_percent, 100) < COALESCE(me_f.cpu_percent, 100) - $3
@@ -435,7 +466,7 @@ func (s *Store) ClaimJob(ctx context.Context, runnerID uuid.UUID, lease time.Dur
 		       j.inputs, j.services, j.permissions, j.classification,
 		       j.runner_name, j.runner_version, j.config_warnings,
 		       j.max_parallel, j.matrix_group, j.concurrency_group, j.cancel_in_progress,
-		       j.concurrency_group_expr, j.concurrency_cancel_expr,
+		       j.concurrency_group_expr, j.concurrency_cancel_expr, j.boundary, j.mem_boost_factor,
 		       r.id, r.project_id, r.workflow_id, r.workflow_version_id, r.run_number, r.event,
 		       r.ref, r.sha, r.commit_message, r.actor, r.status, r.conclusion, r.trust_level,
 		       r.source, r.concurrency_group, r.started_at, r.completed_at, r.created_at,
@@ -458,6 +489,7 @@ func (s *Store) ClaimJob(ctx context.Context, runnerID uuid.UUID, lease time.Dur
 			&out.Job.RunnerName, &out.Job.RunnerVersion, &out.Job.ConfigWarnings,
 			&out.Job.MaxParallel, &out.Job.MatrixGroup, &out.Job.ConcurrencyGroup,
 			&out.Job.CancelInProgress, &out.Job.ConcurrencyGroupExpr, &out.Job.ConcurrencyCancelExpr,
+			&out.Job.Boundary, &out.Job.MemBoostFactor,
 			&out.Run.ID, &out.Run.ProjectID, &runID, &versionID, &out.Run.RunNumber, &out.Run.Event,
 			&out.Run.Ref, &out.Run.SHA, &out.Run.CommitMessage, &out.Run.Actor, &out.Run.Status,
 			&out.Run.Conclusion, &out.Run.TrustLevel, &out.Run.Source, &out.Run.ConcurrencyGroup,
@@ -742,6 +774,17 @@ func (s *Store) JobFailureKinds(ctx context.Context, jobID uuid.UUID) ([]string,
 // The caller decides eligibility (transient diagnosis, attempt budget);
 // attempt increments on the next claim, matching the lease-reaper.
 func (s *Store) RequeueJob(ctx context.Context, runnerID, jobID uuid.UUID, reason string) (bool, error) {
+	return s.requeueJob(ctx, runnerID, jobID, reason, 1)
+}
+
+// RequeueJobWithMemBoost is RequeueJob for an automatic oom retry: the
+// bounded memory multiplier is recorded on jobs.mem_boost_factor. Untrusted
+// fork/pull_request runs and out-of-range factors are ignored.
+func (s *Store) RequeueJobWithMemBoost(ctx context.Context, runnerID, jobID uuid.UUID, reason string, memBoost float64) (bool, error) {
+	return s.requeueJob(ctx, runnerID, jobID, reason, ClampMemBoostFactor(memBoost))
+}
+
+func (s *Store) requeueJob(ctx context.Context, runnerID, jobID uuid.UUID, reason string, memBoost float64) (bool, error) {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return false, err
@@ -757,6 +800,12 @@ func (s *Store) RequeueJob(ctx context.Context, runnerID, jobID uuid.UUID, reaso
 			UPDATE jobs SET status = 'queued', queued_at = now(), runner_id = NULL,
 				lease_expires_at = NULL, started_at = NULL, completed_at = NULL,
 				conclusion = '', error = $3,
+				mem_boost_factor = CASE
+					WHEN $4::float8 > 1
+					  AND (SELECT wr.trust_level FROM workflow_runs wr WHERE wr.id = jobs.run_id)
+					      NOT IN ('fork', 'pull_request')
+					THEN GREATEST(mem_boost_factor, LEAST($4::float8, 2))
+					ELSE mem_boost_factor END,
 				not_before = now() + (interval '1 second' *
 					LEAST(5 * pow(2, attempt), 120) * (0.75 + random() * 0.5))
 			WHERE id = $1 AND runner_id = $2 AND status = 'in_progress'
@@ -766,7 +815,7 @@ func (s *Store) RequeueJob(ctx context.Context, runnerID, jobID uuid.UUID, reaso
 		FROM requeued
 		JOIN workflow_runs r ON r.id = requeued.run_id
 		JOIN projects p ON p.id = r.project_id`,
-		jobID, runnerID, reason).Scan(&orgID, &claimable)
+		jobID, runnerID, reason, memBoost).Scan(&orgID, &claimable)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
 	}

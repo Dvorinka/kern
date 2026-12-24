@@ -69,7 +69,51 @@ var (
 	pkgNameRe      = regexp.MustCompile(`^[a-zA-Z0-9._+-]{1,64}$`)
 	urlHostRe      = regexp.MustCompile(`(?i)https?://([a-z0-9.\-]+(?::[0-9]+)?)`)
 	forbiddenRe    = regexp.MustCompile(`(?i)\b403\b|forbidden|statuscode=403`)
+	refusedRe      = regexp.MustCompile(`(?i)err_connection_refused|econnrefused|connection refused|connectionrefusederror`)
+	loopbackHostRe = regexp.MustCompile(`(?i)\blocalhost\b|127\.0\.0\.1|\[::1\]|(?:^|[^0-9a-f])::1(?:[^0-9a-f]|$)`)
 )
+
+// oomDiagnosis is the single OOM verdict shared by log-derived and
+// authoritative Docker/cgroup detections.
+func oomDiagnosis(jobMemory string) *diagnosis {
+	d := &diagnosis{
+		Kind:       "oom",
+		Summary:    "Process was killed — likely cgroup OOM or SIGKILL (job memory ceiling " + jobMemory + ")",
+		Suggestion: "raise KERN_JOB_MEMORY on the runner (currently " + jobMemory + ") or reduce the step's memory footprint",
+	}
+	d.AgentPrompt = "A CI step failed. " + d.Summary + " Suggested fix: " + d.Suggestion
+	return d
+}
+
+// applyAuthoritativeOOM promotes a non-OOM verdict to oom when Docker/cgroup
+// state proves a memory kill, even if the tool swallowed SIGKILL and exited 1.
+func applyAuthoritativeOOM(d *diagnosis, authoritative bool, jobMemory string) *diagnosis {
+	if !authoritative {
+		return d
+	}
+	out := oomDiagnosis(jobMemory)
+	if d != nil && d.Detail != "" {
+		out.Detail = d.Detail
+		out.AgentPrompt += "\n\nLog tail:\n" + d.Detail
+	}
+	return out
+}
+
+// localAppConnectionRefused reports whether the log shows a loopback
+// connection refusal (Playwright/Chrome ERR_CONNECTION_REFUSED, Node
+// ECONNREFUSED, curl) to the step's own app server rather than an external
+// network outage.
+func localAppConnectionRefused(text string) bool {
+	for _, line := range strings.Split(text, "\n") {
+		if !loopbackHostRe.MatchString(line) {
+			continue
+		}
+		if refusedRe.MatchString(line) || strings.Contains(strings.ToLower(line), "failed to connect to") {
+			return true
+		}
+	}
+	return false
+}
 
 // unfixablePkg lists missing commands whose package install cannot fix the
 // failure: they need a daemon, socket, or privileged service the job container
@@ -162,9 +206,12 @@ func diagnose(step StepSpec, exitCode int, logTail, stepErr, jobMemory, trustLev
 		// Gradle's "daemon disappeared unexpectedly" and the Go compiler's
 		// "signal: killed" are the cgroup OOM-killer's calling cards — the
 		// kernel kills the fattest process in the container's memory group.
-		return fail("oom",
-			"Process was killed — likely cgroup OOM or SIGKILL (job memory ceiling "+jobMemory+")",
-			"raise KERN_JOB_MEMORY on the runner (currently "+jobMemory+") or reduce the step's memory footprint")
+		d = oomDiagnosis(jobMemory)
+		if logTail != "" {
+			d.Detail = logTail
+			d.AgentPrompt += "\n\nLog tail:\n" + logTail
+		}
+		return d
 	case strings.Contains(lower, "no space left on device"):
 		return fail("disk_full", "The job container ran out of disk space",
 			"free disk on the runner host or raise the work-root quota")
@@ -331,8 +378,26 @@ func diagnose(step StepSpec, exitCode int, logTail, stepErr, jobMemory, trustLev
 		return fail("compile_error",
 			"Compilation failed in the step",
 			"fix the compiler diagnostics or missing test dependencies; retry alone will not resolve this")
+	case localAppConnectionRefused(logTail + "\n" + stepErr):
+		// Playwright/Chrome E2E and dev-server tests that fail with
+		// ERR_CONNECTION_REFUSED to localhost mean the app server never
+		// started (or crashed) — an app boot bug, not a transient external
+		// network outage that an automatic retry can fix.
+		return fail("local_connection_refused",
+			"The step's local app server refused connections on loopback (localhost/127.0.0.1)",
+			"start the app server before the test/browser step (or wait for its readiness probe); this is an app boot failure, not an external network outage")
 	case strings.Contains(lower, "could not resolve host") ||
 		strings.Contains(lower, "connection refused") ||
+		strings.Contains(lower, "err_connection_refused") ||
+		strings.Contains(lower, "econnrefused") ||
+		strings.Contains(lower, "err_connection_reset") ||
+		strings.Contains(lower, "err_name_not_resolved") ||
+		strings.Contains(lower, "err_connection_timed_out") ||
+		strings.Contains(lower, "err_timed_out") ||
+		strings.Contains(lower, "err_internet_disconnected") ||
+		strings.Contains(lower, "econnaborted") ||
+		strings.Contains(lower, "ehostunreach") ||
+		strings.Contains(lower, "enetunreach") ||
 		strings.Contains(lower, "network is unreachable") ||
 		strings.Contains(lower, "i/o timeout") ||
 		strings.Contains(lower, "tls handshake timeout") ||
