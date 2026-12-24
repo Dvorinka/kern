@@ -16,7 +16,7 @@ import {
 	Wrench,
 	X,
 } from "lucide-react";
-import { api } from "../lib/api";
+import { client, unwrap } from "../lib/client";
 import {
 	fmtSecs,
 	inferJobKind,
@@ -24,17 +24,7 @@ import {
 	jobFanState,
 	runFanState,
 } from "../lib/fan-adapter";
-import type {
-	Annotation,
-	Artifact,
-	Deployment,
-	Job,
-	Preview,
-	Run,
-	RunDetail,
-	Runner,
-	Step,
-} from "../lib/types";
+import type { Annotation, Deployment, Job, Step } from "../lib/types";
 import { useAuth } from "../lib/auth";
 import { LogView } from "../components/log-view";
 import { FanTrace } from "../components/fan/trace";
@@ -68,7 +58,8 @@ export function RunDetailPage() {
 
 	const { data, isLoading } = useQuery({
 		queryKey: ["run", id],
-		queryFn: () => api.get<RunDetail>(`/runs/${id}`),
+		queryFn: async () =>
+			unwrap(await client.GET("/runs/{id}", { params: { path: { id: id ?? "" } } })),
 		refetchInterval: (q) => {
 			const s = q.state.data?.run.status;
 			return s === "completed" || s === "cancelled" ? false : 2000;
@@ -76,18 +67,20 @@ export function RunDetailPage() {
 	});
 	const { data: runnersData } = useQuery({
 		queryKey: ["runners"],
-		queryFn: () => api.get<{ runners: Runner[] }>("/runners"),
+		queryFn: async () => unwrap(await client.GET("/runners")),
 	});
 	const { data: settings } = useQuery({
 		queryKey: ["settings"],
-		queryFn: () => api.get<{ public_ci: string }>("/settings"),
+		queryFn: async () => unwrap(await client.GET("/settings")),
 		staleTime: 60_000,
 	});
 	const { data: siblingsData } = useQuery({
 		queryKey: ["runs", "siblings", data?.run.project_slug],
-		queryFn: () =>
-			api.get<{ runs: Run[] }>(
-				`/runs?project=${encodeURIComponent(data!.run.project_slug)}&limit=25`,
+		queryFn: async () =>
+			unwrap(
+				await client.GET("/runs", {
+					params: { query: { project: data!.run.project_slug, limit: 25 } },
+				}),
 			),
 		enabled: Boolean(data?.run.project_slug && data?.run.sha),
 		staleTime: 15_000,
@@ -106,16 +99,23 @@ export function RunDetailPage() {
 	void tick;
 
 	const cancel = useMutation({
-		mutationFn: () => api.post(`/runs/${id}/cancel`),
+		mutationFn: async () =>
+			unwrap(await client.POST("/runs/{id}/cancel", { params: { path: { id: id ?? "" } } })),
 		onSuccess: () => qc.invalidateQueries({ queryKey: ["run", id] }),
 	});
 	const approve = useMutation({
-		mutationFn: () => api.post(`/runs/${id}/approve`),
+		mutationFn: async () =>
+			unwrap(await client.POST("/runs/{id}/approve", { params: { path: { id: id ?? "" } } })),
 		onSuccess: () => qc.invalidateQueries({ queryKey: ["run", id] }),
 	});
 	const rerun = useMutation({
-		mutationFn: (body?: { failed?: boolean; jobs?: string[] }) =>
-			api.post<{ run: { id: string } }>(`/runs/${id}/rerun`, body),
+		mutationFn: async (body?: { failed?: boolean; jobs?: string[] }) =>
+			unwrap(
+				await client.POST("/runs/{id}/rerun", {
+					params: { path: { id: id ?? "" } },
+					...(body ? { body } : {}),
+				}),
+			),
 		onSuccess: (res, body) => {
 			qc.invalidateQueries({ queryKey: ["run", id] });
 			qc.invalidateQueries({ queryKey: ["runs"] });
@@ -222,7 +222,7 @@ export function RunDetailPage() {
 
 	const loadDiagnose = async () => {
 		if (!id) return "";
-		const d = await api.get(`/runs/${id}/diagnose`);
+		const d = unwrap(await client.GET("/runs/{id}/diagnose", { params: { path: { id } } }));
 		const text = JSON.stringify(d, null, 2);
 		setBundleText(text);
 		return text;
@@ -685,14 +685,26 @@ export function RunDetailPage() {
 function RemediationBar({ job, step }: { job: Job; step: Step }) {
 	const qc = useQueryClient();
 	const approve = useMutation({
-		mutationFn: () => api.post(`/jobs/${job.id}/remediate`, { step: step.number }),
+		mutationFn: async () =>
+			unwrap(
+				await client.POST("/jobs/{id}/remediate", {
+					params: { path: { id: job.id } },
+					body: { step: step.number },
+				}),
+			),
 		onSuccess: () => {
 			qc.invalidateQueries({ queryKey: ["run"] });
 			qc.invalidateQueries({ queryKey: ["notifications"] });
 		},
 	});
 	const dismiss = useMutation({
-		mutationFn: () => api.post(`/jobs/${job.id}/remediate-dismiss`, { step: step.number }),
+		mutationFn: async () =>
+			unwrap(
+				await client.POST("/jobs/{id}/remediate-dismiss", {
+					params: { path: { id: job.id } },
+					body: { step: step.number },
+				}),
+			),
 		onSuccess: () => {
 			qc.invalidateQueries({ queryKey: ["run"] });
 			qc.invalidateQueries({ queryKey: ["notifications"] });
@@ -776,19 +788,26 @@ function JobPreviews({ job, active }: { job: Job; active: boolean }) {
 	const key = ["previews", job.id];
 	const { data, error } = useQuery({
 		queryKey: key,
-		queryFn: () => api.get<{ previews: Preview[] }>(`/jobs/${job.id}/previews`),
+		queryFn: async () =>
+			unwrap(await client.GET("/jobs/{id}/previews", { params: { path: { id: job.id } } })),
 		refetchInterval: active ? 3000 : false,
 	});
 	const create = useMutation({
-		mutationFn: (portN: number) =>
-			api.post<{ preview: Preview; url: string }>(`/jobs/${job.id}/previews`, { port: portN }),
+		mutationFn: async (portN: number) =>
+			unwrap(
+				await client.POST("/jobs/{id}/previews", {
+					params: { path: { id: job.id } },
+					body: { port: portN },
+				}),
+			),
 		onSuccess: (res) => {
 			setCreatedURL(res.url);
 			qc.invalidateQueries({ queryKey: key });
 		},
 	});
 	const revoke = useMutation({
-		mutationFn: (previewID: string) => api.del(`/previews/${previewID}`),
+		mutationFn: async (previewID: string) =>
+			unwrap(await client.DELETE("/previews/{id}", { params: { path: { id: previewID } } })),
 		onSuccess: () => qc.invalidateQueries({ queryKey: key }),
 	});
 	const visible = (data?.previews ?? []).filter((p) => p.state !== "revoked");
@@ -869,7 +888,8 @@ function JobPreviews({ job, active }: { job: Job; active: boolean }) {
 function RunArtifacts({ runId }: { runId: string }) {
 	const { data } = useQuery({
 		queryKey: ["artifacts", runId],
-		queryFn: () => api.get<{ artifacts: Artifact[] }>(`/artifacts?run_id=${runId}`),
+		queryFn: async () =>
+			unwrap(await client.GET("/artifacts", { params: { query: { run_id: runId } } })),
 	});
 	const list = data?.artifacts ?? [];
 	return (
@@ -901,7 +921,8 @@ function RunArtifacts({ runId }: { runId: string }) {
 function StepSummary({ stepId }: { stepId: string }) {
 	const { data } = useQuery({
 		queryKey: ["step-summary", stepId],
-		queryFn: () => api.get<{ text: string }>(`/steps/${stepId}/summary`),
+		queryFn: async () =>
+			unwrap(await client.GET("/steps/{stepID}/summary", { params: { path: { stepID: stepId } } })),
 	});
 	if (!data?.text) return <p className="recorder-empty">Summary is empty.</p>;
 	return (
@@ -965,7 +986,20 @@ function ApprovalRow({
 	const list = d.reviewer_emails ?? [];
 	const allowed = role === "owner" || role === "admin" || list.length === 0 || list.includes(email);
 	const act = useMutation({
-		mutationFn: (op: "approve" | "reject") => api.post(`/jobs/${d.job_id}/${op}`),
+		mutationFn: async (op: "approve" | "reject") => {
+			if (op === "approve") {
+				return unwrap(
+					await client.POST("/jobs/{id}/approve", {
+						params: { path: { id: d.job_id } },
+					}),
+				);
+			}
+			return unwrap(
+				await client.POST("/jobs/{id}/reject", {
+					params: { path: { id: d.job_id } },
+				}),
+			);
+		},
 		onSuccess: () => {
 			onDone();
 			qc.invalidateQueries({ queryKey: ["deployments"] });

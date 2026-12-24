@@ -2,7 +2,7 @@ import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tansta
 import { useMemo, useState, type KeyboardEvent } from "react";
 import { Link, useOutletContext, useSearchParams } from "react-router-dom";
 import { Pause, Play, RotateCw, Search, X } from "lucide-react";
-import { api } from "../lib/api";
+import { client, unwrap } from "../lib/client";
 import {
 	fmtSecs,
 	groupRunsByPush,
@@ -17,7 +17,7 @@ import {
 	type PushGroup,
 } from "../lib/fan-adapter";
 import { refName, relTime, shortSha } from "../lib/format";
-import type { Job, Project, QueuedJob, Run, Runner } from "../lib/types";
+import type { Job, Run } from "../lib/types";
 import type { ShellContext } from "../components/layout";
 import { useRunDetails } from "../components/fingerprint";
 import { ProjectTile, RunGlyph, StateNode, STATE_WORD, Swatch } from "../components/fan/marks";
@@ -48,8 +48,6 @@ const CLASSIFICATIONS = [
 	"script_failure",
 ];
 
-type RunsResponse = { runs: Run[]; total: number; counts?: Record<string, number> };
-
 export function RunsPage() {
 	const qc = useQueryClient();
 	const { openRun, paused, togglePlayback, pollMs } = useOutletContext<ShellContext>();
@@ -63,19 +61,24 @@ export function RunsPage() {
 	const [pickedPushId, setPickedPushId] = useState<string | null>(null);
 
 	const active = TABS.find((t) => t.key === tab) ?? TABS[0]!;
-	const filterQuery = new URLSearchParams({ limit: String(PAGE_SIZE), offset: "0" });
-	if (active.status) filterQuery.set("status", active.status);
-	if (active.conclusion) filterQuery.set("conclusion", active.conclusion);
-	if (project) filterQuery.set("project", project);
-	if (day) filterQuery.set("day", day);
-	if (classification) filterQuery.set("classification", classification);
-
 	const { data, isLoading, fetchNextPage, hasNextPage, isFetchingNextPage } = useInfiniteQuery({
 		queryKey: ["runs", "all", tab, project, day, classification],
-		queryFn: ({ pageParam }) => {
-			const q = new URLSearchParams(filterQuery);
-			q.set("offset", String(pageParam));
-			return api.get<RunsResponse>(`/runs?${q}`);
+		queryFn: async ({ pageParam }) => {
+			const query: {
+				limit: number;
+				offset: number;
+				status?: string;
+				conclusion?: string;
+				project?: string;
+				day?: string;
+				classification?: string;
+			} = { limit: PAGE_SIZE, offset: pageParam };
+			if (active.status) query.status = active.status;
+			if (active.conclusion) query.conclusion = active.conclusion;
+			if (project) query.project = project;
+			if (day) query.day = day;
+			if (classification) query.classification = classification;
+			return unwrap(await client.GET("/runs", { params: { query } }));
 		},
 		initialPageParam: 0,
 		getNextPageParam: (last, pages) => {
@@ -86,16 +89,17 @@ export function RunsPage() {
 	});
 	const { data: projectList } = useQuery({
 		queryKey: ["projects"],
-		queryFn: () => api.get<{ projects: Project[] }>("/projects"),
+		queryFn: async () => unwrap(await client.GET("/projects")),
 	});
 	const { data: runnersData } = useQuery({
 		queryKey: ["runners"],
-		queryFn: () => api.get<{ runners: Runner[] }>("/runners"),
+		queryFn: async () => unwrap(await client.GET("/runners")),
 		refetchInterval: pollMs(8000),
 	});
 	const { data: queueData } = useQuery({
 		queryKey: ["queue"],
-		queryFn: () => api.get<{ jobs: QueuedJob[] }>("/jobs?status=queued"),
+		queryFn: async () =>
+			unwrap(await client.GET("/jobs", { params: { query: { status: "queued" } } })),
 		refetchInterval: pollMs(4000),
 	});
 
@@ -155,28 +159,42 @@ export function RunsPage() {
 	const queued = queueData?.jobs ?? [];
 
 	const clearCancelled = useMutation({
-		mutationFn: () =>
-			api.post<{ cleared: number }>(
-				`/runs/clear-cancelled${project ? `?project=${encodeURIComponent(project)}` : ""}`,
-			),
+		mutationFn: async () => {
+			if (project) {
+				return unwrap(
+					await client.POST("/runs/clear-cancelled", {
+						params: { query: { project } },
+					}),
+				);
+			}
+			return unwrap(await client.POST("/runs/clear-cancelled"));
+		},
 		onSuccess: () => qc.invalidateQueries({ queryKey: ["runs"] }),
 	});
 	const approveRun = useMutation({
-		mutationFn: (id: string) => api.post(`/runs/${id}/approve`),
+		mutationFn: async (id: string) =>
+			unwrap(await client.POST("/runs/{id}/approve", { params: { path: { id } } })),
 		onSuccess: () => {
 			qc.invalidateQueries({ queryKey: ["runs"] });
 			qc.invalidateQueries({ queryKey: ["overview"] });
 		},
 	});
 	const cancelRun = useMutation({
-		mutationFn: (id: string) => api.post(`/runs/${id}/cancel`),
+		mutationFn: async (id: string) =>
+			unwrap(await client.POST("/runs/{id}/cancel", { params: { path: { id } } })),
 		onSuccess: () => {
 			qc.invalidateQueries({ queryKey: ["runs"] });
 			qc.invalidateQueries({ queryKey: ["queue"] });
 		},
 	});
 	const rerunFailed = useMutation({
-		mutationFn: (id: string) => api.post(`/runs/${id}/rerun`, { failed: true }),
+		mutationFn: async (id: string) =>
+			unwrap(
+				await client.POST("/runs/{id}/rerun", {
+					params: { path: { id } },
+					body: { failed: true },
+				}),
+			),
 		onSuccess: () => {
 			qc.invalidateQueries({ queryKey: ["runs"] });
 			qc.invalidateQueries({ queryKey: ["overview"] });

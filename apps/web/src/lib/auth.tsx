@@ -1,6 +1,6 @@
 import { createContext, useContext, type ReactNode } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { api } from "./api";
+import { client, unwrap } from "./client";
 import type { User } from "./types";
 
 interface AuthState {
@@ -25,7 +25,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 		queryKey: ["me"],
 		queryFn: async () => {
 			try {
-				const res = await api.get<{ user: User; prefs?: Record<string, unknown> }>("/auth/me");
+				const res = unwrap(await client.GET("/auth/me"));
 				return { user: res.user, prefs: res.prefs ?? {} };
 			} catch {
 				return null;
@@ -40,11 +40,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 		prefs: data?.prefs ?? null,
 		loading: isLoading,
 		login: async (email, password) => {
-			await api.post("/auth/login", { email, password });
+			unwrap(await client.POST("/auth/login", { body: { email, password } }));
 			await qc.invalidateQueries({ queryKey: ["me"] });
 		},
 		logout: async () => {
-			await api.post("/auth/logout");
+			unwrap(await client.POST("/auth/logout"));
 			qc.clear();
 		},
 	};

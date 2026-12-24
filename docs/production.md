@@ -41,7 +41,7 @@ diffs with a large security delta.
 | --- | --- | --- |
 | No SSO/OIDC | Local argon2id only (ADR-002). The biggest real enterprise blocker | Scoped in `docs/sso-oidc.md` (generic OIDC, Dex/Keycloak/Authentik, group→role onto `org_members`, local break-glass, JIT with `email_verified` link guard). Implementation waits on an IdP choice — do not build against a hypothetical provider |
 | Multi-org switching & UI | Store/API tenant isolation enforced (`#368`); `orgs`/`org_members` exist; no org switching or creation UI yet | Multi-org API + UI switcher + exhaustive two-org isolation test tracked in `ROADMAP.md` `R7.2` |
-| ~~No OpenAPI contract~~ | **DONE** - `openapi.yaml` (OpenAPI 3.1) enforced by `TestOpenAPIRouteParity`; `apps/web/src/lib/api.gen.ts` generated via `openapi-typescript` + `openapi-fetch` (`apps/web/src/lib/client.ts`) | Remaining: migrate 18 remaining frontend files off `apps/web/src/lib/api.ts` (`ROADMAP.md` `R2.1`) |
+| OpenAPI contract | **DONE** - `openapi.yaml` (OpenAPI 3.1) enforced by `TestOpenAPIRouteParity`; `apps/web/src/lib/api.gen.ts` generated via `openapi-typescript` + `openapi-fetch` (`apps/web/src/lib/client.ts`); all web routes and components consume the generated client (`R2.1`) with a CI freshness check | - |
 | ~~Audit log has no export or retention knob~~ | **DONE** — `GET /audit/export?from=&to=` streams JSONL (admin, RFC3339/YYYY-MM-DD bounds, oldest-first); `KERN_AUDIT_RETENTION` (default 365d) sweeps `audit_events` in the hourly retention pass | — |
 | ~~MCP endpoint in flight~~ | **DONE** — merged as PR #36; scope/role gates applied in the same PR as HTTP enforcement | — |
 

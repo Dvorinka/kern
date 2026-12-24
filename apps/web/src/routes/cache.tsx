@@ -1,8 +1,8 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
 import { Trash2 } from "lucide-react";
-import { api } from "../lib/api";
-import type { CacheEntry, Project } from "../lib/types";
+import { client, unwrap } from "../lib/client";
+import type { CacheEntry } from "../lib/types";
 import { Button, PageHeader, Spinner } from "../components/ui";
 import { WorkspaceNav } from "../components/fan/workspace-nav";
 import { bytes, projectColor, relTime } from "../lib/format";
@@ -12,18 +12,15 @@ export function CachePage() {
 	const { data, isLoading } = useQuery({
 		queryKey: ["cache"],
 		// stats cover the whole store — the entry list is a bounded window
-		queryFn: () =>
-			api.get<{
-				entries: CacheEntry[];
-				stats: { count: number; bytes: number; largest: number; projects: number };
-			}>("/cache"),
+		queryFn: async () => unwrap(await client.GET("/cache")),
 	});
 	const { data: projects } = useQuery({
 		queryKey: ["projects"],
-		queryFn: () => api.get<{ projects: Project[] }>("/projects"),
+		queryFn: async () => unwrap(await client.GET("/projects")),
 	});
 	const remove = useMutation({
-		mutationFn: (id: string) => api.del(`/cache/${id}`),
+		mutationFn: async (id: string) =>
+			unwrap(await client.DELETE("/cache/{id}", { params: { path: { id } } })),
 		onSuccess: () => qc.invalidateQueries({ queryKey: ["cache"] }),
 	});
 

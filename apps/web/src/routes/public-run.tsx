@@ -1,55 +1,19 @@
 import { useEffect, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Link, useParams } from "react-router-dom";
-import { ApiError, api } from "../lib/api";
+import { ApiError, client, unwrap } from "../lib/client";
+import type { PublicRunResponse } from "../lib/types";
 import { PageHeader, Spinner } from "../components/ui";
 import { StatusPill, StatusSq } from "../components/status";
 import { jobTint } from "../components/fingerprint";
 import { catColor, duration, projectColor, relTime, refName, shortSha } from "../lib/format";
 
-interface PublicStep {
-	number: number;
-	name: string;
-	status: string;
-	conclusion: string;
-	started_at: string | null;
-	completed_at: string | null;
-	diagnosis?: { kind: string; summary: string; suggestion: string };
-}
-
-interface PublicJob {
-	name: string;
-	status: string;
-	conclusion: string;
-	started_at: string | null;
-	completed_at: string | null;
-	steps: PublicStep[];
-}
-
-interface PublicPayload {
-	run: {
-		id: string;
-		run_number: number;
-		workflow_name: string;
-		event: string;
-		ref: string;
-		sha: string;
-		commit_message: string;
-		actor?: string;
-		status: string;
-		conclusion: string;
-		project_slug: string;
-		started_at: string | null;
-		completed_at: string | null;
-	};
-	jobs: PublicJob[];
-}
-
 export function PublicRunPage() {
 	const { id } = useParams<{ id: string }>();
 	const { data, isLoading, error } = useQuery({
 		queryKey: ["public-run", id],
-		queryFn: () => api.get<PublicPayload>(`/public/runs/${id}`),
+		queryFn: async () =>
+			unwrap(await client.GET("/public/runs/{id}", { params: { path: { id: id ?? "" } } })),
 		retry: false,
 		refetchInterval: (q) => {
 			const s = q.state.data?.run.status;
@@ -94,7 +58,7 @@ function useNow(active: boolean) {
 	return now;
 }
 
-function runElapsed(run: PublicPayload["run"], now: number) {
+function runElapsed(run: PublicRunResponse["run"], now: number) {
 	if (!run.started_at) return "—";
 	const end = run.completed_at ? new Date(run.completed_at).getTime() : now;
 	const ms = Math.max(0, end - new Date(run.started_at).getTime());
@@ -106,7 +70,7 @@ function runElapsed(run: PublicPayload["run"], now: number) {
 			: `${s}s`;
 }
 
-function PublicBody({ data }: { data: PublicPayload }) {
+function PublicBody({ data }: { data: PublicRunResponse }) {
 	const { run, jobs } = data;
 	const live = run.status === "in_progress" || run.status === "queued";
 	const now = useNow(live);

@@ -58,6 +58,12 @@ jobs:
       - name: install dependencies
         working-directory: apps/web
         run: pnpm install --frozen-lockfile
+      - name: openapi client freshness
+        working-directory: apps/web
+        run: |
+          # openapi-typescript's peer range is TypeScript 5.x; pin TS 5 for codegen.
+          npx -y -p openapi-typescript@7.13.0 -p typescript@5.9.3 openapi-typescript ../../openapi.yaml -o /tmp/kern-api.gen.ts
+          diff -u src/lib/api.gen.ts /tmp/kern-api.gen.ts
       - name: lint
         working-directory: apps/web
         run: pnpm lint --threads=1

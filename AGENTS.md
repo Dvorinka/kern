@@ -71,7 +71,7 @@ Settled architecture (authoritative - supersedes earlier notes in `project.md`):
 6. **Migrations (goose):** Schema changes happen ONLY via a new sequential numbered goose SQL file under `migrations/` (next free number is `0051`). Migrations are forward-only in production. Any plpgsql `$$` function body MUST be wrapped in `-- +goose StatementBegin` and `-- +goose StatementEnd` (`TestDollarQuotedBodiesUseStatementBlocks` enforces this).
 7. **OpenAPI contract:** Every route added or modified in `internal/api/api.go` MUST be updated in `openapi.yaml` (`TestOpenAPIRouteParity` fails CI otherwise). Regenerate `apps/web/src/lib/api.gen.ts` whenever `openapi.yaml` changes:
    ```sh
-   cd apps/web && npx openapi-typescript ../../openapi.yaml -o src/lib/api.gen.ts
+   cd apps/web && npx -y -p openapi-typescript@7.13.0 -p typescript@5.9.3 openapi-typescript ../../openapi.yaml -o src/lib/api.gen.ts
    ```
 8. **Public repository hygiene:** `Dvorinka/kern` is PUBLIC. NEVER commit private hostnames, hypervisor/container/VM IDs, LAN or mesh IP addresses (for example RFC1918 or overlay ranges), private email addresses, API tokens, keys, or personal workstation paths. Describe production findings in generic architectural terms.
 9. **Formatting and git rules:**
@@ -150,6 +150,7 @@ Circuit breaker: If a verification check fails twice on the same root cause, sto
 | `oxfmt` config | `apps/web/.oxfmtrc.json` carries the repo style (tabs, double quotes, semicolons, 100-col, trailing commas); generated `apps/web/src/lib/api.gen.ts` and `apps/web/src/lib/world-land.ts` are ignored. Run `pnpm format:check` from `apps/web` before committing UI or docs changes. |
 | `GET /api/v1/exec/:id` RBAC | Admin-only on the `admin` group (admin role + admin token scope), covered by `TestExecRBAC`; keep create/read/stdin/cancel admin-gated. |
 | `TestOpenAPIRouteParity` | Every Gin route in `internal/api/api.go` (stripped of `/api/v1`, `:param` converted to `{param}`) must exist under the matching HTTP method in `openapi.yaml`. |
+| `openapi-typescript` peer TypeScript | `openapi-typescript` 7.13 declares a `typescript` ^5.x peer while the app builds on TypeScript 7; use the pinned TypeScript 5 regeneration command in Section 2 (the CI `web` job runs the same freshness diff). |
 | `buildx` builder metadata | Never let runner cache GC delete `_cache/buildx`; jobs expect `BUILDX_BUILDER=kern` to self-heal if missing. |
 | `GHCR_TOKEN` vs `GITHUB_TOKEN` | GitHub App installation tokens (`ghs_*`) cannot push container packages to GHCR. Keep `secrets.GHCR_TOKEN \|\| secrets.GITHUB_TOKEN` (PAT-first order). |
 | Public docs/issues | Never paste real production IPs, hypervisor hostnames, container/VM IDs, tokens, or emails into repo files, issues, or PRs. |

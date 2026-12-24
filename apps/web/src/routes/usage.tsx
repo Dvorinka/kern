@@ -1,7 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { Link, useNavigate } from "react-router-dom";
 import { useMemo, useState } from "react";
-import { api } from "../lib/api";
+import { client, unwrap } from "../lib/client";
 import type { UsageResponse } from "../lib/types";
 import { ActivityMap } from "../components/activitymap";
 import { WorkspaceNav } from "../components/fan/workspace-nav";
@@ -27,11 +27,12 @@ export function UsagePage() {
 	const [days, setDays] = useState(30);
 	const { data, isLoading } = useQuery({
 		queryKey: ["usage", days],
-		queryFn: () => api.get<UsageResponse>(`/usage?days=${days}`),
+		queryFn: async () => unwrap(await client.GET("/usage", { params: { query: { days } } })),
 	});
 	const { data: dayCounts } = useQuery({
 		queryKey: ["day-counts", 98],
-		queryFn: () => api.get<{ days: import("../lib/types").DayCount[] }>("/runs/day-counts?days=98"),
+		queryFn: async () =>
+			unwrap(await client.GET("/runs/day-counts", { params: { query: { days: 98 } } })),
 	});
 	const dayTotals = (dayCounts?.days ?? []).reduce((m, c) => {
 		const t = m.get(c.day) ?? { date: c.day, total: 0, failed: 0, cancelled: 0, live: 0 };

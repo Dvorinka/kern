@@ -17,8 +17,8 @@ import {
 	X,
 	Zap,
 } from "lucide-react";
-import { api } from "../lib/api";
-import type { ActiveJobSummary, FleetMapResponse, Runner } from "../lib/types";
+import { client, unwrap } from "../lib/client";
+import type { ActiveJobSummary, Runner } from "../lib/types";
 import type { ShellContext } from "../components/layout";
 import { Button, EmptyState, Input, RunnerIcon, Spinner, cn } from "../components/ui";
 import { CopyButton } from "../components/fan/dialog";
@@ -72,17 +72,17 @@ export function RunnersPage() {
 
 	const { data, isLoading } = useQuery({
 		queryKey: ["runners"],
-		queryFn: () => api.get<{ runners: Runner[] }>("/runners"),
+		queryFn: async () => unwrap(await client.GET("/runners")),
 		refetchInterval: pollMs(5000),
 	});
 	const { data: mapData } = useQuery({
 		queryKey: ["fleetmap"],
-		queryFn: () => api.get<FleetMapResponse>("/instance/map"),
+		queryFn: async () => unwrap(await client.GET("/instance/map")),
 		refetchInterval: pollMs(10_000),
 	});
 	const { data: settings } = useQuery({
 		queryKey: ["settings"],
-		queryFn: () => api.get<{ self_heal: string }>("/settings"),
+		queryFn: async () => unwrap(await client.GET("/settings")),
 	});
 
 	const allRunners = useMemo(() => data?.runners ?? [], [data]);
@@ -125,26 +125,43 @@ export function RunnersPage() {
 	}, [menuOpen]);
 
 	const setHeal = useMutation({
-		mutationFn: (v: string) => api.put("/settings", { self_heal: v }),
+		mutationFn: async (v: "off" | "approve" | "auto") =>
+			unwrap(await client.PUT("/settings", { body: { self_heal: v } })),
 		onSuccess: () => qc.invalidateQueries({ queryKey: ["settings"] }),
 	});
 	const setUpdate = useMutation({
-		mutationFn: (v: { id: string; on: boolean }) =>
-			api.post(`/runners/${v.id}/auto-update`, { enabled: v.on }),
+		mutationFn: async (v: { id: string; on: boolean }) =>
+			unwrap(
+				await client.POST("/runners/{id}/auto-update", {
+					params: { path: { id: v.id } },
+					body: { enabled: v.on },
+				}),
+			),
 		onSuccess: () => qc.invalidateQueries({ queryKey: ["runners"] }),
 	});
 	const setWake = useMutation({
-		mutationFn: (v: { id: string; on: boolean }) =>
-			api.patch(`/runners/${v.id}`, { wake_on_demand: v.on }),
+		mutationFn: async (v: { id: string; on: boolean }) =>
+			unwrap(
+				await client.PATCH("/runners/{id}", {
+					params: { path: { id: v.id } },
+					body: { wake_on_demand: v.on },
+				}),
+			),
 		onSuccess: () => qc.invalidateQueries({ queryKey: ["runners"] }),
 	});
 	const drain = useMutation({
-		mutationFn: (v: { id: string; draining: boolean }) =>
-			api.post(`/runners/${v.id}/drain`, { draining: v.draining }),
+		mutationFn: async (v: { id: string; draining: boolean }) =>
+			unwrap(
+				await client.POST("/runners/{id}/drain", {
+					params: { path: { id: v.id } },
+					body: { draining: v.draining },
+				}),
+			),
 		onSuccess: () => qc.invalidateQueries({ queryKey: ["runners"] }),
 	});
 	const remove = useMutation({
-		mutationFn: (id: string) => api.del(`/runners/${id}`),
+		mutationFn: async (id: string) =>
+			unwrap(await client.DELETE("/runners/{id}", { params: { path: { id } } })),
 		onSuccess: () => {
 			setSelectedId(null);
 			qc.invalidateQueries({ queryKey: ["runners"] });
@@ -153,11 +170,17 @@ export function RunnersPage() {
 	const bulk = useMutation({
 		mutationFn: async (v: { ids: string[]; op: "drain" | "undrain" | "delete" }) => {
 			await Promise.all(
-				v.ids.map((id) =>
-					v.op === "delete"
-						? api.del(`/runners/${id}`)
-						: api.post(`/runners/${id}/drain`, { draining: v.op === "drain" }),
-				),
+				v.ids.map(async (id) => {
+					if (v.op === "delete") {
+						return unwrap(await client.DELETE("/runners/{id}", { params: { path: { id } } }));
+					}
+					return unwrap(
+						await client.POST("/runners/{id}/drain", {
+							params: { path: { id } },
+							body: { draining: v.op === "drain" },
+						}),
+					);
+				}),
 			);
 		},
 		onSuccess: () => {
@@ -322,7 +345,7 @@ export function RunnersPage() {
 								aria-label="Org self-heal mode"
 								value={settings?.self_heal ?? "off"}
 								disabled={setHeal.isPending}
-								onChange={(e) => setHeal.mutate(e.target.value)}
+								onChange={(e) => setHeal.mutate(e.target.value as "off" | "approve" | "auto")}
 							>
 								<option value="off">off</option>
 								<option value="auto">auto</option>
@@ -1002,11 +1025,11 @@ function EnrollCard({ onDone }: { onDone: () => void }) {
 	const [autoUpdate, setAutoUpdate] = useState(true);
 	const [envDraft, setEnvDraft] = useState("");
 	const mint = useMutation({
-		mutationFn: (body: {
+		mutationFn: async (body: {
 			name: string;
 			ttl_minutes: number;
 			config?: { auto_update?: boolean; env?: Record<string, string> };
-		}) => api.post<{ token: string }>("/enroll-tokens", body),
+		}) => unwrap(await client.POST("/enroll-tokens", { body })),
 		onSuccess: (res, body) =>
 			setMinted({ token: res.token, name: body.name, autoUpdate: !!body.config?.auto_update }),
 	});
@@ -1128,7 +1151,13 @@ function EnvEditor({ runner, onDone }: { runner: Runner; onDone: () => void }) {
 			.join("\n"),
 	);
 	const save = useMutation({
-		mutationFn: (env: Record<string, string>) => api.patch(`/runners/${runner.id}`, { env }),
+		mutationFn: async (env: Record<string, string>) =>
+			unwrap(
+				await client.PATCH("/runners/{id}", {
+					params: { path: { id: runner.id } },
+					body: { env },
+				}),
+			),
 		onSuccess: () => {
 			qc.invalidateQueries({ queryKey: ["runners"] });
 			onDone();
@@ -1196,11 +1225,9 @@ function GeoEditor({ runner, onDone }: { runner: Runner; onDone: () => void }) {
 		revTimer.current = setTimeout(() => {
 			void (async () => {
 				try {
-					const r = await fetch(`/api/v1/geo/reverse?lat=${la}&lon=${ln}`, {
-						credentials: "same-origin",
-					});
-					if (!r.ok) return;
-					const j = (await r.json()) as { address?: Record<string, string> };
+					const j = unwrap(
+						await client.GET("/geo/reverse", { params: { query: { lat: la, lon: ln } } }),
+					);
 					const a = j.address ?? {};
 					setCity(a.city ?? a.town ?? a.village ?? a.municipality ?? a.county ?? a.state ?? "");
 					setCountry(a.country ?? "");
@@ -1212,7 +1239,19 @@ function GeoEditor({ runner, onDone }: { runner: Runner; onDone: () => void }) {
 	};
 
 	const save = useMutation({
-		mutationFn: (body: Record<string, unknown>) => api.patch(`/runners/${runner.id}/geo`, body),
+		mutationFn: async (body: {
+			lat?: number;
+			lng?: number;
+			city?: string;
+			country?: string;
+			auto?: boolean;
+		}) =>
+			unwrap(
+				await client.PATCH("/runners/{id}/geo", {
+					params: { path: { id: runner.id } },
+					body,
+				}),
+			),
 		onSuccess: () => {
 			qc.invalidateQueries({ queryKey: ["runners"] });
 			qc.invalidateQueries({ queryKey: ["fleetmap"] });
@@ -1339,7 +1378,13 @@ function IconEditor({ runner, onDone }: { runner: Runner; onDone: () => void }) 
 	const [inputErr, setInputErr] = useState<string | null>(null);
 	const recents = recentIcons().filter((x) => !ICON_PRESETS.includes(x));
 	const save = useMutation({
-		mutationFn: (icon: string) => api.patch(`/runners/${runner.id}`, { icon }),
+		mutationFn: async (icon: string) =>
+			unwrap(
+				await client.PATCH("/runners/{id}", {
+					params: { path: { id: runner.id } },
+					body: { icon },
+				}),
+			),
 		onSuccess: (_res, icon) => {
 			pushRecentIcon(icon);
 			qc.invalidateQueries({ queryKey: ["runners"] });

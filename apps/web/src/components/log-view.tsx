@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { cn } from "./ui";
+import { client } from "../lib/client";
 
 // Live step log viewer. Streams via SSE while the step runs; falls back to a
 // single read for finished steps. ANSI codes are stripped for display.
@@ -190,20 +191,22 @@ export function LogView({
 
 		const load = async () => {
 			if (!active) {
-				const res = await fetch(`/api/v1/steps/${stepId}/logs`, { credentials: "same-origin" });
+				const res = await client.GET("/steps/{stepID}/logs", {
+					params: { path: { stepID: stepId } },
+				});
 				if (cancelled) return;
-				if (res.ok) {
-					const d = await res.json();
-					setText(d.text ?? "");
-					appendText(d.text ?? "");
-					flushPending();
-					// The endpoint caps at 256 KiB — flag truncation and offer
-					// paged continuation instead of silently dropping the rest.
-					if ((d.size ?? 0) > (d.next_offset ?? 0)) {
-						setTrunc({ next: d.next_offset, size: d.size });
-					}
-				} else {
-					setErr(`log load failed (${res.status})`);
+				if (res.error !== undefined || !res.response.ok || !res.data) {
+					setErr(`log load failed (${res.response.status})`);
+					return;
+				}
+				const d = res.data;
+				setText(d.text ?? "");
+				appendText(d.text ?? "");
+				flushPending();
+				// The endpoint caps at 256 KiB — flag truncation and offer
+				// paged continuation instead of silently dropping the rest.
+				if ((d.size ?? 0) > (d.next_offset ?? 0)) {
+					setTrunc({ next: d.next_offset, size: d.size });
 				}
 				return;
 			}
@@ -366,14 +369,14 @@ export function LogView({
 	// appends the next server-side window until the log is complete.
 	const loadMore = async () => {
 		if (!trunc) return;
-		const res = await fetch(`/api/v1/steps/${stepId}/logs?offset=${trunc.next}`, {
-			credentials: "same-origin",
+		const res = await client.GET("/steps/{stepID}/logs", {
+			params: { path: { stepID: stepId }, query: { offset: trunc.next } },
 		});
-		if (!res.ok) {
-			setErr(`log load failed (${res.status})`);
+		if (res.error !== undefined || !res.response.ok || !res.data) {
+			setErr(`log load failed (${res.response.status})`);
 			return;
 		}
-		const d = await res.json();
+		const d = res.data;
 		setText((t) => t + (d.text ?? ""));
 		appendText(d.text ?? "");
 		setTrunc((d.size ?? 0) > (d.next_offset ?? 0) ? { next: d.next_offset, size: d.size } : null);

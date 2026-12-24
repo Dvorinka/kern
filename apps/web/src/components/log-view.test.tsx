@@ -12,11 +12,13 @@ describe("LogView", () => {
 			"plain \u001b[31mred\u001b[0m line\n##[group]Build stage\n##[error]boom\n##[endgroup]\n";
 		vi.stubGlobal(
 			"fetch",
-			vi.fn(async () => ({
-				ok: true,
-				status: 200,
-				json: async () => ({ text, size: 512, next_offset: 256 }),
-			})),
+			vi.fn(
+				async () =>
+					new Response(JSON.stringify({ text, size: 512, next_offset: 256 }), {
+						status: 200,
+						headers: { "Content-Type": "application/json" },
+					}),
+			),
 		);
 
 		render(<LogView stepId="step-1" active={false} header="build" />);

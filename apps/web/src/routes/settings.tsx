@@ -4,10 +4,25 @@ import { Check, Copy, PlugZap, RefreshCw, Trash2 } from "lucide-react";
 import { Link, useOutletContext } from "react-router-dom";
 import type { DensityChoice, RefreshChoice, ShellContext, ThemeChoice } from "../components/layout";
 import { WorkspaceNav } from "../components/fan/workspace-nav";
-import { api } from "../lib/api";
 import { client, unwrap } from "../lib/client";
 import { connectGitHubApp } from "../lib/github";
-import type { APIToken, AuditEvent, Member, UpdateInfo } from "../lib/types";
+import type { Member } from "../lib/types";
+
+type Role = Member["role"];
+type OrgSettingsPatch = {
+	self_heal?: "off" | "approve" | "auto";
+	public_ci?: "on" | "off";
+	auto_update?: "on" | "off";
+	auto_concurrency?: "on" | "off";
+	runner_autostart?: "on" | "off";
+	disk_alert_pct?: string;
+	max_transient_retries?: string;
+	notify_url?: string;
+	notify_secret?: string;
+	notify_events?: string;
+	notify_format?: "kern" | "slack";
+	toolset?: string;
+};
 import {
 	Button,
 	Card,
@@ -220,20 +235,19 @@ function AppearanceCard() {
 function SettingsStatus() {
 	const gh = useQuery({
 		queryKey: ["github-app"],
-		queryFn: () =>
-			api.get<{ env_app: { app_id: string } | null; apps: { id: string }[] }>("/github-app/status"),
+		queryFn: async () => unwrap(await client.GET("/github-app/status")),
 	});
 	const members = useQuery({
 		queryKey: ["members"],
-		queryFn: () => api.get<{ members: Member[] }>("/members"),
+		queryFn: async () => unwrap(await client.GET("/members")),
 	});
 	const tokens = useQuery({
 		queryKey: ["tokens"],
-		queryFn: () => api.get<{ tokens: APIToken[] }>("/auth/tokens"),
+		queryFn: async () => unwrap(await client.GET("/auth/tokens")),
 	});
 	const update = useQuery({
 		queryKey: ["update"],
-		queryFn: () => api.get<UpdateInfo>("/instance/update"),
+		queryFn: async () => unwrap(await client.GET("/instance/update")),
 	});
 	const ghConnected = Boolean(gh.data?.env_app) || (gh.data?.apps.length ?? 0) > 0;
 	const cells = [
@@ -279,24 +293,16 @@ function SettingsStatus() {
 	);
 }
 
-type GitHubAppRow = {
-	id: string;
-	slug: string;
-	name: string;
-	html_url: string;
-	created_at: string;
-};
-
 function GitHubCard() {
 	const qc = useQueryClient();
 	const { data, isLoading } = useQuery({
 		queryKey: ["github-app"],
-		queryFn: () =>
-			api.get<{ env_app: { app_id: string } | null; apps: GitHubAppRow[] }>("/github-app/status"),
+		queryFn: async () => unwrap(await client.GET("/github-app/status")),
 	});
 	const connect = useMutation({ mutationFn: connectGitHubApp });
 	const disconnect = useMutation({
-		mutationFn: (id: string) => api.del(`/github-app/${id}`),
+		mutationFn: async (id: string) =>
+			unwrap(await client.DELETE("/github-app/{id}", { params: { path: { id } } })),
 		onSuccess: () => qc.invalidateQueries({ queryKey: ["github-app"] }),
 	});
 	const apps = data?.apps ?? [];
@@ -376,10 +382,11 @@ function PublicCICard() {
 	const qc = useQueryClient();
 	const { data } = useQuery({
 		queryKey: ["settings"],
-		queryFn: () => api.get<{ self_heal: string; public_ci: string }>("/settings"),
+		queryFn: async () => unwrap(await client.GET("/settings")),
 	});
 	const setPublic = useMutation({
-		mutationFn: (v: string) => api.put("/settings", { public_ci: v }),
+		mutationFn: async (v: "on" | "off") =>
+			unwrap(await client.PUT("/settings", { body: { public_ci: v } })),
 		onSuccess: () => qc.invalidateQueries({ queryKey: ["settings"] }),
 	});
 	return (
@@ -395,7 +402,7 @@ function PublicCICard() {
 					aria-label="Public runs"
 					value={data?.public_ci ?? "off"}
 					disabled={setPublic.isPending}
-					onChange={(e) => setPublic.mutate(e.target.value)}
+					onChange={(e) => setPublic.mutate(e.target.value as "on" | "off")}
 				>
 					<option value="off">off</option>
 					<option value="on">on</option>
@@ -412,10 +419,11 @@ function SelfHealCard() {
 	const qc = useQueryClient();
 	const { data } = useQuery({
 		queryKey: ["settings"],
-		queryFn: () => api.get<{ self_heal: string; public_ci: string }>("/settings"),
+		queryFn: async () => unwrap(await client.GET("/settings")),
 	});
 	const setHeal = useMutation({
-		mutationFn: (v: string) => api.put("/settings", { self_heal: v }),
+		mutationFn: async (v: "off" | "approve" | "auto") =>
+			unwrap(await client.PUT("/settings", { body: { self_heal: v } })),
 		onSuccess: () => {
 			qc.invalidateQueries({ queryKey: ["settings"] });
 			qc.invalidateQueries({ queryKey: ["notifications"] });
@@ -439,7 +447,7 @@ function SelfHealCard() {
 					aria-label="Self-heal"
 					value={data?.self_heal ?? "off"}
 					disabled={setHeal.isPending}
-					onChange={(e) => setHeal.mutate(e.target.value)}
+					onChange={(e) => setHeal.mutate(e.target.value as "off" | "approve" | "auto")}
 				>
 					<option value="off">off</option>
 					<option value="approve">approve</option>
@@ -457,16 +465,10 @@ function SchedulingCard() {
 	const qc = useQueryClient();
 	const { data } = useQuery({
 		queryKey: ["settings"],
-		queryFn: () =>
-			api.get<{
-				auto_concurrency: string;
-				max_transient_retries: string;
-				disk_alert_pct: string;
-				toolset: string;
-			}>("/settings"),
+		queryFn: async () => unwrap(await client.GET("/settings")),
 	});
 	const save = useMutation({
-		mutationFn: (body: Record<string, string>) => api.put("/settings", body),
+		mutationFn: async (body: OrgSettingsPatch) => unwrap(await client.PUT("/settings", { body })),
 		onSuccess: () => qc.invalidateQueries({ queryKey: ["settings"] }),
 	});
 	return (
@@ -486,7 +488,7 @@ function SchedulingCard() {
 					aria-label="Auto-concurrency"
 					value={data?.auto_concurrency ?? "on"}
 					disabled={save.isPending}
-					onChange={(e) => save.mutate({ auto_concurrency: e.target.value })}
+					onChange={(e) => save.mutate({ auto_concurrency: e.target.value as "on" | "off" })}
 				>
 					<option value="on">on</option>
 					<option value="off">off</option>
@@ -569,11 +571,11 @@ function AutoUpdateCard() {
 	const qc = useQueryClient();
 	const { data } = useQuery({
 		queryKey: ["settings"],
-		queryFn: () =>
-			api.get<{ self_heal: string; public_ci: string; auto_update: string }>("/settings"),
+		queryFn: async () => unwrap(await client.GET("/settings")),
 	});
 	const setAuto = useMutation({
-		mutationFn: (v: string) => api.put("/settings", { auto_update: v }),
+		mutationFn: async (v: "on" | "off") =>
+			unwrap(await client.PUT("/settings", { body: { auto_update: v } })),
 		onSuccess: () => {
 			qc.invalidateQueries({ queryKey: ["settings"] });
 			qc.invalidateQueries({ queryKey: ["update"] });
@@ -597,7 +599,7 @@ function AutoUpdateCard() {
 					aria-label="Automatic updates"
 					value={data?.auto_update ?? "off"}
 					disabled={setAuto.isPending}
-					onChange={(e) => setAuto.mutate(e.target.value)}
+					onChange={(e) => setAuto.mutate(e.target.value as "on" | "off")}
 				>
 					<option value="off">off</option>
 					<option value="on">on</option>
@@ -614,10 +616,11 @@ function WakeOnDemandCard() {
 	const qc = useQueryClient();
 	const { data } = useQuery({
 		queryKey: ["settings"],
-		queryFn: () => api.get<{ runner_autostart: string }>("/settings"),
+		queryFn: async () => unwrap(await client.GET("/settings")),
 	});
 	const setWake = useMutation({
-		mutationFn: (v: string) => api.put("/settings", { runner_autostart: v }),
+		mutationFn: async (v: "on" | "off") =>
+			unwrap(await client.PUT("/settings", { body: { runner_autostart: v } })),
 		onSuccess: () => qc.invalidateQueries({ queryKey: ["settings"] }),
 	});
 	return (
@@ -638,7 +641,7 @@ function WakeOnDemandCard() {
 					aria-label="Wake on demand"
 					value={data?.runner_autostart ?? "on"}
 					disabled={setWake.isPending}
-					onChange={(e) => setWake.mutate(e.target.value)}
+					onChange={(e) => setWake.mutate(e.target.value as "on" | "off")}
 				>
 					<option value="on">on</option>
 					<option value="off">off</option>
@@ -655,11 +658,12 @@ function UpdateCard() {
 	const qc = useQueryClient();
 	const { data } = useQuery({
 		queryKey: ["update"],
-		queryFn: () => api.get<UpdateInfo>("/instance/update"),
+		queryFn: async () => unwrap(await client.GET("/instance/update")),
 		retry: 0,
 	});
 	const refresh = useMutation({
-		mutationFn: () => api.get<UpdateInfo>("/instance/update?refresh=1"),
+		mutationFn: async () =>
+			unwrap(await client.GET("/instance/update", { params: { query: { refresh: "1" } } })),
 		onSuccess: () => qc.invalidateQueries({ queryKey: ["update"] }),
 	});
 	return (
@@ -759,7 +763,7 @@ function auditHref(action: string, target: string): string | null {
 function AuditCard() {
 	const { data, isLoading } = useQuery({
 		queryKey: ["audit"],
-		queryFn: () => api.get<{ events: AuditEvent[] }>("/audit?limit=30"),
+		queryFn: async () => unwrap(await client.GET("/audit", { params: { query: { limit: 30 } } })),
 	});
 	return (
 		<Card className="mb-4">
@@ -801,28 +805,34 @@ function MembersCard() {
 	const qc = useQueryClient();
 	const { data: me } = useQuery({
 		queryKey: ["me"],
-		queryFn: () => api.get<{ user: { id: string; role: string } }>("/auth/me"),
+		queryFn: async () => unwrap(await client.GET("/auth/me")),
 	});
 	const { data, isLoading } = useQuery({
 		queryKey: ["members"],
-		queryFn: () => api.get<{ members: Member[] }>("/members"),
+		queryFn: async () => unwrap(await client.GET("/members")),
 	});
 	const [creating, setCreating] = useState(false);
 	const create = useMutation({
-		mutationFn: (body: { email: string; name: string; password: string; role: string }) =>
-			api.post("/members", body),
+		mutationFn: async (body: { email: string; name: string; password: string; role: Role }) =>
+			unwrap(await client.POST("/members", { body })),
 		onSuccess: () => {
 			setCreating(false);
 			qc.invalidateQueries({ queryKey: ["members"] });
 		},
 	});
 	const setRole = useMutation({
-		mutationFn: ({ id, role }: { id: string; role: string }) =>
-			api.patch(`/members/${id}`, { role }),
+		mutationFn: async ({ id, role }: { id: string; role: Role }) =>
+			unwrap(
+				await client.PATCH("/members/{id}", {
+					params: { path: { id } },
+					body: { role },
+				}),
+			),
 		onSuccess: () => qc.invalidateQueries({ queryKey: ["members"] }),
 	});
 	const del = useMutation({
-		mutationFn: (id: string) => api.del(`/members/${id}`),
+		mutationFn: async (id: string) =>
+			unwrap(await client.DELETE("/members/{id}", { params: { path: { id } } })),
 		onSuccess: () => qc.invalidateQueries({ queryKey: ["members"] }),
 	});
 
@@ -833,7 +843,7 @@ function MembersCard() {
 			email: String(fd.get("email")).trim(),
 			name: String(fd.get("name")).trim(),
 			password: String(fd.get("password")),
-			role: String(fd.get("role")),
+			role: String(fd.get("role")) as Role,
 		});
 		e.currentTarget.reset();
 	};
@@ -896,7 +906,7 @@ function MembersCard() {
 							aria-label={`Role for ${m.email}`}
 							value={m.role}
 							disabled={setRole.isPending}
-							onChange={(e) => setRole.mutate({ id: m.id, role: e.target.value })}
+							onChange={(e) => setRole.mutate({ id: m.id, role: e.target.value as Role })}
 						>
 							<option value="member">member</option>
 							<option value="admin">admin</option>
@@ -1023,21 +1033,10 @@ function NotifyCard() {
 	const qc = useQueryClient();
 	const { data } = useQuery({
 		queryKey: ["settings"],
-		queryFn: () =>
-			api.get<{
-				notify_url: string;
-				notify_secret_set: boolean;
-				notify_events: string;
-				notify_format: string;
-			}>("/settings"),
+		queryFn: async () => unwrap(await client.GET("/settings")),
 	});
 	const save = useMutation({
-		mutationFn: (body: {
-			notify_url: string;
-			notify_secret?: string;
-			notify_events: string;
-			notify_format: string;
-		}) => api.put("/settings", body),
+		mutationFn: async (body: OrgSettingsPatch) => unwrap(await client.PUT("/settings", { body })),
 		onSuccess: () => qc.invalidateQueries({ queryKey: ["settings"] }),
 	});
 	const submit = (e: FormEvent<HTMLFormElement>) => {
@@ -1047,7 +1046,7 @@ function NotifyCard() {
 		save.mutate({
 			notify_url: String(fd.get("url")).trim(),
 			notify_events: String(fd.get("events")).trim(),
-			notify_format: String(fd.get("format")),
+			notify_format: String(fd.get("format")) as "kern" | "slack",
 			...(secret ? { notify_secret: secret } : {}),
 		});
 	};
@@ -1101,20 +1100,20 @@ function TokensCard() {
 	const qc = useQueryClient();
 	const { data, isLoading } = useQuery({
 		queryKey: ["tokens"],
-		queryFn: () => api.get<{ tokens: APIToken[] }>("/auth/tokens"),
+		queryFn: async () => unwrap(await client.GET("/auth/tokens")),
 	});
 	const [creating, setCreating] = useState(false);
 	// The plaintext token is returned exactly once — hold it until dismissed.
 	const [minted, setMinted] = useState<string | null>(null);
 	const create = useMutation({
-		mutationFn: (body: {
+		mutationFn: async (body: {
 			name: string;
-			scopes: string[];
+			scopes: ("read" | "write" | "admin")[];
 			days: number;
 			projects: string[];
 			labels: string[];
 			max_concurrent: number;
-		}) => api.post<{ token: string; record: APIToken }>("/auth/tokens", body),
+		}) => unwrap(await client.POST("/auth/tokens", { body })),
 		onSuccess: (res) => {
 			setMinted(res.token);
 			setCreating(false);
@@ -1122,14 +1121,15 @@ function TokensCard() {
 		},
 	});
 	const del = useMutation({
-		mutationFn: (id: string) => api.del(`/auth/tokens/${id}`),
+		mutationFn: async (id: string) =>
+			unwrap(await client.DELETE("/auth/tokens/{id}", { params: { path: { id } } })),
 		onSuccess: () => qc.invalidateQueries({ queryKey: ["tokens"] }),
 	});
 
 	const submit = (e: FormEvent<HTMLFormElement>) => {
 		e.preventDefault();
 		const fd = new FormData(e.currentTarget);
-		const scopes = ["read", "write", "admin"].filter((s) => fd.get(`scope_${s}`));
+		const scopes = (["read", "write", "admin"] as const).filter((s) => fd.get(`scope_${s}`));
 		const csv = (name: string) =>
 			String(fd.get(name) ?? "")
 				.split(",")
@@ -1257,7 +1257,7 @@ function TokensCard() {
 function InstanceCard() {
 	const { data } = useQuery({
 		queryKey: ["meta"],
-		queryFn: () => api.get<{ name: string; version: string; env: string }>("/meta"),
+		queryFn: async () => unwrap(await client.GET("/meta")),
 	});
 	return (
 		<Card className="p-4">

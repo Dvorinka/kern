@@ -2,7 +2,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useMemo, useState } from "react";
 import { Link, useNavigate, useOutletContext } from "react-router-dom";
 import { Play } from "lucide-react";
-import { api } from "../lib/api";
+import { client, unwrap } from "../lib/client";
 import {
 	fmtSecs,
 	groupRunsByPush,
@@ -14,15 +14,7 @@ import {
 	type PushGroup,
 } from "../lib/fan-adapter";
 import { refName, relTime, shortSha } from "../lib/format";
-import type {
-	DayCount,
-	Notification,
-	OverviewResponse,
-	QueuedJob,
-	Run,
-	Runner,
-	UsageResponse,
-} from "../lib/types";
+import type { DayCount, Notification, UsageResponse } from "../lib/types";
 import type { ShellContext } from "../components/layout";
 import { useRunDetails } from "../components/fingerprint";
 import { LiveFan } from "../components/fan/stage";
@@ -47,42 +39,45 @@ export function OverviewPage() {
 
 	const { data, isLoading } = useQuery({
 		queryKey: ["overview"],
-		queryFn: () => api.get<OverviewResponse>("/overview"),
+		queryFn: async () => unwrap(await client.GET("/overview")),
 		refetchInterval: pollMs(5000),
 	});
 	const { data: runsData } = useQuery({
 		queryKey: ["runs", "overview"],
-		queryFn: () => api.get<{ runs: Run[]; total: number }>("/runs?limit=60"),
+		queryFn: async () => unwrap(await client.GET("/runs", { params: { query: { limit: 60 } } })),
 		refetchInterval: pollMs(5000),
 	});
 	const { data: runnersData } = useQuery({
 		queryKey: ["runners"],
-		queryFn: () => api.get<{ runners: Runner[] }>("/runners"),
+		queryFn: async () => unwrap(await client.GET("/runners")),
 		refetchInterval: pollMs(5000),
 	});
 	const { data: queueData } = useQuery({
 		queryKey: ["queue"],
-		queryFn: () => api.get<{ jobs: QueuedJob[] }>("/jobs?status=queued"),
+		queryFn: async () =>
+			unwrap(await client.GET("/jobs", { params: { query: { status: "queued" } } })),
 		refetchInterval: pollMs(4000),
 	});
 	const { data: notifData } = useQuery({
 		queryKey: ["notifications"],
-		queryFn: () => api.get<{ notifications: Notification[] }>("/notifications"),
+		queryFn: async () => unwrap(await client.GET("/notifications")),
 		refetchInterval: pollMs(15000),
 	});
 	const { data: dayCounts } = useQuery({
 		queryKey: ["day-counts", 14],
-		queryFn: () => api.get<{ days: DayCount[] }>("/runs/day-counts?days=14"),
+		queryFn: async () =>
+			unwrap(await client.GET("/runs/day-counts", { params: { query: { days: 14 } } })),
 		refetchInterval: pollMs(30000),
 	});
 	const { data: usageData } = useQuery({
 		queryKey: ["usage", 14],
-		queryFn: () => api.get<UsageResponse>("/usage?days=14"),
+		queryFn: async () => unwrap(await client.GET("/usage", { params: { query: { days: 14 } } })),
 		refetchInterval: pollMs(60000),
 	});
 
 	const approveRun = useMutation({
-		mutationFn: (runId: string) => api.post(`/runs/${runId}/approve`),
+		mutationFn: async (runId: string) =>
+			unwrap(await client.POST("/runs/{id}/approve", { params: { path: { id: runId } } })),
 		onSuccess: () => {
 			qc.invalidateQueries({ queryKey: ["runs"] });
 			qc.invalidateQueries({ queryKey: ["overview"] });
@@ -90,7 +85,13 @@ export function OverviewPage() {
 		},
 	});
 	const approveFix = useMutation({
-		mutationFn: (n: Notification) => api.post(`/jobs/${n.job_id}/remediate`, { step: n.step }),
+		mutationFn: async (n: Notification) =>
+			unwrap(
+				await client.POST("/jobs/{id}/remediate", {
+					params: { path: { id: n.job_id ?? "" } },
+					body: { step: n.step ?? 0 },
+				}),
+			),
 		onSuccess: () => {
 			qc.invalidateQueries({ queryKey: ["notifications"] });
 			qc.invalidateQueries({ queryKey: ["runs"] });

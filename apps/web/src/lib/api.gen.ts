@@ -21,12 +21,14 @@ export interface paths {
             };
             requestBody?: never;
             responses: {
-                /** @description Metadata object */
+                /** @description Instance metadata */
                 200: {
                     headers: {
                         [name: string]: unknown;
                     };
-                    content?: never;
+                    content: {
+                        "application/json": components["schemas"]["MetaResponse"];
+                    };
                 };
             };
         };
@@ -323,12 +325,14 @@ export interface paths {
             };
             requestBody?: never;
             responses: {
-                /** @description Pending request metadata */
+                /** @description Pending CLI request */
                 200: {
                     headers: {
                         [name: string]: unknown;
                     };
-                    content?: never;
+                    content: {
+                        "application/json": components["schemas"]["CliLookupResponse"];
+                    };
                 };
                 404: components["responses"]["Error"];
             };
@@ -374,7 +378,9 @@ export interface paths {
                     headers: {
                         [name: string]: unknown;
                     };
-                    content?: never;
+                    content: {
+                        "application/json": components["schemas"]["CliApproveResponse"];
+                    };
                 };
                 403: components["responses"]["Error"];
                 404: components["responses"]["Error"];
@@ -437,19 +443,13 @@ export interface paths {
             };
             requestBody?: never;
             responses: {
-                /** @description Current user */
+                /** @description Current user and preferences */
                 200: {
                     headers: {
                         [name: string]: unknown;
                     };
                     content: {
-                        "application/json": {
-                            user?: components["schemas"]["User"];
-                            /** @description Per-user UI preferences (e.g. `theme`: `paper`|`ink`) */
-                            prefs?: {
-                                [key: string]: unknown;
-                            };
-                        };
+                        "application/json": components["schemas"]["AuthMeResponse"];
                     };
                 };
                 401: components["responses"]["Error"];
@@ -530,15 +530,13 @@ export interface paths {
             };
             requestBody?: never;
             responses: {
-                /** @description Tokens */
+                /** @description API tokens */
                 200: {
                     headers: {
                         [name: string]: unknown;
                     };
                     content: {
-                        "application/json": {
-                            tokens?: components["schemas"]["APIToken"][];
-                        };
+                        "application/json": components["schemas"]["TokensResponse"];
                     };
                 };
             };
@@ -566,10 +564,19 @@ export interface paths {
                         /** @description In-progress job cap for runs this token dispatches. 0 or omitted means uncapped. A capped token cannot mint a higher or unlimited cap. */
                         max_concurrent?: number;
                     };
-                    content: unknown;
                 };
             };
-            responses: never;
+            responses: {
+                /** @description Token minted */
+                201: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["TokenMintResponse"];
+                    };
+                };
+            };
         };
         delete?: never;
         options?: never;
@@ -744,12 +751,14 @@ export interface paths {
             };
             requestBody?: never;
             responses: {
-                /** @description Overview object */
+                /** @description Overview aggregates */
                 200: {
                     headers: {
                         [name: string]: unknown;
                     };
-                    content?: never;
+                    content: {
+                        "application/json": components["schemas"]["OverviewResponse"];
+                    };
                 };
             };
         };
@@ -771,19 +780,23 @@ export interface paths {
         /** Usage/cost estimate vs GitHub-hosted runners */
         get: {
             parameters: {
-                query?: never;
+                query?: {
+                    days?: number;
+                };
                 header?: never;
                 path?: never;
                 cookie?: never;
             };
             requestBody?: never;
             responses: {
-                /** @description Usage object */
+                /** @description Usage report */
                 200: {
                     headers: {
                         [name: string]: unknown;
                     };
-                    content?: never;
+                    content: {
+                        "application/json": components["schemas"]["UsageResponse"];
+                    };
                 };
             };
         };
@@ -812,12 +825,14 @@ export interface paths {
             };
             requestBody?: never;
             responses: {
-                /** @description Delivery list */
+                /** @description Notifications */
                 200: {
                     headers: {
                         [name: string]: unknown;
                     };
-                    content?: never;
+                    content: {
+                        "application/json": components["schemas"]["NotificationsResponse"];
+                    };
                 };
             };
         };
@@ -875,19 +890,23 @@ export interface paths {
         /** Update check against the release repo */
         get: {
             parameters: {
-                query?: never;
+                query?: {
+                    refresh?: string;
+                };
                 header?: never;
                 path?: never;
                 cookie?: never;
             };
             requestBody?: never;
             responses: {
-                /** @description Update info */
+                /** @description Update check */
                 200: {
                     headers: {
                         [name: string]: unknown;
                     };
-                    content?: never;
+                    content: {
+                        "application/json": components["schemas"]["UpdateInfo"];
+                    };
                 };
             };
         };
@@ -916,12 +935,14 @@ export interface paths {
             };
             requestBody?: never;
             responses: {
-                /** @description Map data */
+                /** @description Fleet map */
                 200: {
                     headers: {
                         [name: string]: unknown;
                     };
-                    content?: never;
+                    content: {
+                        "application/json": components["schemas"]["FleetMapResponse"];
+                    };
                 };
             };
         };
@@ -946,7 +967,7 @@ export interface paths {
         delete?: never;
         options?: never;
         head?: never;
-        /** Set the control plane's own geo override */
+        /** Set the control plane's own geo override (admin) */
         patch: {
             parameters: {
                 query?: never;
@@ -957,9 +978,11 @@ export interface paths {
             requestBody?: {
                 content: {
                     "application/json": {
+                        auto?: boolean;
                         lat?: number;
-                        lon?: number;
-                        label?: string;
+                        lng?: number;
+                        city?: string;
+                        country?: string;
                     };
                 };
             };
@@ -969,7 +992,12 @@ export interface paths {
                     headers: {
                         [name: string]: unknown;
                     };
-                    content?: never;
+                    content: {
+                        "application/json": {
+                            ok: boolean;
+                            source: string;
+                        };
+                    };
                 };
             };
         };
@@ -1001,12 +1029,7 @@ export interface paths {
                         [name: string]: unknown;
                     };
                     content: {
-                        "application/json": {
-                            projects?: components["schemas"]["Project"][];
-                            summaries?: {
-                                [key: string]: unknown;
-                            };
-                        };
+                        "application/json": components["schemas"]["ProjectsResponse"];
                     };
                 };
             };
@@ -1026,12 +1049,14 @@ export interface paths {
                 };
             };
             responses: {
-                /** @description Created */
+                /** @description Project created */
                 201: {
                     headers: {
                         [name: string]: unknown;
                     };
-                    content?: never;
+                    content: {
+                        "application/json": components["schemas"]["ProjectResponse"];
+                    };
                 };
                 403: components["responses"]["Error"];
             };
@@ -1062,12 +1087,14 @@ export interface paths {
             };
             requestBody?: never;
             responses: {
-                /** @description Project */
+                /** @description Project with workflows */
                 200: {
                     headers: {
                         [name: string]: unknown;
                     };
-                    content?: never;
+                    content: {
+                        "application/json": components["schemas"]["ProjectDetailResponse"];
+                    };
                 };
                 404: components["responses"]["Error"];
             };
@@ -1102,12 +1129,14 @@ export interface paths {
             };
             requestBody?: never;
             responses: {
-                /** @description Sync result */
+                /** @description Synced workflows */
                 200: {
                     headers: {
                         [name: string]: unknown;
                     };
-                    content?: never;
+                    content: {
+                        "application/json": components["schemas"]["SyncResponse"];
+                    };
                 };
             };
         };
@@ -1266,18 +1295,13 @@ export interface paths {
             };
             requestBody?: never;
             responses: {
-                /** @description Icon candidates */
+                /** @description Project icons */
                 200: {
                     headers: {
                         [name: string]: unknown;
                     };
                     content: {
-                        "application/json": {
-                            icons?: string[];
-                            icon_path?: string;
-                            /** @enum {string} */
-                            source?: "local" | "github";
-                        };
+                        "application/json": components["schemas"]["ProjectIconsResponse"];
                     };
                 };
             };
@@ -1316,9 +1340,7 @@ export interface paths {
                         [name: string]: unknown;
                     };
                     content: {
-                        "application/json": {
-                            workflows?: components["schemas"]["Workflow"][];
-                        };
+                        "application/json": components["schemas"]["WorkflowsResponse"];
                     };
                 };
             };
@@ -1417,6 +1439,7 @@ export interface paths {
             requestBody?: {
                 content: {
                     "application/json": {
+                        event?: string;
                         ref?: string;
                         inputs?: {
                             [key: string]: unknown;
@@ -1438,7 +1461,9 @@ export interface paths {
                     headers: {
                         [name: string]: unknown;
                     };
-                    content?: never;
+                    content: {
+                        "application/json": components["schemas"]["RunResponse"];
+                    };
                 };
             };
         };
@@ -1494,7 +1519,9 @@ export interface paths {
                     headers: {
                         [name: string]: unknown;
                     };
-                    content?: never;
+                    content: {
+                        "application/json": components["schemas"]["RunResponse"];
+                    };
                 };
                 /** @description Workflow file missing or does not compile */
                 422: {
@@ -1544,15 +1571,13 @@ export interface paths {
                 };
             };
             responses: {
-                /** @description Updated workflow */
+                /** @description Workflow updated */
                 200: {
                     headers: {
                         [name: string]: unknown;
                     };
                     content: {
-                        "application/json": {
-                            workflow?: components["schemas"]["Workflow"];
-                        };
+                        "application/json": components["schemas"]["WorkflowResponse"];
                     };
                 };
             };
@@ -1584,7 +1609,9 @@ export interface paths {
                     headers: {
                         [name: string]: unknown;
                     };
-                    content?: never;
+                    content: {
+                        "application/json": components["schemas"]["EnvironmentsResponse"];
+                    };
                 };
             };
         };
@@ -1616,14 +1643,28 @@ export interface paths {
                 };
                 cookie?: never;
             };
-            requestBody?: never;
+            requestBody: {
+                content: {
+                    "application/json": {
+                        protected?: boolean;
+                        required_approvals?: number;
+                        reviewer_emails?: string[];
+                        wait_minutes?: number;
+                        /** @enum {string} */
+                        branch_policy?: "all" | "selected";
+                        branch_patterns?: string[];
+                    };
+                };
+            };
             responses: {
-                /** @description Saved */
+                /** @description Environment saved */
                 200: {
                     headers: {
                         [name: string]: unknown;
                     };
-                    content?: never;
+                    content: {
+                        "application/json": components["schemas"]["EnvironmentResponse"];
+                    };
                 };
             };
         };
@@ -1676,12 +1717,14 @@ export interface paths {
             };
             requestBody?: never;
             responses: {
-                /** @description Settings */
+                /** @description Project settings */
                 200: {
                     headers: {
                         [name: string]: unknown;
                     };
-                    content?: never;
+                    content: {
+                        "application/json": components["schemas"]["ProjectSettingsResponse"];
+                    };
                 };
             };
         };
@@ -1702,12 +1745,14 @@ export interface paths {
                 };
             };
             responses: {
-                /** @description Updated */
+                /** @description Stored settings */
                 200: {
                     headers: {
                         [name: string]: unknown;
                     };
-                    content?: never;
+                    content: {
+                        "application/json": components["schemas"]["WriteMapResponse"];
+                    };
                 };
                 400: components["responses"]["Error"];
             };
@@ -1735,6 +1780,12 @@ export interface paths {
                     conclusion?: string;
                     classification?: string;
                     limit?: number;
+                    offset?: number;
+                    day?: string;
+                    include_cleared?: string;
+                    ref?: string;
+                    pr?: string;
+                    workflow?: string;
                 };
                 header?: never;
                 path?: never;
@@ -1742,15 +1793,13 @@ export interface paths {
             };
             requestBody?: never;
             responses: {
-                /** @description Runs */
+                /** @description Runs page */
                 200: {
                     headers: {
                         [name: string]: unknown;
                     };
                     content: {
-                        "application/json": {
-                            runs?: components["schemas"]["Run"][];
-                        };
+                        "application/json": components["schemas"]["RunsResponse"];
                     };
                 };
             };
@@ -1787,7 +1836,9 @@ export interface paths {
                     headers: {
                         [name: string]: unknown;
                     };
-                    content?: never;
+                    content: {
+                        "application/json": components["schemas"]["RunsJobsResponse"];
+                    };
                 };
             };
         };
@@ -1858,12 +1909,14 @@ export interface paths {
             };
             requestBody?: never;
             responses: {
-                /** @description Diagnosis bundle */
+                /** @description Run diagnosis */
                 200: {
                     headers: {
                         [name: string]: unknown;
                     };
-                    content?: never;
+                    content: {
+                        "application/json": components["schemas"]["DiagnoseResponse"];
+                    };
                 };
             };
         };
@@ -1900,7 +1953,9 @@ export interface paths {
                     headers: {
                         [name: string]: unknown;
                     };
-                    content?: never;
+                    content: {
+                        "application/json": components["schemas"]["GeoReverseResponse"];
+                    };
                 };
             };
         };
@@ -1936,7 +1991,9 @@ export interface paths {
                     headers: {
                         [name: string]: unknown;
                     };
-                    content?: never;
+                    content: {
+                        "application/json": components["schemas"]["RunDetail"];
+                    };
                 };
                 404: components["responses"]["Error"];
             };
@@ -1970,12 +2027,14 @@ export interface paths {
             };
             requestBody?: never;
             responses: {
-                /** @description Cancelled */
+                /** @description Run cancelled */
                 200: {
                     headers: {
                         [name: string]: unknown;
                     };
-                    content?: never;
+                    content: {
+                        "application/json": components["schemas"]["RunResponse"];
+                    };
                 };
             };
         };
@@ -2006,12 +2065,14 @@ export interface paths {
             };
             requestBody?: never;
             responses: {
-                /** @description Approved */
+                /** @description Run approved */
                 200: {
                     headers: {
                         [name: string]: unknown;
                     };
-                    content?: never;
+                    content: {
+                        "application/json": components["schemas"]["RunResponse"];
+                    };
                 };
             };
         };
@@ -2040,14 +2101,32 @@ export interface paths {
                 };
                 cookie?: never;
             };
-            requestBody?: never;
+            requestBody?: {
+                content: {
+                    "application/json": {
+                        failed?: boolean;
+                        jobs?: string[];
+                    };
+                };
+            };
             responses: {
-                /** @description New run created */
+                /** @description Failed jobs requeued in place */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["RerunResponse"];
+                    };
+                };
+                /** @description Run rerun */
                 201: {
                     headers: {
                         [name: string]: unknown;
                     };
-                    content?: never;
+                    content: {
+                        "application/json": components["schemas"]["RunResponse"];
+                    };
                 };
             };
         };
@@ -2067,7 +2146,10 @@ export interface paths {
         /** Full step log text */
         get: {
             parameters: {
-                query?: never;
+                query?: {
+                    offset?: number;
+                    limit?: number;
+                };
                 header?: never;
                 path: {
                     stepID: string;
@@ -2081,7 +2163,9 @@ export interface paths {
                     headers: {
                         [name: string]: unknown;
                     };
-                    content?: never;
+                    content: {
+                        "application/json": components["schemas"]["StepLogsResponse"];
+                    };
                 };
             };
         };
@@ -2153,7 +2237,9 @@ export interface paths {
                     headers: {
                         [name: string]: unknown;
                     };
-                    content?: never;
+                    content: {
+                        "application/json": components["schemas"]["TextResponse"];
+                    };
                 };
             };
         };
@@ -2184,12 +2270,14 @@ export interface paths {
             };
             requestBody?: never;
             responses: {
-                /** @description Public run view */
+                /** @description Public run */
                 200: {
                     headers: {
                         [name: string]: unknown;
                     };
-                    content?: never;
+                    content: {
+                        "application/json": components["schemas"]["PublicRunResponse"];
+                    };
                 };
                 404: components["responses"]["Error"];
             };
@@ -2486,9 +2574,7 @@ export interface paths {
                         [name: string]: unknown;
                     };
                     content: {
-                        "application/json": {
-                            runners?: components["schemas"]["Runner"][];
-                        };
+                        "application/json": components["schemas"]["RunnersResponse"];
                     };
                 };
             };
@@ -2509,7 +2595,9 @@ export interface paths {
                     headers: {
                         [name: string]: unknown;
                     };
-                    content?: never;
+                    content: {
+                        "application/json": components["schemas"]["JITRunnerResponse"];
+                    };
                 };
             };
         };
@@ -2536,14 +2624,29 @@ export interface paths {
                 path?: never;
                 cookie?: never;
             };
-            requestBody?: never;
+            requestBody?: {
+                content: {
+                    "application/json": {
+                        name?: string;
+                        ttl_minutes?: number;
+                        config?: {
+                            auto_update?: boolean;
+                            env?: {
+                                [key: string]: string;
+                            };
+                        };
+                    };
+                };
+            };
             responses: {
-                /** @description Token */
+                /** @description Enrollment token created */
                 201: {
                     headers: {
                         [name: string]: unknown;
                     };
-                    content?: never;
+                    content: {
+                        "application/json": components["schemas"]["EnrollTokenResponse"];
+                    };
                 };
             };
         };
@@ -2572,14 +2675,22 @@ export interface paths {
                 };
                 cookie?: never;
             };
-            requestBody?: never;
+            requestBody: {
+                content: {
+                    "application/json": {
+                        draining: boolean;
+                    };
+                };
+            };
             responses: {
-                /** @description Draining */
+                /** @description Runner drain state */
                 200: {
                     headers: {
                         [name: string]: unknown;
                     };
-                    content?: never;
+                    content: {
+                        "application/json": components["schemas"]["DrainResponse"];
+                    };
                 };
             };
         };
@@ -2615,19 +2726,26 @@ export interface paths {
             requestBody?: {
                 content: {
                     "application/json": {
+                        auto?: boolean;
                         lat?: number;
-                        lon?: number;
-                        label?: string;
+                        lng?: number;
+                        city?: string;
+                        country?: string;
                     };
                 };
             };
             responses: {
-                /** @description Updated */
+                /** @description Runner geo updated */
                 200: {
                     headers: {
                         [name: string]: unknown;
                     };
-                    content?: never;
+                    content: {
+                        "application/json": {
+                            ok: boolean;
+                            geo_source: string;
+                        };
+                    };
                 };
             };
         };
@@ -2680,17 +2798,24 @@ export interface paths {
                 content: {
                     "application/json": {
                         /** @description Emoji or image URL/path; empty restores the default marker */
-                        icon: string;
+                        icon?: string;
+                        wake_on_demand?: boolean;
+                        /** @description Replaces runner env overrides; empty object clears */
+                        env?: {
+                            [key: string]: string;
+                        };
                     };
                 };
             };
             responses: {
-                /** @description Updated */
+                /** @description Runner updated */
                 200: {
                     headers: {
                         [name: string]: unknown;
                     };
-                    content?: never;
+                    content: {
+                        "application/json": components["schemas"]["RunnerPatchResponse"];
+                    };
                 };
             };
         };
@@ -2716,15 +2841,13 @@ export interface paths {
             };
             requestBody?: never;
             responses: {
-                /** @description Secret summaries */
+                /** @description Secrets */
                 200: {
                     headers: {
                         [name: string]: unknown;
                     };
                     content: {
-                        "application/json": {
-                            secrets?: components["schemas"]["SecretSummary"][];
-                        };
+                        "application/json": components["schemas"]["SecretsResponse"];
                     };
                 };
             };
@@ -2767,7 +2890,7 @@ export interface paths {
             };
             responses: {
                 /** @description Stored */
-                200: {
+                204: {
                     headers: {
                         [name: string]: unknown;
                     };
@@ -2824,15 +2947,13 @@ export interface paths {
             };
             requestBody?: never;
             responses: {
-                /** @description Job previews, newest first. Token hashes and runner/org internals are never returned. */
+                /** @description Job previews */
                 200: {
                     headers: {
                         [name: string]: unknown;
                     };
                     content: {
-                        "application/json": {
-                            previews?: components["schemas"]["Preview"][];
-                        };
+                        "application/json": components["schemas"]["PreviewsResponse"];
                     };
                 };
                 404: components["responses"]["Error"];
@@ -2866,11 +2987,7 @@ export interface paths {
                         [name: string]: unknown;
                     };
                     content: {
-                        "application/json": {
-                            preview?: components["schemas"]["Preview"];
-                            /** @description Shared capability URL; shown once */
-                            url?: string;
-                        };
+                        "application/json": components["schemas"]["PreviewCreatedResponse"];
                     };
                 };
                 400: components["responses"]["Error"];
@@ -2918,7 +3035,9 @@ export interface paths {
                     headers: {
                         [name: string]: unknown;
                     };
-                    content?: never;
+                    content: {
+                        "application/json": components["schemas"]["ActionOK"];
+                    };
                 };
                 404: components["responses"]["Error"];
             };
@@ -2954,9 +3073,7 @@ export interface paths {
                         [name: string]: unknown;
                     };
                     content: {
-                        "application/json": {
-                            artifacts?: components["schemas"]["Artifact"][];
-                        };
+                        "application/json": components["schemas"]["ArtifactsResponse"];
                     };
                 };
             };
@@ -3064,7 +3181,9 @@ export interface paths {
                     headers: {
                         [name: string]: unknown;
                     };
-                    content?: never;
+                    content: {
+                        "application/json": components["schemas"]["CacheResponse"];
+                    };
                 };
             };
         };
@@ -3122,19 +3241,25 @@ export interface paths {
         /** List inbound webhook deliveries */
         get: {
             parameters: {
-                query?: never;
+                query?: {
+                    status?: string;
+                    event?: string;
+                    limit?: number;
+                };
                 header?: never;
                 path?: never;
                 cookie?: never;
             };
             requestBody?: never;
             responses: {
-                /** @description Deliveries */
+                /** @description Webhook deliveries */
                 200: {
                     headers: {
                         [name: string]: unknown;
                     };
-                    content?: never;
+                    content: {
+                        "application/json": components["schemas"]["WebhookDeliveriesResponse"];
+                    };
                 };
             };
         };
@@ -3165,12 +3290,14 @@ export interface paths {
             };
             requestBody?: never;
             responses: {
-                /** @description Delivery */
+                /** @description Webhook delivery */
                 200: {
                     headers: {
                         [name: string]: unknown;
                     };
-                    content?: never;
+                    content: {
+                        "application/json": components["schemas"]["WebhookDeliveryResponse"];
+                    };
                 };
             };
         };
@@ -3241,7 +3368,10 @@ export interface paths {
         /** List deployment-gated jobs */
         get: {
             parameters: {
-                query?: never;
+                query?: {
+                    project?: string;
+                    limit?: number;
+                };
                 header?: never;
                 path?: never;
                 cookie?: never;
@@ -3253,7 +3383,9 @@ export interface paths {
                     headers: {
                         [name: string]: unknown;
                     };
-                    content?: never;
+                    content: {
+                        "application/json": components["schemas"]["DeploymentsResponse"];
+                    };
                 };
             };
         };
@@ -3286,12 +3418,14 @@ export interface paths {
             };
             requestBody?: never;
             responses: {
-                /** @description Approved */
+                /** @description Deployment approved */
                 200: {
                     headers: {
                         [name: string]: unknown;
                     };
-                    content?: never;
+                    content: {
+                        "application/json": components["schemas"]["DeploymentApprovalResponse"];
+                    };
                 };
             };
         };
@@ -3322,12 +3456,14 @@ export interface paths {
             };
             requestBody?: never;
             responses: {
-                /** @description Rejected */
+                /** @description Deployment rejected */
                 200: {
                     headers: {
                         [name: string]: unknown;
                     };
-                    content?: never;
+                    content: {
+                        "application/json": components["schemas"]["DeploymentResponse"];
+                    };
                 };
             };
         };
@@ -3364,12 +3500,14 @@ export interface paths {
                 };
             };
             responses: {
-                /** @description Approved */
+                /** @description Remediation approved */
                 200: {
                     headers: {
                         [name: string]: unknown;
                     };
-                    content?: never;
+                    content: {
+                        "application/json": components["schemas"]["RemediateResponse"];
+                    };
                 };
             };
         };
@@ -3398,14 +3536,22 @@ export interface paths {
                 };
                 cookie?: never;
             };
-            requestBody?: never;
+            requestBody: {
+                content: {
+                    "application/json": {
+                        step: number;
+                    };
+                };
+            };
             responses: {
-                /** @description Dismissed */
+                /** @description Remediation dismissed */
                 200: {
                     headers: {
                         [name: string]: unknown;
                     };
-                    content?: never;
+                    content: {
+                        "application/json": components["schemas"]["ActionOK"];
+                    };
                 };
             };
         };
@@ -3438,9 +3584,7 @@ export interface paths {
                         [name: string]: unknown;
                     };
                     content: {
-                        "application/json": {
-                            members?: components["schemas"]["Member"][];
-                        };
+                        "application/json": components["schemas"]["MembersResponse"];
                     };
                 };
             };
@@ -3459,6 +3603,7 @@ export interface paths {
                     "application/json": {
                         /** Format: email */
                         email: string;
+                        name?: string;
                         password: string;
                         /** @enum {string} */
                         role: "owner" | "admin" | "member";
@@ -3466,12 +3611,14 @@ export interface paths {
                 };
             };
             responses: {
-                /** @description Created */
+                /** @description Member created */
                 201: {
                     headers: {
                         [name: string]: unknown;
                     };
-                    content?: never;
+                    content: {
+                        "application/json": components["schemas"]["MemberCreateResponse"];
+                    };
                 };
             };
         };
@@ -3534,7 +3681,7 @@ export interface paths {
             };
             responses: {
                 /** @description Updated */
-                200: {
+                204: {
                     headers: {
                         [name: string]: unknown;
                     };
@@ -3561,12 +3708,14 @@ export interface paths {
             };
             requestBody?: never;
             responses: {
-                /** @description Settings */
+                /** @description Org settings */
                 200: {
                     headers: {
                         [name: string]: unknown;
                     };
-                    content?: never;
+                    content: {
+                        "application/json": components["schemas"]["OrgSettingsResponse"];
+                    };
                 };
             };
         };
@@ -3607,12 +3756,14 @@ export interface paths {
                 };
             };
             responses: {
-                /** @description Updated */
+                /** @description Stored settings */
                 200: {
                     headers: {
                         [name: string]: unknown;
                     };
-                    content?: never;
+                    content: {
+                        "application/json": components["schemas"]["WriteMapResponse"];
+                    };
                 };
                 400: components["responses"]["Error"];
             };
@@ -3643,15 +3794,13 @@ export interface paths {
             };
             requestBody?: never;
             responses: {
-                /** @description Events */
+                /** @description Audit events */
                 200: {
                     headers: {
                         [name: string]: unknown;
                     };
                     content: {
-                        "application/json": {
-                            events?: components["schemas"]["AuditEvent"][];
-                        };
+                        "application/json": components["schemas"]["AuditResponse"];
                     };
                 };
             };
@@ -3723,12 +3872,14 @@ export interface paths {
             };
             requestBody?: never;
             responses: {
-                /** @description Manifest redirect */
+                /** @description Manifest and target URL */
                 200: {
                     headers: {
                         [name: string]: unknown;
                     };
-                    content?: never;
+                    content: {
+                        "application/json": components["schemas"]["GitHubAppManifestResponse"];
+                    };
                 };
             };
         };
@@ -3791,12 +3942,14 @@ export interface paths {
             };
             requestBody?: never;
             responses: {
-                /** @description Status */
+                /** @description GitHub app status */
                 200: {
                     headers: {
                         [name: string]: unknown;
                     };
-                    content?: never;
+                    content: {
+                        "application/json": components["schemas"]["GitHubAppStatusResponse"];
+                    };
                 };
             };
         };
@@ -3831,11 +3984,13 @@ export interface paths {
             requestBody?: never;
             responses: {
                 /** @description Disconnected */
-                204: {
+                200: {
                     headers: {
                         [name: string]: unknown;
                     };
-                    content?: never;
+                    content: {
+                        "application/json": components["schemas"]["ActionOK"];
+                    };
                 };
             };
         };
@@ -4918,19 +5073,24 @@ export interface paths {
         /** Daily run counts for activity heatmap */
         get: {
             parameters: {
-                query?: never;
+                query?: {
+                    days?: number;
+                    project?: string;
+                };
                 header?: never;
                 path?: never;
                 cookie?: never;
             };
             requestBody?: never;
             responses: {
-                /** @description Daily run counts */
+                /** @description Run day counts */
                 200: {
                     headers: {
                         [name: string]: unknown;
                     };
-                    content?: never;
+                    content: {
+                        "application/json": components["schemas"]["DayCountsResponse"];
+                    };
                 };
             };
         };
@@ -4954,19 +5114,23 @@ export interface paths {
         /** Delete cancelled runs */
         post: {
             parameters: {
-                query?: never;
+                query?: {
+                    project?: string;
+                };
                 header?: never;
                 path?: never;
                 cookie?: never;
             };
             requestBody?: never;
             responses: {
-                /** @description Cleared count */
+                /** @description Cleared runs */
                 200: {
                     headers: {
                         [name: string]: unknown;
                     };
-                    content?: never;
+                    content: {
+                        "application/json": components["schemas"]["ClearCancelledResponse"];
+                    };
                 };
             };
         };
@@ -4986,19 +5150,24 @@ export interface paths {
         /** List queued and active jobs */
         get: {
             parameters: {
-                query?: never;
+                query?: {
+                    status?: string;
+                    limit?: number;
+                };
                 header?: never;
                 path?: never;
                 cookie?: never;
             };
             requestBody?: never;
             responses: {
-                /** @description Jobs list */
+                /** @description Queued jobs */
                 200: {
                     headers: {
                         [name: string]: unknown;
                     };
-                    content?: never;
+                    content: {
+                        "application/json": components["schemas"]["QueuedJobsResponse"];
+                    };
                 };
             };
         };
@@ -5029,14 +5198,22 @@ export interface paths {
                 };
                 cookie?: never;
             };
-            requestBody?: never;
+            requestBody: {
+                content: {
+                    "application/json": {
+                        enabled: boolean;
+                    };
+                };
+            };
             responses: {
-                /** @description Updated */
+                /** @description Runner auto-update */
                 200: {
                     headers: {
                         [name: string]: unknown;
                     };
-                    content?: never;
+                    content: {
+                        "application/json": components["schemas"]["AutoUpdateResponse"];
+                    };
                 };
             };
         };
@@ -5058,6 +5235,7 @@ export interface paths {
             parameters: {
                 query?: {
                     project?: string;
+                    environment?: string;
                 };
                 header?: never;
                 path?: never;
@@ -5065,12 +5243,14 @@ export interface paths {
             };
             requestBody?: never;
             responses: {
-                /** @description Variables list */
+                /** @description Project variables */
                 200: {
                     headers: {
                         [name: string]: unknown;
                     };
-                    content?: never;
+                    content: {
+                        "application/json": components["schemas"]["VarsResponse"];
+                    };
                 };
             };
         };
@@ -5093,17 +5273,25 @@ export interface paths {
         /** Create or update a configuration variable (admin) */
         put: {
             parameters: {
-                query?: never;
+                query?: {
+                    project?: string;
+                };
                 header?: never;
                 path: {
                     name: string;
                 };
                 cookie?: never;
             };
-            requestBody?: never;
+            requestBody: {
+                content: {
+                    "application/json": {
+                        value: string;
+                    };
+                };
+            };
             responses: {
                 /** @description Saved */
-                200: {
+                204: {
                     headers: {
                         [name: string]: unknown;
                     };
@@ -5115,7 +5303,9 @@ export interface paths {
         /** Delete a configuration variable (admin) */
         delete: {
             parameters: {
-                query?: never;
+                query?: {
+                    project?: string;
+                };
                 header?: never;
                 path: {
                     name: string;
@@ -5627,13 +5817,23 @@ export interface components {
         };
         User: {
             /** Format: uuid */
-            id?: string;
-            email?: string;
-            name?: string;
+            id: string;
+            email: string;
+            name: string;
             /** @enum {string} */
-            role?: "owner" | "admin" | "member";
+            role: "owner" | "admin" | "member";
             /** Format: uuid */
-            org_id?: string;
+            org_id: string;
+            /** Format: date-time */
+            created_at: string;
+        };
+        MetaResponse: {
+            name: string;
+            version: string;
+            env: string;
+            /** Format: int64 */
+            source_max_bytes: number;
+            previews: boolean;
         };
         Session: {
             /** Format: uuid */
@@ -5646,47 +5846,51 @@ export interface components {
         };
         APIToken: {
             /** Format: uuid */
-            id?: string;
-            name?: string;
-            scopes?: string[];
+            id: string;
+            name: string;
+            prefix: string;
+            scopes: string[];
             /** @description Empty means every project in the org. */
-            projects?: string[];
+            projects: string[];
             /** @description Empty means dispatch is not limited to a runner pool. */
-            labels?: string[];
+            labels: string[];
             /** @description In-progress job cap for runs this token dispatches. 0 means uncapped. */
-            max_concurrent_jobs?: number;
+            max_concurrent_jobs: number;
+            pull_request: number;
+            github_login: string;
             /** Format: date-time */
-            created_at?: string;
+            last_used_at: string | null;
             /** Format: date-time */
-            last_used_at?: string | null;
+            expires_at: string | null;
+            /** Format: date-time */
+            created_at: string;
         };
         Member: {
             /** Format: uuid */
-            id?: string;
-            /** Format: uuid */
-            user_id?: string;
-            email?: string;
+            id: string;
+            email: string;
+            name: string;
             /** @enum {string} */
-            role?: "owner" | "admin" | "member";
+            role: "owner" | "admin" | "member";
             /** Format: date-time */
-            created_at?: string;
+            created_at: string;
         };
         Project: {
             /** Format: uuid */
-            id?: string;
+            id: string;
             /** Format: uuid */
-            org_id?: string;
-            slug?: string;
-            name?: string;
-            provider?: string;
-            repo_full_name?: string;
-            repo_url?: string;
-            default_branch?: string;
-            local_path?: string;
+            org_id: string;
+            slug: string;
+            name: string;
+            provider: string;
+            repo_full_name: string;
+            repo_url: string;
+            default_branch: string;
+            local_path: string;
             /** Format: date-time */
-            created_at?: string;
+            created_at: string;
             /** Format: date-time */
-            updated_at?: string;
+            updated_at: string;
         };
         ProjectCreate: {
             slug: string;
@@ -5721,131 +5925,1031 @@ export interface components {
             /** @enum {string} */
             prime_auto?: "on" | "off";
         };
+        Diagnostic: {
+            level?: string;
+            code?: string;
+            path?: string;
+            message?: string;
+        };
         Workflow: {
             /** Format: uuid */
-            id?: string;
+            id: string;
             /** Format: uuid */
-            project_id?: string;
-            path?: string;
-            name?: string;
+            project_id: string;
+            path: string;
+            name: string;
             /** Format: date-time */
-            created_at?: string;
+            created_at: string;
             /** Format: date-time */
-            updated_at?: string;
-            disabled?: boolean;
-            diagnostics?: {
-                level?: string;
-                code?: string;
-                path?: string;
-                message?: string;
-            }[] | null;
+            updated_at: string;
+            disabled: boolean;
+            diagnostics?: components["schemas"]["Diagnostic"][] | null;
         };
         Run: {
             /** Format: uuid */
-            id?: string;
+            id: string;
             /** Format: uuid */
-            project_id?: string;
+            project_id: string;
             /** Format: uuid */
-            workflow_id?: string;
-            run_number?: number;
-            event?: string;
-            ref?: string;
-            sha?: string;
-            status?: string;
-            conclusion?: string;
-            trust_level?: string;
-            concurrency_group?: string;
+            workflow_id: string;
+            /** Format: uuid */
+            workflow_version_id: string;
+            run_number: number;
+            event: string;
+            ref: string;
+            sha: string;
+            commit_message: string;
+            actor: string;
+            status: string;
+            conclusion: string;
+            trust_level: string;
+            concurrency_group: string;
             /** Format: date-time */
-            started_at?: string | null;
+            started_at: string | null;
             /** Format: date-time */
-            completed_at?: string | null;
+            completed_at: string | null;
             /** Format: date-time */
-            created_at?: string;
-            workflow_name?: string;
-            workflow_path?: string;
-            project_slug?: string;
-            project_name?: string;
+            created_at: string;
+            /** Format: date-time */
+            cleared_at?: string | null;
             /** @description Failure class of the first failed job (disk_full, network, timeout, infra, prepare, or a step diagnosis kind); empty until recorded */
             classification?: string;
+            workflow_name: string;
+            workflow_path: string;
+            project_slug: string;
+            project_name: string;
+            source?: {
+                [key: string]: unknown;
+            };
+        };
+        Metrics: {
+            cpu_pct_peak?: number;
+            /** Format: int64 */
+            mem_bytes_peak?: number;
+            /** Format: int64 */
+            disk_bytes_peak?: number;
+            /** Format: int64 */
+            egress_bytes?: number;
+        };
+        StepSpec: {
+            number?: number;
+            id?: string;
+            name?: string;
+            run?: string;
+            uses?: string;
+            shell?: string;
+            working_directory?: string;
+            if?: string;
+            env?: {
+                [key: string]: string;
+            };
+            continue_on_error?: boolean;
+            timeout_seconds?: number;
+        };
+        Annotation: {
+            level: string;
+            message: string;
+            title?: string;
+            file?: string;
+            line?: number;
+            col?: number;
+            end_line?: number;
+            end_col?: number;
+        };
+        DiagnosisRemediation: {
+            fix: string[];
+            applied?: boolean;
+            approved?: boolean;
+            dismissed?: boolean;
+            result?: string;
+        };
+        Diagnosis: {
+            kind: string;
+            summary: string;
+            suggestion: string;
+            agent_prompt: string;
+            fixable: boolean;
+            remediation?: components["schemas"]["DiagnosisRemediation"];
+        };
+        Step: {
+            /** Format: uuid */
+            id: string;
+            /** Format: uuid */
+            job_id: string;
+            number: number;
+            key: string;
+            name: string;
+            status: string;
+            conclusion: string;
+            exit_code: number | null;
+            /** Format: date-time */
+            started_at: string | null;
+            /** Format: date-time */
+            completed_at: string | null;
+            spec?: components["schemas"]["StepSpec"];
+            /** Format: int64 */
+            log_bytes: number;
+            has_summary: boolean;
+            annotations?: components["schemas"]["Annotation"][];
+            diagnosis?: components["schemas"]["Diagnosis"] | null;
+        };
+        Job: {
+            /** Format: uuid */
+            id: string;
+            /** Format: uuid */
+            run_id: string;
+            job_key: string;
+            key: string;
+            name: string;
+            status: string;
+            conclusion: string;
+            needs: string[];
+            runs_on: string[];
+            image: string;
+            matrix: {
+                [key: string]: unknown;
+            } | null;
+            env: {
+                [key: string]: string;
+            } | null;
+            if_condition: string;
+            timeout_seconds: number;
+            continue_on_error: boolean;
+            fail_fast: boolean;
+            priority: number;
+            attempt: number;
+            /** Format: uuid */
+            runner_id: string | null;
+            runner_name: string;
+            runner_version: string;
+            config_warnings?: string[];
+            /** Format: date-time */
+            queued_at: string;
+            /** Format: date-time */
+            started_at: string | null;
+            /** Format: date-time */
+            completed_at: string | null;
+            /** Format: date-time */
+            lease_expires_at: string | null;
+            error: string;
+            outputs: {
+                [key: string]: unknown;
+            } | null;
+            outputs_spec: {
+                [key: string]: unknown;
+            };
+            inputs: {
+                [key: string]: unknown;
+            };
+            services: {
+                [key: string]: unknown;
+            }[];
+            permissions: {
+                [key: string]: unknown;
+            };
+            environment: string;
+            environment_url: string;
+            metrics: components["schemas"]["Metrics"] | null;
+            classification: string;
+            queue_reason?: string;
+            steps?: components["schemas"]["Step"][];
+        };
+        ProjectSummary: {
+            total_runs: number;
+            completed_runs: number;
+            success_runs: number;
+            failed_runs: number;
+            active_runs: number;
+            workflow_count: number;
+            icon_path?: string;
+            recent_runs: components["schemas"]["Run"][];
+            main_run?: components["schemas"]["Run"] | null;
+            main_jobs: components["schemas"]["Job"][];
+        };
+        ActiveJobSummary: {
+            /** Format: uuid */
+            id: string;
+            /** Format: uuid */
+            run_id: string;
+            job_key: string;
+            key: string;
+            name: string;
+            project_slug: string;
+            workflow_name: string;
+            /** Format: date-time */
+            started_at: string | null;
+            /** Format: date-time */
+            queued_at: string;
+            status: string;
+            environment: string;
         };
         Runner: {
             /** Format: uuid */
-            id?: string;
-            name?: string;
-            status?: string;
-            labels?: string[];
-            /** Format: date-time */
-            last_heartbeat_at?: string | null;
-            draining?: boolean;
-            active_jobs?: number;
-            active_job_list?: {
-                [key: string]: unknown;
-            }[];
+            id: string;
+            /** Format: uuid */
+            org_id: string;
+            name: string;
+            hostname: string;
+            os: string;
+            arch: string;
+            cpus: number;
             /** Format: int64 */
-            egress_24h_bytes?: number;
-            icon?: string;
+            memory_bytes: number;
+            /** Format: int64 */
+            disk_bytes: number;
+            labels: string[];
+            version: string;
+            status: string;
+            draining: boolean;
+            auto_update: boolean;
+            wake_on_demand: boolean;
+            claims_paused: string;
+            concurrency: number;
+            ephemeral: boolean;
             /** Format: date-time */
-            created_at?: string;
+            last_heartbeat_at: string | null;
+            cpu_percent: number | null;
+            /** Format: int64 */
+            mem_used_bytes: number | null;
+            /** Format: int64 */
+            disk_free_bytes: number | null;
+            /** Format: date-time */
+            metrics_at: string | null;
+            geo_lat: number | null;
+            geo_lng: number | null;
+            geo_city: string;
+            geo_country: string;
+            geo_source: string;
+            geo_ip: string;
+            /** Format: date-time */
+            geo_updated_at: string | null;
+            executor: string;
+            missing_tools: string[] | null;
+            icon: string;
+            env: {
+                [key: string]: string;
+            };
+            disk_alerted: boolean;
+            /** Format: date-time */
+            created_at: string;
+            active_jobs: number;
+            active_job_list: components["schemas"]["ActiveJobSummary"][];
+            /** Format: int64 */
+            egress_24h_bytes: number;
+        };
+        FleetMapLiveJob: {
+            /** Format: uuid */
+            runner_id: string;
+            key: string;
+            name: string;
+        };
+        FleetMapPin: {
+            id: string;
+            name: string;
+            status: string;
+            lat: number | null;
+            lng: number | null;
+            city: string;
+            country: string;
+            geo_source: string;
+            jobs: components["schemas"]["FleetMapLiveJob"][];
+        };
+        ControlGeo: {
+            lat: number;
+            lng: number;
+            city: string;
+            country: string;
+            source: string;
+        };
+        FleetMapResponse: {
+            control: components["schemas"]["ControlGeo"] | null;
+            runners: components["schemas"]["FleetMapPin"][];
+        };
+        Overview: {
+            /** Format: int64 */
+            runs_total: number;
+            /** Format: int64 */
+            runs_success: number;
+            /** Format: int64 */
+            runs_failure: number;
+            /** Format: int64 */
+            runs_active: number;
+            /** Format: int64 */
+            jobs_queued: number;
+            /** Format: int64 */
+            jobs_running: number;
+            /** Format: int64 */
+            runners_online: number;
+            /** Format: int64 */
+            runners_total: number;
+            avg_queue_seconds: number;
+            avg_run_seconds: number;
+            p95_queue_seconds: number;
+            /** Format: date-time */
+            last_run_at: string | null;
+        };
+        OverviewPoint: {
+            /** Format: date-time */
+            time: string;
+            value: number;
+        };
+        OverviewResponse: {
+            overview: components["schemas"]["Overview"];
+            series: components["schemas"]["OverviewPoint"][];
+            failures: components["schemas"]["Run"][];
+            cache: {
+                entries: number;
+                /** Format: int64 */
+                bytes: number;
+            };
+            webhooks: {
+                /** Format: int64 */
+                failed_24h: number;
+                last_error: string;
+            };
+            unmatched_queued: number;
+            storage?: {
+                /** Format: int64 */
+                free_bytes: number;
+                /** Format: int64 */
+                total_bytes: number;
+                min_free_percent: number;
+            };
         };
         SecretSummary: {
-            name?: string;
             /** Format: uuid */
-            project_id?: string | null;
+            id: string;
+            name: string;
             /** Format: uuid */
-            environment_id?: string | null;
+            project_id: string | null;
+            /** Format: uuid */
+            environment_id: string | null;
             /** Format: date-time */
-            updated_at?: string;
+            created_at: string;
+            /** Format: date-time */
+            updated_at: string;
+        };
+        ProjectVar: {
+            /** Format: uuid */
+            id: string;
+            /** Format: uuid */
+            project_id: string;
+            name: string;
+            value: string;
+            /** Format: date-time */
+            created_at: string;
+            /** Format: date-time */
+            updated_at: string;
         };
         Preview: {
             /** Format: uuid */
-            id?: string;
+            id: string;
             /** Format: uuid */
-            run_id?: string;
+            job_id: string;
             /** Format: uuid */
-            job_id?: string;
-            port?: number;
-            /** @enum {string} */
-            state?: "pending" | "live" | "ended" | "revoked";
+            run_id: string;
+            port: number;
+            state: string;
             /** Format: date-time */
-            last_seen_at?: string | null;
+            last_seen_at: string | null;
             /** Format: date-time */
-            expires_at?: string;
+            expires_at: string;
             /** Format: date-time */
             revoked_at?: string | null;
             /** Format: date-time */
-            created_at?: string;
+            created_at: string;
         };
         Artifact: {
             /** Format: uuid */
-            id?: string;
+            id: string;
             /** Format: uuid */
-            run_id?: string;
+            run_id: string;
             /** Format: uuid */
-            job_id?: string | null;
-            name?: string;
+            job_id: string | null;
+            name: string;
             /** Format: int64 */
-            size_bytes?: number;
-            sha256?: string;
+            size_bytes: number;
+            sha256: string;
             /** Format: date-time */
-            created_at?: string;
+            created_at: string;
             /** Format: date-time */
-            expires_at?: string | null;
-            run_number?: number;
-            project_slug?: string;
+            expires_at: string | null;
+            run_number: number;
+            project_slug: string;
         };
         AuditEvent: {
             /** Format: uuid */
-            id?: string;
+            id: string;
             /** Format: uuid */
-            org_id?: string;
-            action?: string;
-            target?: string;
-            actor?: string;
-            metadata?: {
+            org_id: string;
+            action: string;
+            target: string;
+            actor: string;
+            metadata: {
                 [key: string]: unknown;
             };
             /** Format: date-time */
-            created_at?: string;
+            created_at: string;
+        };
+        ProjectIconsResponse: {
+            icons: string[];
+            icon_path: string;
+            source: string;
+        };
+        CacheEntry: {
+            /** Format: uuid */
+            id: string;
+            /** Format: uuid */
+            project_id: string;
+            key: string;
+            version: string;
+            scope: string;
+            /** Format: int64 */
+            size_bytes: number;
+            /** Format: date-time */
+            created_at: string;
+            /** Format: date-time */
+            last_used_at: string;
+            /** Format: date-time */
+            expires_at: string | null;
+        };
+        CacheStats: {
+            count: number;
+            /** Format: int64 */
+            bytes: number;
+            /** Format: int64 */
+            largest: number;
+            projects: number;
+        };
+        CacheResponse: {
+            entries: components["schemas"]["CacheEntry"][];
+            stats: components["schemas"]["CacheStats"];
+        };
+        ArtifactStats: {
+            count: number;
+            /** Format: int64 */
+            bytes: number;
+            /** Format: int64 */
+            largest: number;
+            runs: number;
+        };
+        ArtifactsResponse: {
+            artifacts: components["schemas"]["Artifact"][];
+            stats: components["schemas"]["ArtifactStats"];
+        };
+        WebhookDelivery: {
+            /** Format: uuid */
+            id: string;
+            provider: string;
+            delivery_id: string;
+            event: string;
+            payload?: {
+                [key: string]: unknown;
+            };
+            /** @enum {string} */
+            status: "received" | "processing" | "processed" | "ignored" | "failed";
+            error: string;
+            /** Format: date-time */
+            received_at: string;
+            /** Format: date-time */
+            processed_at: string | null;
+        };
+        WebhookDeliveriesResponse: {
+            deliveries: components["schemas"]["WebhookDelivery"][];
+            total: number;
+            counts: {
+                [key: string]: number;
+            };
+            events: {
+                [key: string]: number;
+            };
+        };
+        WebhookDeliveryResponse: {
+            delivery: components["schemas"]["WebhookDelivery"];
+        };
+        GitHubAppEnv: {
+            app_id: string;
+        };
+        GitHubAppRow: {
+            id: string;
+            slug: string;
+            name: string;
+            html_url: string;
+            /** Format: date-time */
+            created_at: string;
+        };
+        GitHubAppStatusResponse: {
+            env_app: components["schemas"]["GitHubAppEnv"] | null;
+            apps: components["schemas"]["GitHubAppRow"][];
+        };
+        UsageTotals: {
+            runner_seconds: number;
+            /** Format: int64 */
+            billable_minutes: number;
+            /** Format: int64 */
+            jobs: number;
+            /** Format: int64 */
+            runs: number;
+            /** Format: int64 */
+            runs_success: number;
+            queue_median_seconds: number;
+            job_median_seconds: number;
+        };
+        UsageDay: {
+            /** Format: date-time */
+            date: string;
+            seconds: number;
+            /** Format: int64 */
+            billable_minutes: number;
+            /** Format: int64 */
+            jobs: number;
+            /** Format: int64 */
+            failed_jobs: number;
+        };
+        UsageProject: {
+            slug: string;
+            name: string;
+            seconds: number;
+            /** Format: int64 */
+            runs: number;
+        };
+        UsageRunner: {
+            name: string;
+            seconds: number;
+            /** Format: int64 */
+            jobs: number;
+        };
+        UsageFailure: {
+            kind: string;
+            /** Format: int64 */
+            count: number;
+            /** Format: int64 */
+            fixable: number;
+        };
+        UsageReport: {
+            totals: components["schemas"]["UsageTotals"];
+            days: components["schemas"]["UsageDay"][];
+            projects: components["schemas"]["UsageProject"][];
+            runners: components["schemas"]["UsageRunner"][];
+            failures: components["schemas"]["UsageFailure"][];
+        };
+        UsageResponse: {
+            usage: components["schemas"]["UsageReport"];
+            days: number;
+            rate_usd_per_min: number;
+            hosted_equiv_usd: number;
+        };
+        Notification: {
+            id: string;
+            /** @enum {string} */
+            kind: "run_approval" | "remediation" | "run_failed" | "runner_offline" | "webhook_failed";
+            title: string;
+            sub: string;
+            href: string;
+            job_id?: string;
+            step?: number;
+            fix?: string[];
+            /** Format: date-time */
+            created_at: string;
+        };
+        NotificationsResponse: {
+            notifications: components["schemas"]["Notification"][];
+            count: number;
+        };
+        UpdateInfo: {
+            ok: boolean;
+            current: string;
+            latest: string;
+            url: string;
+            published_at?: string;
+            available: boolean;
+            /** Format: date-time */
+            checked_at: string;
+            repo: string;
+            error?: string;
+            auto_update: string;
+            manifest_ok: boolean;
+            manifest_error?: string;
+            git_sha?: string;
+            runner_image?: string;
+            apply_block?: string;
+            updater: string;
+            updater_error?: string;
+            updater_at?: string;
+        };
+        QueuedJob: {
+            /** Format: uuid */
+            id: string;
+            /** Format: uuid */
+            run_id: string;
+            run_number: number;
+            project_slug: string;
+            job_key: string;
+            name: string;
+            status: string;
+            needs: string[];
+            runs_on: string[];
+            priority: number;
+            /** Format: date-time */
+            queued_at: string;
+        };
+        QueuedJobsResponse: {
+            jobs: components["schemas"]["QueuedJob"][];
+        };
+        DayCount: {
+            day: string;
+            project: string;
+            total: number;
+            failed: number;
+            cancelled: number;
+            live: number;
+        };
+        DayCountsResponse: {
+            days: components["schemas"]["DayCount"][];
+        };
+        Environment: {
+            /** Format: uuid */
+            id: string;
+            /** Format: uuid */
+            project_id: string;
+            name: string;
+            protected: boolean;
+            required_approvals: number;
+            reviewers: string[];
+            reviewer_emails: string[];
+            wait_minutes: number;
+            /** @enum {string} */
+            branch_policy: "all" | "selected";
+            branch_patterns: string[];
+            /** Format: date-time */
+            created_at: string;
+        };
+        EnvironmentsResponse: {
+            environments: components["schemas"]["Environment"][];
+        };
+        EnvironmentResponse: {
+            environment: components["schemas"]["Environment"];
+        };
+        Approval: {
+            user_id: string;
+            email: string;
+            at: string;
+        };
+        Deployment: {
+            /** Format: uuid */
+            id: string;
+            /** Format: uuid */
+            project_id: string;
+            /** Format: uuid */
+            environment_id: string;
+            environment_name: string;
+            /** Format: uuid */
+            run_id: string;
+            /** Format: uuid */
+            job_id: string;
+            ref: string;
+            sha: string;
+            status: string;
+            url: string;
+            approvals: components["schemas"]["Approval"][];
+            required_approvals: number;
+            reviewer_emails: string[];
+            /** Format: date-time */
+            wait_until: string | null;
+            run_number: number;
+            project_slug: string;
+            job_name: string;
+            /** Format: date-time */
+            created_at: string;
+            /** Format: date-time */
+            completed_at: string | null;
+        };
+        DeploymentsResponse: {
+            deployments: components["schemas"]["Deployment"][];
+        };
+        DeploymentResponse: {
+            deployment: components["schemas"]["Deployment"];
+        };
+        DeploymentApprovalResponse: {
+            deployment: components["schemas"]["Deployment"];
+            released: boolean;
+        };
+        RunDetail: {
+            run: components["schemas"]["Run"];
+            jobs: components["schemas"]["Job"][];
+            plan: unknown;
+            deployments: components["schemas"]["Deployment"][];
+            workflow: {
+                /** Format: uuid */
+                id: string;
+                path: string;
+                name: string;
+                commit_sha: string;
+            };
+        };
+        RunResponse: {
+            run: components["schemas"]["Run"];
+        };
+        RunsResponse: {
+            runs: components["schemas"]["Run"][];
+            total: number;
+            counts?: {
+                [key: string]: number;
+            };
+        };
+        RunsJobsResponse: {
+            jobs: {
+                [key: string]: components["schemas"]["Job"][];
+            };
+        };
+        ClearCancelledResponse: {
+            /** Format: int64 */
+            cleared: number;
+        };
+        DiagnoseStep: {
+            /** Format: uuid */
+            id: string;
+            /** Format: uuid */
+            job_id: string;
+            number: number;
+            key: string;
+            name: string;
+            status: string;
+            conclusion: string;
+            exit_code: number | null;
+            /** Format: date-time */
+            started_at: string | null;
+            /** Format: date-time */
+            completed_at: string | null;
+            spec?: components["schemas"]["StepSpec"];
+            /** Format: int64 */
+            log_bytes: number;
+            has_summary: boolean;
+            annotations?: components["schemas"]["Annotation"][];
+            diagnosis?: components["schemas"]["Diagnosis"] | null;
+            log_tail?: string;
+            /** Format: int64 */
+            log_size?: number;
+        };
+        DiagnoseJob: {
+            job: components["schemas"]["Job"];
+            steps: components["schemas"]["DiagnoseStep"][];
+        };
+        DiagnoseResponse: {
+            run: components["schemas"]["Run"];
+            jobs: components["schemas"]["DiagnoseJob"][];
+            runners: {
+                [key: string]: unknown;
+            };
+        };
+        PreviewsResponse: {
+            previews: components["schemas"]["Preview"][];
+        };
+        PreviewCreatedResponse: {
+            preview: components["schemas"]["Preview"];
+            url: string;
+        };
+        ActionOK: {
+            ok: boolean;
+        };
+        DrainResponse: {
+            ok: boolean;
+            draining: boolean;
+        };
+        AutoUpdateResponse: {
+            ok: boolean;
+            auto_update: boolean;
+        };
+        RunnerPatchResponse: {
+            ok: boolean;
+            icon?: string | null;
+            wake_on_demand?: boolean | null;
+        };
+        EnrollToken: {
+            /** Format: uuid */
+            id: string;
+            /** Format: uuid */
+            org_id: string;
+            name: string;
+            config?: {
+                [key: string]: unknown;
+            };
+            /** Format: date-time */
+            expires_at: string;
+            /** Format: date-time */
+            used_at: string | null;
+            /** Format: date-time */
+            created_at: string;
+        };
+        EnrollTokenResponse: {
+            token: string;
+            record: components["schemas"]["EnrollToken"];
+        };
+        JITRunnerResponse: {
+            /** Format: uuid */
+            runner_id: string;
+            name: string;
+            token: string;
+            control_url: string;
+            ephemeral: boolean;
+            expires_hint: string;
+        };
+        OrgSettingsResponse: {
+            settings: {
+                [key: string]: string;
+            };
+            self_heal: string;
+            public_ci: string;
+            auto_update: string;
+            auto_concurrency: string;
+            runner_autostart: string;
+            notify_url: string;
+            notify_secret_set: boolean;
+            notify_events: string;
+            toolset: string;
+            notify_format: string;
+            disk_alert_pct: string;
+            max_transient_retries: string;
+        };
+        ProjectSettingsResponse: {
+            settings: {
+                [key: string]: string;
+            };
+            self_heal: string;
+            fork_gate: string;
+            pr_trust: string;
+            auto_concurrency: string;
+            icon_path: string;
+            notify_url: string;
+            artifact_quota_mb: string;
+            /** Format: int64 */
+            artifact_bytes: number;
+            max_concurrent_jobs: string;
+            max_transient_retries: string;
+            prime_workflow: string;
+            prime_auto: string;
+        };
+        WriteMapResponse: {
+            [key: string]: string;
+        };
+        MembersResponse: {
+            members: components["schemas"]["Member"][];
+        };
+        MemberCreateResponse: {
+            member: components["schemas"]["Member"];
+        };
+        SecretsResponse: {
+            secrets: components["schemas"]["SecretSummary"][];
+        };
+        VarsResponse: {
+            vars: components["schemas"]["ProjectVar"][];
+        };
+        TokensResponse: {
+            tokens: components["schemas"]["APIToken"][];
+        };
+        TokenMintResponse: {
+            token: string;
+            record: components["schemas"]["APIToken"];
+        };
+        AuthMeResponse: {
+            user: components["schemas"]["User"];
+            prefs?: {
+                [key: string]: unknown;
+            };
+        };
+        CliLookupResponse: {
+            user_code: string;
+            name: string;
+            hostname: string;
+            days: number;
+            status: string;
+            /** Format: date-time */
+            expires_at: string;
+        };
+        CliApproveResponse: {
+            status: string;
+            token?: string;
+            token_prefix?: string;
+            name?: string;
+            record?: components["schemas"]["APIToken"];
+            user?: components["schemas"]["User"];
+        };
+        ProjectResponse: {
+            project: components["schemas"]["Project"];
+        };
+        ProjectsResponse: {
+            projects: components["schemas"]["Project"][];
+            summaries?: {
+                [key: string]: components["schemas"]["ProjectSummary"];
+            };
+        };
+        WorkflowsResponse: {
+            workflows: components["schemas"]["Workflow"][];
+        };
+        WorkflowResponse: {
+            workflow: components["schemas"]["Workflow"];
+        };
+        SyncResponse: {
+            sha: string;
+            workflows: {
+                path: string;
+                name: string;
+                valid: boolean;
+                diagnostics: components["schemas"]["Diagnostic"][];
+            }[];
+        };
+        PublicStepDiagnosis: {
+            kind: string;
+            summary: string;
+            suggestion: string;
+        };
+        PublicStep: {
+            number: number;
+            name: string;
+            status: string;
+            conclusion: string;
+            /** Format: date-time */
+            started_at: string | null;
+            /** Format: date-time */
+            completed_at: string | null;
+            diagnosis?: components["schemas"]["PublicStepDiagnosis"];
+        };
+        PublicJob: {
+            name: string;
+            status: string;
+            conclusion: string;
+            /** Format: date-time */
+            started_at: string | null;
+            /** Format: date-time */
+            completed_at: string | null;
+            steps: components["schemas"]["PublicStep"][];
+            current_step?: string;
+            step_number?: number;
+            step_count?: number;
+            queue_wait_seconds?: number;
+            eta_seconds?: number;
+        };
+        PublicRun: {
+            id: string;
+            run_number: number;
+            workflow_name: string;
+            event: string;
+            ref: string;
+            sha: string;
+            commit_message: string;
+            actor?: string;
+            status: string;
+            conclusion: string;
+            project_slug: string;
+            /** Format: date-time */
+            started_at: string | null;
+            /** Format: date-time */
+            completed_at: string | null;
+        };
+        PublicRunResponse: {
+            run: components["schemas"]["PublicRun"];
+            jobs: components["schemas"]["PublicJob"][];
+        };
+        RemediateResponse: {
+            ok: boolean;
+            requeued: boolean;
+        };
+        RunnersResponse: {
+            runners: components["schemas"]["Runner"][];
+        };
+        AuditResponse: {
+            events: components["schemas"]["AuditEvent"][];
+        };
+        ProjectDetailResponse: {
+            project: components["schemas"]["Project"];
+            workflows: components["schemas"]["Workflow"][];
+        };
+        StepLogsResponse: {
+            text: string;
+            /** Format: int64 */
+            next_offset: number;
+            /** Format: int64 */
+            size: number;
+            status?: string;
+            conclusion?: string;
+        };
+        TextResponse: {
+            text: string;
+        };
+        GeoReverseResponse: {
+            address?: {
+                [key: string]: string;
+            };
+        };
+        RerunResponse: {
+            run: components["schemas"]["Run"];
+            jobs?: number;
+        };
+        GitHubAppManifestResponse: {
+            url: string;
+            manifest: {
+                [key: string]: unknown;
+            };
         };
     };
     responses: {

@@ -7,6 +7,14 @@ versions follow [SemVer](https://semver.org/) — minor bumps for features, patc
 
 ### Changed
 
+- Migrated every `apps/web` route and component from the hand-maintained
+  `src/lib/api.ts` fetch wrapper to the generated OpenAPI client
+  (`src/lib/client.ts` + `api.gen.ts`), re-exported the generated schema
+  types from `src/lib/types.ts`, and removed the duplicated API wrapper and
+  hand-written interfaces. Completed the `openapi.yaml` schemas (missing
+  response types, request bodies, and query parameters) for all endpoints
+  consumed by the console, including SSE/log and reverse-geocode helpers,
+  and added an `openapi client freshness` diff step to the `web` CI job.
 - Replaced the 500ms runner `ClaimJob` polling loop with Postgres
   `LISTEN/NOTIFY` on `kern_jobs_ready`: enqueue, job finish, retry backoff,
   candidate remediation approval, run promotion, runner drain resume, and

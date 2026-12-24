@@ -2,8 +2,8 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useMemo, useState, type FormEvent } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { Code2, Copy, KeyRound, Pencil, Trash2 } from "lucide-react";
-import { api } from "../lib/api";
-import type { Environment, Project, ProjectVar, SecretSummary } from "../lib/types";
+import { client, unwrap } from "../lib/client";
+import type { SecretSummary } from "../lib/types";
 import { Button, Card, EmptyState, Input, PageHeader, Spinner } from "../components/ui";
 import { WorkspaceNav } from "../components/fan/workspace-nav";
 import { catColor, projectColor, relTime } from "../lib/format";
@@ -11,6 +11,15 @@ import { catColor, projectColor, relTime } from "../lib/format";
 // Secrets are scoped org → project → environment. The API filters by
 // ?project=<slug>&environment=<name>; an unscoped read returns org and
 // project secrets (environment-scoped rows need both params).
+function queryFromQs(qs: string): { project?: string; environment?: string } {
+	const p = new URLSearchParams(qs);
+	const query: { project?: string; environment?: string } = {};
+	const project = p.get("project");
+	const environment = p.get("environment");
+	if (project) query.project = project;
+	if (environment) query.environment = environment;
+	return query;
+}
 export function SecretsPage() {
 	const qc = useQueryClient();
 	const [params, setParams] = useSearchParams();
@@ -19,7 +28,7 @@ export function SecretsPage() {
 
 	const { data: projects } = useQuery({
 		queryKey: ["projects"],
-		queryFn: () => api.get<{ projects: Project[] }>("/projects"),
+		queryFn: async () => unwrap(await client.GET("/projects")),
 	});
 	const projectList = projects?.projects ?? [];
 	const slug = projectList.some((p) => p.slug === project) ? project : "";
@@ -29,21 +38,22 @@ export function SecretsPage() {
 	const workflows = useQuery({
 		queryKey: ["workflows", slug],
 		enabled: slug !== "",
-		queryFn: () =>
-			api.get<{
-				workflows: {
-					path: string;
-					diagnostics?: { level: string; code?: string; message: string }[] | null;
-				}[];
-			}>(`/projects/${encodeURIComponent(slug)}/workflows`),
+		queryFn: async () =>
+			unwrap(
+				await client.GET("/projects/{project}/workflows", {
+					params: { path: { project: slug } },
+				}),
+			),
 	});
 
 	const envs = useQuery({
 		queryKey: ["environments", slug],
 		enabled: slug !== "",
-		queryFn: () =>
-			api.get<{ environments: Environment[] }>(
-				`/projects/${encodeURIComponent(slug)}/environments`,
+		queryFn: async () =>
+			unwrap(
+				await client.GET("/projects/{project}/environments", {
+					params: { path: { project: slug } },
+				}),
 			),
 	});
 	const envNames = (envs.data?.environments ?? []).map((e) => e.name);
@@ -59,7 +69,8 @@ export function SecretsPage() {
 
 	const { data, isLoading } = useQuery({
 		queryKey: ["secrets", scopeQs],
-		queryFn: () => api.get<{ secrets: SecretSummary[] }>(`/secrets${scopeQs}`),
+		queryFn: async () =>
+			unwrap(await client.GET("/secrets", { params: { query: queryFromQs(scopeQs) } })),
 	});
 
 	const [adding, setAdding] = useState(false);
@@ -67,8 +78,13 @@ export function SecretsPage() {
 	const [q, setQ] = useState("");
 
 	const put = useMutation({
-		mutationFn: ({ name, value, qs }: { name: string; value: string; qs: string }) =>
-			api.put(`/secrets/${encodeURIComponent(name)}${qs}`, { value }),
+		mutationFn: async ({ name, value, qs }: { name: string; value: string; qs: string }) =>
+			unwrap(
+				await client.PUT("/secrets/{name}", {
+					params: { path: { name }, query: queryFromQs(qs) },
+					body: { value },
+				}),
+			),
 		onSuccess: () => {
 			setAdding(false);
 			setRotating(null);
@@ -76,8 +92,12 @@ export function SecretsPage() {
 		},
 	});
 	const del = useMutation({
-		mutationFn: ({ name, qs }: { name: string; qs: string }) =>
-			api.del(`/secrets/${encodeURIComponent(name)}${qs}`),
+		mutationFn: async ({ name, qs }: { name: string; qs: string }) =>
+			unwrap(
+				await client.DELETE("/secrets/{name}", {
+					params: { path: { name }, query: queryFromQs(qs) },
+				}),
+			),
 		onSuccess: () => qc.invalidateQueries({ queryKey: ["secrets"] }),
 	});
 
@@ -382,24 +402,34 @@ export function SecretsPage() {
 // and never masked in logs.
 function VarsCard({ slug }: { slug: string }) {
 	const qc = useQueryClient();
-	const qs = `?project=${encodeURIComponent(slug)}`;
 	const { data, isLoading } = useQuery({
 		queryKey: ["vars", slug],
-		queryFn: () => api.get<{ vars: ProjectVar[] }>(`/vars${qs}`),
+		queryFn: async () =>
+			unwrap(await client.GET("/vars", { params: { query: { project: slug } } })),
 	});
 	const [adding, setAdding] = useState(false);
 	const [q, setQ] = useState("");
 
 	const put = useMutation({
-		mutationFn: ({ name, value }: { name: string; value: string }) =>
-			api.put(`/vars/${encodeURIComponent(name)}${qs}`, { value }),
+		mutationFn: async ({ name, value }: { name: string; value: string }) =>
+			unwrap(
+				await client.PUT("/vars/{name}", {
+					params: { path: { name }, query: { project: slug } },
+					body: { value },
+				}),
+			),
 		onSuccess: () => {
 			setAdding(false);
 			qc.invalidateQueries({ queryKey: ["vars", slug] });
 		},
 	});
 	const del = useMutation({
-		mutationFn: (name: string) => api.del(`/vars/${encodeURIComponent(name)}${qs}`),
+		mutationFn: async (name: string) =>
+			unwrap(
+				await client.DELETE("/vars/{name}", {
+					params: { path: { name }, query: { project: slug } },
+				}),
+			),
 		onSuccess: () => qc.invalidateQueries({ queryKey: ["vars", slug] }),
 	});
 

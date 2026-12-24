@@ -11,18 +11,9 @@ import {
 	RefreshCw,
 	SlidersHorizontal,
 } from "lucide-react";
-import { api } from "../lib/api";
+import { client, unwrap } from "../lib/client";
 import { connectGitHubApp } from "../lib/github";
-import type {
-	Environment,
-	Project,
-	ProjectSummary,
-	ProjectVar,
-	Run,
-	Runner,
-	SecretSummary,
-	Workflow,
-} from "../lib/types";
+import type { Project, ProjectSummary, ProjectSettingsWrite, Run, Runner } from "../lib/types";
 import type { ShellContext } from "../components/layout";
 import {
 	BigGlyph,
@@ -78,15 +69,25 @@ export function ProjectsPage() {
 
 	const { data, isLoading } = useQuery({
 		queryKey: ["projects", "summary"],
-		queryFn: () =>
-			api.get<{ projects: Project[]; summaries?: Record<string, ProjectSummary> }>(
-				"/projects?summary=1",
-			),
+		queryFn: async () =>
+			unwrap(await client.GET("/projects", { params: { query: { summary: "1" } } })),
 		refetchInterval: pollMs(15_000),
 	});
 
 	const create = useMutation({
-		mutationFn: (body: Record<string, string>) => api.post<{ project: Project }>("/projects", body),
+		mutationFn: async (body: Record<string, string>) =>
+			unwrap(
+				await client.POST("/projects", {
+					body: {
+						slug: body.slug ?? "",
+						name: body.name || body.slug || "",
+						...(body.repo_url ? { repo_url: body.repo_url } : {}),
+						...(body.repo_full_name ? { repo_full_name: body.repo_full_name } : {}),
+						...(body.local_path ? { local_path: body.local_path } : {}),
+						...(body.default_branch ? { default_branch: body.default_branch } : {}),
+					},
+				}),
+			),
 		onSuccess: (res) => {
 			setCreating(false);
 			qc.invalidateQueries({ queryKey: ["projects"] });
@@ -95,9 +96,11 @@ export function ProjectsPage() {
 	});
 	const connect = useMutation({ mutationFn: connectGitHubApp });
 	const syncProject = useMutation({
-		mutationFn: (slug: string) => {
+		mutationFn: async (slug: string) => {
 			setSyncingSlug(slug);
-			return api.post(`/projects/${encodeURIComponent(slug)}/sync`);
+			return unwrap(
+				await client.POST("/projects/{project}/sync", { params: { path: { project: slug } } }),
+			);
 		},
 		onSettled: () => {
 			setSyncingSlug(null);
@@ -694,74 +697,84 @@ export function ProjectDetailPage() {
 
 	const { data, isLoading, refetch } = useQuery({
 		queryKey: ["project", slug],
-		queryFn: () =>
-			api.get<{
-				project: Project;
-				workflows: (Workflow & {
-					diagnostics?: { level: string; message: string }[] | null;
-				})[];
-			}>(`/projects/${slug}`),
+		queryFn: async () =>
+			unwrap(
+				await client.GET("/projects/{project}", { params: { path: { project: slug ?? "" } } }),
+			),
 	});
 	const { data: psettings } = useQuery({
 		queryKey: ["project-settings", slug],
-		queryFn: () =>
-			api.get<{
-				self_heal: string;
-				fork_gate: string;
-				pr_trust?: string;
-				auto_concurrency?: string;
-				icon_path?: string;
-				notify_url?: string;
-				artifact_quota_mb?: string;
-				artifact_bytes?: number;
-				max_concurrent_jobs?: string;
-				max_transient_retries?: string;
-				prime_workflow?: string;
-				prime_auto?: string;
-			}>(`/projects/${slug}/settings`),
+		queryFn: async () =>
+			unwrap(
+				await client.GET("/projects/{project}/settings", {
+					params: { path: { project: slug ?? "" } },
+				}),
+			),
 	});
 	const { data: runnersData } = useQuery({
 		queryKey: ["runners"],
-		queryFn: () => api.get<{ runners: Runner[] }>("/runners"),
+		queryFn: async () => unwrap(await client.GET("/runners")),
 		staleTime: 15_000,
 	});
 	const { data: iconScan } = useQuery({
 		queryKey: ["project-icons", slug],
-		queryFn: () =>
-			api.get<{ icons: string[]; icon_path: string; source: string }>(`/projects/${slug}/icons`),
+		queryFn: async () =>
+			unwrap(
+				await client.GET("/projects/{project}/icons", {
+					params: { path: { project: slug ?? "" } },
+				}),
+			),
 		staleTime: 60_000,
 	});
 	const { data: runsData } = useQuery({
 		queryKey: ["runs", "project", slug, "detail"],
-		queryFn: () =>
-			api.get<{ runs: Run[]; total: number; counts?: Record<string, number> }>(
-				`/runs?project=${encodeURIComponent(slug ?? "")}&limit=60`,
+		queryFn: async () =>
+			unwrap(
+				await client.GET("/runs", {
+					params: { query: { project: slug ?? "", limit: 60 } },
+				}),
 			),
 		refetchInterval: pollMs(8000),
 	});
 	const { data: envsData } = useQuery({
 		queryKey: ["environments", slug],
-		queryFn: () =>
-			api.get<{ environments: Environment[] }>(
-				`/projects/${encodeURIComponent(slug ?? "")}/environments`,
+		queryFn: async () =>
+			unwrap(
+				await client.GET("/projects/{project}/environments", {
+					params: { path: { project: slug ?? "" } },
+				}),
 			),
 		enabled: Boolean(slug) && tab === "environments",
 	});
 	const { data: secretsData } = useQuery({
 		queryKey: ["secrets", slug],
-		queryFn: () =>
-			api.get<{ secrets: SecretSummary[] }>(`/secrets?project=${encodeURIComponent(slug ?? "")}`),
+		queryFn: async () =>
+			unwrap(
+				await client.GET("/secrets", {
+					params: { query: { project: slug ?? "" } },
+				}),
+			),
 		enabled: Boolean(slug) && tab === "secrets",
 	});
 	const { data: varsData } = useQuery({
 		queryKey: ["vars", slug],
-		queryFn: () =>
-			api.get<{ vars: ProjectVar[] }>(`/vars?project=${encodeURIComponent(slug ?? "")}`),
+		queryFn: async () =>
+			unwrap(
+				await client.GET("/vars", {
+					params: { query: { project: slug ?? "" } },
+				}),
+			),
 		enabled: Boolean(slug) && tab === "secrets",
 	});
 
 	const updateSetting = useMutation({
-		mutationFn: (body: Record<string, unknown>) => api.put(`/projects/${slug}/settings`, body),
+		mutationFn: async (body: ProjectSettingsWrite) =>
+			unwrap(
+				await client.PUT("/projects/{project}/settings", {
+					params: { path: { project: slug ?? "" } },
+					body,
+				}),
+			),
 		onSuccess: () => {
 			qc.invalidateQueries({ queryKey: ["project-settings", slug] });
 			qc.invalidateQueries({ queryKey: ["project-icons", slug] });
@@ -769,7 +782,12 @@ export function ProjectDetailPage() {
 		},
 	});
 	const sync = useMutation({
-		mutationFn: () => api.post(`/projects/${slug}/sync`),
+		mutationFn: async () =>
+			unwrap(
+				await client.POST("/projects/{project}/sync", {
+					params: { path: { project: slug ?? "" } },
+				}),
+			),
 		onSuccess: () => {
 			refetch();
 			qc.invalidateQueries({ queryKey: ["projects"] });
@@ -777,7 +795,7 @@ export function ProjectDetailPage() {
 	});
 	const [dispatchWf, setDispatchWf] = useState<string | null>(null);
 	const trigger = useMutation({
-		mutationFn: (args: {
+		mutationFn: async (args: {
 			wfID: string;
 			ref?: string;
 			each_runner?: boolean;
@@ -785,22 +803,32 @@ export function ProjectDetailPage() {
 			split?: number;
 			split_auto?: boolean;
 		}) =>
-			api.post<{ run: { id: string } }>(`/projects/${slug}/workflows/${args.wfID}/runs`, {
-				event: "workflow_dispatch",
-				...(args.ref ? { ref: args.ref } : {}),
-				...(args.each_runner ? { each_runner: true } : {}),
-				...(args.runners && args.runners.length > 0 ? { runners: args.runners } : {}),
-				...(args.split && args.split > 1 ? { split: args.split } : {}),
-				...(args.split_auto ? { split_auto: true } : {}),
-			}),
+			unwrap(
+				await client.POST("/projects/{project}/workflows/{workflowID}/runs", {
+					params: { path: { project: slug ?? "", workflowID: args.wfID } },
+					body: {
+						event: "workflow_dispatch",
+						...(args.ref ? { ref: args.ref } : {}),
+						...(args.each_runner ? { each_runner: true } : {}),
+						...(args.runners && args.runners.length > 0 ? { runners: args.runners } : {}),
+						...(args.split && args.split > 1 ? { split: args.split } : {}),
+						...(args.split_auto ? { split_auto: true } : {}),
+					},
+				}),
+			),
 		onSuccess: (res) => {
 			setDispatchWf(null);
 			nav(`/runs/${res.run.id}`);
 		},
 	});
 	const setDisabled = useMutation({
-		mutationFn: (v: { id: string; disabled: boolean }) =>
-			api.patch(`/projects/${slug}/workflows/${v.id}`, { disabled: v.disabled }),
+		mutationFn: async (v: { id: string; disabled: boolean }) =>
+			unwrap(
+				await client.PATCH("/projects/{project}/workflows/{workflowID}", {
+					params: { path: { project: slug ?? "", workflowID: v.id } },
+					body: { disabled: v.disabled },
+				}),
+			),
 		onSuccess: () => refetch(),
 	});
 
@@ -1325,7 +1353,11 @@ export function ProjectDetailPage() {
 									className="rounded border border-[var(--line)] bg-transparent px-2 py-0.5 text-xs"
 									value={psettings?.self_heal ?? "inherit"}
 									disabled={updateSetting.isPending}
-									onChange={(e) => updateSetting.mutate({ self_heal: e.target.value })}
+									onChange={(e) =>
+										updateSetting.mutate({
+											self_heal: e.target.value as "off" | "approve" | "auto" | "inherit",
+										})
+									}
 								>
 									<option value="inherit">inherit</option>
 									<option value="off">off</option>
@@ -1341,7 +1373,11 @@ export function ProjectDetailPage() {
 									className="rounded border border-[var(--line)] bg-transparent px-2 py-0.5 text-xs"
 									value={psettings?.fork_gate ?? "off"}
 									disabled={updateSetting.isPending}
-									onChange={(e) => updateSetting.mutate({ fork_gate: e.target.value })}
+									onChange={(e) =>
+										updateSetting.mutate({
+											fork_gate: e.target.value as "off" | "all" | "first-time",
+										})
+									}
 								>
 									<option value="off">off</option>
 									<option value="all">all</option>
@@ -1356,7 +1392,11 @@ export function ProjectDetailPage() {
 									className="rounded border border-[var(--line)] bg-transparent px-2 py-0.5 text-xs"
 									value={psettings?.pr_trust ?? "off"}
 									disabled={updateSetting.isPending}
-									onChange={(e) => updateSetting.mutate({ pr_trust: e.target.value })}
+									onChange={(e) =>
+										updateSetting.mutate({
+											pr_trust: e.target.value as "off" | "trusted",
+										})
+									}
 								>
 									<option value="off">off - sandboxed</option>
 									<option value="trusted">trusted - same-repo PRs get secrets/docker</option>
@@ -1457,7 +1497,11 @@ export function ProjectDetailPage() {
 									className="rounded border border-[var(--line)] bg-transparent px-2 py-0.5 text-xs"
 									value={psettings?.auto_concurrency ?? "inherit"}
 									disabled={updateSetting.isPending}
-									onChange={(e) => updateSetting.mutate({ auto_concurrency: e.target.value })}
+									onChange={(e) =>
+										updateSetting.mutate({
+											auto_concurrency: e.target.value as "inherit" | "on" | "off",
+										})
+									}
 								>
 									<option value="inherit">inherit org</option>
 									<option value="on">on - cancel superseded</option>
@@ -1506,7 +1550,11 @@ export function ProjectDetailPage() {
 											aria-label="Auto-prime new runners"
 											value={psettings?.prime_auto ?? "off"}
 											disabled={updateSetting.isPending}
-											onChange={(e) => updateSetting.mutate({ prime_auto: e.target.value })}
+											onChange={(e) =>
+												updateSetting.mutate({
+													prime_auto: e.target.value as "off" | "on",
+												})
+											}
 										>
 											<option value="off">manual</option>
 											<option value="on">auto-prime</option>

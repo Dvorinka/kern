@@ -1,7 +1,7 @@
 import { useState, type FormEvent } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
-import { api } from "../lib/api";
+import { client, unwrap } from "../lib/client";
 import { useAuth } from "../lib/auth";
 import { PatternMark, TextureDefs } from "../components/fan/marks";
 
@@ -17,7 +17,7 @@ export function LoginPage() {
 	const [busy, setBusy] = useState(false);
 	const { data: meta } = useQuery({
 		queryKey: ["meta"],
-		queryFn: () => api.get<{ version: string }>("/meta"),
+		queryFn: async () => unwrap(await client.GET("/meta")),
 		retry: 0,
 		staleTime: Number.POSITIVE_INFINITY,
 	});

@@ -1,7 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { ChevronDown, ChevronRight, Webhook } from "lucide-react";
-import { api } from "../lib/api";
+import { client, unwrap } from "../lib/client";
 import type { WebhookDelivery } from "../lib/types";
 import { EmptyState, PageHeader, Spinner, cn } from "../components/ui";
 import { WorkspaceNav } from "../components/fan/workspace-nav";
@@ -14,18 +14,12 @@ export function DeliveriesPage() {
 	const [eventF, setEventF] = useState("");
 	// filters run server-side; total/counts/events count the whole table
 	// so the KPIs and pills stay true beyond the fetched window.
-	const qs = new URLSearchParams();
-	if (statusF) qs.set("status", statusF);
-	if (eventF) qs.set("event", eventF);
+	const query: { status?: string; event?: string } = {};
+	if (statusF) query.status = statusF;
+	if (eventF) query.event = eventF;
 	const { data, isLoading } = useQuery({
 		queryKey: ["deliveries", statusF, eventF],
-		queryFn: () =>
-			api.get<{
-				deliveries: WebhookDelivery[];
-				total: number;
-				counts: Record<string, number>;
-				events: Record<string, number>;
-			}>(`/webhooks/deliveries?${qs}`),
+		queryFn: async () => unwrap(await client.GET("/webhooks/deliveries", { params: { query } })),
 		refetchInterval: 5000,
 	});
 
@@ -131,7 +125,8 @@ function DeliveryRow({ d }: { d: WebhookDelivery }) {
 	const [open, setOpen] = useState(false);
 	const { data: detail } = useQuery({
 		queryKey: ["delivery", d.id],
-		queryFn: () => api.get<{ delivery: WebhookDelivery }>(`/webhooks/deliveries/${d.id}`),
+		queryFn: async () =>
+			unwrap(await client.GET("/webhooks/deliveries/{id}", { params: { path: { id: d.id } } })),
 		enabled: open,
 	});
 	return (

@@ -2,9 +2,9 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState, type FormEvent } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { Globe, Trash2 } from "lucide-react";
-import { api } from "../lib/api";
+import { client, unwrap } from "../lib/client";
 import { useAuth } from "../lib/auth";
-import type { Deployment, Environment, Project } from "../lib/types";
+import type { Deployment, Environment } from "../lib/types";
 import { Button, Card, EmptyState, Input, PageHeader, Spinner } from "../components/ui";
 import { WorkspaceNav } from "../components/fan/workspace-nav";
 import { Row } from "../components/layout";
@@ -15,7 +15,7 @@ export function EnvironmentsPage() {
 	const [params, setParams] = useSearchParams();
 	const projects = useQuery({
 		queryKey: ["projects"],
-		queryFn: () => api.get<{ projects: Project[] }>("/projects"),
+		queryFn: async () => unwrap(await client.GET("/projects")),
 	});
 	const list = projects.data?.projects ?? [];
 	const asked = params.get("project") ?? "";
@@ -28,16 +28,18 @@ export function EnvironmentsPage() {
 	const envs = useQuery({
 		queryKey: ["environments", slug],
 		enabled: slug !== "",
-		queryFn: () =>
-			api.get<{ environments: Environment[] }>(
-				`/projects/${encodeURIComponent(slug)}/environments`,
+		queryFn: async () =>
+			unwrap(
+				await client.GET("/projects/{project}/environments", {
+					params: { path: { project: slug } },
+				}),
 			),
 	});
 	const deps = useQuery({
 		queryKey: ["deployments", slug],
 		enabled: slug !== "",
-		queryFn: () =>
-			api.get<{ deployments: Deployment[] }>(`/deployments?project=${encodeURIComponent(slug)}`),
+		queryFn: async () =>
+			unwrap(await client.GET("/deployments", { params: { query: { project: slug } } })),
 		refetchInterval: 5000,
 	});
 
@@ -154,13 +156,15 @@ export function EnvironmentsPage() {
 function AddEnvironment({ slug, onClose }: { slug: string; onClose: () => void }) {
 	const qc = useQueryClient();
 	const put = useMutation({
-		mutationFn: (body: { name: string; protected: boolean; required_approvals: number }) =>
-			api.put(
-				`/projects/${encodeURIComponent(slug)}/environments/${encodeURIComponent(body.name)}`,
-				{
-					protected: body.protected,
-					required_approvals: body.required_approvals,
-				},
+		mutationFn: async (body: { name: string; protected: boolean; required_approvals: number }) =>
+			unwrap(
+				await client.PUT("/projects/{project}/environments/{name}", {
+					params: { path: { project: slug, name: body.name } },
+					body: {
+						protected: body.protected,
+						required_approvals: body.required_approvals,
+					},
+				}),
 			),
 		onSuccess: () => {
 			onClose();
@@ -224,16 +228,22 @@ function splitList(raw: string) {
 function EnvRow({ slug, env }: { slug: string; env: Environment }) {
 	const qc = useQueryClient();
 	const put = useMutation({
-		mutationFn: (body: EnvRule) =>
-			api.put(
-				`/projects/${encodeURIComponent(slug)}/environments/${encodeURIComponent(env.name)}`,
-				body,
+		mutationFn: async (body: EnvRule) =>
+			unwrap(
+				await client.PUT("/projects/{project}/environments/{name}", {
+					params: { path: { project: slug, name: env.name } },
+					body,
+				}),
 			),
 		onSuccess: () => qc.invalidateQueries({ queryKey: ["environments", slug] }),
 	});
 	const del = useMutation({
-		mutationFn: () =>
-			api.del(`/projects/${encodeURIComponent(slug)}/environments/${encodeURIComponent(env.name)}`),
+		mutationFn: async () =>
+			unwrap(
+				await client.DELETE("/projects/{project}/environments/{name}", {
+					params: { path: { project: slug, name: env.name } },
+				}),
+			),
 		onSuccess: () => qc.invalidateQueries({ queryKey: ["environments", slug] }),
 	});
 	const [emails, setEmails] = useState((env.reviewer_emails ?? []).join(", "));
@@ -398,7 +408,20 @@ function DeploymentRow({ d, slug }: { d: Deployment; slug: string }) {
 	const waiting = d.status === "queued" && (waitingOnPeople || timer !== "");
 	const allowed = reviewerCanAct(d.reviewer_emails, user?.email ?? "", user?.role ?? "");
 	const act = useMutation({
-		mutationFn: (op: "approve" | "reject") => api.post(`/jobs/${d.job_id}/${op}`),
+		mutationFn: async (op: "approve" | "reject") => {
+			if (op === "approve") {
+				return unwrap(
+					await client.POST("/jobs/{id}/approve", {
+						params: { path: { id: d.job_id } },
+					}),
+				);
+			}
+			return unwrap(
+				await client.POST("/jobs/{id}/reject", {
+					params: { path: { id: d.job_id } },
+				}),
+			);
+		},
 		onSuccess: () => {
 			qc.invalidateQueries({ queryKey: ["deployments", slug] });
 			qc.invalidateQueries({ queryKey: ["run", d.run_id] });

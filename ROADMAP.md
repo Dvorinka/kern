@@ -19,14 +19,14 @@ below in order, verifying each task before marking it `[x]`.
 | Phase | Priority | Scope | Tasks | Done | Status |
 | --- | --- | --- | --- | --- | --- |
 | Phase 1 | P0 | Production reliability, hot-path DB/scheduler bottlenecks, RBAC & tooling hygiene | 7 (`R1.1`..`R1.7`) | 7/7 | Done |
-| Phase 2 | P1 | OpenAPI frontend migration, missing UI surfaces & Playwright E2E | 3 (`R2.1`..`R2.3`) | 0/3 | Not started |
+| Phase 2 | P1 | OpenAPI frontend migration, missing UI surfaces & Playwright E2E | 3 (`R2.1`..`R2.3`) | 1/3 | In progress |
 | Phase 3 | P1 | GitHub Actions compatibility completion | 6 (`R3.1`..`R3.6`) | 0/6 | Not started |
 | Phase 4 | P1 | Performance, parallelism & distributed storage (M6 completion) | 5 (`R4.1`..`R4.5`) | 0/5 | Not started |
 | Phase 5 | P1 | Auto-healing, rolling fleet updates & flaky test intelligence | 4 (`R5.1`..`R5.4`) | 0/4 | Not started |
 | Phase 6 | P2 | Publishing, releases & deployment engine (M7 completion) | 3 (`R6.1`..`R6.3`) | 0/3 | Not started |
 | Phase 7 | P2 | Enterprise auth, multi-org, HA & observability (M8 completion) | 4 (`R7.1`..`R7.4`) | 0/4 | Not started |
 | Phase 8 | P2 | Agentic CI superpowers & `v1.0.0` release gate | 4 (`R8.1`..`R8.4`) | 0/4 | Not started |
-| **Total** | - | - | **36 tasks** | **7/36** | **19%** |
+| **Total** | - | - | **36 tasks** | **8/36** | **22%** |
 
 ## Execution Rules
 
@@ -228,7 +228,7 @@ Addresses bottlenecks observed under sustained multi-project production traffic 
 
 ## Phase 2 (P1) - OpenAPI Frontend Migration, Missing UI Surfaces & Playwright E2E
 
-### [ ] R2.1 - Migrate all remaining frontend callers to generated OpenAPI client (Priority: P1)
+### [x] R2.1 - Migrate all remaining frontend callers to generated OpenAPI client (Priority: P1)
 - **Depends on:** `R1.6`, `R1.7`
 - **Why / Problem:** Only `apps/web/src/routes/settings.tsx` uses the generated `src/lib/client.ts` (`api.gen.ts`). The other 18 files still rely on hand-maintained `src/lib/api.ts` and `src/lib/types.ts`, creating silent type drift.
 - **Files & Symbols:**
@@ -249,6 +249,7 @@ Addresses bottlenecks observed under sustained multi-project production traffic 
   - `cd apps/web && pnpm lint --threads=1 && pnpm format:check && pnpm test && pnpm build` exits `0`.
   - `go test ./internal/api -run TestOpenAPIRouteParity -count=1` exits `0`.
 - **Guardrails / Non-Goals:** Preserve visual design, routes, and query cache keys.
+- **Verified:** `go test ./internal/api -run TestOpenAPIRouteParity -count=1`; `cd apps/web && npx -y -p openapi-typescript@7.13.0 -p typescript@5.9.3 openapi-typescript ../../openapi.yaml -o /tmp/kern-api.gen.ts && diff -u src/lib/api.gen.ts /tmp/kern-api.gen.ts`; `cd apps/web && pnpm lint --threads=1 && pnpm format:check && pnpm test && pnpm build`; `docsync check --baseline .docsync-baseline.txt`.
 
 ### [ ] R2.2 - Complete operator UI parity (invites, notify deliveries, runner bulk ops, member gating) (Priority: P1)
 - **Depends on:** `R2.1`

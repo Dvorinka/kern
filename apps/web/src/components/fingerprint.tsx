@@ -1,6 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { useMemo } from "react";
-import { api } from "../lib/api";
+import { client, unwrap } from "../lib/client";
 import type { Job, Run, RunDetail } from "../lib/types";
 import { cn } from "./ui";
 
@@ -156,7 +156,8 @@ export function useRunDetails(runs: Run[] | undefined) {
 	const live = list.some((r) => r.status === "in_progress" || r.status === "queued");
 	const q = useQuery({
 		queryKey: ["runs-jobs", key],
-		queryFn: () => api.get<{ jobs: Record<string, Job[]> }>(`/runs/jobs?ids=${key}`),
+		queryFn: async () =>
+			unwrap(await client.GET("/runs/jobs", { params: { query: { ids: key } } })),
 		enabled: ids.length > 0,
 		staleTime: live ? 0 : Number.POSITIVE_INFINITY,
 		refetchInterval: live ? 4000 : false,

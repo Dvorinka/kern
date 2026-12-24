@@ -2,7 +2,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Bell } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { api } from "../lib/api";
+import { client, unwrap } from "../lib/client";
 import type { Notification } from "../lib/types";
 import { relTime } from "../lib/format";
 
@@ -24,19 +24,30 @@ export function NotificationsBell() {
 
 	const { data } = useQuery({
 		queryKey: ["notifications"],
-		queryFn: () => api.get<{ notifications: Notification[] }>("/notifications"),
+		queryFn: async () => unwrap(await client.GET("/notifications")),
 		refetchInterval: 15000,
 	});
 	const approve = useMutation({
-		mutationFn: (n: Notification) => api.post(`/jobs/${n.job_id}/remediate`, { step: n.step }),
+		mutationFn: async (n: Notification) =>
+			unwrap(
+				await client.POST("/jobs/{id}/remediate", {
+					params: { path: { id: n.job_id ?? "" } },
+					body: { step: n.step ?? 0 },
+				}),
+			),
 		onSuccess: () => {
 			qc.invalidateQueries({ queryKey: ["notifications"] });
 			qc.invalidateQueries({ queryKey: ["run"] });
 		},
 	});
 	const dismiss = useMutation({
-		mutationFn: (n: Notification) =>
-			api.post(`/jobs/${n.job_id}/remediate-dismiss`, { step: n.step }),
+		mutationFn: async (n: Notification) =>
+			unwrap(
+				await client.POST("/jobs/{id}/remediate-dismiss", {
+					params: { path: { id: n.job_id ?? "" } },
+					body: { step: n.step ?? 0 },
+				}),
+			),
 		onSuccess: () => qc.invalidateQueries({ queryKey: ["notifications"] }),
 	});
 

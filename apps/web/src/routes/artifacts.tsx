@@ -2,7 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useMemo } from "react";
 import { Download, Package } from "lucide-react";
 import { Link } from "react-router-dom";
-import { api } from "../lib/api";
+import { client, unwrap } from "../lib/client";
 import type { Artifact } from "../lib/types";
 import { EmptyState, PageHeader, Spinner } from "../components/ui";
 import { WorkspaceNav } from "../components/fan/workspace-nav";
@@ -12,11 +12,7 @@ export function ArtifactsPage() {
 	const { data, isLoading } = useQuery({
 		queryKey: ["artifacts"],
 		// stats cover the whole store — the list itself is a bounded window
-		queryFn: () =>
-			api.get<{
-				artifacts: Artifact[];
-				stats: { count: number; bytes: number; largest: number; runs: number };
-			}>("/artifacts"),
+		queryFn: async () => unwrap(await client.GET("/artifacts")),
 	});
 
 	const artifacts = useMemo(() => data?.artifacts ?? [], [data]);

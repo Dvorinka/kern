@@ -12,17 +12,9 @@ import {
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { api } from "../lib/api";
+import { client, unwrap } from "../lib/client";
 import { useAuth } from "../lib/auth";
 import { runFanState } from "../lib/fan-adapter";
-import type {
-	Notification,
-	OverviewResponse,
-	Project,
-	Run,
-	Runner,
-	UpdateInfo,
-} from "../lib/types";
 import { NotificationsBell } from "./notifications";
 import { Mark, ProjectTile, StateNode, TextureDefs } from "./fan/marks";
 import { Dialog } from "./fan/dialog";
@@ -120,8 +112,9 @@ export function Layout() {
 		else localStorage.setItem("kern-theme", next);
 		setTheme(next);
 		if (next === "ink" || next === "paper") {
-			void api
-				.put("/auth/me/prefs", { prefs: { ...prefs, theme: next } })
+			void client
+				.PUT("/auth/me/prefs", { body: { prefs: { ...prefs, theme: next } } })
+				.then(unwrap)
 				.then(() => qc.invalidateQueries({ queryKey: ["me"] }))
 				.catch(() => {});
 		}
@@ -153,22 +146,22 @@ export function Layout() {
 
 	const { data: runners } = useQuery({
 		queryKey: ["runners"],
-		queryFn: () => api.get<{ runners: Runner[] }>("/runners"),
+		queryFn: async () => unwrap(await client.GET("/runners")),
 		refetchInterval: pollMs(10000),
 	});
 	const { data: overview } = useQuery({
 		queryKey: ["overview"],
-		queryFn: () => api.get<OverviewResponse>("/overview"),
+		queryFn: async () => unwrap(await client.GET("/overview")),
 		refetchInterval: pollMs(15000),
 	});
 	const { data: notifications } = useQuery({
 		queryKey: ["notifications"],
-		queryFn: () => api.get<{ notifications: Notification[] }>("/notifications"),
+		queryFn: async () => unwrap(await client.GET("/notifications")),
 		refetchInterval: pollMs(15000),
 	});
 	const { data: update } = useQuery({
 		queryKey: ["update"],
-		queryFn: () => api.get<UpdateInfo>("/instance/update"),
+		queryFn: async () => unwrap(await client.GET("/instance/update")),
 		staleTime: 30 * 60_000,
 		retry: 0,
 	});
@@ -343,15 +336,15 @@ function CommandK({ onClose }: { onClose: () => void }) {
 	const listRef = useRef<HTMLUListElement>(null);
 	const { data: projects } = useQuery({
 		queryKey: ["projects"],
-		queryFn: () => api.get<{ projects: Project[] }>("/projects"),
+		queryFn: async () => unwrap(await client.GET("/projects")),
 	});
 	const { data: runs } = useQuery({
 		queryKey: ["runs", "all"],
-		queryFn: () => api.get<{ runs: Run[]; total: number }>("/runs?limit=50"),
+		queryFn: async () => unwrap(await client.GET("/runs", { params: { query: { limit: 50 } } })),
 	});
 	const { data: runners } = useQuery({
 		queryKey: ["runners"],
-		queryFn: () => api.get<{ runners: Runner[] }>("/runners"),
+		queryFn: async () => unwrap(await client.GET("/runners")),
 	});
 
 	const items = useMemo(() => {
