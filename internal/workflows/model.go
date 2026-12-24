@@ -508,6 +508,10 @@ type JobPlan struct {
 	// strategy.matrix is evaluated at runtime. The orchestrator serializes it
 	// onto the job row and replaces the placeholder with expanded child jobs.
 	DynamicMatrix *DynamicMatrixSpec `json:"-"`
+	// Boundary marks the synthetic job that represents a reusable-workflow
+	// call so a failed/cancelled called job propagates its result to
+	// needs.<caller>.result.
+	Boundary bool `json:"boundary,omitempty"`
 	// MaxParallel caps concurrent in-progress matrix siblings sharing JobID
 	// within one run (0 = unlimited).
 	MaxParallel int `json:"max_parallel,omitempty"`

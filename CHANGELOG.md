@@ -68,6 +68,18 @@ versions follow [SemVer](https://semver.org/) — minor bumps for features, patc
 
 ### Added
 
+- Added reusable-workflow caller matrix, concurrency, failure propagation, and
+  workflow_dispatch input defaults. Static caller `strategy.matrix` entries
+  expand into distinct prefixed subgraphs (`caller_0_called`, ...) with
+  matrix `with:`/name/concurrency interpolation, enforcing the 256-combination
+  cap and `maxCalls` before resolving remote workflows; caller `concurrency:`
+  is wired onto every job in its subgraph via the R3.2 job-level concurrency
+  fields. Migration `migrations/0054_job_boundary.sql` marks synthetic caller
+  boundary jobs so a failed or cancelled called job makes
+  `needs.<caller>.result` report failure/cancelled instead of skipped, and
+  `workflow_dispatch` runs now fill omitted declared inputs from their
+  `default` values while required inputs without a value return HTTP 400
+  (`missing_input`).
 - Added GitHub merge queue (`on: merge_group`) and pull-request `paths`/
   `paths-ignore` filters. `internal/github.Client.ListPullRequestFiles`
   paginates `GET /repos/{repo}/pulls/{n}/files` at `per_page=100` up to

@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/dvorinka/kern/internal/orchestrator"
+	"github.com/dvorinka/kern/internal/workflows"
 	"github.com/gin-gonic/gin"
 )
 
@@ -65,6 +66,20 @@ func TestInternalErrorWorkflowDisabled(t *testing.T) {
 	}
 	if !strings.Contains(w.Body.String(), "workflow_disabled") {
 		t.Fatalf("body = %s, want workflow_disabled code", w.Body.String())
+	}
+}
+
+func TestInternalErrorMissingDispatchInput(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	w := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(w)
+	s := &Server{}
+	s.internalError(c, &workflows.DispatchInputError{Inputs: []string{"target"}})
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d, want 400", w.Code)
+	}
+	if !strings.Contains(w.Body.String(), "missing_input") {
+		t.Fatalf("body = %s, want missing_input code", w.Body.String())
 	}
 }
 

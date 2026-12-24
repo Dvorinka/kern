@@ -51,9 +51,11 @@ diffs with a large security delta.
 Carried over from `docs/compatibility.md` — none of these block production,
 they bound which workflows run unmodified.
 
-- Reusable-workflow callers: `strategy`/`concurrency` on the caller job
-  remain explicit diagnostics; `secrets: inherit` and explicit `secrets:`
-  maps both work (called jobs share the caller project's secret delivery).
+- Reusable-workflow callers: static `strategy.matrix` and `concurrency:` are
+  wired onto expanded subgraphs and failed/cancelled callees propagate to
+  `needs.<caller>.result`; dynamic caller matrices remain an explicit
+  diagnostic. `secrets: inherit` and explicit `secrets:` maps both work
+  (called jobs share the caller project's secret delivery).
 - Service containers: `credentials` (throwaway docker login for the pull)
   and `ports` honoured; `volumes` warn-and-ignore; service logs stream into
   the active step's log under `service:<name>`.

@@ -1062,6 +1062,31 @@ func (s *Store) SetJobFailed(ctx context.Context, jobID uuid.UUID, reason string
 	return tx.Commit(ctx)
 }
 
+// SetJobCancelled marks a waiting job cancelled before it could queue (for
+// example a reusable-workflow boundary whose called jobs were cancelled).
+func (s *Store) SetJobCancelled(ctx context.Context, jobID uuid.UUID, reason string) error {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	tag, err := tx.Exec(ctx, `
+		UPDATE jobs SET status = 'cancelled', conclusion = 'cancelled', completed_at = now(),
+			error = $2
+		WHERE id = $1 AND status = 'waiting'`, jobID, reason)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() > 0 {
+		if _, err := tx.Exec(ctx, `
+			UPDATE steps SET status = 'cancelled', conclusion = 'cancelled', completed_at = now()
+			WHERE job_id = $1 AND status IN ('queued', 'running')`, jobID); err != nil {
+			return err
+		}
+	}
+	return tx.Commit(ctx)
+}
+
 // ReplaceDynamicMatrixJob atomically removes a waiting dynamic-matrix
 // placeholder and inserts its expanded child jobs (status waiting, queued by
 // the same AdvanceRun fixpoint) sharing the placeholder's logical job_key.

@@ -271,6 +271,7 @@ func jobSeedFromPlan(jp workflows.JobPlan, baseInputs map[string]string, varsCtx
 		ConcurrencyGroupExpr: jp.ConcurrencyGroupExpr,
 		CancelInProgress:     jp.CancelInProgress,
 		CancelInProgressExpr: jp.CancelInProgressExpr,
+		Boundary:             jp.Boundary,
 	}
 	if jp.DynamicMatrix != nil {
 		raw, err := json.Marshal(jp.DynamicMatrix)
@@ -320,6 +321,15 @@ func (o *Orchestrator) StartRun(ctx context.Context, p store.CreateRunParams) (s
 		return store.Run{}, fmt.Errorf("workflow version is invalid")
 	}
 
+	// workflow_dispatch inputs fall back to their declared defaults and
+	// required inputs without a value fail the trigger loudly.
+	if p.Event == "workflow_dispatch" {
+		resolved, derr := workflows.ResolveDispatchInputs(res.Plan.Triggers, p.Inputs)
+		if derr != nil {
+			return store.Run{}, derr
+		}
+		p.Inputs = resolved
+	}
 	// Project vars join both triggerContext (concurrency groups) and the
 	// runs-on resolution context so `${{ vars.* }}` resolves at seed time.
 	varRows, err := o.Store.VarsForProject(ctx, p.ProjectID)
@@ -725,6 +735,22 @@ func (o *Orchestrator) AdvanceRun(ctx context.Context, runID uuid.UUID) error {
 			if !terminal {
 				continue
 			}
+			// A reusable-workflow boundary reports the called jobs' worst
+			// outcome: a failed or cancelled callee marks the caller terminal
+			// with that conclusion instead of letting implicit success() skip it.
+			if job.Boundary && (status == "failure" || status == "cancelled") {
+				if status == "failure" {
+					if err := o.failWaitingJob(ctx, run, job, "reusable workflow call failed"); err != nil {
+						return err
+					}
+				} else {
+					if err := o.cancelWaitingJob(ctx, run, job, "reusable workflow call cancelled"); err != nil {
+						return err
+					}
+				}
+				changed = true
+				continue
+			}
 			ctxMap := JobContext(job, run, project, byJobKey)
 			ctxMap["vars"] = vars
 			ctxMap["__job_status"] = status
@@ -936,6 +962,22 @@ func (o *Orchestrator) failWaitingJob(ctx context.Context, run store.Run, job st
 	now := time.Now()
 	failed.CompletedAt = &now
 	o.reportJobStatus(ctx, run, failed, "completed")
+	return nil
+}
+
+// cancelWaitingJob marks a waiting job cancelled with the diagnostic and
+// posts its cancelled check state.
+func (o *Orchestrator) cancelWaitingJob(ctx context.Context, run store.Run, job store.Job, reason string) error {
+	if err := o.Store.SetJobCancelled(ctx, job.ID, reason); err != nil {
+		return err
+	}
+	cancelled := job
+	cancelled.Status = "cancelled"
+	cancelled.Conclusion = "cancelled"
+	cancelled.Error = reason
+	now := time.Now()
+	cancelled.CompletedAt = &now
+	o.reportJobStatus(ctx, run, cancelled, "cancelled")
 	return nil
 }
 

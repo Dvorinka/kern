@@ -30,6 +30,7 @@ import (
 	"github.com/dvorinka/kern/internal/store"
 	"github.com/dvorinka/kern/internal/telemetry"
 	"github.com/dvorinka/kern/internal/version"
+	"github.com/dvorinka/kern/internal/workflows"
 )
 
 type Server struct {
@@ -941,6 +942,11 @@ func (s *Server) internalError(c *gin.Context, err error) {
 	}
 	if errors.Is(err, orchestrator.ErrWorkflowDisabled) {
 		fail(c, http.StatusConflict, "workflow_disabled", err.Error())
+		return
+	}
+	var inputErr *workflows.DispatchInputError
+	if errors.As(err, &inputErr) {
+		fail(c, http.StatusBadRequest, "missing_input", err.Error())
 		return
 	}
 	// A canceled or timed-out request context means the caller went away —

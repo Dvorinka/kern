@@ -12,6 +12,8 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+
+	"github.com/dvorinka/kern/internal/expressions"
 )
 
 const (
@@ -53,6 +55,16 @@ type callSpec struct {
 	ifCond  string
 	with    map[string]any
 	secrets any
+	// prefix is the job-id prefix for this call subgraph: caller_ normally,
+	// caller_<index>_ for a matrix caller entry.
+	prefix       string
+	boundaryKey  string
+	boundaryName string
+	matrix       map[string]any
+	// Caller-level concurrency stamped onto the subgraph jobs.
+	concurrencyGroup string
+	cancelInProgress bool
+	cancelExpr       string
 }
 
 // compileCall expands one jobs.<id>.uses caller into the plan. content is the
@@ -232,7 +244,11 @@ func composeSecretsMap(parent, child map[string]string) map[string]string {
 // secretsMap is composed with deeper call specs so nested calls can never
 // widen secret delivery or overwrite a deeper call's resolved inputs.
 func expandCallInto(plan *Plan, called *Plan, calledWf *Workflow, spec callSpec, inputs map[string]string, secretsMap map[string]string, c Compiler) {
-	prefix := spec.id + "_"
+	prefix := spec.prefix
+	if prefix == "" {
+		prefix = spec.id + "_"
+	}
+	callKeyPrefix := strings.TrimSuffix(prefix, "_")
 	for _, jp := range called.Jobs {
 		needs := make([]string, 0, len(jp.Needs)+len(spec.needs))
 		for _, n := range jp.Needs {
@@ -245,19 +261,23 @@ func expandCallInto(plan *Plan, called *Plan, calledWf *Workflow, spec callSpec,
 		nj := jp
 		if jp.DynamicMatrix != nil {
 			ds := *jp.DynamicMatrix
-			ds.JobIDPrefix = spec.id + "_" + ds.JobIDPrefix
-			ds.KeyPrefix = spec.id + "/" + ds.KeyPrefix
+			ds.JobIDPrefix = prefix + ds.JobIDPrefix
+			ds.KeyPrefix = callKeyPrefix + "/" + ds.KeyPrefix
 			nj.DynamicMatrix = &ds
 		}
 		nj.JobID = prefix + jp.JobID
-		nj.Key = spec.id + "/" + jp.Key
-		nj.Name = spec.id + "/" + jp.Name
+		nj.Key = callKeyPrefix + "/" + jp.Key
+		nj.Name = callKeyPrefix + "/" + jp.Name
 		nj.Needs = needs
 		nj.If = combineIf(spec.ifCond, jp.If)
 		if len(nj.Inputs) == 0 {
 			nj.Inputs = inputs
 		}
 		nj.SecretsMap = composeSecretsMap(secretsMap, jp.SecretsMap)
+		if len(spec.matrix) > 0 && len(nj.Matrix) == 0 && strings.Contains(strings.ToLower(spec.ifCond), "matrix") {
+			nj.Matrix = spec.matrix
+		}
+		applyCallerConcurrency(&nj, spec)
 		plan.Jobs = append(plan.Jobs, nj)
 	}
 	// The boundary waits on every called job so needs.<called>.outputs is
@@ -270,12 +290,19 @@ func expandCallInto(plan *Plan, called *Plan, calledWf *Workflow, spec callSpec,
 	for name, tmpl := range workflowCallOutputs(calledWf) {
 		outputs[name] = jobsRefRe.ReplaceAllString(tmpl, "needs."+prefix+"$1.outputs")
 	}
-	name := spec.name
+	name := spec.boundaryName
+	if name == "" {
+		name = spec.name
+	}
 	if name == "" {
 		name = spec.id
 	}
-	plan.Jobs = append(plan.Jobs, JobPlan{
-		Key:            spec.id,
+	boundaryKey := spec.boundaryKey
+	if boundaryKey == "" {
+		boundaryKey = spec.id
+	}
+	boundary := JobPlan{
+		Key:            boundaryKey,
 		JobID:          spec.id,
 		Name:           name,
 		Needs:          boundaryNeeds,
@@ -285,14 +312,108 @@ func expandCallInto(plan *Plan, called *Plan, calledWf *Workflow, spec callSpec,
 		Outputs:        outputs,
 		TimeoutSeconds: 600,
 		FailFast:       true,
+		Boundary:       true,
 		// The boundary runs a trivial step; it never needs secrets.
 		SecretsMap: map[string]string{},
 		Steps: []StepPlan{{
 			Number: 1, ID: "__boundary", Name: "reusable workflow boundary", Run: "true",
 		}},
-	})
+	}
+	if len(spec.matrix) > 0 {
+		boundary.Matrix = spec.matrix
+	}
+	applyCallerConcurrency(&boundary, spec)
+	plan.Jobs = append(plan.Jobs, boundary)
 	// Edges are derived from Needs by the caller after expansion; nothing
 	// extra is required here.
+}
+
+// applyCallerConcurrency stamps a caller's jobs.<id>.concurrency onto every
+// expanded job in its subgraph, using the R3.2 resolved job-level fields.
+func applyCallerConcurrency(jp *JobPlan, spec callSpec) {
+	if spec.concurrencyGroup == "" && !spec.cancelInProgress && spec.cancelExpr == "" {
+		return
+	}
+	jp.ConcurrencyGroupExpr = spec.concurrencyGroup
+	jp.CancelInProgress = spec.cancelInProgress
+	jp.CancelInProgressExpr = spec.cancelExpr
+}
+
+// interpolateCallWith resolves matrix references in caller with: values so a
+// matrix entry passes its concrete inputs into the called workflow. Other
+// contexts (github/needs/inputs/secrets/vars) stay literal for later phases.
+func interpolateCallWith(with map[string]any, matrix map[string]any) (map[string]any, error) {
+	if len(matrix) == 0 || len(with) == 0 {
+		return with, nil
+	}
+	out := make(map[string]any, len(with))
+	for k, v := range with {
+		if s, ok := v.(string); ok {
+			resolved, err := interpolateMatrixTemplate(s, matrix)
+			if err != nil {
+				return nil, fmt.Errorf("%s: %w", k, err)
+			}
+			out[k] = resolved
+			continue
+		}
+		out[k] = v
+	}
+	return out, nil
+}
+
+// interpolateMatrixTemplate replaces only the ${{ ... }} expressions that
+// reference matrix, leaving other expressions untouched for run time.
+func interpolateMatrixTemplate(tmpl string, matrix map[string]any) (string, error) {
+	if len(matrix) == 0 || !strings.Contains(tmpl, "${{") {
+		return tmpl, nil
+	}
+	var out strings.Builder
+	rest := tmpl
+	for {
+		start := strings.Index(rest, "${{")
+		if start < 0 {
+			out.WriteString(rest)
+			return out.String(), nil
+		}
+		out.WriteString(rest[:start])
+		end := findMatrixExprEnd(rest[start+3:])
+		if end < 0 {
+			return "", fmt.Errorf("unterminated expression in %q", tmpl)
+		}
+		body := rest[start+3 : start+3+end]
+		token := rest[start : start+3+end+2]
+		if strings.Contains(strings.ToLower(body), "matrix") {
+			v, err := expressions.Evaluate(body, map[string]any{"matrix": matrix})
+			if err != nil {
+				return "", err
+			}
+			out.WriteString(expressions.Stringify(v))
+		} else {
+			out.WriteString(token)
+		}
+		rest = rest[start+3+end+2:]
+	}
+}
+
+func findMatrixExprEnd(s string) int {
+	inSingle, inDouble := false, false
+	for i := 0; i < len(s)-1; i++ {
+		switch s[i] {
+		case '\'':
+			if !inDouble {
+				inSingle = !inSingle
+			}
+		case '"':
+			if !inSingle {
+				inDouble = !inDouble
+			}
+		case '}':
+			if !inSingle && !inDouble && s[i+1] == '}' {
+				return i
+			}
+		}
+	}
+	return -1
 }
 
 var jobsRefRe = regexp.MustCompile(`jobs\.([A-Za-z_][A-Za-z0-9_-]*)\.outputs`)

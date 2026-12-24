@@ -205,6 +205,7 @@ type Job struct {
 	CancelInProgress      bool            `json:"cancel_in_progress,omitempty"`
 	ConcurrencyGroupExpr  string          `json:"-"`
 	ConcurrencyCancelExpr string          `json:"-"`
+	Boundary              bool            `json:"-"`
 	QueuedAt              time.Time       `json:"queued_at"`
 	StartedAt             *time.Time      `json:"started_at"`
 	CompletedAt           *time.Time      `json:"completed_at"`

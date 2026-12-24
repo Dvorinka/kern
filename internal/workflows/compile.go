@@ -134,10 +134,6 @@ func compile(content string, c Compiler, depth int, calls *int, deps map[string]
 						fmt.Sprintf("a reusable-workflow caller may not define %q", k))
 				}
 			}
-			if job.Strategy != nil {
-				d.errorf("reusable-caller", "jobs."+id+".strategy",
-					"strategy on reusable-workflow callers is not implemented by KERN yet")
-			}
 			continue
 		}
 		if len(job.RunsOn) == 0 {
@@ -265,7 +261,22 @@ func compile(content string, c Compiler, depth int, calls *int, deps map[string]
 			if err := ValidateReusableRef(job.Uses); err != nil {
 				continue // already diagnosed
 			}
-			if *calls+1 > maxCalls {
+			if job.Strategy != nil && job.Strategy.MatrixDynamic {
+				d.errorf("reusable-caller", "jobs."+id+".strategy.matrix",
+					"dynamic strategy.matrix on reusable-workflow callers is not supported by KERN yet")
+				continue
+			}
+			combos, merr := expandMatrix(job)
+			if merr != nil {
+				d.errorf("matrix", "jobs."+id+".strategy.matrix", merr.Error())
+				continue
+			}
+			if len(combos) > maxMatrixJobs {
+				d.errorf("matrix", "jobs."+id+".strategy.matrix",
+					fmt.Sprintf("matrix expands to %d jobs; the limit is %d", len(combos), maxMatrixJobs))
+				continue
+			}
+			if *calls+len(combos) > maxCalls {
 				d.errorf("reusable-call-cap", "jobs."+id+".uses",
 					fmt.Sprintf("more than %d reusable workflow calls in one run", maxCalls))
 				continue
@@ -286,10 +297,55 @@ func compile(content string, c Compiler, depth int, calls *int, deps map[string]
 				continue
 			}
 			deps[job.Uses] = content
-			compileCall(d, plan, callSpec{
-				id: id, name: job.Name, needs: []string(job.Needs),
-				ifCond: job.If, with: job.With, secrets: job.Secrets,
-			}, content, c, depth, calls, deps)
+			isMatrix := job.Strategy != nil && len(job.Strategy.Matrix) > 0
+			for i, combo := range combos {
+				spec := callSpec{
+					id: id, name: job.Name, needs: []string(job.Needs),
+					ifCond: job.If, with: job.With, secrets: job.Secrets,
+					prefix: id + "_", boundaryKey: id, boundaryName: job.Name,
+					matrix:           combo,
+					concurrencyGroup: job.Concurrency.Group,
+					cancelInProgress: job.Concurrency.CancelInProgress,
+					cancelExpr:       job.Concurrency.CancelExpr,
+				}
+				if isMatrix {
+					spec.prefix = fmt.Sprintf("%s_%d_", id, i)
+					spec.boundaryKey = fmt.Sprintf("%s (%s)", id, matrixDisplay(combo))
+					if job.Name != "" {
+						resolved, nerr := interpolateMatrixTemplate(job.Name, combo)
+						if nerr != nil {
+							d.errorf("matrix", "jobs."+id+".name", nerr.Error())
+							continue
+						}
+						spec.boundaryName = resolved
+					} else {
+						spec.boundaryName = spec.boundaryKey
+					}
+					with, werr := interpolateCallWith(job.With, combo)
+					if werr != nil {
+						d.errorf("reusable-inputs", "jobs."+id+".with", werr.Error())
+						continue
+					}
+					spec.with = with
+					if spec.concurrencyGroup != "" {
+						resolved, cerr := interpolateMatrixTemplate(spec.concurrencyGroup, combo)
+						if cerr != nil {
+							d.errorf("concurrency", "jobs."+id+".concurrency.group", cerr.Error())
+							continue
+						}
+						spec.concurrencyGroup = resolved
+					}
+					if spec.cancelExpr != "" {
+						resolved, cerr := interpolateMatrixTemplate(spec.cancelExpr, combo)
+						if cerr != nil {
+							d.errorf("concurrency", "jobs."+id+".concurrency.cancel-in-progress", cerr.Error())
+							continue
+						}
+						spec.cancelExpr = resolved
+					}
+				}
+				compileCall(d, plan, spec, content, c, depth, calls, deps)
+			}
 			continue
 		}
 		if job.Strategy != nil && job.Strategy.MatrixDynamic {
@@ -364,12 +420,7 @@ func compileJob(wf Workflow, id string, job *Job, matrix map[string]any, c Compi
 	}
 	key := id
 	if len(matrix) > 0 {
-		parts := make([]string, 0, len(matrix))
-		keys := sortedKeysAny(matrix)
-		for _, k := range keys {
-			parts = append(parts, fmt.Sprintf("%s: %s", k, asString(matrix[k])))
-		}
-		suffix := strings.Join(parts, ", ")
+		suffix := matrixDisplay(matrix)
 		key = fmt.Sprintf("%s (%s)", id, suffix)
 		if displayName == "" {
 			displayName = key
@@ -660,6 +711,15 @@ func sortedKeys[V any](m map[string]V) []string {
 }
 
 func sortedKeysAny(m map[string]any) []string { return sortedKeys(m) }
+
+// matrixDisplay formats a matrix combination the way job keys render it.
+func matrixDisplay(matrix map[string]any) string {
+	parts := make([]string, 0, len(matrix))
+	for _, k := range sortedKeysAny(matrix) {
+		parts = append(parts, fmt.Sprintf("%s: %s", k, asString(matrix[k])))
+	}
+	return strings.Join(parts, ", ")
+}
 
 func hasJobPermissions(wf Workflow) bool {
 	for _, j := range wf.Jobs {
