@@ -44,6 +44,10 @@ type ghTrigger struct {
 	pushBefore string
 	pushAfter  string
 	pushDiff   func(ctx context.Context) ([]string, error)
+	// prNumber/prDiff serve the same lazy changed-file list for pull_request
+	// and pull_request_target paths/paths-ignore filters.
+	prNumber int
+	prDiff   func(ctx context.Context) ([]string, error)
 	// tagName pins a release trigger to the tagged commit; tagFallback is the
 	// release's target_commitish, tried when the tag ref does not resolve.
 	tagName     string
@@ -62,12 +66,25 @@ type ghTrigger struct {
 // expanded, so it cannot run twice.
 func (s *Server) processGithubDelivery(ctx context.Context, delivery, event string, body []byte) (status, detail string) {
 	events := deliveryEvents(event)
-	status, detail = s.actOnGithubEvent(ctx, delivery, events[0], body)
+	var prFiles *pullRequestFilesCache
+	if event == "pull_request" {
+		// One lazy files fetch serves pull_request and pull_request_target
+		// passes across the whole delivery.
+		prFiles = &pullRequestFilesCache{}
+	}
+	status, detail = s.actOnGithubEventCached(ctx, delivery, events[0], body, prFiles)
 	if len(events) == 1 {
 		return status, detail
 	}
-	st2, det2 := s.actOnGithubEvent(ctx, delivery, events[1], body)
+	st2, det2 := s.actOnGithubEventCached(ctx, delivery, events[1], body, prFiles)
 	return mergeWebhookStatus(status, st2), detail + "; " + events[1] + ": " + det2
+}
+
+// pullRequestFilesCache memoises a delivery's pull request changed files.
+type pullRequestFilesCache struct {
+	once  sync.Once
+	files []string
+	err   error
 }
 
 // deliveryEvents lists the workflow triggers one inbound webhook starts.
@@ -93,12 +110,18 @@ func mergeWebhookStatus(a, b string) string {
 }
 
 func (s *Server) actOnGithubEvent(ctx context.Context, delivery, event string, body []byte) (status, detail string) {
+	return s.actOnGithubEventCached(ctx, delivery, event, body, nil)
+}
+
+func (s *Server) actOnGithubEventCached(ctx context.Context, delivery, event string, body []byte, prFiles *pullRequestFilesCache) (status, detail string) {
 	var t *ghTrigger
 	switch event {
 	case "push":
 		t, status, detail = parsePushTrigger(body)
 	case "pull_request", "pull_request_target":
 		t, status, detail = parsePRTrigger(body, event)
+	case "merge_group":
+		t, status, detail = parseMergeGroupTrigger(body)
 	case "workflow_run":
 		t, status, detail = parseWorkflowRunTrigger(body)
 	case "release":
@@ -115,6 +138,23 @@ func (s *Server) actOnGithubEvent(ctx context.Context, delivery, event string, b
 	}
 	if t == nil {
 		return status, detail
+	}
+	if event == "merge_group" {
+		if action, _ := t.extra["action"].(string); action == "destroyed" {
+			return s.cancelMergeGroupRuns(ctx, t)
+		}
+	}
+	if event == "pull_request" || event == "pull_request_target" {
+		cache := prFiles
+		if cache == nil {
+			cache = &pullRequestFilesCache{}
+		}
+		t.prDiff = func(ctx context.Context) ([]string, error) {
+			cache.once.Do(func() {
+				cache.files, cache.err = s.pullRequestChangedFiles(ctx, t.repoName, t.prNumber)
+			})
+			return cache.files, cache.err
+		}
 	}
 	if event == "push" {
 		// One compare-API fetch serves every project/workflow in the delivery.
@@ -337,20 +377,21 @@ func parsePRTrigger(body []byte, event string) (*ghTrigger, string, string) {
 		if p.Repository.DefaultBranch == "" {
 			return nil, "ignored", "pull_request_target payload has no default branch"
 		}
-		return &ghTrigger{
+		tr := &ghTrigger{
 			event: event, repoName: p.Repository.FullName, cloneURL: p.Repository.CloneURL,
 			sha: "", ref: "", message: pr.Title, actor: p.Sender.Login, trust: "trusted",
 			association: pr.AuthorAssociation, headRef: pr.Head.Ref, headSHA: pr.Head.SHA,
-			defaultBranch: p.Repository.DefaultBranch, baseSHA: pr.Base.SHA,
+			defaultBranch: p.Repository.DefaultBranch, baseSHA: pr.Base.SHA, prNumber: p.Number,
 			extra: map[string]any{
 				"pr_number": p.Number, "head_ref": pr.Head.Ref, "head_sha": pr.Head.SHA,
 				"action": p.Action, "base_ref": pr.Base.Ref, "base_sha": pr.Base.SHA,
 				"head_repo": pr.Head.Repo.FullName, "head_repo_fork": pr.Head.Repo.Fork, "base_clone_url": p.Repository.CloneURL,
 			},
-			matches: func(_ context.Context, plan *workflows.Plan) (bool, string) {
-				return pullRequestMatchesPlan(plan, event, p.Action, pr.Base.Ref)
-			},
-		}, "", ""
+		}
+		tr.matches = func(ctx context.Context, plan *workflows.Plan) (bool, string) {
+			return pullRequestMatchesPlan(ctx, plan, event, p.Action, pr.Base.Ref, tr.prDiff)
+		}
+		return tr, "", ""
 	}
 	if pr.Head.Repo.FullName == "" {
 		return nil, "ignored", "head repository is gone (deleted fork?); nothing to check out"
@@ -363,21 +404,163 @@ func parsePRTrigger(body []byte, event string) (*ghTrigger, string, string) {
 	if pr.Head.Repo.FullName != p.Repository.FullName {
 		trust = "fork"
 	}
-	return &ghTrigger{
+	tr := &ghTrigger{
 		event: event, repoName: p.Repository.FullName,
 		cloneURL: pr.Head.Repo.CloneURL,
 		sha:      pr.Head.SHA, ref: fmt.Sprintf("refs/pull/%d/head", p.Number),
 		message: pr.Title, actor: p.Sender.Login, trust: trust,
 		association: pr.AuthorAssociation, headRef: pr.Head.Ref, headSHA: pr.Head.SHA,
+		prNumber: p.Number,
 		extra: map[string]any{
 			"pr_number": p.Number, "head_ref": pr.Head.Ref, "head_sha": pr.Head.SHA,
 			"action": p.Action, "base_ref": pr.Base.Ref, "base_sha": pr.Base.SHA,
 			"head_repo": pr.Head.Repo.FullName, "head_repo_fork": pr.Head.Repo.Fork, "base_clone_url": p.Repository.CloneURL,
 		},
+	}
+	tr.matches = func(ctx context.Context, plan *workflows.Plan) (bool, string) {
+		return pullRequestMatchesPlan(ctx, plan, event, p.Action, pr.Base.Ref, tr.prDiff)
+	}
+	return tr, "", ""
+}
+
+// mergeGroupPayload is the webhook body for merge_group deliveries.
+type mergeGroupPayload struct {
+	Action     string `json:"action"`
+	MergeGroup struct {
+		HeadSHA    string `json:"head_sha"`
+		HeadRef    string `json:"head_ref"`
+		BaseSHA    string `json:"base_sha"`
+		BaseRef    string `json:"base_ref"`
+		HeadCommit struct {
+			Message string `json:"message"`
+		} `json:"head_commit"`
+	} `json:"merge_group"`
+	Sender struct {
+		Login string `json:"login"`
+	} `json:"sender"`
+	Repository struct {
+		FullName      string `json:"full_name"`
+		CloneURL      string `json:"clone_url"`
+		DefaultBranch string `json:"default_branch"`
+	} `json:"repository"`
+}
+
+// parseMergeGroupTrigger normalises a merge_group delivery. checks_requested
+// starts trusted same-repo runs at the merge group head ref/sha; destroyed is
+// parsed so the handler cancels active runs matching that head sha or ref.
+func parseMergeGroupTrigger(body []byte) (*ghTrigger, string, string) {
+	var p mergeGroupPayload
+	if err := json.Unmarshal(body, &p); err != nil {
+		return nil, "failed", "payload is not a merge_group event: " + err.Error()
+	}
+	mg := p.MergeGroup
+	switch p.Action {
+	case "checks_requested":
+		if mg.HeadSHA == "" {
+			return nil, "ignored", "merge_group payload has no head_sha"
+		}
+		if mg.HeadRef == "" {
+			return nil, "ignored", "merge_group payload has no head_ref"
+		}
+	case "destroyed":
+		if mg.HeadSHA == "" && mg.HeadRef == "" {
+			return nil, "ignored", "merge_group payload has no head_sha or head_ref"
+		}
+	default:
+		return nil, "ignored", "merge_group action " + p.Action + " is not acted on"
+	}
+	if p.Repository.FullName == "" {
+		return nil, "ignored", "merge_group payload has no repository"
+	}
+	message := mg.HeadCommit.Message
+	if message == "" {
+		message = mg.HeadRef
+	}
+	return &ghTrigger{
+		event: "merge_group", repoName: p.Repository.FullName, cloneURL: p.Repository.CloneURL,
+		sha: mg.HeadSHA, ref: mg.HeadRef, message: message, actor: p.Sender.Login, trust: "trusted",
+		baseSHA: mg.BaseSHA,
+		extra: map[string]any{
+			"action":   p.Action,
+			"head_ref": mg.HeadRef, "head_sha": mg.HeadSHA,
+			"base_ref": mg.BaseRef, "base_sha": mg.BaseSHA,
+		},
 		matches: func(_ context.Context, plan *workflows.Plan) (bool, string) {
-			return pullRequestMatchesPlan(plan, event, p.Action, pr.Base.Ref)
+			return mergeGroupMatchesPlan(plan, p.Action, mg.BaseRef)
 		},
 	}, "", ""
+}
+
+// cancelMergeGroupRuns cancels active runs in the repo matching a destroyed
+// merge group's head sha or ref.
+func (s *Server) cancelMergeGroupRuns(ctx context.Context, t *ghTrigger) (string, string) {
+	runs, err := s.Store.ActiveRunsForMergeGroup(ctx, t.repoName, t.sha, t.ref)
+	if err != nil {
+		return "failed", err.Error()
+	}
+	if len(runs) == 0 {
+		target := t.sha
+		if target == "" {
+			target = t.ref
+		}
+		return "ignored", "no active merge_group runs for " + target
+	}
+	var parts []string
+	cancelled := 0
+	for _, run := range runs {
+		if _, err := s.Store.CancelRun(ctx, run.ID); err != nil {
+			parts = append(parts, fmt.Sprintf("%s #%d (%s)", run.WorkflowName, run.RunNumber, err))
+			continue
+		}
+		cancelled++
+		parts = append(parts, fmt.Sprintf("%s #%d cancelled", run.WorkflowName, run.RunNumber))
+	}
+	status := "processed"
+	if cancelled == 0 {
+		status = "failed"
+	}
+	return status, "merge_group destroyed: " + strings.Join(parts, "; ")
+}
+
+// mergeGroupMatchesPlan applies on:merge_group semantics: types filters
+// activity types (absent = checks_requested only); branches/branches-ignore
+// match the merge group target branch from base_ref. Other non-empty keys
+// stay declared skips.
+func mergeGroupMatchesPlan(plan *workflows.Plan, action, baseRef string) (bool, string) {
+	subscribed := false
+	for _, e := range plan.Events {
+		if e == "merge_group" {
+			subscribed = true
+		}
+	}
+	if !subscribed {
+		return false, ""
+	}
+	cfg, _ := plan.Triggers["merge_group"].(map[string]any)
+	for key, v := range cfg {
+		switch key {
+		case "types", "branches", "branches-ignore":
+		default:
+			if !emptyFilter(v) {
+				return false, "unsupported merge_group filter " + key
+			}
+		}
+	}
+	if types := filterList(cfg["types"]); len(types) > 0 {
+		if !contains(types, action) {
+			return false, "action " + action + " not in types filter"
+		}
+	} else if action != "checks_requested" {
+		return false, "action " + action + " is not a merge_group trigger"
+	}
+	branch := strings.TrimPrefix(baseRef, "refs/heads/")
+	if patterns := filterList(cfg["branches"]); len(patterns) > 0 && !matchPatterns(patterns, branch) {
+		return false, "base branch " + branch + " not in branches filter"
+	}
+	if patterns := filterList(cfg["branches-ignore"]); len(patterns) > 0 && matchPatterns(patterns, branch) {
+		return false, "base branch " + branch + " is ignored"
+	}
+	return true, ""
 }
 
 // workflowRunPayload is the webhook body for workflow_run deliveries. Only
@@ -704,6 +887,19 @@ func (s *Server) pushChangedFiles(ctx context.Context, repo, before, after strin
 	return gh.CompareFiles(ctx, repo, before, after)
 }
 
+// pullRequestChangedFiles resolves a pull request's changed file paths via
+// the paginated pulls-files API.
+func (s *Server) pullRequestChangedFiles(ctx context.Context, repo string, number int) ([]string, error) {
+	if repo == "" || number <= 0 {
+		return nil, fmt.Errorf("pull request payload has no number")
+	}
+	gh, err := s.githubClient(ctx, repo)
+	if err != nil {
+		return nil, err
+	}
+	return gh.ListPullRequestFiles(ctx, repo, number)
+}
+
 // resolvePRTargetSHA pins a pull_request_target trigger to the base repo's
 // default-branch head, falling back to the PR's recorded base sha when the
 // ref cannot be resolved.
@@ -751,8 +947,11 @@ func prTrustPromoted(raw json.RawMessage) bool {
 // pullRequestMatchesPlan applies on:pull_request / on:pull_request_target
 // trigger semantics — identical for both events. Without a types filter
 // GitHub defaults to opened/synchronize/reopened; with one, the delivered
-// action must be listed. branches filters match the base branch.
-func pullRequestMatchesPlan(plan *workflows.Plan, event, action, baseBranch string) (bool, string) {
+// action must be listed. branches filters match the base branch; paths and
+// paths-ignore evaluate the lazy PR file list (skipped, never blind-fired,
+// when the API lookup fails).
+func pullRequestMatchesPlan(ctx context.Context, plan *workflows.Plan, event, action, baseBranch string,
+	diff func(context.Context) ([]string, error)) (bool, string) {
 	subscribed := false
 	for _, e := range plan.Events {
 		if e == event {
@@ -765,7 +964,7 @@ func pullRequestMatchesPlan(plan *workflows.Plan, event, action, baseBranch stri
 	cfg, _ := plan.Triggers[event].(map[string]any)
 	for key, v := range cfg {
 		switch key {
-		case "types", "branches", "branches-ignore":
+		case "types", "branches", "branches-ignore", "paths", "paths-ignore":
 		default:
 			if !emptyFilter(v) {
 				return false, "unsupported pull_request filter " + key
@@ -789,7 +988,19 @@ func pullRequestMatchesPlan(plan *workflows.Plan, event, action, baseBranch stri
 	if patterns := filterList(cfg["branches-ignore"]); len(patterns) > 0 && matchPatterns(patterns, baseBranch) {
 		return false, "base branch " + baseBranch + " is ignored"
 	}
-	return true, ""
+	paths := filterList(cfg["paths"])
+	ignore := filterList(cfg["paths-ignore"])
+	if len(paths) == 0 && len(ignore) == 0 {
+		return true, ""
+	}
+	if diff == nil {
+		return false, "paths filter present but no diff resolver"
+	}
+	files, err := diff(ctx)
+	if err != nil {
+		return false, "pull request diff unavailable: " + err.Error()
+	}
+	return pushPathsMatch(paths, ignore, files)
 }
 
 func contains(items []string, want string) bool {
@@ -933,9 +1144,10 @@ func pushMatchesPlan(ctx context.Context, plan *workflows.Plan, ref string,
 	return pushPathsMatch(paths, ignore, files)
 }
 
-// pushPathsMatch applies paths/paths-ignore to the push diff: paths runs the
-// workflow when at least one changed file is included by the ordered pattern
-// list; paths-ignore skips it when any changed file is included.
+// pushPathsMatch applies paths/paths-ignore to a changed-file list: paths
+// runs the workflow when at least one changed file is included by the ordered
+// pattern list; paths-ignore skips it only when every changed file is ignored
+// (a README edit beside a code change still runs).
 func pushPathsMatch(paths, ignore, files []string) (bool, string) {
 	if len(paths) > 0 {
 		hit := false
@@ -949,9 +1161,16 @@ func pushPathsMatch(paths, ignore, files []string) (bool, string) {
 			return false, "no changed file matches paths filter"
 		}
 	}
-	for _, f := range files {
-		if pathPatternsInclude(ignore, f) {
-			return false, "changed file " + f + " matches paths-ignore"
+	if len(ignore) > 0 {
+		allIgnored := true
+		for _, f := range files {
+			if !pathPatternsInclude(ignore, f) {
+				allIgnored = false
+				break
+			}
+		}
+		if allIgnored {
+			return false, "every changed file matches paths-ignore"
 		}
 	}
 	return true, ""

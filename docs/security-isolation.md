@@ -17,7 +17,7 @@ Trust is assigned when a run is created and stored on `runs.trust_level`.
 
 | Tier | Assigned when | Executor profile |
 | --- | --- | --- |
-| `trusted` | `push`, `schedule`, `release`-class triggers, `pull_request_target`, manual/API runs (default), same-repo `pull_request` when the project's `pr_trust` setting is on | **privileged** - see below |
+| `trusted` | `push`, `schedule`, `release`-class triggers, `pull_request_target`, `merge_group`, manual/API runs (default), same-repo `pull_request` when the project's `pr_trust` setting is on | **privileged** - see below |
 | `protected` | manual/API opt-in only | **privileged** |
 | `deployment` | manual/API opt-in only | sandboxed, but secrets-eligible |
 | `pull_request` | `pull_request` event, same-repo head, `pr_trust` off | sandboxed, no repo secrets, forced read-only `GITHUB_TOKEN`, full egress |

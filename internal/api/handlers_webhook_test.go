@@ -190,12 +190,55 @@ func TestPullRequestMatchesPlan(t *testing.T) {
 		{"branches match", prPlan([]string{"pull_request"}, map[string]any{"branches": []any{"main"}}), "opened", "main", true},
 		{"branches miss", prPlan([]string{"pull_request"}, map[string]any{"branches": []any{"main"}}), "opened", "dev", false},
 		{"branches-ignore hit", prPlan([]string{"pull_request"}, map[string]any{"branches-ignore": []any{"release/*"}}), "opened", "release/1.0", false},
-		{"unsupported filter declared", prPlan([]string{"pull_request"}, map[string]any{"paths": []any{"src/**"}}), "opened", "main", false},
+		{"unsupported filter declared", prPlan([]string{"pull_request"}, map[string]any{"tags": []any{"v*"}}), "opened", "main", false},
 	}
 	for _, tc := range cases {
-		got, _ := pullRequestMatchesPlan(tc.plan, "pull_request", tc.action, tc.baseBranch)
+		got, _ := pullRequestMatchesPlan(context.Background(), tc.plan, "pull_request", tc.action, tc.baseBranch, nil)
 		if got != tc.want {
 			t.Errorf("%s: got %v want %v", tc.name, got, tc.want)
+		}
+	}
+}
+
+func TestPullRequestMatchesPlanPaths(t *testing.T) {
+	calls := 0
+	countingDiff := func(context.Context) ([]string, error) {
+		calls++
+		return []string{"src/a.go"}, nil
+	}
+	cases := []struct {
+		name  string
+		plan  *workflows.Plan
+		diff  func(context.Context) ([]string, error)
+		want  bool
+		whyRe string
+	}{
+		{"paths hit", prPlan([]string{"pull_request"}, map[string]any{"paths": []any{"src/**"}}), diffFiles("src/a.go"), true, ""},
+		{"paths miss", prPlan([]string{"pull_request"}, map[string]any{"paths": []any{"src/**"}}), diffFiles("docs/a.md"), false, "no changed file matches paths filter"},
+		{"paths readme misses code paths", prPlan([]string{"pull_request"}, map[string]any{"paths": []any{"src/**"}}), diffFiles("README.md"), false, "no changed file matches paths filter"},
+		{"paths-ignore readme plus code change runs", prPlan([]string{"pull_request"}, map[string]any{"paths-ignore": []any{"README.md"}}), diffFiles("README.md", "src/a.go"), true, ""},
+		{"paths-ignore only readme skips", prPlan([]string{"pull_request"}, map[string]any{"paths-ignore": []any{"README.md"}}), diffFiles("README.md"), false, "matches paths-ignore"},
+		{"paths-ignore negation keeps file", prPlan([]string{"pull_request"}, map[string]any{"paths-ignore": []any{"docs/**", "!docs/keep.md"}}), diffFiles("docs/keep.md"), true, ""},
+		{"paths-ignore negation still ignores others", prPlan([]string{"pull_request"}, map[string]any{"paths-ignore": []any{"docs/**", "!docs/keep.md"}}), diffFiles("docs/drop.md"), false, "matches paths-ignore"},
+		{"paths negation excludes generated", prPlan([]string{"pull_request"}, map[string]any{"paths": []any{"src/**", "!src/gen/**"}}), diffFiles("src/gen/a.go"), false, "no changed file matches paths filter"},
+		{"paths negation allows other code", prPlan([]string{"pull_request"}, map[string]any{"paths": []any{"src/**", "!src/gen/**"}}), diffFiles("src/app.go"), true, ""},
+		{"paths reinclude after negation", prPlan([]string{"pull_request"}, map[string]any{"paths": []any{"**", "!docs/**", "docs/keep.md"}}), diffFiles("docs/keep.md"), true, ""},
+		{"paths diff error skips", prPlan([]string{"pull_request"}, map[string]any{"paths": []any{"src/**"}}), diffBoom, false, "pull request diff unavailable"},
+		{"paths nil diff skips", prPlan([]string{"pull_request"}, map[string]any{"paths": []any{"src/**"}}), nil, false, "no diff resolver"},
+		{"no path filters never fetch", prPlan([]string{"pull_request"}, map[string]any{"branches": []any{"main"}}), countingDiff, true, ""},
+	}
+	for _, tc := range cases {
+		calls = 0
+		got, why := pullRequestMatchesPlan(context.Background(), tc.plan, "pull_request", "opened", "main", tc.diff)
+		if got != tc.want {
+			t.Errorf("%s: got %v want %v (why %q)", tc.name, got, tc.want, why)
+			continue
+		}
+		if tc.whyRe != "" && !strings.Contains(why, tc.whyRe) {
+			t.Errorf("%s: why %q missing %q", tc.name, why, tc.whyRe)
+		}
+		if tc.name == "no path filters never fetch" && calls != 0 {
+			t.Errorf("diff fetched %d times without path filters", calls)
 		}
 	}
 }
@@ -392,15 +435,102 @@ func TestPullRequestTargetMatchesOnlyItsOwnEvent(t *testing.T) {
 		Events:   []string{"pull_request_target"},
 		Triggers: map[string]any{"pull_request_target": nil},
 	}
-	if ok, _ := pullRequestMatchesPlan(plan, "pull_request_target", "opened", "main"); !ok {
+	if ok, _ := pullRequestMatchesPlan(context.Background(), plan, "pull_request_target", "opened", "main", nil); !ok {
 		t.Fatal("pull_request_target plan should match its own event")
 	}
-	if ok, _ := pullRequestMatchesPlan(plan, "pull_request", "opened", "main"); ok {
+	if ok, _ := pullRequestMatchesPlan(context.Background(), plan, "pull_request", "opened", "main", nil); ok {
 		t.Fatal("pull_request_target plan must not match pull_request deliveries")
 	}
 	prOnly := prPlan([]string{"pull_request"}, nil)
-	if ok, _ := pullRequestMatchesPlan(prOnly, "pull_request_target", "opened", "main"); ok {
+	if ok, _ := pullRequestMatchesPlan(context.Background(), prOnly, "pull_request_target", "opened", "main", nil); ok {
 		t.Fatal("pull_request plan must not match pull_request_target deliveries")
+	}
+}
+
+func TestParseMergeGroupTrigger(t *testing.T) {
+	body := []byte(`{
+		"action": "checks_requested",
+		"merge_group": {
+			"head_sha": "mgsha123", "head_ref": "refs/heads/gh-readonly-queue/main/pr-7-abc",
+			"base_sha": "basesha456", "base_ref": "refs/heads/main",
+			"head_commit": {"message": "Merge pull request #7"}
+		},
+		"sender": {"login": "octo"},
+		"repository": {"full_name": "o/r", "clone_url": "https://github.com/o/r.git", "default_branch": "main"}
+	}`)
+	tr, status, _ := parseMergeGroupTrigger(body)
+	if tr == nil {
+		t.Fatalf("merge_group rejected: %s", status)
+	}
+	if tr.event != "merge_group" || tr.repoName != "o/r" || tr.trust != "trusted" {
+		t.Fatalf("trigger = %#v", tr)
+	}
+	if tr.ref != "refs/heads/gh-readonly-queue/main/pr-7-abc" || tr.sha != "mgsha123" {
+		t.Fatalf("ref/sha = %q %q", tr.ref, tr.sha)
+	}
+	if tr.actor != "octo" || tr.message != "Merge pull request #7" {
+		t.Fatalf("actor/message = %q %q", tr.actor, tr.message)
+	}
+	if tr.extra["action"] != "checks_requested" || tr.extra["base_sha"] != "basesha456" ||
+		tr.extra["base_ref"] != "refs/heads/main" || tr.extra["head_sha"] != "mgsha123" {
+		t.Fatalf("extras = %#v", tr.extra)
+	}
+
+	destroyed := []byte(`{
+		"action": "destroyed",
+		"merge_group": {"head_sha": "mgsha123", "head_ref": "refs/heads/gh-readonly-queue/main/pr-7-abc"},
+		"repository": {"full_name": "o/r"}
+	}`)
+	tr, _, _ = parseMergeGroupTrigger(destroyed)
+	if tr == nil || tr.event != "merge_group" || tr.extra["action"] != "destroyed" || tr.sha != "mgsha123" {
+		t.Fatalf("destroyed trigger = %#v", tr)
+	}
+
+	missing := []byte(`{"action":"checks_requested","merge_group":{"head_ref":"refs/heads/gh-readonly-queue/main/x"},"repository":{"full_name":"o/r"}}`)
+	if tr, status, _ := parseMergeGroupTrigger(missing); tr != nil || status != "ignored" {
+		t.Fatalf("missing head_sha should be ignored: %v %q", tr, status)
+	}
+	unknown := []byte(`{"action":"labeled","merge_group":{"head_sha":"x","head_ref":"y"},"repository":{"full_name":"o/r"}}`)
+	if tr, status, _ := parseMergeGroupTrigger(unknown); tr != nil || status != "ignored" {
+		t.Fatalf("unknown action should be ignored: %v %q", tr, status)
+	}
+}
+
+func TestMergeGroupMatchesPlan(t *testing.T) {
+	mgPlan := func(trigger map[string]any) *workflows.Plan {
+		return &workflows.Plan{
+			Events:   []string{"merge_group"},
+			Triggers: map[string]any{"merge_group": trigger},
+		}
+	}
+	cases := []struct {
+		name    string
+		plan    *workflows.Plan
+		action  string
+		baseRef string
+		want    bool
+		whyRe   string
+	}{
+		{"subscribed default", mgPlan(nil), "checks_requested", "refs/heads/main", true, ""},
+		{"not subscribed", &workflows.Plan{Events: []string{"push"}, Triggers: map[string]any{}}, "checks_requested", "refs/heads/main", false, ""},
+		{"types hit", mgPlan(map[string]any{"types": []any{"checks_requested"}}), "checks_requested", "refs/heads/main", true, ""},
+		{"types miss", mgPlan(map[string]any{"types": []any{"checks_requested"}}), "destroyed", "refs/heads/main", false, "not in types filter"},
+		{"destroyed not default trigger", mgPlan(nil), "destroyed", "refs/heads/main", false, "not a merge_group trigger"},
+		{"branches hit", mgPlan(map[string]any{"branches": []any{"main"}}), "checks_requested", "refs/heads/main", true, ""},
+		{"branches miss", mgPlan(map[string]any{"branches": []any{"main"}}), "checks_requested", "refs/heads/dev", false, "not in branches filter"},
+		{"branches-ignore hit", mgPlan(map[string]any{"branches-ignore": []any{"canary"}}), "checks_requested", "refs/heads/canary", false, "is ignored"},
+		{"branches negation", mgPlan(map[string]any{"branches": []any{"releases/**", "!releases/**-alpha"}}), "checks_requested", "refs/heads/releases/1-alpha", false, "not in branches filter"},
+		{"unsupported filter", mgPlan(map[string]any{"paths": []any{"src/**"}}), "checks_requested", "refs/heads/main", false, "unsupported merge_group filter paths"},
+	}
+	for _, tc := range cases {
+		got, why := mergeGroupMatchesPlan(tc.plan, tc.action, tc.baseRef)
+		if got != tc.want {
+			t.Errorf("%s: got %v want %v (why %q)", tc.name, got, tc.want, why)
+			continue
+		}
+		if tc.whyRe != "" && !strings.Contains(why, tc.whyRe) {
+			t.Errorf("%s: why %q missing %q", tc.name, why, tc.whyRe)
+		}
 	}
 }
 

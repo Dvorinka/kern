@@ -375,6 +375,29 @@ func (s *Store) RunsForSHA(ctx context.Context, repo, sha string) ([]Run, error)
 	return out, rows.Err()
 }
 
+// ActiveRunsForMergeGroup lists active runs in repo whose head sha or ref
+// matches a destroyed merge group. repo is source.repo_full_name.
+func (s *Store) ActiveRunsForMergeGroup(ctx context.Context, repo, sha, ref string) ([]Run, error) {
+	rows, err := s.pool.Query(ctx, runSelect+`
+		WHERE r.status IN ('awaiting_approval', 'queued', 'in_progress')
+		  AND r.source->>'repo_full_name' = $1
+		  AND (($2 <> '' AND r.sha = $2) OR ($3 <> '' AND r.ref = $3))
+		ORDER BY r.created_at`, repo, sha, ref)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []Run{}
+	for rows.Next() {
+		r, err := scanRun(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
 type RunFilter struct {
 	ProjectID *uuid.UUID
 	// OrgID scopes the list to one tenant; uuid.Nil lists across orgs

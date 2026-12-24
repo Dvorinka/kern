@@ -68,6 +68,19 @@ versions follow [SemVer](https://semver.org/) — minor bumps for features, patc
 
 ### Added
 
+- Added GitHub merge queue (`on: merge_group`) and pull-request `paths`/
+  `paths-ignore` filters. `internal/github.Client.ListPullRequestFiles`
+  paginates `GET /repos/{repo}/pulls/{n}/files` at `per_page=100` up to
+  GitHub's 3000-file PR cap with 429 `Retry-After`/backoff retries; webhook
+  processing lazily fetches a PR's changed files once per delivery when a
+  subscribed `pull_request`/`pull_request_target` workflow declares path
+  filters and skips with a declared diagnostic when the lookup fails.
+  `paths-ignore` now skips only when every changed file is ignored, matching
+  GitHub (a `README.md` edit beside a code change still runs). `merge_group`
+  `checks_requested` webhooks start trusted runs at `head_ref`/`head_sha`
+  with `github.event.merge_group.*` populated, `types`/`branches` filters are
+  honoured, `destroyed` cancels active runs matching that `head_sha` or
+  `head_ref`, and the App manifest subscribes to `merge_group`.
 - Enforced `strategy.max-parallel` and job-level `jobs.<id>.concurrency`.
   Migration `migrations/0053_job_concurrency_max_parallel.sql` adds
   `max_parallel`, `matrix_group`, resolved `concurrency_group` /

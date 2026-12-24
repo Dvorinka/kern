@@ -119,9 +119,10 @@ The App is the event source and the status poster.
    `https://kern.example.com/api/v1/webhooks/github`, webhook secret = the
    `KERN_GITHUB_WEBHOOK_SECRET` value, permissions: Contents read, Commit
    statuses read/write, Checks read/write, Pull requests read. Events: push,
-   pull_request, check_run, check_suite. Checks write is what lets GitHub
-   render the job table on the commit. Statuses still post if that permission
-   is missing.
+   pull_request, check_run, check_suite, merge_group (new manifest-flow apps
+   subscribe to these; pre-existing Apps must tick the events in GitHub
+   settings). Checks write is what lets GitHub render the job table on the
+   commit. Statuses still post if that permission is missing.
 2. Download the private key; place it at the path in
    `KERN_GITHUB_APP_PRIVATE_KEY_FILE` and `chmod 0644` — the api container runs
    as a non-root user and must be able to read it. The compose file mounts
