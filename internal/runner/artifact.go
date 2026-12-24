@@ -184,6 +184,9 @@ func withLines(s StepSpec, key string) []string {
 
 type artifactEntry struct {
 	file, root string
+	// prefix is an optional archive path prefix (POSIX slashes) for entries
+	// stored under a marker directory, e.g. cache paths under ~.
+	prefix string
 	// workspace is the lexical artifact workspace used to derive the path
 	// opened beneath its canonical root. It is set only where the platform
 	// can enforce that resolution atomically (Linux openat2).
@@ -325,6 +328,9 @@ func tarCompressed(files []artifactEntry, out, codec string) error {
 			return err
 		}
 		hdr.Name = filepath.ToSlash(rel)
+		if f.prefix != "" {
+			hdr.Name = strings.TrimSuffix(f.prefix, "/") + "/" + hdr.Name
+		}
 		if err := tw.WriteHeader(hdr); err != nil {
 			return err
 		}

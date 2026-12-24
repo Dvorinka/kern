@@ -771,15 +771,18 @@ func compositeCtx(evalCtx map[string]any, inputs map[string]any, internal map[st
 }
 
 // compositeShell maps GitHub's named shells to container interpreters. Named
-// shells we cannot honour (pwsh, python, cmd, powershell) fail loudly; absolute
-// paths pass through and fail naturally when the image lacks them.
+// shells the executor resolves at render time (pwsh, python, python3, cmd)
+// pass through; absolute paths pass through and fail naturally when the image
+// lacks them.
 func compositeShell(name, jobShell string) (string, error) {
 	switch strings.ToLower(name) {
 	case "sh":
 		return "/bin/sh", nil
 	case "bash":
 		return jobShell, nil // bash when the image has it, sh otherwise — same fallback as run steps
-	case "pwsh", "python", "cmd", "powershell":
+	case "pwsh", "python", "python3", "cmd":
+		return strings.ToLower(name), nil
+	case "powershell":
 		return "", fmt.Errorf("shell %q is not supported inside composite actions", name)
 	}
 	if strings.HasPrefix(name, "/") {

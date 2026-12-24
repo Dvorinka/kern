@@ -7,6 +7,15 @@ versions follow [SemVer](https://semver.org/) — minor bumps for features, patc
 
 ### Changed
 
+- Completed GitHub Actions compatibility polish: `actions/cache` now accepts
+  workspace-relative and `~/`/`$HOME/` paths under the job's isolated HOME
+  with traversal and symlink-escape rejection and restored-UID ownership;
+  `shell: pwsh`, `python`/`python3`, and Windows-host `cmd` render native
+  scripts with clear missing-interpreter diagnostics; and
+  `.github/workflows/android-device-verify.yml` detaches the lock heartbeat
+  pipe, probes standard SDK roots, selects existing AVDs/device profiles
+  instead of hardcoding `pixel_6`, and invokes Windows batch tools with
+  `cygpath -w` and `cmd.exe //c`.
 - Upgraded the unauthenticated landing/sign-in experience with an animated
   interactive `HeroFanMark` SVG (cord draw-in, flowing pulses, node halos,
   hover/focus/click branch highlighting and synced kind legend), feature
