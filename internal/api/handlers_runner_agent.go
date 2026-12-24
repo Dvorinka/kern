@@ -208,7 +208,7 @@ func (s *Server) runnerHeartbeat(c *gin.Context) {
 		s.Store.AuditMeta(c.Request.Context(), runner.OrgID, nil, "runner.toolset_drift", runner.Name,
 			map[string]any{"missing": *body.MissingTools, "was": runner.MissingTools})
 	}
-	orgSettings, orgSettingsErr := s.Store.OrgSettings(c.Request.Context(), runner.OrgID)
+	orgSettings, orgSettingsErr := s.cachedOrgSettings(c.Request.Context(), runner.OrgID)
 	if body.DiskFreeBytes != nil && orgSettingsErr == nil {
 		s.maybeAlertRunnerDisk(c.Request.Context(), runner, *body.DiskFreeBytes, orgSettings)
 	}
@@ -216,28 +216,32 @@ func (s *Server) runnerHeartbeat(c *gin.Context) {
 		go s.resolveRunnerGeo(runner.ID, ip)
 	}
 	resp := gin.H{"ok": true, "draining": runner.Draining}
-	jobs, err := s.Store.RunnerActiveJobs(c.Request.Context(), runner.ID)
-	if err != nil {
-		c.JSON(http.StatusOK, resp)
-		return
-	}
-	if body.Deregister {
-		if len(jobs) == 0 {
-			if err := s.Store.DeleteRunner(c.Request.Context(), runner.OrgID, runner.ID); err == nil {
-				s.Store.Audit(c.Request.Context(), runner.OrgID, nil, "runner.deregister", runner.Name)
-				s.Log.Info("ephemeral runner deregistered", zap.String("runner", runner.Name))
-				c.JSON(http.StatusOK, gin.H{"ok": true, "deregistered": true})
-				return
-			}
+	optedIn := body.SelfUpdate || runner.AutoUpdate
+	canOffer := orgSettingsErr == nil && optedIn && autoUpdateEnabled(orgSettings)
+	active := body.ActiveJobs
+	if body.Deregister || canOffer {
+		jobs, err := s.Store.RunnerActiveJobs(c.Request.Context(), runner.ID)
+		if err != nil {
+			c.JSON(http.StatusOK, resp)
+			return
 		}
-		resp["deregistered"] = false
+		if body.Deregister {
+			if len(jobs) == 0 {
+				if err := s.Store.DeleteRunner(c.Request.Context(), runner.OrgID, runner.ID); err == nil {
+					s.Store.Audit(c.Request.Context(), runner.OrgID, nil, "runner.deregister", runner.Name)
+					s.Log.Info("ephemeral runner deregistered", zap.String("runner", runner.Name))
+					c.JSON(http.StatusOK, gin.H{"ok": true, "deregistered": true})
+					return
+				}
+			}
+			resp["deregistered"] = false
+		}
+		if len(jobs) > active {
+			active = len(jobs)
+		}
 	}
-	active := len(jobs)
-	if body.ActiveJobs > active {
-		active = body.ActiveJobs
-	}
-	if orgSettingsErr == nil {
-		if image, ver, bins, ok := s.offerRunnerUpdate(c.Request.Context(), runner, body.SelfUpdate || runner.AutoUpdate, active, orgSettings); ok {
+	if canOffer {
+		if image, ver, bins, ok := s.offerRunnerUpdate(c.Request.Context(), runner, optedIn, active, orgSettings); ok {
 			resp["update"] = gin.H{"version": ver, "image": image, "binaries": bins}
 		}
 	}
@@ -609,6 +613,7 @@ func missingConfigRefs(content string, definedSecrets, definedVars map[string]bo
 }
 
 func (s *Server) renewJobLease(c *gin.Context) {
+	start := time.Now()
 	job, runner, ok := s.runnerJob(c)
 	if !ok {
 		return
@@ -619,6 +624,11 @@ func (s *Server) renewJobLease(c *gin.Context) {
 		return
 	}
 	runStatus, _, _ := s.Store.RunStatus(c.Request.Context(), job.RunID)
+	if !alive && s.Log != nil {
+		s.Log.Debug("lease renewal after job transition",
+			zap.String("job", job.ID.String()), zap.String("run_status", runStatus),
+			zap.Duration("latency", time.Since(start)))
+	}
 	c.JSON(http.StatusOK, gin.H{"ok": alive, "cancelled": !alive || runStatus == "cancelled"})
 }
 
@@ -869,6 +879,7 @@ type finishJobRequest struct {
 }
 
 func (s *Server) finishJob(c *gin.Context) {
+	start := time.Now()
 	job, runner, ok := s.runnerJob(c)
 	if !ok {
 		return
@@ -919,6 +930,11 @@ func (s *Server) finishJob(c *gin.Context) {
 		return
 	}
 	if !updated {
+		if s.Log != nil {
+			s.Log.Debug("finish job lease lost",
+				zap.String("job", job.ID.String()), zap.String("runner", runner.Name),
+				zap.Duration("latency", time.Since(start)))
+		}
 		fail(c, http.StatusConflict, "lease_lost", "job is no longer leased to this runner")
 		return
 	}

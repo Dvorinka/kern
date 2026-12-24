@@ -378,7 +378,11 @@ func (s *Store) Heartbeat(ctx context.Context, runnerID uuid.UUID, m HostMetrics
 		), updated AS (
 			UPDATE runners r SET last_heartbeat_at = now(),
 				status = CASE WHEN draining THEN 'draining' ELSE 'online' END,
-				cpu_percent = $2, mem_used_bytes = $3, disk_free_bytes = $4, metrics_at = now(),
+				cpu_percent = COALESCE($2, cpu_percent),
+				mem_used_bytes = COALESCE($3, mem_used_bytes),
+				disk_free_bytes = COALESCE($4, disk_free_bytes),
+				metrics_at = CASE WHEN $2 IS NOT NULL OR $3 IS NOT NULL OR $4 IS NOT NULL
+					THEN now() ELSE metrics_at END,
 				version = COALESCE(NULLIF($5, ''), version),
 				disk_bytes = COALESCE($6, disk_bytes),
 				claims_paused = $7,

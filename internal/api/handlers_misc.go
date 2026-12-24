@@ -558,6 +558,7 @@ func (s *Server) putOrgSettings(c *gin.Context) {
 		fail(c, http.StatusBadRequest, "invalid_body", msg)
 		return
 	}
+	s.invalidateOrgSettings(user.OrgID)
 	for k, v := range writes {
 		if k == "notify_secret" && v != "" {
 			// Encrypt at rest, bound to the org; the plaintext never

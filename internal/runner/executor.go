@@ -16,6 +16,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -1405,6 +1406,15 @@ func cloneArgs(run ClaimRun, ws string) []string {
 // host load gate shut.
 const leaseRenewGiveUp = 5
 
+// Timings are vars so tests can shorten them without waiting on real ticks.
+var (
+	leaseHeartbeatInterval = 20 * time.Second
+	leaseRenewTimeout      = 20 * time.Second // per-request cap, well inside the 90s default lease
+	leaseRenewRetryDelay   = time.Second      // one immediate retry on timeout/network errors
+	watchCancelInterval    = 5 * time.Second
+	cancelCheckTimeout     = 10 * time.Second
+)
+
 // leaseRenewAbort decides whether the local job must die. A 404/409 means
 // this runner no longer holds the lease (reaped, requeued, or finished) —
 // the container is an orphan and has to stop now. Other errors, including
@@ -1422,9 +1432,74 @@ func leaseRenewAbort(err error, cancelled bool, failures int) (abort bool, next 
 	return next >= leaseRenewGiveUp, next
 }
 
+// stopCtx returns a context canceled as soon as this executor's stop channel
+// closes, so in-flight watcher HTTP calls do not outlive the job.
+func (e *executor) stopCtx() (context.Context, context.CancelFunc) {
+	ctx, cancel := context.WithCancel(context.Background())
+	if e.stop == nil {
+		return ctx, cancel
+	}
+	go func() {
+		select {
+		case <-e.stop:
+			cancel()
+		case <-ctx.Done():
+		}
+	}()
+	return ctx, cancel
+}
+
+func leaseRenewRetryable(err error) bool {
+	if err == nil {
+		return false
+	}
+	var api *APIError
+	if errors.As(err, &api) {
+		return api.Status >= 500 || api.Status == http.StatusTooManyRequests
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return true
+	}
+	if errors.Is(err, context.Canceled) {
+		return false
+	}
+	var ne net.Error
+	return errors.As(err, &ne)
+}
+
+func (e *executor) renewOnce(ctx context.Context) (bool, error) {
+	rctx, cancel := context.WithTimeout(ctx, leaseRenewTimeout)
+	defer cancel()
+	return e.c.renew(rctx, e.jobID)
+}
+
+// renewLease performs one renewal, retrying once after a short delay when the
+// first attempt fails with a timeout/network/transient server error.
+func (e *executor) renewLease(ctx context.Context) (bool, error) {
+	cancelled, err := e.renewOnce(ctx)
+	if err == nil || !leaseRenewRetryable(err) {
+		return cancelled, err
+	}
+	if leaseRenewRetryDelay > 0 {
+		timer := time.NewTimer(leaseRenewRetryDelay)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return cancelled, err
+		case <-timer.C:
+		}
+	}
+	if ctx.Err() != nil {
+		return cancelled, err
+	}
+	return e.renewOnce(ctx)
+}
+
 // leaseHeartbeat renews the job lease while the job runs.
 func (e *executor) leaseHeartbeat() {
-	t := time.NewTicker(20 * time.Second)
+	ctx, cancel := e.stopCtx()
+	defer cancel()
+	t := time.NewTicker(leaseHeartbeatInterval)
 	defer t.Stop()
 	failures := 0
 	for {
@@ -1432,9 +1507,10 @@ func (e *executor) leaseHeartbeat() {
 		case <-e.stop:
 			return
 		case <-t.C:
-			hctx, hcancel := context.WithTimeout(context.Background(), 10*time.Second)
-			cancelled, err := e.c.renew(hctx, e.jobID)
-			hcancel()
+			cancelled, err := e.renewLease(ctx)
+			if ctx.Err() != nil {
+				return
+			}
 			// Assign, don't := — a new name here would shadow the streak.
 			var abort bool
 			abort, failures = leaseRenewAbort(err, cancelled, failures)
@@ -1454,16 +1530,23 @@ func (e *executor) leaseHeartbeat() {
 
 // watchCancel polls the control plane for a run-level cancel request.
 func (e *executor) watchCancel() {
-	t := time.NewTicker(5 * time.Second)
+	ctx, cancel := e.stopCtx()
+	defer cancel()
+	t := time.NewTicker(watchCancelInterval)
 	defer t.Stop()
 	for {
 		select {
 		case <-e.stop:
 			return
+		case <-ctx.Done():
+			return
 		case <-t.C:
-			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-			cancelled, previews, err := e.c.cancelCheck(ctx, e.jobID)
-			cancel()
+			rctx, rcancel := context.WithTimeout(ctx, cancelCheckTimeout)
+			cancelled, previews, err := e.c.cancelCheck(rctx, e.jobID)
+			rcancel()
+			if ctx.Err() != nil {
+				return
+			}
 			if err == nil {
 				e.syncPreviewTunnels(previews)
 			}

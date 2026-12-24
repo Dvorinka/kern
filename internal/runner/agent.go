@@ -1114,6 +1114,9 @@ func (a *Agent) runSteps(ctx context.Context, log *zap.Logger, claim *Claim) (st
 	if len(claim.Job.OutputsSpec) > 0 {
 		outputs = exec.evaluateOutputs(jobStatus)
 	}
+	// Stop lease/cancel watchers before executeJob posts finishJob so no
+	// cancel-check races a completed job into a 404.
+	exec.goStop()
 	return jobStatus, outputs, nil, nil
 }
 

@@ -30,6 +30,14 @@ versions follow [SemVer](https://semver.org/) — minor bumps for features, patc
 
 ### Added
 
+- Migration `migrations/0050_runners_hot_updates.sql` sets `runners`/
+  `jobs` fillfactor for HOT updates and adds the pending exec-request and
+  `api_tokens.token_hash` lookup indexes. Runner lease renewal now uses a 20s
+  per-request timeout and one 1s retry on timeout/network/5xx errors before
+  counting toward give-up, cancel/lease watchers stop cleanly at job end,
+  heartbeat preserves omitted metrics and skips unneeded active-job lookups,
+  and org settings are cached for 15s on heartbeats with invalidation on
+  settings writes.
 - Migration `migrations/0049_workflow_version_dedup.sql` adds
   `workflow_versions.content_sha256` plus a shared `workflow_version_bodies`
   table so identical workflow YAML, compiled plan, and resolved deps store

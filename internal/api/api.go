@@ -105,6 +105,61 @@ type Server struct {
 	// per repo+error so an outage does not log once per job or tick.
 	ghFailMu  sync.Mutex
 	ghFailLog map[string]time.Time
+
+	// orgSettingsCache keeps org settings for a short TTL so 10s runner
+	// heartbeats do not reread the same row each time; settings writes
+	// invalidate the org's entry.
+	orgSettingsMu    sync.Mutex
+	orgSettingsCache map[uuid.UUID]orgSettingsCacheEntry
+}
+
+type orgSettingsCacheEntry struct {
+	raw     json.RawMessage
+	expires time.Time
+}
+
+var orgSettingsCacheTTL = 15 * time.Second
+
+func (s *Server) cachedOrgSettings(ctx context.Context, orgID uuid.UUID) (json.RawMessage, error) {
+	now := time.Now()
+	s.orgSettingsMu.Lock()
+	if entry, ok := s.orgSettingsCache[orgID]; ok && now.Before(entry.expires) {
+		raw := entry.raw
+		s.orgSettingsMu.Unlock()
+		return raw, nil
+	}
+	s.orgSettingsMu.Unlock()
+	raw, err := s.Store.OrgSettings(ctx, orgID)
+	if err != nil {
+		return nil, err
+	}
+	rawCopy := append(json.RawMessage(nil), raw...)
+	s.orgSettingsMu.Lock()
+	if s.orgSettingsCache == nil {
+		s.orgSettingsCache = map[uuid.UUID]orgSettingsCacheEntry{}
+	}
+	if len(s.orgSettingsCache) >= 256 {
+		for id, entry := range s.orgSettingsCache {
+			if now.After(entry.expires) {
+				delete(s.orgSettingsCache, id)
+			}
+		}
+		if len(s.orgSettingsCache) >= 256 {
+			for id := range s.orgSettingsCache {
+				delete(s.orgSettingsCache, id)
+				break
+			}
+		}
+	}
+	s.orgSettingsCache[orgID] = orgSettingsCacheEntry{raw: rawCopy, expires: now.Add(orgSettingsCacheTTL)}
+	s.orgSettingsMu.Unlock()
+	return rawCopy, nil
+}
+
+func (s *Server) invalidateOrgSettings(orgID uuid.UUID) {
+	s.orgSettingsMu.Lock()
+	delete(s.orgSettingsCache, orgID)
+	s.orgSettingsMu.Unlock()
 }
 
 const (

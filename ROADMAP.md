@@ -18,7 +18,7 @@ below in order, verifying each task before marking it `[x]`.
 
 | Phase | Priority | Scope | Tasks | Done | Status |
 | --- | --- | --- | --- | --- | --- |
-| Phase 1 | P0 | Production reliability, hot-path DB/scheduler bottlenecks, RBAC & tooling hygiene | 7 (`R1.1`..`R1.7`) | 4/7 | In progress |
+| Phase 1 | P0 | Production reliability, hot-path DB/scheduler bottlenecks, RBAC & tooling hygiene | 7 (`R1.1`..`R1.7`) | 5/7 | In progress |
 | Phase 2 | P1 | OpenAPI frontend migration, missing UI surfaces & Playwright E2E | 3 (`R2.1`..`R2.3`) | 0/3 | Not started |
 | Phase 3 | P1 | GitHub Actions compatibility completion | 6 (`R3.1`..`R3.6`) | 0/6 | Not started |
 | Phase 4 | P1 | Performance, parallelism & distributed storage (M6 completion) | 5 (`R4.1`..`R4.5`) | 0/5 | Not started |
@@ -26,7 +26,7 @@ below in order, verifying each task before marking it `[x]`.
 | Phase 6 | P2 | Publishing, releases & deployment engine (M7 completion) | 3 (`R6.1`..`R6.3`) | 0/3 | Not started |
 | Phase 7 | P2 | Enterprise auth, multi-org, HA & observability (M8 completion) | 4 (`R7.1`..`R7.4`) | 0/4 | Not started |
 | Phase 8 | P2 | Agentic CI superpowers & `v1.0.0` release gate | 4 (`R8.1`..`R8.4`) | 0/4 | Not started |
-| **Total** | - | - | **36 tasks** | **4/36** | **11%** |
+| **Total** | - | - | **36 tasks** | **5/36** | **14%** |
 
 ## Execution Rules
 
@@ -149,7 +149,7 @@ Addresses bottlenecks observed under sustained multi-project production traffic 
 - **Guardrails / Non-Goals:** Never trim payloads for `failed` or `processed` deliveries or before processing completes.
 - **Verified:** `go build ./... && go vet ./...`; `KERN_TEST_DATABASE_URL="postgres://kern:kern@localhost:5432/kern_test?sslmode=disable" go test ./internal/store ./internal/api -count=1`; `go test -race ./internal/orchestrator ./internal/api ./internal/store -count=1`; `go test ./... -count=1`.
 
-### [ ] R1.5 - Harden runner heartbeat/lease renewal and reduce `runners` table bloat (Priority: P0)
+### [x] R1.5 - Harden runner heartbeat/lease renewal and reduce `runners` table bloat (Priority: P0)
 - **Depends on:** None
 - **Why / Problem:** Under burst checkpoints, job lease renewals hit the runner's fixed `10s` HTTP timeout (`internal/runner/executor.go`), causing transient `context deadline exceeded`, HTTP `499`s on `/runners/heartbeat`, and occasional `409 lease_lost` failures on finished jobs. Separately, `runners` has hundreds of thousands of updates with almost zero Postgres HOT updates (likely due to unoptimized `fillfactor` and indexed columns), inflating table/index churn.
 - **Files & Symbols:**
@@ -179,6 +179,7 @@ Addresses bottlenecks observed under sustained multi-project production traffic 
     - `KERN_TEST_MIGRATIONS_URL="postgres://kern:kern@localhost:5432/kern_test?sslmode=disable" go test ./migrations -count=1`
     - `go test -race ./internal/runner ./internal/api -count=1`
 - **Guardrails / Non-Goals:** Do not extend `KERN_JOB_LEASE` blindly; keep dead-runner detection fast. Do not run `VACUUM FULL` inside a migration (locks table).
+- **Verified:** `go build ./... && go vet ./...`; `go test ./migrations -count=1`; `KERN_TEST_MIGRATIONS_URL="postgres://kern:kern@localhost:5432/kern_test?sslmode=disable" go test ./migrations -count=1`; `go test -race ./internal/runner ./internal/api -count=1`; `KERN_TEST_DATABASE_URL="postgres://kern:kern@localhost:5432/kern_test?sslmode=disable" go test ./internal/store ./internal/api -count=1`; `go test ./... -count=1`.
 
 ### [ ] R1.6 - Fix `apps/web` formatting config, add Vitest unit tests, and add `web` job to CI (Priority: P0)
 - **Depends on:** None
