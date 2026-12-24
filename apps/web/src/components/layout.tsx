@@ -181,7 +181,6 @@ export function Layout() {
 		return () => window.removeEventListener("keydown", onKey);
 	}, []);
 
-	const queuedCount = overview?.overview.jobs_queued ?? 0;
 	const runningCount = overview?.overview.jobs_running ?? 0;
 	const offlineCount = useMemo(() => {
 		const rs = runners?.runners ?? [];
@@ -199,7 +198,15 @@ export function Layout() {
 	}, [notifications]);
 
 	if (loading || !user) {
-		return <div className="fan-loading">Loading KERN...</div>;
+		return (
+			<div className="fan-loading" role="status" aria-label="Loading KERN">
+				<span className="fan-loading-mark">
+					<Mark size={36} />
+				</span>
+				<span className="fan-loading-word">KERN</span>
+				<span className="fan-loading-hint">Loading your console...</span>
+			</div>
+		);
 	}
 
 	const links = PRIMARY_NAV.map(({ to, label, icon: Icon, end }) => {
@@ -209,7 +216,11 @@ export function Layout() {
 				<Icon size={17} aria-hidden="true" />
 				<span>{label}</span>
 				{to === "/" && needsCount > 0 && (
-					<em className="fan-badge" aria-label={`${needsCount} items need attention`}>
+					<em
+						className="fan-badge"
+						aria-label={`${needsCount} items need attention`}
+						aria-live="polite"
+					>
 						{needsCount}
 					</em>
 				)}
@@ -217,7 +228,11 @@ export function Layout() {
 					<i className="fan-live-dot" title={`${runningCount} running`} aria-hidden="true" />
 				)}
 				{to === "/runners" && offlineCount > 0 && (
-					<em className="fan-badge warn" aria-label={`${offlineCount} runners need attention`}>
+					<em
+						className="fan-badge warn"
+						aria-label={`${offlineCount} runners need attention`}
+						aria-live="polite"
+					>
 						{offlineCount}
 					</em>
 				)}
@@ -246,12 +261,15 @@ export function Layout() {
 	return (
 		<div className="fan-shell">
 			<TextureDefs />
+			<a href="#fan-main" className="fan-skip-link">
+				Skip to content
+			</a>
 			<header className="fan-top">
 				<Link to="/" className="fan-brand" aria-label="KERN overview">
 					<span className="fan-brand-mark">
 						<Mark size={20} />
 					</span>
-					<b style={{ letterSpacing: `${Math.min(0.28, queuedCount * 0.045)}em` }}>KERN</b>
+					<b>KERN</b>
 				</Link>
 				<nav className="fan-tabs" aria-label="Main">
 					{links}
@@ -291,7 +309,7 @@ export function Layout() {
 					</button>
 				</div>
 			</header>
-			<main className="fan-main">
+			<main className="fan-main" id="fan-main">
 				<div className="fan-container">
 					<Outlet context={shell} />
 				</div>

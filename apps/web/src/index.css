@@ -884,7 +884,8 @@ input:focus-visible {
 	.pb.r,
 	.cursor,
 	.seg.live,
-	.step.live .g::after {
+	.step.live .g::after,
+	.skel i {
 		animation: none;
 	}
 }

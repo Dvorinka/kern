@@ -18,12 +18,70 @@
 }
 
 .fan-loading {
-	display: grid;
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	justify-content: center;
+	gap: 14px;
 	min-height: 100dvh;
-	place-items: center;
 	background: var(--page);
 	color: var(--dim);
 	font-size: 13px;
+}
+.fan-loading-mark {
+	display: inline-grid;
+	place-items: center;
+	width: 64px;
+	height: 64px;
+	border-radius: 18px;
+	background: var(--ink);
+	color: var(--sheet);
+	animation: fan-loading-pulse 2s ease-in-out infinite;
+}
+.fan-loading-word {
+	font-size: 20px;
+	font-weight: 800;
+	letter-spacing: 0.08em;
+	color: var(--ink);
+}
+.fan-loading-hint {
+	font-size: 12.5px;
+	color: var(--faint);
+}
+@keyframes fan-loading-pulse {
+	0%,
+	100% {
+		opacity: 1;
+		transform: scale(1);
+	}
+	50% {
+		opacity: 0.75;
+		transform: scale(0.96);
+	}
+}
+
+/* Skip-to-content link: visually hidden until focused, then slides in. */
+.fan-skip-link {
+	position: fixed;
+	top: -48px;
+	left: 16px;
+	z-index: 100;
+	display: inline-flex;
+	align-items: center;
+	height: 36px;
+	padding: 0 16px;
+	border-radius: 999px;
+	background: var(--ink);
+	color: var(--sheet);
+	font-size: 13px;
+	font-weight: 600;
+	text-decoration: none;
+	transition: top 160ms var(--ease-out);
+}
+.fan-skip-link:focus-visible {
+	top: 12px;
+	outline: 2px solid var(--live);
+	outline-offset: 2px;
 }
 
 .fan-back {
@@ -4376,6 +4434,12 @@
 	.node.live .halo,
 	.cord .flow {
 		animation: none !important;
+	}
+	.fan-loading-mark {
+		animation: none;
+	}
+	.fan-skip-link {
+		transition: none;
 	}
 }
 
