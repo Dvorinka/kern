@@ -73,9 +73,13 @@ type Orchestrator struct {
 	NotifySweep func(ctx context.Context)
 	// RunnerOffline, when set, is called with the runners each stale sweep
 	// just transitioned offline — alerting on the edge, not the state.
-	RunnerOffline     func(ctx context.Context, runners []store.OfflineRunner)
+	RunnerOffline func(ctx context.Context, runners []store.OfflineRunner)
+	// JobsReady, when set, wakes local runner claim long-polls for the org
+	// after a backed-off queued job becomes due.
+	JobsReady         func(orgID uuid.UUID)
 	lastScheduleCheck time.Time
 	lastCronPoll      time.Time
+	lastDueNotify     time.Time
 
 	leaderMu sync.Mutex
 	leader   *store.LeaderSession // held while this replica leads ticks
@@ -284,6 +288,16 @@ func (o *Orchestrator) Tick(ctx context.Context) {
 		for _, id := range cancelledIDs {
 			if run, rerr := o.Store.Run(ctx, id); rerr == nil {
 				o.reportStatus(ctx, run, "cancelled")
+			}
+		}
+	}
+	if o.JobsReady != nil {
+		if orgs, derr := o.Store.DueRetryOrgs(ctx, o.lastDueNotify); derr != nil {
+			o.Log.Error("list due retry orgs", zap.Error(derr))
+		} else {
+			o.lastDueNotify = time.Now()
+			for _, orgID := range orgs {
+				o.JobsReady(orgID)
 			}
 		}
 	}

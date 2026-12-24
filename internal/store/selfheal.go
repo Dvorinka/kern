@@ -155,16 +155,21 @@ func (s *Store) ApproveRemediation(ctx context.Context, orgID, jobID uuid.UUID, 
 	}
 	var fix []string
 	_ = json.Unmarshal(fixJSON, &fix)
-	tag, err := tx.Exec(ctx, `
+	var claimable bool
+	err = tx.QueryRow(ctx, `
 		UPDATE jobs SET status = 'queued', queued_at = now(), runner_id = NULL,
 			lease_expires_at = NULL, completed_at = NULL, conclusion = '',
 			error = 'requeued: remediation approved'
-		WHERE id = $1 AND status <> 'in_progress'`, jobID)
+		WHERE id = $1 AND status <> 'in_progress'
+		RETURNING (not_before IS NULL OR not_before <= now())`, jobID).Scan(&claimable)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, fmt.Errorf("job is in progress; cannot requeue for remediation")
+	}
 	if err != nil {
 		return nil, err
 	}
-	if tag.RowsAffected() == 0 {
-		return nil, fmt.Errorf("job is in progress; cannot requeue for remediation")
+	if claimable {
+		notifyJobsReady(ctx, tx, orgID)
 	}
 	if _, err := tx.Exec(ctx, `
 		UPDATE steps SET status = 'queued', conclusion = '', started_at = NULL,

@@ -135,8 +135,12 @@ count stays in the jobs table — the payload field only corroborates it.
 - Placement extensions: `runners.concurrency` enables slot-aware yield
   (`load / concurrency`), `est_seconds` enables longest-pole-first ordering
   with a 600s FIFO starvation guard, and `not_before` provides jittered backoff
-  on transient retries. Replacing `claimJob`'s 500ms polling loop with Postgres
-  `LISTEN/NOTIFY` (`kern_jobs_ready`) is tracked in `ROADMAP.md` (`R1.1`).
+  on transient retries. `claimJob` makes one immediate `ClaimJob` attempt, then
+  parks on Postgres `LISTEN/NOTIFY` (`kern_jobs_ready`, fanned out per org by
+  `jobWakeBus` in `internal/api/notify.go`) with a 15s fallback timer and
+  0-50ms wake jitter; enqueue, finish, requeue, drain-resume, heartbeat gate
+  clear, and run promotion paths notify on commit, and `Orchestrator.Tick`
+  wakes due `not_before` retries via `DueRetryOrgs`.
 - Reaper: expired lease -> requeue, or `completed/failure` at max attempts.
 - Concurrency groups: `PromoteQueuedRunsDetail` serialises runs sharing a
   group, honours `cancel-in-progress`, and applies platform auto-concurrency

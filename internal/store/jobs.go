@@ -9,7 +9,25 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 )
+
+// JobsReadyChannel carries an org ID whenever a job becomes claimable, waking
+// parked runner claim long-polls. Notifications fire on commit.
+const JobsReadyChannel = "kern_jobs_ready"
+
+type execer interface {
+	Exec(ctx context.Context, sql string, arguments ...any) (pgconn.CommandTag, error)
+}
+
+// notifyJobsReady is best-effort: a failed NOTIFY degrades to the claim
+// long-poll fallback timer rather than failing the job state change.
+func notifyJobsReady(ctx context.Context, q execer, orgID uuid.UUID) {
+	if orgID == uuid.Nil {
+		return
+	}
+	_, _ = q.Exec(ctx, `SELECT pg_notify($1, $2)`, JobsReadyChannel, orgID.String())
+}
 
 // claimCPUMarginPct is the cpu_percent gap required before an equally
 // job-loaded peer wins the claim tiebreak. Heartbeat CPU is a noisy
@@ -351,19 +369,41 @@ func (s *Store) Heartbeat(ctx context.Context, runnerID uuid.UUID, m HostMetrics
 	if m.MissingTools != nil {
 		missingTools = *m.MissingTools
 	}
-	_, err := s.pool.Exec(ctx, `
-		UPDATE runners SET last_heartbeat_at = now(),
-			status = CASE WHEN draining THEN 'draining' ELSE 'online' END,
-			cpu_percent = $2, mem_used_bytes = $3, disk_free_bytes = $4, metrics_at = now(),
-			version = COALESCE(NULLIF($5, ''), version),
-			disk_bytes = COALESCE($6, disk_bytes),
-			claims_paused = $7,
-			labels = COALESCE(NULLIF($8, '{}'::text[]), labels),
-			missing_tools = COALESCE($9, missing_tools),
-			concurrency = GREATEST(COALESCE($10, concurrency), 1)
-		WHERE id = $1`, runnerID, m.CPUPercent, m.MemUsedBytes, m.DiskFreeBytes,
-		m.Version, m.DiskBytes, m.ClaimsPaused, m.Labels, missingTools, m.Concurrency)
-	return err
+	var orgID uuid.UUID
+	var oldPaused, newPaused string
+	err := s.pool.QueryRow(ctx, `
+		WITH prev AS (
+			SELECT id, org_id, claims_paused FROM runners WHERE id = $1
+		), updated AS (
+			UPDATE runners r SET last_heartbeat_at = now(),
+				status = CASE WHEN draining THEN 'draining' ELSE 'online' END,
+				cpu_percent = $2, mem_used_bytes = $3, disk_free_bytes = $4, metrics_at = now(),
+				version = COALESCE(NULLIF($5, ''), version),
+				disk_bytes = COALESCE($6, disk_bytes),
+				claims_paused = $7,
+				labels = COALESCE(NULLIF($8, '{}'::text[]), labels),
+				missing_tools = COALESCE($9, missing_tools),
+				concurrency = GREATEST(COALESCE($10, concurrency), 1)
+			FROM prev
+			WHERE r.id = prev.id
+			RETURNING r.id, r.org_id, r.claims_paused
+		)
+		SELECT u.org_id, prev.claims_paused, u.claims_paused
+		FROM updated u
+		JOIN prev ON prev.id = u.id`, runnerID, m.CPUPercent, m.MemUsedBytes, m.DiskFreeBytes,
+		m.Version, m.DiskBytes, m.ClaimsPaused, m.Labels, missingTools, m.Concurrency).
+		Scan(&orgID, &oldPaused, &newPaused)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	// Claims resumed after a gate (disk, memory, overload, retire) cleared.
+	if oldPaused != "" && newPaused == "" {
+		notifyJobsReady(ctx, s.pool, orgID)
+	}
+	return nil
 }
 
 func (s *Store) StartStep(ctx context.Context, jobID uuid.UUID, number int) (Step, error) {
@@ -434,18 +474,26 @@ func (s *Store) FinishJob(ctx context.Context, runnerID, jobID uuid.UUID, conclu
 	}
 	defer tx.Rollback(ctx)
 
+	var orgID uuid.UUID
 	err = tx.QueryRow(ctx, `
-		UPDATE jobs SET
-			status = 'completed',
-			conclusion = $3,
-			completed_at = now(),
-			lease_expires_at = NULL,
-			error = $4,
-			outputs = $5,
-			metrics = COALESCE($6, metrics),
-			classification = $7
-		WHERE id = $1 AND runner_id = $2 AND status = 'in_progress'
-		RETURNING id`, jobID, runnerID, conclusion, errMsg, outputsJSON, metrics, classification).Scan(&jobID)
+		WITH done AS (
+			UPDATE jobs SET
+				status = 'completed',
+				conclusion = $3,
+				completed_at = now(),
+				lease_expires_at = NULL,
+				error = $4,
+				outputs = $5,
+				metrics = COALESCE($6, metrics),
+				classification = $7
+			WHERE id = $1 AND runner_id = $2 AND status = 'in_progress'
+			RETURNING id, run_id
+		)
+		SELECT done.id, p.org_id
+		FROM done
+		JOIN workflow_runs r ON r.id = done.run_id
+		JOIN projects p ON p.id = r.project_id`,
+		jobID, runnerID, conclusion, errMsg, outputsJSON, metrics, classification).Scan(&jobID, &orgID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
 	}
@@ -465,6 +513,8 @@ func (s *Store) FinishJob(ctx context.Context, runnerID, jobID uuid.UUID, conclu
 		WHERE job_id = $1 AND status IN ('queued', 'in_progress')`, jobID, depStatus); err != nil {
 		return false, err
 	}
+	// A finished job frees a runner slot and may free a project/token cap.
+	notifyJobsReady(ctx, tx, orgID)
 	if err := tx.Commit(ctx); err != nil {
 		return false, err
 	}
@@ -509,19 +559,28 @@ func (s *Store) RequeueJob(ctx context.Context, runnerID, jobID uuid.UUID, reaso
 	// Jittered exponential backoff on the attempt count: 5s*2^attempt capped
 	// at 2m, scaled by 0.75-1.25 random — transient flaps stop hot-looping
 	// into the same failure instead of pinning a claim slot each retry (#373).
-	tag, err := tx.Exec(ctx, `
-		UPDATE jobs SET status = 'queued', queued_at = now(), runner_id = NULL,
-			lease_expires_at = NULL, started_at = NULL, completed_at = NULL,
-			conclusion = '', error = $3,
-			not_before = now() + (interval '1 second' *
-				LEAST(5 * pow(2, attempt), 120) * (0.75 + random() * 0.5))
-		WHERE id = $1 AND runner_id = $2 AND status = 'in_progress'`,
-		jobID, runnerID, reason)
+	var orgID uuid.UUID
+	var claimable bool
+	err = tx.QueryRow(ctx, `
+		WITH requeued AS (
+			UPDATE jobs SET status = 'queued', queued_at = now(), runner_id = NULL,
+				lease_expires_at = NULL, started_at = NULL, completed_at = NULL,
+				conclusion = '', error = $3,
+				not_before = now() + (interval '1 second' *
+					LEAST(5 * pow(2, attempt), 120) * (0.75 + random() * 0.5))
+			WHERE id = $1 AND runner_id = $2 AND status = 'in_progress'
+			RETURNING id, run_id, not_before
+		)
+		SELECT p.org_id, (requeued.not_before IS NULL OR requeued.not_before <= now())
+		FROM requeued
+		JOIN workflow_runs r ON r.id = requeued.run_id
+		JOIN projects p ON p.id = r.project_id`,
+		jobID, runnerID, reason).Scan(&orgID, &claimable)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
 	if err != nil {
 		return false, err
-	}
-	if tag.RowsAffected() == 0 {
-		return false, nil
 	}
 	if _, err := tx.Exec(ctx, `
 		UPDATE job_leases SET released_at = now() WHERE job_id = $1 AND released_at IS NULL`, jobID); err != nil {
@@ -539,6 +598,10 @@ func (s *Store) RequeueJob(ctx context.Context, runnerID, jobID uuid.UUID, reaso
 		UPDATE deployments SET status = 'queued', completed_at = NULL
 		WHERE job_id = $1 AND status IN ('queued', 'in_progress')`, jobID); err != nil {
 		return false, err
+	}
+	// Future backoff retries are woken by Orchestrator.Tick when due.
+	if claimable {
+		notifyJobsReady(ctx, tx, orgID)
 	}
 	return true, tx.Commit(ctx)
 }
@@ -565,22 +628,30 @@ func (s *Store) ReapExpiredLeases(ctx context.Context, maxAttempts int) ([]uuid.
 				completed_at = CASE WHEN e.attempt >= $1 THEN now() ELSE NULL END
 			FROM expired e
 			WHERE j.id = e.id
-			RETURNING j.id, j.run_id
+			RETURNING j.id, j.run_id, j.status
 		)
-		SELECT id, run_id FROM updated`, maxAttempts)
+		SELECT updated.id, updated.run_id, updated.status, p.org_id
+		FROM updated
+		JOIN workflow_runs r ON r.id = updated.run_id
+		JOIN projects p ON p.id = r.project_id`, maxAttempts)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	runSet := map[uuid.UUID]struct{}{}
+	readyOrgs := map[uuid.UUID]struct{}{}
 	var jobIDs []uuid.UUID
 	for rows.Next() {
-		var jobID, runID uuid.UUID
-		if err := rows.Scan(&jobID, &runID); err != nil {
+		var jobID, runID, orgID uuid.UUID
+		var status string
+		if err := rows.Scan(&jobID, &runID, &status, &orgID); err != nil {
 			return nil, err
 		}
 		jobIDs = append(jobIDs, jobID)
 		runSet[runID] = struct{}{}
+		if status == "queued" {
+			readyOrgs[orgID] = struct{}{}
+		}
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -613,6 +684,9 @@ func (s *Store) ReapExpiredLeases(ctx context.Context, maxAttempts int) ([]uuid.
 	out := make([]uuid.UUID, 0, len(runSet))
 	for id := range runSet {
 		out = append(out, id)
+	}
+	for orgID := range readyOrgs {
+		notifyJobsReady(ctx, s.pool, orgID)
 	}
 	return out, nil
 }
@@ -805,7 +879,15 @@ func (s *Store) CancelOrphanedJobs(ctx context.Context) (int64, error) {
 
 func (s *Store) SetJobQueued(ctx context.Context, jobID uuid.UUID) error {
 	_, err := s.pool.Exec(ctx, `
-		UPDATE jobs SET status = 'queued', queued_at = now() WHERE id = $1 AND status = 'waiting'`, jobID)
+		WITH updated AS (
+			UPDATE jobs j SET status = 'queued', queued_at = now()
+			WHERE j.id = $1 AND j.status = 'waiting'
+			RETURNING j.run_id
+		)
+		SELECT pg_notify($2, p.org_id::text)
+		FROM updated
+		JOIN workflow_runs r ON r.id = updated.run_id
+		JOIN projects p ON p.id = r.project_id`, jobID, JobsReadyChannel)
 	return err
 }
 
@@ -835,6 +917,38 @@ func (s *Store) SetJobSkipped(ctx context.Context, jobID uuid.UUID, reason strin
 		return err
 	}
 	return tx.Commit(ctx)
+}
+
+// DueRetryOrgs returns orgs with a backed-off queued job whose not_before has
+// elapsed after since. Tick calls it to wake claim long-polls for retries that
+// become claimable without a write-path notification.
+func (s *Store) DueRetryOrgs(ctx context.Context, since time.Time) ([]uuid.UUID, error) {
+	var sinceArg any
+	if !since.IsZero() {
+		sinceArg = since
+	}
+	rows, err := s.pool.Query(ctx, `
+		SELECT DISTINCT p.org_id
+		FROM jobs j
+		JOIN workflow_runs r ON r.id = j.run_id
+		JOIN projects p ON p.id = r.project_id
+		WHERE j.status = 'queued'
+		  AND j.not_before IS NOT NULL
+		  AND j.not_before <= now()
+		  AND ($1::timestamptz IS NULL OR j.not_before > $1)`, sinceArg)
+	if err != nil {
+		return nil, fmt.Errorf("due queued job orgs: %w", err)
+	}
+	defer rows.Close()
+	var out []uuid.UUID
+	for rows.Next() {
+		var orgID uuid.UUID
+		if err := rows.Scan(&orgID); err != nil {
+			return nil, err
+		}
+		out = append(out, orgID)
+	}
+	return out, rows.Err()
 }
 
 // UnmatchedJob is a queued job that no online runner can ever claim.

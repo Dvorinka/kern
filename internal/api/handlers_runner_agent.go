@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"math/rand/v2"
 	"net/http"
 	"regexp"
 	"slices"
@@ -309,6 +310,14 @@ func diskAlertEval(free, total int64, pct float64, alerted bool) (alert, clear b
 	return false, false, freePct
 }
 
+// claimWakeFallback bounds how long a parked claim long-poll sleeps between
+// claim attempts when no kern_jobs_ready notification arrives. It also
+// covers notifications missed while the listener reconnects.
+var claimWakeFallback = 15 * time.Second
+
+// claimWakeJitter spreads a herd of runners woken by one notification.
+var claimWakeJitter = 50 * time.Millisecond
+
 // claimJob long-polls for compatible work; it returns 204 when the wait expires.
 func (s *Server) claimJob(c *gin.Context) {
 	runner, _ := currentRunner(c)
@@ -319,29 +328,79 @@ func (s *Server) claimJob(c *gin.Context) {
 	if wait > 30 {
 		wait = 30
 	}
-	deadline := time.Now().Add(time.Duration(wait) * time.Second)
+	claimed, timedOut, err := s.longPollClaim(c.Request.Context(), runner.OrgID,
+		time.Duration(wait)*time.Second,
+		func(ctx context.Context) (*store.ClaimedJob, error) {
+			claimStart := time.Now()
+			claimed, err := s.Store.ClaimJob(ctx, runner.ID, s.Cfg.JobLease)
+			if s.metrics != nil {
+				s.metrics.observeClaimQuery(time.Since(claimStart))
+			}
+			return claimed, err
+		})
+	if err != nil {
+		s.internalError(c, err)
+		return
+	}
+	if claimed != nil {
+		s.respondWithClaim(c, claimed, runner)
+		return
+	}
+	if timedOut {
+		c.Status(http.StatusNoContent)
+	}
+}
+
+// longPollClaim makes one immediate claim attempt, then parks on the org wake
+// channel until notified, the wait deadline, or the fallback timer. Returns
+// timedOut=true when the wait expired without claiming; context cancellation
+// returns (nil, false, nil).
+func (s *Server) longPollClaim(ctx context.Context, orgID uuid.UUID, wait time.Duration,
+	attempt func(context.Context) (*store.ClaimedJob, error),
+) (*store.ClaimedJob, bool, error) {
+	deadline := time.Now().Add(wait)
+	var wake <-chan struct{}
+	unsubscribe := func() {}
+	if s.jobWakeBus != nil {
+		wake, unsubscribe = s.jobWakeBus.subscribe(orgID.String())
+	}
+	defer unsubscribe()
 	for {
-		claimStart := time.Now()
-		claimed, err := s.Store.ClaimJob(c.Request.Context(), runner.ID, s.Cfg.JobLease)
-		if s.metrics != nil {
-			s.metrics.observeClaimQuery(time.Since(claimStart))
-		}
+		claimed, err := attempt(ctx)
 		if err != nil {
-			s.internalError(c, err)
-			return
+			return nil, false, err
 		}
 		if claimed != nil {
-			s.respondWithClaim(c, claimed, runner)
-			return
+			return claimed, false, nil
 		}
-		if time.Now().After(deadline) {
-			c.Status(http.StatusNoContent)
-			return
+		remaining := time.Until(deadline)
+		if remaining <= 0 {
+			return nil, true, nil
 		}
+		sleep := claimWakeFallback
+		if remaining < sleep {
+			sleep = remaining
+		}
+		timer := time.NewTimer(sleep)
 		select {
-		case <-c.Request.Context().Done():
-			return
-		case <-time.After(500 * time.Millisecond):
+		case <-ctx.Done():
+			timer.Stop()
+			return nil, false, nil
+		case <-wake:
+			timer.Stop()
+			if claimWakeJitter > 0 {
+				d := time.Duration(rand.Int64N(int64(claimWakeJitter)))
+				if d > 0 {
+					jitter := time.NewTimer(d)
+					select {
+					case <-ctx.Done():
+						jitter.Stop()
+						return nil, false, nil
+					case <-jitter.C:
+					}
+				}
+			}
+		case <-timer.C:
 		}
 	}
 }

@@ -18,7 +18,7 @@ below in order, verifying each task before marking it `[x]`.
 
 | Phase | Priority | Scope | Tasks | Done | Status |
 | --- | --- | --- | --- | --- | --- |
-| Phase 1 | P0 | Production reliability, hot-path DB/scheduler bottlenecks, RBAC & tooling hygiene | 7 (`R1.1`..`R1.7`) | 0/7 | Not started |
+| Phase 1 | P0 | Production reliability, hot-path DB/scheduler bottlenecks, RBAC & tooling hygiene | 7 (`R1.1`..`R1.7`) | 1/7 | In progress |
 | Phase 2 | P1 | OpenAPI frontend migration, missing UI surfaces & Playwright E2E | 3 (`R2.1`..`R2.3`) | 0/3 | Not started |
 | Phase 3 | P1 | GitHub Actions compatibility completion | 6 (`R3.1`..`R3.6`) | 0/6 | Not started |
 | Phase 4 | P1 | Performance, parallelism & distributed storage (M6 completion) | 5 (`R4.1`..`R4.5`) | 0/5 | Not started |
@@ -26,7 +26,7 @@ below in order, verifying each task before marking it `[x]`.
 | Phase 6 | P2 | Publishing, releases & deployment engine (M7 completion) | 3 (`R6.1`..`R6.3`) | 0/3 | Not started |
 | Phase 7 | P2 | Enterprise auth, multi-org, HA & observability (M8 completion) | 4 (`R7.1`..`R7.4`) | 0/4 | Not started |
 | Phase 8 | P2 | Agentic CI superpowers & `v1.0.0` release gate | 4 (`R8.1`..`R8.4`) | 0/4 | Not started |
-| **Total** | - | - | **36 tasks** | **0/36** | **0%** |
+| **Total** | - | - | **36 tasks** | **1/36** | **3%** |
 
 ## Execution Rules
 
@@ -42,7 +42,7 @@ below in order, verifying each task before marking it `[x]`.
 
 Addresses bottlenecks observed under sustained multi-project production traffic (periodic 10-20s heartbeat/lease stalls, lease loss under burst checkpoints, DB bloat and low buffer-cache hit rate, external DNS timeouts starving `Orchestrator.Tick`, and verified local tooling/RBAC gaps).
 
-### [ ] R1.1 - Replace 500ms `ClaimJob` polling with Postgres `LISTEN/NOTIFY` (`kern_jobs_ready`) (Priority: P0)
+### [x] R1.1 - Replace 500ms `ClaimJob` polling with Postgres `LISTEN/NOTIFY` (`kern_jobs_ready`) (Priority: P0)
 - **Depends on:** None
 - **Why / Problem:** Idle runner workers keep `claimJob` looping every `500ms` against Postgres (`~22` full CTE queries/sec on an 11-slot fleet, `~1.9M` queries/day). This drives high seq-scan volume on `runners`, `projects`, and `jobs`, amplifies checkpoint I/O, and contributes to heartbeat latency spikes during bursts.
 - **Files & Symbols:**
@@ -72,6 +72,7 @@ Addresses bottlenecks observed under sustained multi-project production traffic 
     - `go test -race ./internal/api ./internal/store -count=1`
     - `KERN_TEST_DATABASE_URL="postgres://kern:kern@localhost:5432/kern_test?sslmode=disable" go test ./internal/store ./internal/api -count=1`
 - **Guardrails / Non-Goals:** Do not move the queue out of Postgres. Do not weaken any `ClaimJob` filter or lock.
+- **Verified:** `go build ./... && go vet ./...`; `go test -race ./internal/api ./internal/store -count=1`; `KERN_TEST_DATABASE_URL="postgres://kern:kern@localhost:5432/kern_test?sslmode=disable" go test ./internal/store ./internal/api -count=1`; `go test ./... -count=1`.
 
 ### [ ] R1.2 - Decouple external GitHub and notify HTTP calls from `Orchestrator.Tick` (Priority: P0)
 - **Depends on:** None

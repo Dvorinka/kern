@@ -5,6 +5,17 @@ versions follow [SemVer](https://semver.org/) — minor bumps for features, patc
 
 ## [Unreleased]
 
+### Changed
+
+- Replaced the 500ms runner `ClaimJob` polling loop with Postgres
+  `LISTEN/NOTIFY` on `kern_jobs_ready`: enqueue, job finish, retry backoff,
+  candidate remediation approval, run promotion, runner drain resume, and
+  heartbeat claim-gate clears notify per org on commit, waking parked claim
+  long-polls through `jobWakeBus` with a 15s fallback timer and 0-50ms wake
+  jitter. Idle 25s claim waits now issue 2-3 `ClaimJob` queries instead of
+  about 50, and `Orchestrator.Tick` wakes due `not_before` retries through
+  `DueRetryOrgs`.
+
 ## [0.30.0] - 2026-12-22
 
 ### Added

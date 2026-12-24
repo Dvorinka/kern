@@ -71,6 +71,10 @@ type Server struct {
 	// stepLogBus fans kern_step_log notifications out to SSE followers (#374).
 	stepLogBus *logBus
 
+	// jobWakeBus fans kern_jobs_ready notifications out to parked claim
+	// long-polls keyed by org ID.
+	jobWakeBus *logBus
+
 	// mcpSessions holds live streamable-HTTP sessions minted at initialize:
 	// session id -> *mcpSession. In-process by design — a restart ends
 	// sessions, which clients handle by re-initializing (#377).
@@ -253,10 +257,11 @@ func New(cfg *config.Config, st *store.Store, orch *orchestrator.Orchestrator, b
 		GH:     &github.Resolver{App: app, PAT: github.New(cfg.GitHub.APIBaseURL, cfg.GitHub.StatusToken)},
 		Geo:    geoip.New(cfg.GeoIPURL),
 		ghApps: make(map[uuid.UUID]*github.App), ghRepoApp: make(map[string]uuid.UUID),
-		ghAppStates:  make(map[uuid.UUID]ghAppState),
-		metrics:      newKernMetrics(),
+		ghAppStates:   make(map[uuid.UUID]ghAppState),
+		metrics:       newKernMetrics(),
 		webhookQueue:  make(chan webhookTask, 128),
 		stepLogBus:    newLogBus(),
+		jobWakeBus:    newLogBus(),
 		cliAuth:       newCLIAuthStore(),
 		previews:      newPreviewHub(),
 		jobCheckSem:   make(chan struct{}, 8),
@@ -264,11 +269,17 @@ func New(cfg *config.Config, st *store.Store, orch *orchestrator.Orchestrator, b
 		ghSkipSHA:     make(map[string]time.Time),
 	}
 	s.wireCommitStatus()
+	if s.Orch != nil {
+		s.Orch.JobsReady = func(orgID uuid.UUID) {
+			s.jobWakeBus.publish(orgID.String())
+		}
+	}
 	s.Engine = s.buildRouter()
 	s.sweepGHCacheUploads()
 	go s.webhookWorker()
 	go s.sweepStaleWebhooks()
 	go s.listenStepLog()
+	go s.listenJobsReady()
 	go func() {
 		// Running only at startup leaked handles and /tmp dirs for every
 		// abandoned upload in long-lived processes (#369).

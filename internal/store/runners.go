@@ -248,6 +248,9 @@ func (s *Store) SetRunnerDraining(ctx context.Context, orgID, id uuid.UUID, drai
 	if tag.RowsAffected() == 0 {
 		return ErrNotFound
 	}
+	if !draining {
+		notifyJobsReady(ctx, s.pool, orgID)
+	}
 	return nil
 }
 

@@ -987,25 +987,49 @@ func (s *Store) PromoteQueuedRunsDetail(ctx context.Context) (int, []uuid.UUID, 
 			return 0, nil, err
 		}
 	}
-	tag, err := tx.Exec(ctx, `
-		UPDATE workflow_runs r SET status = 'in_progress', started_at = now()
-		WHERE r.status = 'queued'
-		  AND NOT EXISTS (
-			SELECT 1 FROM workflow_runs o
-			WHERE o.project_id = r.project_id
-			  AND o.concurrency_group = r.concurrency_group
-			  AND o.concurrency_group <> ''
-			  AND o.id <> r.id
-			  AND o.status IN ('queued', 'in_progress')
-			  AND (o.created_at, o.id) < (r.created_at, r.id)
-		  )`)
+	rows, err := tx.Query(ctx, `
+		WITH promoted AS (
+			UPDATE workflow_runs r SET status = 'in_progress', started_at = now()
+			WHERE r.status = 'queued'
+			  AND NOT EXISTS (
+				SELECT 1 FROM workflow_runs o
+				WHERE o.project_id = r.project_id
+				  AND o.concurrency_group = r.concurrency_group
+				  AND o.concurrency_group <> ''
+				  AND o.id <> r.id
+				  AND o.status IN ('queued', 'in_progress')
+				  AND (o.created_at, o.id) < (r.created_at, r.id)
+			  )
+			RETURNING r.project_id
+		)
+		SELECT p.org_id
+		FROM promoted
+		JOIN projects p ON p.id = promoted.project_id`)
 	if err != nil {
 		return 0, nil, err
+	}
+	promoted := 0
+	readyOrgs := map[uuid.UUID]struct{}{}
+	for rows.Next() {
+		var orgID uuid.UUID
+		if err := rows.Scan(&orgID); err != nil {
+			rows.Close()
+			return 0, nil, err
+		}
+		promoted++
+		readyOrgs[orgID] = struct{}{}
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return 0, nil, err
+	}
+	for orgID := range readyOrgs {
+		notifyJobsReady(ctx, tx, orgID)
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return 0, nil, err
 	}
-	return int(tag.RowsAffected()), deadIDs, nil
+	return promoted, deadIDs, nil
 }
 
 // ApproveRunHold releases a run parked in awaiting_approval back to queued;
