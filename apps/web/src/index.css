@@ -2946,6 +2946,22 @@ dl.rkv dd {
 	background: color-mix(in srgb, var(--faint) 8%, transparent);
 	border: 1.5px dashed var(--faint);
 }
+/* Phase boundary tick inside a job's exec bar (R4.5). A thin vertical mark
+   showing where one phase ends and the next begins; tooltip carries detail. */
+.bar.phase-tick {
+	top: 50%;
+	width: 2px;
+	height: 26px;
+	margin: -13px 0 0 -1px;
+	border: 0;
+	border-radius: 1px;
+	background: color-mix(in srgb, var(--ink) 55%, transparent);
+	z-index: 1;
+	pointer-events: auto;
+}
+[data-theme="ink"] .bar.phase-tick {
+	background: color-mix(in srgb, var(--ink) 65%, transparent);
+}
 .head {
 	position: absolute;
 	top: 50%;

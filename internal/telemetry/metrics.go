@@ -224,3 +224,17 @@ func ObserveSchedulerTick(seconds float64) {
 	Default.Observe("kern_scheduler_tick_duration_seconds",
 		"Orchestrator tick duration", httpBuckets, nil, seconds)
 }
+
+// phaseBuckets covers sub-second image pull through multi-minute exec phases.
+var phaseBuckets = []float64{0.1, 0.5, 1, 2.5, 5, 10, 30, 60, 120, 300, 600}
+
+// ObserveJobPhase records one job phase duration (R4.5). Phase is one of
+// queue, image_pull, checkout, services, cache_restore, exec, total.
+func ObserveJobPhase(phase string, seconds float64) {
+	if seconds < 0 {
+		seconds = 0
+	}
+	Default.Observe("kern_job_phase_duration_seconds",
+		"Job phase wall-clock duration by phase", phaseBuckets,
+		map[string]string{"phase": phase}, seconds)
+}

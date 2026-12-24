@@ -185,6 +185,10 @@ type executor struct {
 	// metrics accumulates docker stats peaks while the job container runs;
 	// nil on the host executor and before the sampler starts (#134).
 	metrics *jobMetrics
+	// phases records per-phase wall-clock timings (R4.5): image pull,
+	// checkout, services, cache restore, step exec. Always non-nil so host
+	// executors report phases too; merged into jobs.metrics at finish.
+	phases *phaseTimer
 	// shell is the in-container interpreter; bash when present, sh otherwise
 	// (GitHub runners fall back the same way — e.g. alpine images).
 	shell string
@@ -359,6 +363,7 @@ func newJobExecutor(cfg Config, c *client, claim *Claim, secretMap, varMap map[s
 		stepResults:    map[string]*stepOutcome{},
 		stop:           make(chan struct{}),
 		host:           cfg.Executor == "host",
+		phases:         newPhaseTimer(),
 		previewTunnels: map[string]context.CancelFunc{},
 	}, nil
 }
@@ -524,10 +529,13 @@ func (e *executor) prepare(ctx context.Context) error {
 		defer e.stopped.Done()
 		e.watchCancel()
 	}()
+	e.phases.start("checkout")
 	if err := e.checkout(ctx); err != nil {
+		e.phases.stop("checkout")
 		e.goStop()
 		return fmt.Errorf("checkout: %w", err)
 	}
+	e.phases.stop("checkout")
 	e.ensureGradleMirror()
 	if e.host {
 		return e.prepareHost(ctx)
@@ -535,10 +543,13 @@ func (e *executor) prepare(ctx context.Context) error {
 	// Steps run as jobUID but checkout ran as the runner user; hand the
 	// workspace over so steps can write inside it (node_modules, dist).
 	chownTree(filepath.Join(e.workRoot(), "workspace"), jobUID)
+	e.phases.start("image_pull")
 	if err := e.pullImage(ctx); err != nil {
+		e.phases.stop("image_pull")
 		e.goStop()
 		return fmt.Errorf("pull image: %w", err)
 	}
+	e.phases.stop("image_pull")
 	// Baseline toolset: the parity image ships curl/jq/git, and node rides
 	// the provisioned runtime so `node`/`npm` work in plain run steps even
 	// when no JS action runs first (GitHub's ubuntu image ships node on
@@ -567,10 +578,13 @@ func (e *executor) prepare(ctx context.Context) error {
 	}
 	e.startMetricsSampler(ctx)
 	e.startDiskSampler(ctx)
+	e.phases.start("services")
 	if err := e.startServices(ctx); err != nil {
+		e.phases.stop("services")
 		e.goStop()
 		return fmt.Errorf("start services: %w", err)
 	}
+	e.phases.stop("services")
 	return nil
 }
 

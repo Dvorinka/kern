@@ -40,8 +40,10 @@ func (e *executor) cacheRestoreStep(step StepSpec, combined bool) (string, int) 
 	}
 	tmp := filepath.Join(e.workRoot(), "cache-restore.tar")
 	defer os.Remove(tmp)
+	e.phases.start("cache_restore")
 	matched, found, err := e.c.restoreCache(context.Background(), e.jobID, key,
 		withLines(step, "restore-keys"), tmp)
+	e.phases.stop("cache_restore")
 	if err != nil {
 		e.logStep(step, "KERN: cache restore: "+err.Error())
 		return "failure", 1

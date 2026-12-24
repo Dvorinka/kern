@@ -128,6 +128,91 @@ func memAvailable() (int64, bool) {
 // every 15s and keeps the peaks; the JSON lands on jobs.metrics via the
 // finishJob payload. Host executors have no container — the field stays empty.
 
+// PhaseTimings records wall-clock milliseconds for each job phase. Keys are
+// additive inside jobs.metrics; missing keys mean the phase did not apply
+// (host executor skips image pull, for example). All values are non-negative.
+type PhaseTimings struct {
+	QueueMs        int64 `json:"queue_ms,omitempty"`
+	ImagePullMs    int64 `json:"image_pull_ms,omitempty"`
+	CheckoutMs     int64 `json:"checkout_ms,omitempty"`
+	ServicesMs     int64 `json:"services_ms,omitempty"`
+	CacheRestoreMs int64 `json:"cache_restore_ms,omitempty"`
+	ExecMs         int64 `json:"exec_ms,omitempty"`
+	TotalMs        int64 `json:"total_ms,omitempty"`
+}
+
+// phaseTimer accumulates phase durations with minimal overhead. Each phase
+// is bracketed by start/stop calls; the executor owns one timer per job.
+type phaseTimer struct {
+	mu     sync.Mutex
+	phases PhaseTimings
+	marks  map[string]time.Time
+}
+
+func newPhaseTimer() *phaseTimer {
+	return &phaseTimer{marks: map[string]time.Time{}}
+}
+
+// start opens a phase bracket. Nested or repeated starts for the same phase
+// replace the previous mark; stop always pairs with the latest start.
+func (t *phaseTimer) start(phase string) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.marks[phase] = time.Now()
+}
+
+// stop closes a phase bracket and adds the elapsed time to the phase total.
+// Unknown phases are ignored so a mismatched stop is a no-op, not a panic.
+func (t *phaseTimer) stop(phase string) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	start, ok := t.marks[phase]
+	if !ok {
+		return
+	}
+	delete(t.marks, phase)
+	ms := time.Since(start).Milliseconds()
+	switch phase {
+	case "queue":
+		t.phases.QueueMs += ms
+	case "image_pull":
+		t.phases.ImagePullMs += ms
+	case "checkout":
+		t.phases.CheckoutMs += ms
+	case "services":
+		t.phases.ServicesMs += ms
+	case "cache_restore":
+		t.phases.CacheRestoreMs += ms
+	case "exec":
+		t.phases.ExecMs += ms
+	case "total":
+		t.phases.TotalMs += ms
+	}
+}
+
+// set assigns an absolute value for a phase (used for queue_ms which is
+// measured outside the executor, and total_ms which spans the whole job).
+func (t *phaseTimer) set(phase string, ms int64) {
+	if ms < 0 {
+		ms = 0
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	switch phase {
+	case "queue":
+		t.phases.QueueMs = ms
+	case "total":
+		t.phases.TotalMs = ms
+	}
+}
+
+// snapshot returns a copy of the accumulated phase timings.
+func (t *phaseTimer) snapshot() PhaseTimings {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.phases
+}
+
 type jobMetrics struct {
 	mu            sync.Mutex
 	CPUPeakPct    float64 `json:"cpu_pct_peak,omitempty"`
@@ -138,6 +223,9 @@ type jobMetrics struct {
 	// approximate the real total; the larger wins. Untrusted traffic is the
 	// only traffic metered — trusted jobs have no proxy.
 	EgressBytes int64 `json:"egress_bytes,omitempty"`
+	// Phases carries per-phase wall-clock timings (R4.5). Additive inside
+	// jobs.metrics; omitted when the executor recorded no phase data.
+	Phases *PhaseTimings `json:"phases,omitempty"`
 }
 
 func (m *jobMetrics) observeDisk(b int64) {
@@ -171,7 +259,7 @@ func (m *jobMetrics) observe(cpu float64, mem int64) {
 func (m *jobMetrics) json() json.RawMessage {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if m.CPUPeakPct == 0 && m.MemPeakBytes == 0 && m.EgressBytes == 0 {
+	if m.CPUPeakPct == 0 && m.MemPeakBytes == 0 && m.EgressBytes == 0 && m.Phases == nil {
 		return nil
 	}
 	b, _ := json.Marshal(m)

@@ -1056,6 +1056,7 @@ func finishJobWithRetry(attempts int, perAttempt, baseDelay time.Duration, sleep
 
 // runSteps executes the compiled step list and returns the conclusion plus job outputs.
 func (a *Agent) runSteps(ctx context.Context, log *zap.Logger, claim *Claim) (status string, outs map[string]string, met json.RawMessage, err error) {
+	jobStart := time.Now()
 	secrets, vars, blocked, err := a.c.jobSecrets(ctx, claim.Job.ID)
 	if err != nil {
 		return "", nil, nil, fmt.Errorf("fetch secrets: %w", err)
@@ -1073,10 +1074,22 @@ func (a *Agent) runSteps(ctx context.Context, log *zap.Logger, claim *Claim) (st
 	a.envMu.RLock()
 	exec.runnerEnv = a.envOverrides
 	a.envMu.RUnlock()
+	// queue_ms covers claim-to-prepare overhead on the runner side: secrets
+	// fetch, executor construction, work-root init. The server-side queue
+	// wait (queued_at -> started_at) is already on the job row.
+	exec.phases.set("queue", time.Since(jobStart).Milliseconds())
 	defer exec.cleanup()
 	defer func() {
+		exec.phases.set("total", time.Since(jobStart).Milliseconds())
+		phases := exec.phases.snapshot()
 		if exec.metrics != nil {
+			exec.metrics.mu.Lock()
+			exec.metrics.Phases = &phases
+			exec.metrics.mu.Unlock()
 			met = exec.metrics.json()
+		} else {
+			// Host executor: no docker sampler, but phases still matter.
+			met, _ = json.Marshal(map[string]any{"phases": phases})
 		}
 	}()
 
@@ -1102,13 +1115,16 @@ func (a *Agent) runSteps(ctx context.Context, log *zap.Logger, claim *Claim) (st
 	exec.runPreHooks(ctx)
 
 	jobStatus := "success"
+	exec.phases.start("exec")
 	for _, step := range claim.Steps {
 		if ctx.Err() != nil {
+			exec.phases.stop("exec")
 			_ = a.c.finishStep(context.Background(), claim.Job.ID, step.Number, "cancelled", 0, nil, nil)
 			return "cancelled", nil, nil, ctx.Err()
 		}
 		conclusion, stepErr := exec.runStep(ctx, step)
 		if stepErr != nil {
+			exec.phases.stop("exec")
 			return "", nil, nil, stepErr
 		}
 		switch conclusion {
@@ -1124,6 +1140,7 @@ func (a *Agent) runSteps(ctx context.Context, log *zap.Logger, claim *Claim) (st
 			break
 		}
 	}
+	exec.phases.stop("exec")
 
 	// Deferred actions/cache saves run at job end (GitHub's post-job phase) so
 	// every step has contributed to the workspace. Cancellation skips them.

@@ -142,7 +142,9 @@ func (c *cli) cmdOptimize(args []string) error {
 // cmdOptimizeProfile renders a run's critical-path waterfall and, with
 // --flamegraph, a speedscope JSON the browser speedscope.app can open.
 // Jobs carry queued_at/started_at/completed_at; needs edges rebuild the
-// longest chain the same way the web gantt does.
+// longest chain the same way the web gantt does. When the runner submitted
+// per-phase timings (R4.5), the profile breaks exec into prepare vs run
+// segments and prints right-sizing recommendations.
 func (c *cli) cmdOptimizeProfile(ctx context.Context, args []string) error {
 	opts, pos := parseFlags(args, "flamegraph")
 	if len(pos) == 0 {
@@ -171,7 +173,46 @@ func (c *cli) cmdOptimizeProfile(ctx context.Context, args []string) error {
 		}
 		return b.Sub(*a)
 	}
-	fmt.Printf("%-28s %8s %8s %8s  %s\n", "job", "queue", "exec", "end", "note")
+
+	// Parse per-phase timings from job metrics (R4.5). Absent on runners
+	// predating phase instrumentation; the profile falls back to timestamps.
+	type phaseData struct {
+		queue, pull, checkout, services, cache, exec, total int64
+		has                                                  bool
+	}
+	phasesOf := func(j job) phaseData {
+		var p phaseData
+		if len(j.Metrics) == 0 {
+			return p
+		}
+		var doc struct {
+			Phases struct {
+				QueueMs        int64 `json:"queue_ms"`
+				ImagePullMs    int64 `json:"image_pull_ms"`
+				CheckoutMs     int64 `json:"checkout_ms"`
+				ServicesMs     int64 `json:"services_ms"`
+				CacheRestoreMs int64 `json:"cache_restore_ms"`
+				ExecMs         int64 `json:"exec_ms"`
+				TotalMs        int64 `json:"total_ms"`
+			} `json:"phases"`
+			CPUPeakPct   float64 `json:"cpu_pct_peak"`
+			MemPeakBytes int64   `json:"mem_bytes_peak"`
+		}
+		if err := json.Unmarshal(j.Metrics, &doc); err != nil {
+			return p
+		}
+		p.queue = doc.Phases.QueueMs
+		p.pull = doc.Phases.ImagePullMs
+		p.checkout = doc.Phases.CheckoutMs
+		p.services = doc.Phases.ServicesMs
+		p.cache = doc.Phases.CacheRestoreMs
+		p.exec = doc.Phases.ExecMs
+		p.total = doc.Phases.TotalMs
+		p.has = p.total > 0 || p.exec > 0
+		return p
+	}
+
+	fmt.Printf("%-28s %8s %8s %8s %8s  %s\n", "job", "queue", "prepare", "exec", "end", "note")
 	depIdx := map[string]int{}
 	for i, j := range jobs {
 		depIdx[j.JobKey], depIdx[j.Name], depIdx[j.Key] = i, i, i
@@ -232,11 +273,21 @@ func (c *cli) cmdOptimizeProfile(ctx context.Context, args []string) error {
 		}
 	}
 	var totalWait, totalExec time.Duration
+	var recommendations []string
 	for i, j := range jobs {
 		wait := span(j.QueuedAt, j.StartedAt)
-		exec := span(j.StartedAt, j.CompletedAt)
+		execDur := span(j.StartedAt, j.CompletedAt)
 		totalWait += wait
-		totalExec += exec
+		totalExec += execDur
+		p := phasesOf(j)
+		// Prepare = everything between start and exec when phases exist.
+		prepare := execDur
+		execSegment := execDur
+		if p.has {
+			prepareMs := p.pull + p.checkout + p.services + p.cache
+			prepare = time.Duration(prepareMs) * time.Millisecond
+			execSegment = time.Duration(p.exec) * time.Millisecond
+		}
 		end := "-"
 		if j.CompletedAt != nil && j.QueuedAt != nil {
 			end = fmtDur(j.CompletedAt.Sub(*t0))
@@ -248,8 +299,50 @@ func (c *cli) cmdOptimizeProfile(ctx context.Context, args []string) error {
 		if j.Conclusion == "failure" {
 			note = strings.TrimSpace(note + " FAILED")
 		}
-		fmt.Printf("%-28s %8s %8s %8s  %s\n",
-			trunc(j.Name, 28), fmtDur(wait), fmtDur(exec), end, note)
+		fmt.Printf("%-28s %8s %8s %8s %8s  %s\n",
+			trunc(j.Name, 28), fmtDur(wait), fmtDur(prepare), fmtDur(execSegment), end, note)
+
+		// Right-sizing recommendations from phase + resource data (R4.5).
+		if p.has {
+			// Image pull dominating exec: suggest a warmer base image.
+			if p.pull > 0 && p.exec > 0 && p.pull > p.exec/2 {
+				recommendations = append(recommendations, fmt.Sprintf(
+					"%s: image pull (%s) exceeds half of exec (%s) — use a pre-warmed runner pool or a smaller base image",
+					trunc(j.Name, 28), fmtDur(time.Duration(p.pull)*time.Millisecond), fmtDur(time.Duration(p.exec)*time.Millisecond)))
+			}
+			// No cache restore recorded on a test/build job: suggest actions/cache.
+			if p.cache == 0 && p.exec > 30_000 {
+				lower := strings.ToLower(j.Name + " " + j.JobKey)
+				if strings.Contains(lower, "test") || strings.Contains(lower, "build") {
+					recommendations = append(recommendations, fmt.Sprintf(
+						"%s: no cache restore recorded on a %s job — add actions/cache for dependencies to cut exec time",
+						trunc(j.Name, 28), j.Name))
+				}
+			}
+			// Queue wait dominating: suggest priority or more runners.
+			if wait > 5*time.Minute && wait > execDur {
+				recommendations = append(recommendations, fmt.Sprintf(
+					"%s: queue wait (%s) exceeds exec (%s) — raise job priority or add runner capacity for label %v",
+					trunc(j.Name, 28), fmtDur(wait), fmtDur(execDur), j.RunsOn))
+			}
+		}
+		// Memory right-sizing from metrics peak.
+		var memDoc struct {
+			MemPeakBytes int64   `json:"mem_bytes_peak"`
+			CPUPeakPct   float64 `json:"cpu_pct_peak"`
+		}
+		if len(j.Metrics) > 0 && json.Unmarshal(j.Metrics, &memDoc) == nil {
+			if memDoc.MemPeakBytes > 0 && memDoc.MemPeakBytes < 512*1024*1024 {
+				recommendations = append(recommendations, fmt.Sprintf(
+					"%s: memory peak %.0f MiB is low — set KERN_JOB_MEMORY=512m to reduce over-provisioning",
+					trunc(j.Name, 28), float64(memDoc.MemPeakBytes)/(1024*1024)))
+			}
+			if memDoc.CPUPeakPct > 0 && memDoc.CPUPeakPct < 25 {
+				recommendations = append(recommendations, fmt.Sprintf(
+					"%s: CPU peak %.0f%% is low — set KERN_JOB_CPUS=1 to reduce over-provisioning",
+					trunc(j.Name, 28), memDoc.CPUPeakPct))
+			}
+		}
 	}
 	if len(critSet) > 0 {
 		var names []string
@@ -259,6 +352,17 @@ func (c *cli) cmdOptimizeProfile(ctx context.Context, args []string) error {
 		sort.Strings(names)
 		fmt.Printf("critical path: %s\n", strings.Join(names, " → "))
 	}
+	if len(recommendations) > 0 {
+		fmt.Println("\nright-sizing recommendations:")
+		seen := map[string]bool{}
+		for _, r := range recommendations {
+			if seen[r] {
+				continue
+			}
+			seen[r] = true
+			fmt.Printf("  - %s\n", r)
+		}
+	}
 	if fg := opts["flamegraph"]; fg != "" {
 		return writeSpeedscope(fg, out.Run.WorkflowName+" #"+itoa(out.Run.RunNumber), jobs, *t0)
 	}
@@ -267,10 +371,22 @@ func (c *cli) cmdOptimizeProfile(ctx context.Context, args []string) error {
 
 // writeSpeedscope emits a speedscope "evented" profile: each job is a frame
 // opened at queued_at and closed at completed_at, so queue wait shows inside
-// the job's span.
+// the job's span. When per-phase timings are present (R4.5), prepare phases
+// (image pull, checkout, services, cache restore) appear as child frames
+// nested inside the job's exec span.
 func writeSpeedscope(path, name string, jobs []job, t0 time.Time) error {
 	type frame struct{ Name string }
-	frames := make([]frame, 0, len(jobs))
+	var frames []frame
+	frameIdx := map[string]int{}
+	addFrame := func(name string) int {
+		if i, ok := frameIdx[name]; ok {
+			return i
+		}
+		i := len(frames)
+		frames = append(frames, frame{Name: name})
+		frameIdx[name] = i
+		return i
+	}
 	type event struct {
 		Type  string  `json:"type"`
 		At    float64 `json:"at"`
@@ -278,18 +394,54 @@ func writeSpeedscope(path, name string, jobs []job, t0 time.Time) error {
 	}
 	var evs []event
 	end := 0.0
-	for i, j := range jobs {
-		frames = append(frames, frame{Name: j.Name + " (" + j.Status + ")"})
+	for _, j := range jobs {
+		jobFrame := addFrame(j.Name + " (" + j.Status + ")")
 		if j.QueuedAt != nil {
-			evs = append(evs, event{"O", j.QueuedAt.Sub(t0).Seconds(), i})
+			evs = append(evs, event{"O", j.QueuedAt.Sub(t0).Seconds(), jobFrame})
 		}
 		cl := j.CompletedAt
 		if cl == nil {
 			cl = j.StartedAt
 		}
+		// Phase sub-frames inside the exec span (R4.5).
+		if len(j.Metrics) > 0 && j.StartedAt != nil {
+			var doc struct {
+				Phases struct {
+					ImagePullMs    int64 `json:"image_pull_ms"`
+					CheckoutMs     int64 `json:"checkout_ms"`
+					ServicesMs     int64 `json:"services_ms"`
+					CacheRestoreMs int64 `json:"cache_restore_ms"`
+					ExecMs         int64 `json:"exec_ms"`
+				} `json:"phases"`
+			}
+			if json.Unmarshal(j.Metrics, &doc) == nil {
+				cursor := *j.StartedAt
+				phaseFrames := []struct {
+					name string
+					ms   int64
+				}{
+					{"checkout", doc.Phases.CheckoutMs},
+					{"image_pull", doc.Phases.ImagePullMs},
+					{"services", doc.Phases.ServicesMs},
+					{"cache_restore", doc.Phases.CacheRestoreMs},
+					{"exec", doc.Phases.ExecMs},
+				}
+				for _, pf := range phaseFrames {
+					if pf.ms <= 0 {
+						continue
+					}
+					fn := addFrame(j.Name + " / " + pf.name)
+					open := cursor.Sub(t0).Seconds()
+					cursor = cursor.Add(time.Duration(pf.ms) * time.Millisecond)
+					close := cursor.Sub(t0).Seconds()
+					evs = append(evs, event{"O", open, fn})
+					evs = append(evs, event{"C", close, fn})
+				}
+			}
+		}
 		if cl != nil {
 			at := cl.Sub(t0).Seconds()
-			evs = append(evs, event{"C", at, i})
+			evs = append(evs, event{"C", at, jobFrame})
 			if at > end {
 				end = at
 			}

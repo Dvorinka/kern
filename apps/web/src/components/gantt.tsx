@@ -9,6 +9,39 @@ import { jobHue, jobTint } from "./fingerprint";
 
 const LH = 56;
 
+// Phase timings submitted by the runner inside job.metrics (R4.5). The
+// generated API types predate the phases key, so read it defensively.
+interface JobPhases {
+	queue_ms?: number;
+	image_pull_ms?: number;
+	checkout_ms?: number;
+	services_ms?: number;
+	cache_restore_ms?: number;
+	exec_ms?: number;
+	total_ms?: number;
+}
+
+function phasesOf(j: Job): JobPhases | null {
+	const m = j.metrics as unknown as { phases?: JobPhases } | null;
+	if (!m || typeof m !== "object" || !m.phases || typeof m.phases !== "object") return null;
+	const p = m.phases;
+	// Require at least one non-zero phase to avoid rendering empty segments.
+	if (!p.exec_ms && !p.total_ms && !p.image_pull_ms && !p.checkout_ms) return null;
+	return p;
+}
+
+// Phase segments within a job's exec span, ordered as they occur. Each entry
+// is [key, label, ms]. Zero-ms phases are omitted.
+function phaseSegments(p: JobPhases): [string, string, number][] {
+	const segs: [string, string, number][] = [];
+	if (p.checkout_ms) segs.push(["checkout", "checkout", p.checkout_ms]);
+	if (p.image_pull_ms) segs.push(["pull", "image pull", p.image_pull_ms]);
+	if (p.services_ms) segs.push(["services", "services", p.services_ms]);
+	if (p.cache_restore_ms) segs.push(["cache", "cache", p.cache_restore_ms]);
+	if (p.exec_ms) segs.push(["exec", "exec", p.exec_ms]);
+	return segs;
+}
+
 // niceTicks picks a readable axis: ~7 divisions at a round interval.
 function niceTicks(spanMs: number): { tickMs: number; count: number; totalMs: number } {
 	const cands = [
@@ -296,6 +329,33 @@ export function RunGantt({
 												}
 												title={`${l.j.name} · ${duration(l.j.started_at, l.j.completed_at)}`}
 											/>
+											{/* Phase boundary ticks within the exec bar (R4.5). */}
+											{(() => {
+												const ph = phasesOf(l.j);
+												if (!ph || l.st == null) return null;
+												const segs = phaseSegments(ph);
+												if (segs.length < 2) return null;
+												const totalMs = segs.reduce((n, [, , ms]) => n + ms, 0);
+												if (totalMs <= 0) return null;
+												const barStart = l.st;
+												const barEnd = l.en ?? now;
+												const barSpan = barEnd - barStart;
+												if (barSpan <= 0) return null;
+												let acc = 0;
+												return segs.slice(0, -1).map(([key, label, ms], si) => {
+													acc += ms;
+													const frac = acc / totalMs;
+													const tickAt = barStart + frac * barSpan;
+													return (
+														<i
+															key={`ph-${key}-${si}`}
+															className="bar phase-tick"
+															style={{ left: `${pct(tickAt)}%` }}
+															title={`${l.j.name} · ${label} ${mmss(ms)}`}
+														/>
+													);
+												});
+											})()}
 											{l.running && <i className="head" style={{ left: `${pct(now)}%` }} />}
 											{l.failed && l.en != null && (
 												<i className="stopx" style={{ left: `${pct(l.en)}%` }} />

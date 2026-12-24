@@ -27,6 +27,7 @@ import (
 	"github.com/dvorinka/kern/internal/orchestrator"
 	"github.com/dvorinka/kern/internal/secrets"
 	"github.com/dvorinka/kern/internal/store"
+	"github.com/dvorinka/kern/internal/telemetry"
 	"github.com/dvorinka/kern/internal/workflows"
 )
 
@@ -1017,6 +1018,10 @@ func (s *Server) finishJob(c *gin.Context) {
 	if s.metrics != nil {
 		s.metrics.observeJobFinish(req.Conclusion, classification)
 	}
+	// Export per-phase durations to Prometheus (R4.5). Phases ride inside
+	// the metrics JSON the runner submitted; additive keys, absent on old
+	// runners or host executors that recorded none.
+	observeJobPhases(req.Metrics)
 	// A finished job's container is going away; no exec session or preview may outlive it.
 	_ = s.Store.FailExecsForJob(postCtx, job.ID, "job finished")
 	endedPreviews, _ := s.Store.EndPreviewsForJob(postCtx, job.ID)
@@ -1035,6 +1040,28 @@ func (s *Server) finishJob(c *gin.Context) {
 		}
 	}(job)
 	c.JSON(http.StatusOK, gin.H{"ok": true})
+}
+
+// observeJobPhases parses the phases object from a finishJob metrics payload
+// and exports each non-zero phase to the Prometheus histogram (R4.5). Invalid
+// or absent phases are silently ignored — metrics are additive and must never
+// fail the finish request.
+func observeJobPhases(metrics json.RawMessage) {
+	if len(metrics) == 0 {
+		return
+	}
+	var doc struct {
+		Phases map[string]int64 `json:"phases"`
+	}
+	if err := json.Unmarshal(metrics, &doc); err != nil {
+		return
+	}
+	for phase, ms := range doc.Phases {
+		if ms <= 0 {
+			continue
+		}
+		telemetry.ObserveJobPhase(phase, float64(ms)/1000)
+	}
 }
 
 // transientRetryKinds are diagnosis classes that flake on infrastructure
