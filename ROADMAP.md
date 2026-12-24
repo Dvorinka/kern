@@ -25,8 +25,8 @@ below in order, verifying each task before marking it `[x]`.
 | Phase 5 | P1 | Auto-healing, rolling fleet updates & flaky test intelligence | 4 (`R5.1`..`R5.4`) | 4/4 | Done |
 | Phase 6 | P2 | Publishing, releases & deployment engine (M7 completion) | 3 (`R6.1`..`R6.3`) | 3/3 | Done |
 | Phase 7 | P2 | Enterprise auth, multi-org, HA & observability (M8 completion) | 4 (`R7.1`..`R7.4`) | 4/4 | Done |
-| Phase 8 | P2 | Agentic CI superpowers & `v1.0.0` release gate | 4 (`R8.1`..`R8.4`) | 0/4 | Not started |
-| **Total** | - | - | **36 tasks** | **32/36** | **89%** |
+| Phase 8 | P2 | Agentic CI superpowers & `v1.0.0` release gate | 4 (`R8.1`..`R8.4`) | 1/4 | In progress |
+| **Total** | - | - | **36 tasks** | **33/36** | **92%** |
 
 ## Execution Rules
 
@@ -777,7 +777,7 @@ Closes every remaining tracked gap in [docs/compatibility.md](docs/compatibility
 
 ## Phase 8 (P2) - Agentic CI Superpowers & `v1.0.0` Release Gate
 
-### [ ] R8.1 - Autonomous CI-fixer dispatch (`ci.failure.actionable`) and sandboxed `kern_exec_repro` MCP tool (Priority: P2)
+### [x] R8.1 - Autonomous CI-fixer dispatch (`ci.failure.actionable`) and sandboxed `kern_exec_repro` MCP tool (Priority: P2)
 - **Depends on:** `R1.2`, `R5.3`, `R5.4`
 - **Why / Problem:** Coding agents want event-driven wakeups only on actionable code/config failures (not transient infra flakes), plus a safe pre-push repro tool to validate candidate patches in the real CI environment without polluting `workflows`.
 - **Files & Symbols:**
@@ -793,6 +793,7 @@ Closes every remaining tracked gap in [docs/compatibility.md](docs/compatibility
   - Tests verify transient retryable failures do NOT emit `ci.failure.actionable`, actionable code failures DO emit it with valid HMAC, and `kern_exec_repro` enforces `fork` trust level + refuses escaping patches + does not insert into `workflows`.
   - Run `go test -race ./internal/api -count=1` and `TestOpenAPIRouteParity`.
 - **Guardrails / Non-Goals:** `agent_auto_token` defaults to `off` and never outranks the project owner's role.
+- **Verified:** `go build ./... && go vet ./...`; `go test -race ./internal/api -run 'TestDispatch|TestEventsStream|TestMCPExecRepro|TestOpenAPIRouteParity' -count=1`.
 
 ### [ ] R8.2 - Optional PTY framing for `kern ssh --tty` and `kern compose up` image-load wrapper (Priority: P2)
 - **Depends on:** `R1.7`

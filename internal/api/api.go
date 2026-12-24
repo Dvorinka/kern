@@ -63,6 +63,8 @@ type Server struct {
 	ghAppStates map[uuid.UUID]ghAppState // user id -> pending manifest state
 	geoSelfMu   sync.Mutex               // serializes the control-plane self-lookup
 	metrics     *kernMetrics
+	agentHubMu  sync.Mutex
+	agentEvents *eventHub
 	// maskers caches each running job's log masker — building one costs 4-6
 	// queries plus AES-GCM per secret, and log chunks arrive every second
 	// (#374). Entries expire in 60s and are evicted on job finish.
@@ -504,6 +506,9 @@ func (s *Server) wireCommitStatus() {
 	s.Orch.PostStatus = func(ctx context.Context, run store.Run, state string) {
 		if state != "pending" {
 			s.notifyRunCompleted(ctx, run)
+			if run.Conclusion == "failure" || state == "failure" {
+				s.dispatchActionableFailure(ctx, run, state)
+			}
 		}
 		var src map[string]any
 		_ = json.Unmarshal(run.Source, &src)
@@ -756,6 +761,7 @@ func (s *Server) buildRouter() *gin.Engine {
 		auth.GET("/instance/update", s.updateCheck)
 		auth.GET("/geo/reverse", s.geoReverse)
 		auth.GET("/metrics", s.prometheus)
+		auth.GET("/events/stream", s.eventsStream)
 		auth.POST("/mcp", s.mcp)
 		// Streamable-HTTP session mounts (#377): GET opens the session's
 		// server->client SSE channel, DELETE tears the session down.

@@ -646,3 +646,31 @@ func (s *Store) PutUserPrefs(ctx context.Context, userID uuid.UUID, prefs map[st
 		ON CONFLICT (user_id) DO UPDATE SET prefs = $2, updated_at = now()`, userID, raw)
 	return err
 }
+
+// CreatePRToken mints a project- and pull-request-scoped API token for the
+// autonomous CI-fixer flow (R8.1). The token is narrowed to one PR's runs via
+// the existing pull_request grant column; expiresAt bounds its lifetime.
+func (s *Store) CreatePRToken(ctx context.Context, userID uuid.UUID, name, prefix, hash string, scopes []string, expiresAt *time.Time, projects []string, pullRequest int) (APIToken, error) {
+	var t APIToken
+	err := s.pool.QueryRow(ctx, `
+		INSERT INTO api_tokens (user_id, name, prefix, token_hash, scopes, expires_at, projects, pull_request)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+		RETURNING `+apiTokenCols,
+		userID, name, prefix, hash, scopes, expiresAt, textArray(projects), pullRequest).
+		Scan(t.scanDest()...)
+	return t, err
+}
+
+// OrgOwnerUserID returns the highest-privileged member of an org (owner, then
+// admin, then earliest member) so auto-minted agent tokens are owned by a real
+// user in the org.
+func (s *Store) OrgOwnerUserID(ctx context.Context, orgID uuid.UUID) (uuid.UUID, error) {
+	var id uuid.UUID
+	err := s.pool.QueryRow(ctx, `
+		SELECT m.user_id
+		FROM org_members m
+		WHERE m.org_id = $1
+		ORDER BY CASE m.role WHEN 'owner' THEN 0 WHEN 'admin' THEN 1 ELSE 2 END, m.user_id
+		LIMIT 1`, orgID).Scan(&id)
+	return id, err
+}

@@ -85,17 +85,38 @@ Client config:
 
 Tools cover project inspection, the run/job lifecycle, logs, runners, diagnostics, and scoped agent token minting:
 
-| Domain | Tools (27 total) |
+| Domain | Tools (30 total) |
 | --- | --- |
 | Projects | `kern_list_projects`, `kern_get_project`, `kern_sync_project`, `kern_optimize_project` |
 | Runs | `kern_list_runs`, `kern_get_run`, `kern_trigger_run`, `kern_rerun_run`, `kern_approve_run`, `kern_cancel_run`, `kern_diagnose_run`, `kern_wait_run`, `kern_predict_run` |
-| Offload & Previews | `kern_exec_command`, `kern_create_preview`, `kern_list_previews`, `kern_revoke_preview` |
+| Offload & Previews | `kern_exec_command`, `kern_exec_repro`, `kern_create_preview`, `kern_list_previews`, `kern_revoke_preview` |
 | Jobs & Deployments | `kern_remediate_job`, `kern_approve_deployment`, `kern_exec_job` |
 | Logs & Artifacts | `kern_step_log` (tail by default, `offset` to page), `kern_search_logs`, `kern_list_artifacts` |
 | Runners & Health | `kern_list_runners`, `kern_set_runner_drain`, `kern_doctor` |
 | Secrets & Tokens | `kern_list_secrets` (names and scopes only, never values), `kern_mint_agent_token` |
 
 Write actions are audited under the token owner's identity. Secrets and raw logs stay masked server-side — the endpoint exposes nothing the console doesn't. Cache, environments, webhooks, settings, members and audit export remain HTTP-only for now.
+
+## Autonomous CI-fixer dispatch
+
+Configure `agent_webhook_url` / `agent_webhook_secret` in org settings (or a
+project override for the URL/secret) and set `agent_auto_token=on` to receive
+`ci.failure.actionable` events. Only non-retryable `code`/`config` verdicts
+fire; transient `flake`/`infra`/retrying failures stay quiet. Each event POSTs
+JSON signed with `X-Kern-Signature: sha256=<hmac>` and is also streamed to
+authenticated clients on `GET /api/v1/events/stream` with
+`?project=<slug>`-independent org scoping (SSE `event: ci.failure.actionable`).
+The payload carries the `kern_diagnose_run` failure bundle and, when
+`agent_auto_token=on` and the run is a pull request, a 60-minute PR-scoped MCP
+token (`profile=ci-fixer`, read+write, narrow to the project and PR).
+
+`kern_exec_repro` (write scope) is the safe pre-push validator: it accepts
+`{project, ref, sha, patch_diff, command, runs_on, timeout_seconds}`, refuses
+patches with escaping or `.git/` paths, generates a digest-scoped hidden
+`.kern/exec/` workflow, and forces `trust_level = fork` (read-only rootfs,
+dropped capabilities, no docker socket, no repository secrets, egress-filtered)
+without adding a visible workflow row. It returns `run_id` and `job_ids`;
+follow with `kern_wait_run` / `kern_diagnose_run`.
 
 Scopes apply: read/list/search/wait/diagnose tools need `read`, run triggers/reruns/cancellations/sync/remediation/deployment approval need `write`, and `kern_approve_run`/`kern_set_runner_drain`/`kern_exec_job` need `admin` plus the admin org role — matching the HTTP routes they mirror.
 

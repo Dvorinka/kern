@@ -364,22 +364,26 @@ func (s *Server) getOrgSettings(c *gin.Context) {
 	var settingsMap map[string]string
 	_ = json.Unmarshal(raw, &settingsMap)
 	delete(settingsMap, "notify_secret")
+	delete(settingsMap, "agent_webhook_secret")
 	c.JSON(http.StatusOK, gin.H{
-		"settings":               settingsMap,
-		"self_heal":              settingsValue(raw, "self_heal", "off"),
-		"public_ci":              settingsValue(raw, "public_ci", "off"),
-		"auto_update":            settingsValue(raw, "auto_update", "off"),
-		"auto_concurrency":       settingsValue(raw, "auto_concurrency", "on"),
-		"runner_autostart":       settingsValue(raw, "runner_autostart", "on"),
-		"notify_url":             settingsValue(raw, "notify_url", ""),
-		"notify_secret_set":      settingsValue(raw, "notify_secret", "") != "",
-		"notify_events":          settingsValue(raw, "notify_events", ""),
-		"toolset":                settingsValue(raw, "toolset", ""),
-		"notify_format":          settingsValue(raw, "notify_format", "kern"),
-		"disk_alert_pct":         settingsValue(raw, "disk_alert_pct", "10"),
-		"max_transient_retries":  settingsValue(raw, "max_transient_retries", "1"),
-		"min_runner_version":     settingsValue(raw, "min_runner_version", ""),
-		"quarantine_dev_runners": settingsValue(raw, "quarantine_dev_runners", "off"),
+		"settings":                 settingsMap,
+		"self_heal":                settingsValue(raw, "self_heal", "off"),
+		"public_ci":                settingsValue(raw, "public_ci", "off"),
+		"auto_update":              settingsValue(raw, "auto_update", "off"),
+		"auto_concurrency":         settingsValue(raw, "auto_concurrency", "on"),
+		"runner_autostart":         settingsValue(raw, "runner_autostart", "on"),
+		"notify_url":               settingsValue(raw, "notify_url", ""),
+		"notify_secret_set":        settingsValue(raw, "notify_secret", "") != "",
+		"notify_events":            settingsValue(raw, "notify_events", ""),
+		"toolset":                  settingsValue(raw, "toolset", ""),
+		"notify_format":            settingsValue(raw, "notify_format", "kern"),
+		"disk_alert_pct":           settingsValue(raw, "disk_alert_pct", "10"),
+		"max_transient_retries":    settingsValue(raw, "max_transient_retries", "1"),
+		"min_runner_version":       settingsValue(raw, "min_runner_version", ""),
+		"quarantine_dev_runners":   settingsValue(raw, "quarantine_dev_runners", "off"),
+		"agent_webhook_url":        settingsValue(raw, "agent_webhook_url", ""),
+		"agent_webhook_secret_set": settingsValue(raw, "agent_webhook_secret", "") != "",
+		"agent_auto_token":         settingsValue(raw, "agent_auto_token", "off"),
 	})
 }
 
@@ -397,6 +401,8 @@ type settingsRequest struct {
 	PrimeWorkflow       *string `json:"prime_workflow"`
 	PrimeAuto           string  `json:"prime_auto"`
 	OnPRClose           *string `json:"on_pr_close"`
+	AgentWebhookURL     *string `json:"agent_webhook_url"`
+	AgentWebhookSecret  *string `json:"agent_webhook_secret"`
 }
 
 // orgSettingsRequest accepts either key. A self_heal-only body, which the
@@ -416,6 +422,9 @@ type orgSettingsRequest struct {
 	Toolset              *string `json:"toolset"`
 	MinRunnerVersion     *string `json:"min_runner_version"`
 	QuarantineDevRunners *string `json:"quarantine_dev_runners"`
+	AgentWebhookURL      *string `json:"agent_webhook_url"`
+	AgentWebhookSecret   *string `json:"agent_webhook_secret"`
+	AgentAutoToken       *string `json:"agent_auto_token"`
 }
 
 var notifyConclusions = map[string]bool{
@@ -438,9 +447,9 @@ func validMaxTransientRetries(v string) bool {
 	return err == nil && n >= 0 && n <= 10
 }
 
-func orgSettingWrites(selfHeal, publicCI, autoUpdate, autoConcurrency, runnerAutostart, notifyURL, notifySecret, notifyEvents, notifyFormat, diskAlertPct, maxTransientRetries, toolset, minRunnerVersion, quarantineDevRunners *string) (map[string]string, string) {
-	if selfHeal == nil && publicCI == nil && autoUpdate == nil && autoConcurrency == nil && runnerAutostart == nil && notifyURL == nil && notifySecret == nil && notifyEvents == nil && notifyFormat == nil && diskAlertPct == nil && maxTransientRetries == nil && toolset == nil && minRunnerVersion == nil && quarantineDevRunners == nil {
-		return nil, "self_heal, public_ci, auto_update, auto_concurrency, runner_autostart, notify_url, notify_secret, notify_events, notify_format, disk_alert_pct, max_transient_retries, toolset, min_runner_version or quarantine_dev_runners is required"
+func orgSettingWrites(selfHeal, publicCI, autoUpdate, autoConcurrency, runnerAutostart, notifyURL, notifySecret, notifyEvents, notifyFormat, diskAlertPct, maxTransientRetries, toolset, minRunnerVersion, quarantineDevRunners, agentWebhookURL, agentWebhookSecret, agentAutoToken *string) (map[string]string, string) {
+	if selfHeal == nil && publicCI == nil && autoUpdate == nil && autoConcurrency == nil && runnerAutostart == nil && notifyURL == nil && notifySecret == nil && notifyEvents == nil && notifyFormat == nil && diskAlertPct == nil && maxTransientRetries == nil && toolset == nil && minRunnerVersion == nil && quarantineDevRunners == nil && agentWebhookURL == nil && agentWebhookSecret == nil && agentAutoToken == nil {
+		return nil, "self_heal, public_ci, auto_update, auto_concurrency, runner_autostart, notify_url, notify_secret, notify_events, notify_format, disk_alert_pct, max_transient_retries, toolset, min_runner_version, quarantine_dev_runners, agent_webhook_url, agent_webhook_secret or agent_auto_token is required"
 	}
 	out := map[string]string{}
 	if selfHeal != nil {
@@ -532,6 +541,25 @@ func orgSettingWrites(selfHeal, publicCI, autoUpdate, autoConcurrency, runnerAut
 		}
 		out["quarantine_dev_runners"] = *quarantineDevRunners
 	}
+	if agentWebhookURL != nil {
+		v := strings.TrimSpace(*agentWebhookURL)
+		if v != "" && !strings.HasPrefix(v, "https://") && !strings.HasPrefix(v, "http://") {
+			return nil, "agent_webhook_url must be an http(s) URL or empty to disable"
+		}
+		if v != "" && !notifyURLHostSafe(v) {
+			return nil, "agent_webhook_url must not target a private or loopback address"
+		}
+		out["agent_webhook_url"] = v
+	}
+	if agentWebhookSecret != nil {
+		out["agent_webhook_secret"] = *agentWebhookSecret
+	}
+	if agentAutoToken != nil {
+		if *agentAutoToken != "on" && *agentAutoToken != "off" {
+			return nil, "agent_auto_token must be on or off"
+		}
+		out["agent_auto_token"] = *agentAutoToken
+	}
 	return out, ""
 }
 
@@ -572,17 +600,17 @@ func (s *Server) putOrgSettings(c *gin.Context) {
 		fail(c, http.StatusBadRequest, "invalid_body", "at least one org setting field is required")
 		return
 	}
-	writes, msg := orgSettingWrites(req.SelfHeal, req.PublicCI, req.AutoUpdate, req.AutoConcurrency, req.RunnerAutostart, req.NotifyURL, req.NotifySecret, req.NotifyEvents, req.NotifyFormat, req.DiskAlertPct, req.MaxTransientRetries, req.Toolset, req.MinRunnerVersion, req.QuarantineDevRunners)
+	writes, msg := orgSettingWrites(req.SelfHeal, req.PublicCI, req.AutoUpdate, req.AutoConcurrency, req.RunnerAutostart, req.NotifyURL, req.NotifySecret, req.NotifyEvents, req.NotifyFormat, req.DiskAlertPct, req.MaxTransientRetries, req.Toolset, req.MinRunnerVersion, req.QuarantineDevRunners, req.AgentWebhookURL, req.AgentWebhookSecret, req.AgentAutoToken)
 	if msg != "" {
 		fail(c, http.StatusBadRequest, "invalid_body", msg)
 		return
 	}
 	s.invalidateOrgSettings(user.OrgID)
 	for k, v := range writes {
-		if k == "notify_secret" && v != "" {
+		if (k == "notify_secret" || k == "agent_webhook_secret") && v != "" {
 			// Encrypt at rest, bound to the org; the plaintext never
 			// touches the settings table or the API response (#368).
-			ct, nonce, err := s.Cipher.EncryptAAD(v, "notify_secret|"+user.OrgID.String())
+			ct, nonce, err := s.Cipher.EncryptAAD(v, k+"|"+user.OrgID.String())
 			if err != nil {
 				s.internalError(c, err)
 				return
@@ -597,6 +625,7 @@ func (s *Server) putOrgSettings(c *gin.Context) {
 		s.Store.Audit(c.Request.Context(), user.OrgID, &user.ID, "settings."+k, v)
 	}
 	delete(writes, "notify_secret") // never echo the credential back
+	delete(writes, "agent_webhook_secret")
 	c.JSON(http.StatusOK, writes)
 }
 
@@ -624,21 +653,23 @@ func (s *Server) getProjectSettings(c *gin.Context) {
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{
-		"settings":              raw,
-		"self_heal":             settingsValue(raw, "self_heal", "inherit"),
-		"fork_gate":             settingsValue(raw, "fork_gate", "off"),
-		"pr_trust":              settingsValue(raw, "pr_trust", "off"),
-		"flaky_quarantine":      settingsValue(raw, "flaky_quarantine", "off"),
-		"auto_concurrency":      settingsValue(raw, "auto_concurrency", "inherit"),
-		"icon_path":             settingsValue(raw, "icon_path", ""),
-		"notify_url":            settingsValue(raw, "notify_url", ""),
-		"artifact_quota_mb":     settingsValue(raw, "artifact_quota_mb", "0"),
-		"artifact_bytes":        s.projectArtifactBytes(c, p.ID),
-		"max_concurrent_jobs":   settingsValue(raw, "max_concurrent_jobs", "0"),
-		"max_transient_retries": settingsValue(raw, "max_transient_retries", "inherit"),
-		"prime_workflow":        settingsValue(raw, "prime_workflow", ""),
-		"prime_auto":            settingsValue(raw, "prime_auto", "off"),
-		"on_pr_close":           settingsValue(raw, "on_pr_close", ""),
+		"settings":                 raw,
+		"self_heal":                settingsValue(raw, "self_heal", "inherit"),
+		"fork_gate":                settingsValue(raw, "fork_gate", "off"),
+		"pr_trust":                 settingsValue(raw, "pr_trust", "off"),
+		"flaky_quarantine":         settingsValue(raw, "flaky_quarantine", "off"),
+		"auto_concurrency":         settingsValue(raw, "auto_concurrency", "inherit"),
+		"icon_path":                settingsValue(raw, "icon_path", ""),
+		"notify_url":               settingsValue(raw, "notify_url", ""),
+		"artifact_quota_mb":        settingsValue(raw, "artifact_quota_mb", "0"),
+		"artifact_bytes":           s.projectArtifactBytes(c, p.ID),
+		"max_concurrent_jobs":      settingsValue(raw, "max_concurrent_jobs", "0"),
+		"max_transient_retries":    settingsValue(raw, "max_transient_retries", "inherit"),
+		"prime_workflow":           settingsValue(raw, "prime_workflow", ""),
+		"prime_auto":               settingsValue(raw, "prime_auto", "off"),
+		"on_pr_close":              settingsValue(raw, "on_pr_close", ""),
+		"agent_webhook_url":        settingsValue(raw, "agent_webhook_url", ""),
+		"agent_webhook_secret_set": settingsValue(raw, "agent_webhook_secret", "") != "",
 	})
 }
 
@@ -705,7 +736,7 @@ func (s *Server) putProjectSettings(c *gin.Context) {
 		fail(c, http.StatusBadRequest, "invalid_body", "invalid JSON body")
 		return
 	}
-	if req.SelfHeal == "" && req.ForkGate == "" && req.PrTrust == "" && req.FlakyQuarantine == "" && req.AutoConcurrency == "" && req.IconPath == nil && req.NotifyURL == nil && req.ArtifactQuotaMB == nil && req.MaxConcurrentJobs == nil && req.MaxTransientRetries == nil && req.PrimeWorkflow == nil && req.PrimeAuto == "" && req.OnPRClose == nil {
+	if req.SelfHeal == "" && req.ForkGate == "" && req.PrTrust == "" && req.FlakyQuarantine == "" && req.AutoConcurrency == "" && req.IconPath == nil && req.NotifyURL == nil && req.ArtifactQuotaMB == nil && req.MaxConcurrentJobs == nil && req.MaxTransientRetries == nil && req.PrimeWorkflow == nil && req.PrimeAuto == "" && req.OnPRClose == nil && req.AgentWebhookURL == nil && req.AgentWebhookSecret == nil {
 		fail(c, http.StatusBadRequest, "invalid_body", "self_heal, fork_gate, pr_trust, flaky_quarantine, auto_concurrency, icon_path, notify_url, artifact_quota_mb, max_concurrent_jobs, max_transient_retries, prime_workflow, prime_auto or on_pr_close is required")
 		return
 	}
@@ -780,6 +811,21 @@ func (s *Server) putProjectSettings(c *gin.Context) {
 			return
 		}
 		writes["notify_url"] = v
+	}
+	if req.AgentWebhookURL != nil {
+		v := strings.TrimSpace(*req.AgentWebhookURL)
+		if v != "" && v != "off" && !strings.HasPrefix(v, "https://") && !strings.HasPrefix(v, "http://") {
+			fail(c, http.StatusBadRequest, "invalid_body", "agent_webhook_url must be an http(s) URL, off, or empty to inherit the org webhook")
+			return
+		}
+		if v != "" && v != "off" && !notifyURLHostSafe(v) {
+			fail(c, http.StatusBadRequest, "invalid_body", "agent_webhook_url must not target a private or loopback address")
+			return
+		}
+		writes["agent_webhook_url"] = v
+	}
+	if req.AgentWebhookSecret != nil {
+		writes["agent_webhook_secret"] = *req.AgentWebhookSecret
 	}
 	if req.ArtifactQuotaMB != nil {
 		if *req.ArtifactQuotaMB < 0 {
@@ -858,6 +904,14 @@ func (s *Server) putProjectSettings(c *gin.Context) {
 		writes["on_pr_close"] = v
 	}
 	for k, v := range writes {
+		if k == "agent_webhook_secret" && v != "" {
+			ct, nonce, err := s.Cipher.EncryptAAD(v, "agent_webhook_secret|project|"+p.ID.String())
+			if err != nil {
+				s.internalError(c, err)
+				return
+			}
+			v = "enc1:" + base64.StdEncoding.EncodeToString(ct) + ":" + base64.StdEncoding.EncodeToString(nonce)
+		}
 		if err := s.Store.PutProjectSetting(c.Request.Context(), p.ID, k, v); err != nil {
 			s.internalError(c, err)
 			return

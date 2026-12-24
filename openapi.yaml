@@ -541,6 +541,16 @@ paths:
           content:
             text/plain:
               schema: { type: string }
+  /events/stream:
+    get:
+      tags: [meta]
+      summary: Server-sent events stream for org agent events (ci.failure.actionable)
+      responses:
+        "200":
+          description: text/event-stream
+          content:
+            text/event-stream:
+              schema: { type: string }
   /instance/update:
     get:
       tags: [instance]
@@ -1777,6 +1787,9 @@ paths:
                 max_transient_retries: { type: string, description: "Auto-retry cap for transient failures (0-10)" }
                 min_runner_version: { type: string, description: "Minimum runner version for claims when a compliant peer covers the job's labels; empty disables" }
                 quarantine_dev_runners: { type: string, enum: [on, off] }
+                agent_webhook_url: { type: string, description: "Signed ci.failure.actionable webhook URL; empty disables" }
+                agent_webhook_secret: { type: string, description: "HMAC secret for agent_webhook_url; never echoed back" }
+                agent_auto_token: { type: string, enum: [on, off], description: "Auto-mint a 60m PR-scoped ci-fixer MCP token on actionable failures" }
                 notify_url: { type: string }
                 notify_secret: { type: string }
                 notify_events: { type: string, description: "CSV of success,failure,cancelled,skipped; empty = all" }
@@ -2585,6 +2598,8 @@ components:
         prime_workflow: { type: string, description: "Synced workflow path to prime runners; '' disables" }
         prime_auto: { type: string, enum: [on, off] }
         on_pr_close: { type: string, description: "Synced workflow path or name to run when a pull request closes; '' disables" }
+        agent_webhook_url: { type: string, description: "http(s) URL, 'off' to disable, '' to inherit org" }
+        agent_webhook_secret: { type: string, description: "HMAC secret for agent_webhook_url; never echoed back" }
     Diagnostic:
       type: object
       properties:
@@ -3532,7 +3547,7 @@ components:
         expires_hint: { type: string }
     OrgSettingsResponse:
       type: object
-      required: [settings, self_heal, public_ci, auto_update, auto_concurrency, runner_autostart, notify_url, notify_secret_set, notify_events, toolset, notify_format, disk_alert_pct, max_transient_retries, min_runner_version, quarantine_dev_runners]
+      required: [settings, self_heal, public_ci, auto_update, auto_concurrency, runner_autostart, notify_url, notify_secret_set, notify_events, toolset, notify_format, disk_alert_pct, max_transient_retries, min_runner_version, quarantine_dev_runners, agent_webhook_url, agent_webhook_secret_set, agent_auto_token]
       properties:
         settings: { type: object, additionalProperties: { type: string } }
         self_heal: { type: string }
@@ -3549,6 +3564,9 @@ components:
         max_transient_retries: { type: string }
         min_runner_version: { type: string }
         quarantine_dev_runners: { type: string }
+        agent_webhook_url: { type: string }
+        agent_webhook_secret_set: { type: boolean }
+        agent_auto_token: { type: string, enum: [on, off] }
     ProjectSettingsResponse:
       type: object
       required: [settings, self_heal, fork_gate, pr_trust, flaky_quarantine, auto_concurrency, icon_path, notify_url, artifact_quota_mb, artifact_bytes, max_concurrent_jobs, max_transient_retries, prime_workflow, prime_auto, on_pr_close]
@@ -3568,6 +3586,8 @@ components:
         prime_workflow: { type: string }
         prime_auto: { type: string }
         on_pr_close: { type: string }
+        agent_webhook_url: { type: string }
+        agent_webhook_secret_set: { type: boolean }
     WriteMapResponse:
       type: object
       additionalProperties: { type: string }

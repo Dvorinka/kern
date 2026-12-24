@@ -1216,6 +1216,42 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/events/stream": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Server-sent events stream for org agent events (ci.failure.actionable) */
+        get: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description text/event-stream */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "text/event-stream": string;
+                    };
+                };
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/instance/update": {
         parameters: {
             query?: never;
@@ -4317,6 +4353,15 @@ export interface paths {
                         min_runner_version?: string;
                         /** @enum {string} */
                         quarantine_dev_runners?: "on" | "off";
+                        /** @description Signed ci.failure.actionable webhook URL; empty disables */
+                        agent_webhook_url?: string;
+                        /** @description HMAC secret for agent_webhook_url; never echoed back */
+                        agent_webhook_secret?: string;
+                        /**
+                         * @description Auto-mint a 60m PR-scoped ci-fixer MCP token on actionable failures
+                         * @enum {string}
+                         */
+                        agent_auto_token?: "on" | "off";
                         notify_url?: string;
                         notify_secret?: string;
                         /** @description CSV of success,failure,cancelled,skipped; empty = all */
@@ -6717,6 +6762,10 @@ export interface components {
             prime_auto?: "on" | "off";
             /** @description Synced workflow path or name to run when a pull request closes; '' disables */
             on_pr_close?: string;
+            /** @description http(s) URL, 'off' to disable, '' to inherit org */
+            agent_webhook_url?: string;
+            /** @description HMAC secret for agent_webhook_url; never echoed back */
+            agent_webhook_secret?: string;
         };
         Diagnostic: {
             level?: string;
@@ -7690,6 +7739,10 @@ export interface components {
             max_transient_retries: string;
             min_runner_version: string;
             quarantine_dev_runners: string;
+            agent_webhook_url: string;
+            agent_webhook_secret_set: boolean;
+            /** @enum {string} */
+            agent_auto_token: "on" | "off";
         };
         ProjectSettingsResponse: {
             settings: {
@@ -7711,6 +7764,8 @@ export interface components {
             prime_workflow: string;
             prime_auto: string;
             on_pr_close: string;
+            agent_webhook_url?: string;
+            agent_webhook_secret_set?: boolean;
         };
         WriteMapResponse: {
             [key: string]: string;

@@ -295,6 +295,21 @@ func mcpTools() []mcpTool {
 				p["required"] = []string{"project", "command", "bundle_ref"}
 				return p
 			}()},
+		{Name: "kern_exec_repro", Description: "Run a candidate patch and command in a sandboxed fork-trust reproduction run: digest-scoped ephemeral workflow (never a user-visible workflow row), read-only rootfs, no docker socket, no repository secrets, egress-filtered. Returns run and job IDs; follow with kern_wait_run and kern_diagnose_run.",
+			Annotations: mcpAnn(false, false, false),
+			InputSchema: func() map[string]any {
+				p := props(map[string]map[string]any{
+					"project":         str("project slug"),
+					"patch_diff":      str("unified diff to apply inside the checkout (workspace-relative paths only)"),
+					"command":         str("shell command to validate the patched tree"),
+					"ref":             str("git ref metadata for the run, default the project's default branch"),
+					"sha":             str("commit SHA metadata for the run"),
+					"runs_on":         map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "runner labels; default self-hosted, linux, x64"},
+					"timeout_seconds": num("job timeout in seconds, default 600, max 3600"),
+				})
+				p["required"] = []string{"project", "patch_diff", "command"}
+				return p
+			}()},
 		{Name: "kern_trigger_run", Description: "Start a workflow run (workflow_dispatch by default). Supports multi-runner fan-out (each_runner, runners), runtime sharding (split, split_auto), and heavy-task offload: pass workflow_yaml + bundle_ref (from PUT /projects/:project/source) to execute an ad-hoc workflow on an uploaded workspace — see the offload_heavy_build prompt.",
 			Annotations: mcpAnn(false, false, false),
 			InputSchema: func() map[string]any {
@@ -728,6 +743,12 @@ func (s *Server) mcpCall(c *gin.Context, req rpcRequest) *rpcResponse {
 				out = map[string]any{"project": p, "workflows": wfs}
 			}
 		}
+	case "kern_exec_repro":
+		if !scopeAllows(c, "write") {
+			err = fmt.Errorf("token requires the write scope")
+			break
+		}
+		out, err = s.mcpExecRepro(ctx, user, call.Arguments, tokenLabels(c), dispatchTokenID(c))
 	case "kern_exec_command":
 		if !scopeAllows(c, "write") {
 			err = fmt.Errorf("token requires the write scope")
@@ -1430,7 +1451,7 @@ func (s *Server) mcpToolAllowed(c *gin.Context, name string, args map[string]jso
 	case "kern_list_projects":
 		// Result rows are filtered to granted slugs in the handler.
 	case "kern_list_runs", "kern_get_project", "kern_trigger_run", "kern_exec_command", "kern_sync_project",
-		"kern_predict_run", "kern_optimize_project", "kern_list_flakes":
+		"kern_predict_run", "kern_optimize_project", "kern_list_flakes", "kern_exec_repro":
 		if !grantHas(granted, mcpArgStringOr(args, "project")) {
 			return projectDenied
 		}

@@ -7,6 +7,20 @@ versions follow [SemVer](https://semver.org/) — minor bumps for features, patc
 
 ### Added
 
+- Added autonomous CI-fixer dispatch and the sandboxed `kern_exec_repro` MCP
+  tool (`R8.1`): org/project `agent_webhook_url` + encrypted
+  `agent_webhook_secret` settings (SSRF-guarded, same dial checks as
+  `notify_url`) and org opt-in `agent_auto_token`; a run concluding
+  `failure` with a non-retryable `code`/`config` verdict emits a signed
+  `ci.failure.actionable` webhook (HMAC `X-Kern-Signature`) and publishes the
+  event on the authenticated `GET /api/v1/events/stream` SSE bus, carrying the
+  `kern_diagnose_run` bundle plus an optional 60-minute PR-scoped `ci-fixer`
+  MCP token. `kern_exec_repro` (write scope) validates a candidate diff and
+  command in a forced `fork`-trust run with a digest-scoped hidden
+  `.kern/exec/` workflow, rejecting escaping/`.git` paths and never adding a
+  visible workflow row. Transient `flake`/`infra`/retrying failures are
+  suppressed. MCP surface is now 30 tools.
+
 - Hardened observability (`R7.4`): `/api/v1/metrics` now renders via
   `prometheus/client_golang` (`prometheus.NewRegistry` + `promhttp.HandlerFor`)
   with a background DB collector refreshing the org snapshot every 15s instead
