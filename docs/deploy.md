@@ -104,7 +104,7 @@ The API container cannot replace itself. Apply is a second process.
 
 The signature is ed25519. The public key is compiled into the API. The
 private key is the GitHub secret `KERN_UPDATE_SIGNING_KEY`, used by
-`release.yml` after the images are pushed. A release without that asset
+`.github/workflows/release.yml` after the images are pushed. A release without that asset
 stays informational: the settings page shows it and nothing is applied.
 The first deploy of this mechanism is still the command above. Later
 releases apply themselves only after that sidecar is running and the

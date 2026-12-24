@@ -14,8 +14,8 @@ specification see `project.md`; for milestone status see `plan.md`.
 | Updater | `deployments/kern-updater.sh` | Compose-profile sidecar that polls `GET /update/plan` and applies signed releases (git fast-forward + rebuild). External runners self-update via `KERN_RUNNER_UPDATE=1` |
 
 The scheduler and orchestrator run in-process inside `cmd/api`. They move to a
-separate `cmd/scheduler` only when multi-instance control planes are tested; the
-store layer uses `FOR UPDATE SKIP LOCKED` claiming so a split is safe later.
+separate scheduler process only when multi-instance control planes are tested;
+the store layer uses `FOR UPDATE SKIP LOCKED` claiming so a split is safe later.
 
 ## Request flow
 

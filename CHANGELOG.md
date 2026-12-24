@@ -21,6 +21,13 @@ versions follow [SemVer](https://semver.org/) — minor bumps for features, patc
   posting onto a bounded async worker pool outside `Tick` and `AdvanceRun`
   with 15s per-call contexts, bounded transient retry/backoff, and throttled
   failure warnings so DNS/GitHub outages cannot starve scheduling.
+- Restricted `GET /api/v1/exec/:id` to the `admin` group (admin role plus
+  admin API token scope): org members and read-scoped tokens receive 403 and
+  foreign-org admins receive 404. Updated `openapi.yaml`/`api.gen.ts` and
+  `docs/live-exec.md`, expanded `.env.example` coverage for KERN/CLI/runner
+  environment knobs, fixed stale documentation paths, and pruned
+  `.docsync-baseline.txt` to verified intentional false positives so
+  `docsync check --baseline .docsync-baseline.txt` reports 0 findings.
 - Ignored GitHub webhook deliveries now trim their stored payload to a
   `{"trimmed": true, "event": ..., "repo": ...}` metadata stub once
   processing finishes, and ignored rows expire after

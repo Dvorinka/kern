@@ -18,7 +18,7 @@ Settled architecture (authoritative - supersedes earlier notes in `project.md`):
 | Queue | PostgreSQL only (`FOR UPDATE SKIP LOCKED`, leases, heartbeats, `not_before` retry backoff). No Redis/NATS |
 | Blob storage | `internal/blobs`: filesystem driver (`KERN_BLOB_DIR`) and S3/MinIO driver (`internal/blobs/s3.go`, streaming multipart `Put`, presigned transfers) |
 | Auth | Local argon2id passwords, HMAC-signed HttpOnly cookie sessions (`kern_session`), hashed API tokens (`kern_...`), hashed runner tokens (`kernr_...`). No Better Auth. Generic OIDC is planned in `ROADMAP.md` (`R7.1`) |
-| Frontend | `apps/web`: React 19.3.1, Vite 8.4.4, TypeScript ~7.1.2, Tailwind v4, TanStack Query v5, Lucide, `openapi-fetch` (`api.gen.ts`), Fan console design across 15 routes. **NOT SolidJS** |
+| Frontend | `apps/web`: React 19.3.1, Vite 8.4.4, TypeScript ~7.1.2, Tailwind v4, TanStack Query v5, Lucide, `openapi-fetch` (`apps/web/src/lib/api.gen.ts`), Fan console design across 15 routes. **NOT SolidJS** |
 | API contract | `openapi.yaml` (OpenAPI 3.1), enforced by `TestOpenAPIRouteParity`, generated client in `apps/web/src/lib/api.gen.ts` |
 | AI / MCP | Streamable HTTP `/api/v1/mcp` (`2025-06-18` / `2025-03-26`), `POST`/`GET`/`DELETE`, sessions, resources, prompts, tool annotations, **27 tools** |
 | Observability | `zap` JSON logs, Prometheus `/api/v1/metrics` (behind auth), Sentry/Rustrak (`internal/telemetry/sentry.go`), OTLP/HTTP Maple (`internal/telemetry/tracing.go`) |
@@ -32,7 +32,7 @@ Settled architecture (authoritative - supersedes earlier notes in `project.md`):
 | `cmd/runner` | Runner agent binary: enroll/register, heartbeat, long-poll claim, Docker or host executor, GC, self-update |
 | `cmd/kern` | CLI client: auth, projects, runs, logs, diagnose, runners, artifacts, cache, secrets, vars, invites, `exec`, `ssh`, `testbox`, `split`, `lint`, `optimize`, `init`, `upgrade`, `doctor`, `top` |
 | `cmd/migrate` | Standalone goose migration runner (migrations also run inside `cmd/api` at boot) |
-| `internal/actions` | Action metadata parser (`action.yml`) |
+| `internal/actions` | Action metadata parser (YAML action manifests) |
 | `internal/api` | Gin router, auth/RBAC/grant middleware, REST handlers, GitHub webhook worker, check-run poster, `ghcache`, live previews, MCP server, SSE `stepLogBus`, `TestOpenAPIRouteParity` |
 | `internal/archivex` | Safe tar/gzip/zstd archive helpers with symlink containment |
 | `internal/auth` | Password hashing (argon2id), token/session helpers |
@@ -50,9 +50,9 @@ Settled architecture (authoritative - supersedes earlier notes in `project.md`):
 | `internal/update` | Ed25519 manifest verify, compiled-in public key, rollout lease helpers |
 | `internal/version` | Build-time version string (`-ldflags -X ...`) |
 | `internal/workflows` | YAML model, validator, matrix expansion, reusable workflows, services, cron parser, event matching, compiler |
-| `apps/web/src` | React 19 Fan console SPA (`components/`, `routes/`, `lib/`, `styles/`) |
-| `migrations/` | 50 versioned goose SQL files (`0001_init.sql`..`0050_runners_hot_updates.sql`) |
-| `deployments/` | `docker-compose.yml`, Dockerfiles, `kern-updater.sh`, `vm-scaler.sh`, `macos-vm-scaler.sh`, `install-runners.sh`, Grafana dashboard/alerts |
+| `apps/web/src` | React 19 Fan console SPA (`apps/web/src/components`, `apps/web/src/routes`, `apps/web/src/lib`, `apps/web/src/styles`) |
+| `migrations/` | 50 versioned goose SQL files (`migrations/0001_init.sql`..`migrations/0050_runners_hot_updates.sql`) |
+| `deployments/` | `deployments/docker-compose.yml`, Dockerfiles, `deployments/kern-updater.sh`, `deployments/vm-scaler.sh`, `deployments/macos-vm-scaler.sh`, `deployments/install-runners.sh`, Grafana dashboard/alerts |
 | `docs/` | Operator, architecture, compatibility, security, backup, and audit documentation |
 | `skills/` | Bundled `kern-ops` and `kern-offload` agent skills |
 
@@ -68,7 +68,7 @@ Settled architecture (authoritative - supersedes earlier notes in `project.md`):
 3. **Secret safety:** Encrypt secrets with AES-256-GCM bound with AAD. Mask secrets server-side and runner-side (plus claim-time tokens and `::add-mask::`). Never return secret values in API responses, MCP outputs, logs, diagnoses, or audit entries.
 4. **No code execution in control plane:** `cmd/api` NEVER runs repository code or arbitrary commands. Workflows compile into a static `Plan`; runners only see a `ClaimedJob`.
 5. **Honest diagnostics:** Never silently ignore an unsupported GitHub Actions feature. Emit an explicit compile diagnostic (warning or error) and keep [docs/compatibility.md](docs/compatibility.md) honest. Never fake tests, stubs, or dead buttons.
-6. **Migrations (goose):** Schema changes happen ONLY via a new sequential file `migrations/00NN_short_name.sql` (next free number is `0051`). Migrations are forward-only in production. Any plpgsql `$$` function body MUST be wrapped in `-- +goose StatementBegin` and `-- +goose StatementEnd` (`TestDollarQuotedBodiesUseStatementBlocks` enforces this).
+6. **Migrations (goose):** Schema changes happen ONLY via a new sequential numbered goose SQL file under `migrations/` (next free number is `0051`). Migrations are forward-only in production. Any plpgsql `$$` function body MUST be wrapped in `-- +goose StatementBegin` and `-- +goose StatementEnd` (`TestDollarQuotedBodiesUseStatementBlocks` enforces this).
 7. **OpenAPI contract:** Every route added or modified in `internal/api/api.go` MUST be updated in `openapi.yaml` (`TestOpenAPIRouteParity` fails CI otherwise). Regenerate `apps/web/src/lib/api.gen.ts` whenever `openapi.yaml` changes:
    ```sh
    cd apps/web && npx openapi-typescript ../../openapi.yaml -o src/lib/api.gen.ts
@@ -147,8 +147,8 @@ Circuit breaker: If a verification check fails twice on the same root cause, sto
 | `workflow_versions.trusted` | Untrusted PRs and ad-hoc `kern exec` bundles must never pollute `LatestWorkflowVersion`, cron schedules, or runner prime runs. Always keep `trusted = true AND valid = true` filters. |
 | `ClaimJob` CTE invariants | Do not weaken `p.org_id = me.org_id`, `claims_paused = ''`, host-executor exclusion of `fork`/`pull_request`, `runners.concurrency` slot-ratio yield, `proj_caps`/`token_caps` `FOR UPDATE`, `not_before`, or the 600s starvation guard. |
 | Runner work-root & cache paths | Containerized jobs mount `<work-root>/_cache` at `/kern/cache` and use `/github/cmd` for file commands. Host executors run directly on the host OS with isolated `HOME` and `KERN_TOOL_BIN` on Windows. |
-| `oxfmt` config missing (until `R1.6`) | `apps/web` uses tabs; running `pnpm format:check` before `R1.6` reports all 52 files because no `.oxfmtrc.json` exists yet. Fix it in `R1.6` by adding `.oxfmtrc.json`, not by reformatting everything to spaces blindly. |
-| `GET /api/v1/exec/:id` RBAC (until `R1.7`) | Currently mounted on `auth` instead of `admin` in `internal/api/api.go`. `R1.7` closes this gap. |
+| `oxfmt` config | `apps/web/.oxfmtrc.json` carries the repo style (tabs, double quotes, semicolons, 100-col, trailing commas); generated `apps/web/src/lib/api.gen.ts` and `apps/web/src/lib/world-land.ts` are ignored. Run `pnpm format:check` from `apps/web` before committing UI or docs changes. |
+| `GET /api/v1/exec/:id` RBAC | Admin-only on the `admin` group (admin role + admin token scope), covered by `TestExecRBAC`; keep create/read/stdin/cancel admin-gated. |
 | `TestOpenAPIRouteParity` | Every Gin route in `internal/api/api.go` (stripped of `/api/v1`, `:param` converted to `{param}`) must exist under the matching HTTP method in `openapi.yaml`. |
 | `buildx` builder metadata | Never let runner cache GC delete `_cache/buildx`; jobs expect `BUILDX_BUILDER=kern` to self-heal if missing. |
 | `GHCR_TOKEN` vs `GITHUB_TOKEN` | GitHub App installation tokens (`ghs_*`) cannot push container packages to GHCR. Keep `secrets.GHCR_TOKEN \|\| secrets.GITHUB_TOKEN` (PAT-first order). |

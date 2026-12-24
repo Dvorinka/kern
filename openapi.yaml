@@ -1587,12 +1587,14 @@ paths:
   /exec/{id}:
     get:
       tags: [runs]
-      summary: Poll live-exec session state and output
+      summary: Poll live-exec session state and output (admin)
+      description: Requires the admin role and admin API token scope, like exec creation, stdin, and cancel.
       parameters:
         - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
         - { name: after, in: query, schema: { type: integer, format: int64 } }
       responses:
         "200": { description: Exec state and output chunk }
+        "403": { description: Requires the admin role and admin API token scope }
     delete:
       tags: [runs]
       summary: Cancel a live-exec session (admin)

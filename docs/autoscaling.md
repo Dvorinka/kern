@@ -56,7 +56,7 @@ status are plain shell commands, so Proxmox (`qm`, `pct`), libvirt, cloud
 CLIs or ssh all fit; `KERN_VM_WARM_CRON` pre-warms on a schedule.
 
 The original single-VM script `deployments/macos-vm-scaler.sh` is kept for
-the deployed the Proxmox host timer; new groups should use `vm-scaler.sh`. The macOS
+the deployed the Proxmox host timer; new groups should use `deployments/vm-scaler.sh`. The macOS
 runner (VM) runs launchd + host executor inside the guest; see
 `docs/production.md` for the guest layout. Boot latency is roughly two
 minutes — queue wait on a cold VM is expected.

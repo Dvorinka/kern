@@ -52,7 +52,7 @@ approved via `POST /runs/:id/approve`.
 Job containers are created with `docker create --rm` and removed on cleanup;
 the workspace lives under the runner work root and is deleted per job.
 Docker-action and lifecycle-hook sibling containers
-(`internal/runner/dockeraction.go`, `lifecycle.go`) receive the same
+(`internal/runner/dockeraction.go`, `internal/runner/lifecycle.go`) receive the same
 hardening flags as the job container.
 
 Operator-managed runner environment overrides are withheld from

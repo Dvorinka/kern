@@ -124,7 +124,8 @@ func (s *Server) execForUser(c *gin.Context) (store.ExecRequest, bool) {
 }
 
 // getExec reports session state and, with ?after=<offset>, the next output
-// chunk. Clients poll this like step-log streaming.
+// chunk. Admin-only like create/stdin/cancel: live-container stdout is
+// privileged data. Clients poll this like step-log streaming.
 func (s *Server) getExec(c *gin.Context) {
 	ex, ok := s.execForUser(c)
 	if !ok {

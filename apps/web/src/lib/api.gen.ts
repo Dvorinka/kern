@@ -1459,7 +1459,7 @@ export interface paths {
         put?: never;
         /**
          * Trigger a run for a workflow path that need not be synced
-         * @description Runs a workflow file fetched from the repo at ref/sha, a local-path checkout, or shipped inline as workflow_yaml — for unmerged or ad-hoc workflow testing. The workflow row is upserted.
+         * @description Runs a workflow file fetched from the repo at ref/sha, a local-path checkout, or shipped inline as workflow_yaml — for unmerged or ad-hoc workflow testing. Inline YAML is stored under the synthetic content-addressed .kern/exec/<digest>.yml rows hidden from the normal workflow list. workflow_path remains a display label and cannot overwrite a real .github/workflows definition.
          */
         post: {
             parameters: {
@@ -5181,7 +5181,10 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Poll live-exec session state and output */
+        /**
+         * Poll live-exec session state and output (admin)
+         * @description Requires the admin role and admin API token scope, like exec creation, stdin, and cancel.
+         */
         get: {
             parameters: {
                 query?: {
@@ -5197,6 +5200,13 @@ export interface paths {
             responses: {
                 /** @description Exec state and output chunk */
                 200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Requires the admin role and admin API token scope */
+                403: {
                     headers: {
                         [name: string]: unknown;
                     };

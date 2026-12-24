@@ -28,9 +28,10 @@ API replicas - no session pinning needed.
 
 ## Gates
 
-- **Role**: create, stdin, and cancel require `admin`. Read (`GET /exec/:id`)
-  is currently on the authenticated org group and is tracked to tighten to
-  `admin` in [ROADMAP.md](../ROADMAP.md) (`R1.7`).
+- **Role**: create, read (`GET /exec/:id`), stdin, and cancel all require
+  `admin` role and the `admin` API token scope — live-container output is
+  privileged data and must not be readable by org members or read-scoped
+  tokens.
 - **Trust**: fork/pull_request runs are refused at creation - an operator
   shell must never be invited into a sandbox running untrusted code.
 - **Executor**: docker only. Host executors have no container boundary;

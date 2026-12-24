@@ -728,7 +728,7 @@ func (s *Server) buildRouter() *gin.Engine {
 		write.POST("/jobs/:id/remediate-dismiss", s.dismissRemediation)
 
 		admin.POST("/jobs/:id/exec", s.createExec)
-		auth.GET("/exec/:id", s.getExec)
+		admin.GET("/exec/:id", s.getExec)
 		admin.POST("/exec/:id/stdin", s.postExecStdin)
 		admin.DELETE("/exec/:id", s.cancelExec)
 
