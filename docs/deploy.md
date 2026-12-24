@@ -212,6 +212,30 @@ Jobs that declare `environment:` leave a `deployments` row (migration
   `kubectl apply`. Every step runs on a runner; the API never opens SSH,
   executes `kubectl`, or runs Docker itself.
 
+## 3b. Releases ledger and artifact provenance
+
+Release webhook deliveries (`on: release`) upsert an org-scoped releases
+ledger row per bound project (`releases` table, migration
+`migrations/0062_releases_provenance.sql`): `tag`, `name`, `sha`, linked
+`run_id`, `prerelease`, `draft`, `notes`, and `published_at`. The same tag is
+updated on `edited`/`published` deliveries and `deleted` deliveries are
+ignored. Read it with `GET /api/v1/projects/{project}/releases`,
+`GET /api/v1/releases` (optional `?project=`), `kern releases list
+[--project S]`, or the Releases tab on the Artifacts page. Both endpoints
+require read auth and are scoped to the caller's org.
+
+Every uploaded artifact already records its archive SHA-256. `GET
+/api/v1/artifacts/{id}/provenance` returns an in-toto Statement v1 / SLSA
+provenance v1-style document whose subject carries the artifact name and
+SHA-256 and whose predicate records the builder runner ID/name/version plus
+invocation repo, ref, SHA, workflow, run ID/number, actor, event, and
+timestamps. It selects only whitelisted metadata, never run source payloads or
+secrets. KERN does not sign attestations with Sigstore/cosign unless a real
+signing key is configured; the response is explicitly labeled `attestation:
+"metadata"` and `signed: false`. Inspect or download it from the Artifacts
+page provenance viewer or with `kern artifacts provenance <id>` (`--json` for
+the full document).
+
 ## 4. Ingress for webhooks
 
 A cloudflared named tunnel works without opening ports:

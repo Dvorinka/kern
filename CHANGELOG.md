@@ -7,6 +7,22 @@ versions follow [SemVer](https://semver.org/) — minor bumps for features, patc
 
 ### Changed
 
+- Added the releases ledger and artifact provenance attestations (`R6.3`):
+  migration `0062_releases_provenance.sql` enriches `releases` with `org_id`,
+  `sha`, `run_id`, `notes`, `published_at`, and `updated_at` plus tenant/project
+  indexes. `on: release` webhooks now upsert a tenant-scoped release row per
+  bound project (the same tag updates on `edited`/`published`; `deleted` is
+  ignored), exposed at `GET /projects/{project}/releases` and
+  `GET /releases` with read RBAC and org isolation. Every uploaded artifact
+  exposes `GET /artifacts/{id}/provenance`: an in-toto Statement v1 /
+  SLSA-style metadata document carrying subject name + SHA-256, builder runner
+  ID/name/version, and invocation repo/ref/sha/workflow/run/actor/timestamps,
+  explicitly labeled `attestation: "metadata"` and `signed: false` (no
+  Sigstore/cosign claim, no run source secrets). Added `kern releases list`
+  and `kern artifacts provenance <id>` with JSON output, plus Artifacts page
+  Releases tab and provenance viewer/download with Vitest coverage. Updated
+  `openapi.yaml`, `apps/web/src/lib/api.gen.ts`, `docs/deploy.md`,
+  `docs/compatibility.md`, `AGENTS.md`, and `ROADMAP.md`.
 - Polished dashboard, run-detail, and runner pages: RunsChart day bars are
   keyboard-accessible buttons with tooltips and descriptive labels,
   ActivityMap decorative legend keys are hidden from screen readers, and

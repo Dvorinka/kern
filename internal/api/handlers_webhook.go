@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
@@ -52,7 +53,19 @@ type ghTrigger struct {
 	// release's target_commitish, tried when the tag ref does not resolve.
 	tagName     string
 	tagFallback string
-	matches     func(ctx context.Context, plan *workflows.Plan) (bool, string)
+	// release carries the GitHub release object for the releases ledger upsert.
+	release *releaseEvent
+	matches func(ctx context.Context, plan *workflows.Plan) (bool, string)
+}
+
+// releaseEvent is the ledger-relevant subset of a GitHub release payload.
+type releaseEvent struct {
+	Tag         string
+	Name        string
+	Notes       string
+	Draft       bool
+	Prerelease  bool
+	PublishedAt *time.Time
 }
 
 // processGithubDelivery acts on a persisted webhook delivery. push and
@@ -192,7 +205,9 @@ func (s *Server) actOnGithubEventCached(ctx context.Context, delivery, event str
 	var started []string
 	var skipped []string
 	var teardownNotes []string
+	var ledgerNotes []string
 	for _, proj := range projects {
+		var releaseRunID *uuid.UUID
 		// Fork gate: a project can require operator approval before untrusted
 		// fork runs start. Held runs sit in awaiting_approval until released.
 		hold := false
@@ -266,7 +281,30 @@ func (s *Server) actOnGithubEventCached(ctx context.Context, delivery, event str
 				skipped = append(skipped, wf.Name+" (start failed: "+err.Error()+")")
 				continue
 			}
+			if releaseRunID == nil {
+				id := run.ID
+				releaseRunID = &id
+			}
 			started = append(started, fmt.Sprintf("%s #%d", wf.Name, run.RunNumber))
+		}
+		if event == "release" && t.release != nil {
+			if action, _ := t.extra["action"].(string); action != "deleted" {
+				publishedAt := t.release.PublishedAt
+				if publishedAt == nil && (action == "published" || action == "released" || action == "prereleased") {
+					now := time.Now().UTC()
+					publishedAt = &now
+				}
+				if _, err := s.Store.UpsertRelease(ctx, store.ReleaseParams{
+					OrgID: proj.OrgID, ProjectID: proj.ID, Tag: t.release.Tag,
+					Name: t.release.Name, SHA: t.sha, RunID: releaseRunID,
+					Prerelease: t.release.Prerelease, Draft: t.release.Draft,
+					Notes: t.release.Notes, PublishedAt: publishedAt,
+				}); err != nil {
+					skipped = append(skipped, "release ledger: "+err.Error())
+				} else {
+					ledgerNotes = append(ledgerNotes, "recorded release "+t.release.Tag+" in "+proj.Slug)
+				}
+			}
 		}
 		if event == "pull_request" {
 			if action, _ := t.extra["action"].(string); action == "closed" {
@@ -277,16 +315,17 @@ func (s *Server) actOnGithubEventCached(ctx context.Context, delivery, event str
 		}
 	}
 	teardown := strings.Join(teardownNotes, ", ")
-	if len(started) == 0 && len(skipped) == 0 && teardown == "" {
+	extraNotes := append(append([]string{}, ledgerNotes...), teardownNotes...)
+	if len(started) == 0 && len(skipped) == 0 && teardown == "" && len(ledgerNotes) == 0 {
 		return "ignored", "no workflows subscribed to " + t.event
 	}
 	if len(started) == 0 && len(skipped) == 0 {
-		return "processed", teardown
+		return "processed", strings.Join(extraNotes, "; ")
 	}
 	detail = fmt.Sprintf("started: %s; skipped: %s",
 		strings.Join(started, ", "), strings.Join(skipped, ", "))
-	if teardown != "" {
-		detail += "; teardown: " + teardown
+	if len(extraNotes) > 0 {
+		detail += "; " + strings.Join(extraNotes, "; ")
 	}
 	return "processed", detail
 }
@@ -797,6 +836,7 @@ type releasePayload struct {
 		Prerelease      bool   `json:"prerelease"`
 		HTMLURL         string `json:"html_url"`
 		TargetCommitish string `json:"target_commitish"`
+		PublishedAt     string `json:"published_at"`
 		Author          struct {
 			Login string `json:"login"`
 		} `json:"author"`
@@ -831,10 +871,20 @@ func parseReleaseTrigger(body []byte) (*ghTrigger, string, string) {
 	if message == "" {
 		message = rel.TagName
 	}
+	var publishedAt *time.Time
+	if rel.PublishedAt != "" {
+		if ts, err := time.Parse(time.RFC3339, rel.PublishedAt); err == nil {
+			publishedAt = &ts
+		}
+	}
 	return &ghTrigger{
 		event: "release", repoName: p.Repository.FullName, cloneURL: p.Repository.CloneURL,
 		sha: "", ref: "refs/tags/" + rel.TagName, message: message, actor: actor, trust: "trusted",
 		tagName: rel.TagName, tagFallback: rel.TargetCommitish,
+		release: &releaseEvent{
+			Tag: rel.TagName, Name: rel.Name, Notes: rel.Body,
+			Draft: rel.Draft, Prerelease: rel.Prerelease, PublishedAt: publishedAt,
+		},
 		extra: map[string]any{
 			"action":      p.Action,
 			"release_tag": rel.TagName, "release_name": rel.Name, "release_body": rel.Body,

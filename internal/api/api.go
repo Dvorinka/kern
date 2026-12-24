@@ -832,7 +832,10 @@ func (s *Server) buildRouter() *gin.Engine {
 
 	auth.GET("/artifacts", s.listArtifacts)
 	auth.GET("/artifacts/:id/download", s.getArtifact)
+	auth.GET("/artifacts/:id/provenance", s.getArtifactProvenance)
 	write.DELETE("/artifacts/:id", s.deleteArtifact)
+	auth.GET("/releases", s.listReleases)
+	auth.GET("/projects/:project/releases", s.listProjectReleases)
 	r.NoRoute(s.previewOrStatic())
 	return r
 }

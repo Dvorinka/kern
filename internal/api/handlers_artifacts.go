@@ -195,3 +195,20 @@ func (s *Server) getArtifact(c *gin.Context) {
 	c.Header("Content-Disposition", `attachment; filename="`+strings.ReplaceAll(a.Name, `"`, "")+`.tar.gz"`)
 	c.DataFromReader(http.StatusOK, size, "application/gzip", rc, nil)
 }
+
+// getArtifactProvenance returns the in-toto/SLSA-style metadata attestation
+// for one artifact in the caller's org. It is explicitly labeled unsigned
+// metadata — KERN has no configured cosign/Sigstore signing key.
+func (s *Server) getArtifactProvenance(c *gin.Context) {
+	user, _ := currentUser(c)
+	id, ok := s.artifactIDParam(c)
+	if !ok {
+		return
+	}
+	prov, err := s.Store.ArtifactProvenance(c.Request.Context(), user.OrgID, id)
+	if err != nil {
+		s.internalError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, prov)
+}

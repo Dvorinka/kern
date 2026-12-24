@@ -83,7 +83,8 @@ Runners:
   runners enroll [--name N] [--ttl MIN]   mint a one-time join token
 
 Artifacts / cache / secrets:
-  artifacts list [--run ID] | download|delete <id> [--out FILE]
+  artifacts list [--run ID] | download|delete <id> [--out FILE] | provenance <id>
+  releases list [--project S] [--limit N]
   cache list|delete <id>
   secrets list|set|delete [--project S] <name>
   vars list|set|delete [--project S] <name> [value]   project config vars (vars context)
@@ -209,10 +210,16 @@ Project keys: self_heal (inherit|off|auto|approve), auto_concurrency (inherit|on
 		return `kern ` + name + ` — run artifacts / action cache
 
   artifacts list [--run ID]
-  cache list
   artifacts download <id> [--out FILE]
   artifacts delete <id>
+  artifacts provenance <id>          in-toto/SLSA-style metadata attestation
+  cache list
   cache delete <id>
+`
+	case "releases":
+		return `kern releases — releases recorded from GitHub release webhooks
+
+  releases list [--project S] [--limit N]
 `
 	case "invite", "invites":
 		return `kern invite — contributor access bound to a GitHub account
@@ -579,6 +586,8 @@ func dispatch(c *cli, args []string) int {
 		err = c.cmdEnvironments(ctx, rest)
 	case "deployments":
 		err = c.cmdDeployments(ctx, rest)
+	case "releases":
+		err = c.cmdReleases(ctx, rest)
 	case "settings":
 		err = c.cmdSettings(ctx, rest)
 	case "exec":

@@ -3358,6 +3358,125 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/artifacts/{id}/provenance": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get the in-toto/SLSA-style metadata provenance attestation for an artifact */
+        get: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    id: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Unsigned metadata provenance attestation (not Sigstore/cosign signed) */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ArtifactProvenance"];
+                    };
+                };
+                404: components["responses"]["Error"];
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/releases": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List releases recorded from GitHub release webhooks (optionally ?project=) */
+        get: {
+            parameters: {
+                query?: {
+                    project?: string;
+                    limit?: number;
+                };
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Releases ledger */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ReleasesResponse"];
+                    };
+                };
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/projects/{project}/releases": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List releases recorded for one project */
+        get: {
+            parameters: {
+                query?: {
+                    limit?: number;
+                };
+                header?: never;
+                path: {
+                    project: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Project releases ledger */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ReleasesResponse"];
+                    };
+                };
+                404: components["responses"]["Error"];
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/cache": {
         parameters: {
             query?: never;
@@ -6788,6 +6907,100 @@ export interface components {
             expires_at: string | null;
             run_number: number;
             project_slug: string;
+        };
+        Release: {
+            /** Format: uuid */
+            id: string;
+            /** Format: uuid */
+            org_id: string;
+            /** Format: uuid */
+            project_id: string;
+            tag: string;
+            name: string;
+            sha: string;
+            /** Format: uuid */
+            run_id: string | null;
+            prerelease: boolean;
+            draft: boolean;
+            notes: string;
+            /** Format: date-time */
+            published_at: string | null;
+            /** Format: date-time */
+            created_at: string;
+            /** Format: date-time */
+            updated_at: string;
+            project_slug: string;
+            run_number: number;
+        };
+        ReleasesResponse: {
+            releases: components["schemas"]["Release"][];
+        };
+        ArtifactProvenance: {
+            _type: string;
+            subject: components["schemas"]["ArtifactProvenanceSubject"][];
+            predicateType: string;
+            predicate: components["schemas"]["ArtifactProvenancePredicate"];
+            /** @enum {string} */
+            attestation: "metadata";
+            signed: boolean;
+        };
+        ArtifactProvenanceSubject: {
+            name: string;
+            digest: {
+                sha256: string;
+            };
+        };
+        ArtifactProvenancePredicate: {
+            buildDefinition: components["schemas"]["ArtifactProvenanceBuildDefinition"];
+            runDetails: components["schemas"]["ArtifactProvenanceRunDetails"];
+        };
+        ArtifactProvenanceBuildDefinition: {
+            buildType: string;
+            externalParameters: {
+                artifact: string;
+                /** Format: int64 */
+                artifact_size_bytes: number;
+                /** Format: date-time */
+                artifact_created_at: string;
+                repo: string;
+                ref: string;
+                sha: string;
+                workflow_name: string;
+                workflow_path: string;
+                /** Format: uuid */
+                run_id: string;
+                run_number: number;
+                actor: string;
+                event: string;
+            };
+            internalParameters: {
+                [key: string]: unknown;
+            };
+            resolvedDependencies?: {
+                uri: string;
+                digest: {
+                    gitCommit: string;
+                };
+            }[];
+        };
+        ArtifactProvenanceRunDetails: {
+            builder: {
+                id: string;
+                name: string;
+                runner_id: string;
+                version: string;
+            };
+            metadata: {
+                invocationId: string;
+                /** Format: date-time */
+                run_created_at: string;
+                /** Format: date-time */
+                startedOn: string | null;
+                /** Format: date-time */
+                finishedOn: string | null;
+                /** Format: date-time */
+                artifact_created_at: string;
+            };
         };
         AuditEvent: {
             /** Format: uuid */

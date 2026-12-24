@@ -23,10 +23,10 @@ below in order, verifying each task before marking it `[x]`.
 | Phase 3 | P1 | GitHub Actions compatibility completion | 6 (`R3.1`..`R3.6`) | 6/6 | Done |
 | Phase 4 | P1 | Performance, parallelism & distributed storage (M6 completion) | 5 (`R4.1`..`R4.5`) | 5/5 | Done |
 | Phase 5 | P1 | Auto-healing, rolling fleet updates & flaky test intelligence | 4 (`R5.1`..`R5.4`) | 4/4 | Done |
-| Phase 6 | P2 | Publishing, releases & deployment engine (M7 completion) | 3 (`R6.1`..`R6.3`) | 2/3 | In progress |
+| Phase 6 | P2 | Publishing, releases & deployment engine (M7 completion) | 3 (`R6.1`..`R6.3`) | 3/3 | Done |
 | Phase 7 | P2 | Enterprise auth, multi-org, HA & observability (M8 completion) | 4 (`R7.1`..`R7.4`) | 0/4 | Not started |
 | Phase 8 | P2 | Agentic CI superpowers & `v1.0.0` release gate | 4 (`R8.1`..`R8.4`) | 0/4 | Not started |
-| **Total** | - | - | **36 tasks** | **27/36** | **75%** |
+| **Total** | - | - | **36 tasks** | **28/36** | **78%** |
 
 ## Execution Rules
 
@@ -668,7 +668,7 @@ Closes every remaining tracked gap in [docs/compatibility.md](docs/compatibility
 - **Guardrails / Non-Goals:** Never execute SSH or `kubectl` from `cmd/api`; deployments always run on runners.
 - **Verified:** `go test ./migrations -count=1` and with `KERN_TEST_MIGRATIONS_URL`; `KERN_TEST_DATABASE_URL=... go test -race ./internal/store ./internal/api ./cmd/kern -count=1`; `go test ./internal/api -run TestOpenAPIRouteParity -count=1`; `go build ./... && go vet ./... && go test ./... -count=1`; `cd apps/web && pnpm lint --threads=1 && pnpm format:check && pnpm test && pnpm build`
 
-### [ ] R6.3 - Releases ledger and artifact SHA-256 / provenance attestations (Priority: P2)
+### [x] R6.3 - Releases ledger and artifact SHA-256 / provenance attestations (Priority: P2)
 - **Depends on:** `R2.1`
 - **Why / Problem:** The `releases` table exists in schema design (`plan.md`), but operators lack a unified Releases ledger and machine-verifiable artifact provenance attestations inside KERN.
 - **Files & Symbols:**
@@ -686,6 +686,7 @@ Closes every remaining tracked gap in [docs/compatibility.md](docs/compatibility
   - Tests verify SHA-256 provenance accuracy, org isolation on releases/provenance, and CLI JSON output.
   - Run `go test ./migrations -count=1`, `KERN_TEST_DATABASE_URL=... go test -race ./internal/store ./internal/api ./cmd/kern -count=1`, `TestOpenAPIRouteParity`, and `cd apps/web && pnpm test && pnpm build`.
 - **Guardrails / Non-Goals:** Do not claim cryptographic Sigstore/cosign signing unless an actual signing key is configured (label unsigned JSON as metadata attestation).
+- **Verified:** `go test ./migrations -count=1` and with `KERN_TEST_MIGRATIONS_URL`; `KERN_TEST_DATABASE_URL="postgres://kern:kern@localhost:5432/kern_test?sslmode=disable" go test -race ./internal/store ./internal/api ./cmd/kern -count=1`; `go test ./internal/api -run TestOpenAPIRouteParity -count=1`; `go build ./... && go vet ./...`; `KERN_TEST_DATABASE_URL="postgres://kern:kern@localhost:5432/kern_test?sslmode=disable" go test ./... -count=1`; `cd apps/web && pnpm lint --threads=1 && pnpm format:check && pnpm test && pnpm build`; `docsync check --baseline .docsync-baseline.txt`.
 
 ---
 
@@ -696,7 +697,7 @@ Closes every remaining tracked gap in [docs/compatibility.md](docs/compatibility
 - **Why / Problem:** Local argon2id accounts only (ADR-002) block enterprise adoption. Full design is already scoped in [docs/sso-oidc.md](docs/sso-oidc.md).
 - **Files & Symbols:**
   - `internal/oidc/client.go` (new: discovery, JWKS cache with `kid` rotation, PKCE S256, ID token verify)
-  - `migrations/0060_oidc_sso.sql` (new: `oidc_flows`, `auth_identities`, `users.auth_source`)
+  - `migrations/0063_oidc_sso.sql` (new: `oidc_flows`, `auth_identities`, `users.auth_source`)
   - `internal/store/oidc.go` (new)
   - `internal/api/handlers_oidc.go` (new), `internal/api/api.go`, `internal/config/config.go`
   - `apps/web/src/routes/login.tsx`, `apps/web/src/routes/settings.tsx`
@@ -733,7 +734,7 @@ Closes every remaining tracked gap in [docs/compatibility.md](docs/compatibility
 - **Depends on:** `R4.4`
 - **Why / Problem:** `loginLimiter` is still in-process memory (weakens per-replica under HA), `cmd/api` lacks optional native TLS (`KERN_TLS_CERT`/`KERN_TLS_KEY`), and org-wide blob/run-rate quotas are missing (`docs/production.md`).
 - **Files & Symbols:**
-  - `migrations/0061_login_rate_limits.sql` (new)
+  - `migrations/0064_login_rate_limits.sql` (new)
   - `internal/api/middleware.go` (DB-backed login limiter with periodic cleanup)
   - `cmd/api/main.go`, `internal/config/config.go` (`KERN_TLS_CERT`, `KERN_TLS_KEY`, `KERN_ORG_BLOB_QUOTA_MB`, `KERN_ORG_MAX_RUNS_PER_HOUR`)
   - `internal/api/handlers_artifacts.go`, `internal/api/handlers_projects.go`

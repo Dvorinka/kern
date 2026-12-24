@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/url"
@@ -591,6 +592,38 @@ func (c *cli) cmdArtifacts(ctx context.Context, args []string) error {
 		c.orJSON(map[string]any{"deleted": true, "id": id}, func() {
 			fmt.Println("artifact deleted")
 		})
+	case "provenance":
+		id, err := strarg(args, 1, "artifact id")
+		if err != nil {
+			return err
+		}
+		var raw json.RawMessage
+		if err := c.api().get(ctx, "/artifacts/"+id+"/provenance", nil, &raw); err != nil {
+			return err
+		}
+		if c.json {
+			printJSON(raw)
+			return nil
+		}
+		var doc provenanceDoc
+		if err := json.Unmarshal(raw, &doc); err != nil {
+			return err
+		}
+		fmt.Printf("attestation: %s\n", doc.Attestation)
+		if doc.Signed {
+			fmt.Println("signed: true")
+		} else {
+			fmt.Println("signed: false (unsigned metadata attestation; not Sigstore/cosign signed)")
+		}
+		for _, subj := range doc.Subject {
+			fmt.Printf("subject: %s sha256:%s\n", subj.Name, subj.Digest.SHA256)
+		}
+		b := doc.Predicate.RunDetails.Builder
+		fmt.Printf("builder: %s name=%s version=%s\n", b.ID, b.Name, b.Version)
+		ext := doc.Predicate.BuildDefinition.ExternalParameters
+		fmt.Printf("invocation: repo=%s ref=%s sha=%s\n", ext.Repo, ext.Ref, ext.SHA)
+		fmt.Printf("            workflow=%s (%s) run=%s #%d actor=%s event=%s\n",
+			ext.WorkflowName, ext.WorkflowPath, ext.RunID, ext.RunNumber, ext.Actor, ext.Event)
 	default:
 		return fmt.Errorf("unknown artifacts subcommand %q", args[0])
 	}

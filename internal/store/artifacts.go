@@ -214,3 +214,182 @@ func (s *Store) RecentSourceBundleRefs(ctx context.Context, window time.Duration
 	}
 	return out, rows.Err()
 }
+
+// ArtifactProvenance is an in-toto Statement v1 / SLSA provenance v1-style
+// metadata attestation built from persisted artifact, run, job and runner
+// rows. It is an unsigned metadata attestation, not a Sigstore/cosign
+// signature; subject.digest.sha256 is the archive checksum computed at upload.
+type ArtifactProvenance struct {
+	Type          string              `json:"_type"`
+	Subject       []ProvenanceSubject `json:"subject"`
+	PredicateType string              `json:"predicateType"`
+	Predicate     ProvenancePredicate `json:"predicate"`
+	Attestation   string              `json:"attestation"`
+	Signed        bool                `json:"signed"`
+}
+
+type ProvenanceSubject struct {
+	Name   string           `json:"name"`
+	Digest ProvenanceDigest `json:"digest"`
+}
+
+type ProvenanceDigest struct {
+	SHA256 string `json:"sha256"`
+}
+
+type ProvenancePredicate struct {
+	BuildDefinition ProvenanceBuildDefinition `json:"buildDefinition"`
+	RunDetails      ProvenanceRunDetails      `json:"runDetails"`
+}
+
+type ProvenanceBuildDefinition struct {
+	BuildType            string                   `json:"buildType"`
+	ExternalParameters   ProvenanceExternalParams `json:"externalParameters"`
+	InternalParameters   map[string]any           `json:"internalParameters"`
+	ResolvedDependencies []ProvenanceDependency   `json:"resolvedDependencies,omitempty"`
+}
+
+type ProvenanceExternalParams struct {
+	Artifact          string    `json:"artifact"`
+	ArtifactSizeBytes int64     `json:"artifact_size_bytes"`
+	ArtifactCreatedAt time.Time `json:"artifact_created_at"`
+	Repo              string    `json:"repo"`
+	Ref               string    `json:"ref"`
+	SHA               string    `json:"sha"`
+	WorkflowName      string    `json:"workflow_name"`
+	WorkflowPath      string    `json:"workflow_path"`
+	RunID             string    `json:"run_id"`
+	RunNumber         int       `json:"run_number"`
+	Actor             string    `json:"actor"`
+	Event             string    `json:"event"`
+}
+
+type ProvenanceDependency struct {
+	URI    string              `json:"uri"`
+	Digest ProvenanceGitDigest `json:"digest"`
+}
+
+type ProvenanceGitDigest struct {
+	GitCommit string `json:"gitCommit"`
+}
+
+type ProvenanceRunDetails struct {
+	Builder  ProvenanceBuilder  `json:"builder"`
+	Metadata ProvenanceMetadata `json:"metadata"`
+}
+
+type ProvenanceBuilder struct {
+	ID       string `json:"id"`
+	Name     string `json:"name"`
+	RunnerID string `json:"runner_id"`
+	Version  string `json:"version"`
+}
+
+type ProvenanceMetadata struct {
+	InvocationID      string     `json:"invocationId"`
+	RunCreatedAt      time.Time  `json:"run_created_at"`
+	StartedOn         *time.Time `json:"startedOn"`
+	FinishedOn        *time.Time `json:"finishedOn"`
+	ArtifactCreatedAt time.Time  `json:"artifact_created_at"`
+}
+
+// ArtifactProvenance derives the attestation for one artifact owned by orgID.
+// It selects only whitelisted metadata columns (never run.source wholesale or
+// secrets) so payload fields cannot leak into the document.
+func (s *Store) ArtifactProvenance(ctx context.Context, orgID, id uuid.UUID) (ArtifactProvenance, error) {
+	var (
+		name, sha, event, ref, runSHA, actor, repo, wfName, wfPath string
+		runnerName, runnerVersion                                  string
+		size                                                       int64
+		runID                                                      uuid.UUID
+		runNumber                                                  int
+		artifactCreatedAt, runCreatedAt                            time.Time
+		startedAt, completedAt                                     *time.Time
+		runnerID                                                   *uuid.UUID
+	)
+	err := s.pool.QueryRow(ctx, `
+		SELECT a.name, a.size_bytes, a.sha256, a.created_at,
+		       r.id, r.run_number, r.event, r.ref, r.sha, r.actor,
+		       r.created_at, r.started_at, r.completed_at,
+		       COALESCE(NULLIF(r.source->>'repo_full_name', ''), p.repo_full_name),
+		       w.name, w.path,
+		       j.runner_id, COALESCE(j.runner_name, ''), COALESCE(j.runner_version, '')
+		FROM artifacts a
+		JOIN workflow_runs r ON r.id = a.run_id
+		JOIN projects p ON p.id = r.project_id
+		JOIN workflows w ON w.id = r.workflow_id
+		LEFT JOIN jobs j ON j.id = a.job_id
+		WHERE a.id = $1 AND p.org_id = $2`, id, orgID).
+		Scan(&name, &size, &sha, &artifactCreatedAt,
+			&runID, &runNumber, &event, &ref, &runSHA, &actor,
+			&runCreatedAt, &startedAt, &completedAt,
+			&repo, &wfName, &wfPath,
+			&runnerID, &runnerName, &runnerVersion)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ArtifactProvenance{}, ErrNotFound
+	}
+	if err != nil {
+		return ArtifactProvenance{}, err
+	}
+	builderID := "kern-runner:unknown"
+	runnerIDStr := ""
+	if runnerID != nil {
+		runnerIDStr = runnerID.String()
+		builderID = "kern-runner:" + runnerIDStr
+	} else if runnerName != "" {
+		builderID = "kern-runner:" + runnerName
+	}
+	deps := []ProvenanceDependency{}
+	if repo != "" && runSHA != "" {
+		deps = append(deps, ProvenanceDependency{
+			URI:    "https://github.com/" + repo,
+			Digest: ProvenanceGitDigest{GitCommit: runSHA},
+		})
+	}
+	return ArtifactProvenance{
+		Type: "https://in-toto.io/Statement/v1",
+		Subject: []ProvenanceSubject{{
+			Name:   name,
+			Digest: ProvenanceDigest{SHA256: sha},
+		}},
+		PredicateType: "https://slsa.dev/provenance/v1",
+		Predicate: ProvenancePredicate{
+			BuildDefinition: ProvenanceBuildDefinition{
+				BuildType: "https://kern.dev/build/v1",
+				ExternalParameters: ProvenanceExternalParams{
+					Artifact:          name,
+					ArtifactSizeBytes: size,
+					ArtifactCreatedAt: artifactCreatedAt,
+					Repo:              repo,
+					Ref:               ref,
+					SHA:               runSHA,
+					WorkflowName:      wfName,
+					WorkflowPath:      wfPath,
+					RunID:             runID.String(),
+					RunNumber:         runNumber,
+					Actor:             actor,
+					Event:             event,
+				},
+				InternalParameters:   map[string]any{},
+				ResolvedDependencies: deps,
+			},
+			RunDetails: ProvenanceRunDetails{
+				Builder: ProvenanceBuilder{
+					ID:       builderID,
+					Name:     runnerName,
+					RunnerID: runnerIDStr,
+					Version:  runnerVersion,
+				},
+				Metadata: ProvenanceMetadata{
+					InvocationID:      runID.String(),
+					RunCreatedAt:      runCreatedAt,
+					StartedOn:         startedAt,
+					FinishedOn:        completedAt,
+					ArtifactCreatedAt: artifactCreatedAt,
+				},
+			},
+		},
+		Attestation: "metadata",
+		Signed:      false,
+	}, nil
+}

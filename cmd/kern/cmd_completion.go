@@ -15,7 +15,7 @@ var topLevelCommands = []string{
 	"token", "invite", "config", "projects", "init", "migrate",
 	"runs", "logs", "diagnose", "doctor", "exec", "ssh", "testbox",
 	"settings", "runners", "artifacts", "cache",
-	"secrets", "vars", "environments", "deployments", "tests",
+	"secrets", "vars", "environments", "deployments", "releases", "tests",
 	"split", "optimize", "lint", "hooks", "completion", "upgrade", "version",
 }
 
@@ -33,10 +33,11 @@ var subCommands = map[string][]string{
 	"config":       {"list", "get", "set", "unset", "path"},
 	"secrets":      {"list", "set", "delete"},
 	"vars":         {"list", "set", "delete"},
-	"artifacts":    {"list", "download", "delete"},
+	"artifacts":    {"list", "download", "delete", "provenance"},
 	"cache":        {"list", "delete"},
 	"environments": {"list", "set", "delete"},
 	"deployments":  {"list", "history", "approve", "reject", "promote", "rollback"},
+	"releases":     {"list"},
 	"tests":        {"flakes"},
 	"settings":     {"get", "set"},
 	"runners":      {"list", "drain", "undrain", "self-update", "wake", "rollout", "delete", "install", "enroll", "env", "jit"},

@@ -32,6 +32,7 @@ tags:
   - name: notifications
   - name: webhooks
   - name: deployments
+  - name: releases
   - name: instance
   - name: runner-protocol
 paths:
@@ -1383,6 +1384,49 @@ paths:
       parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
       responses:
         "204": { description: Deleted }
+  /artifacts/{id}/provenance:
+    get:
+      tags: [artifacts]
+      summary: Get the in-toto/SLSA-style metadata provenance attestation for an artifact
+      parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+      responses:
+        "200":
+          description: Unsigned metadata provenance attestation (not Sigstore/cosign signed)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ArtifactProvenance"
+        "404": { $ref: "#/components/responses/Error" }
+
+  /releases:
+    get:
+      tags: [releases]
+      summary: List releases recorded from GitHub release webhooks (optionally ?project=)
+      parameters:
+        - { name: project, in: query, schema: { type: string } }
+        - { name: limit, in: query, schema: { type: integer } }
+      responses:
+        "200":
+          description: Releases ledger
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ReleasesResponse"
+  /projects/{project}/releases:
+    get:
+      tags: [releases]
+      summary: List releases recorded for one project
+      parameters:
+        - { name: project, in: path, required: true, schema: { type: string } }
+        - { name: limit, in: query, schema: { type: integer } }
+      responses:
+        "200":
+          description: Project releases ledger
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ReleasesResponse"
+        "404": { $ref: "#/components/responses/Error" }
 
   /cache:
     get:
@@ -2784,6 +2828,113 @@ components:
         expires_at: { type: string, format: date-time, nullable: true }
         run_number: { type: integer }
         project_slug: { type: string }
+    Release:
+      type: object
+      required: [id, org_id, project_id, tag, name, sha, run_id, prerelease, draft, notes, published_at, created_at, updated_at, project_slug, run_number]
+      properties:
+        id: { type: string, format: uuid }
+        org_id: { type: string, format: uuid }
+        project_id: { type: string, format: uuid }
+        tag: { type: string }
+        name: { type: string }
+        sha: { type: string }
+        run_id: { type: string, format: uuid, nullable: true }
+        prerelease: { type: boolean }
+        draft: { type: boolean }
+        notes: { type: string }
+        published_at: { type: string, format: date-time, nullable: true }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+        project_slug: { type: string }
+        run_number: { type: integer }
+    ReleasesResponse:
+      type: object
+      required: [releases]
+      properties:
+        releases: { type: array, items: { $ref: "#/components/schemas/Release" } }
+    ArtifactProvenance:
+      type: object
+      required: [_type, subject, predicateType, predicate, attestation, signed]
+      properties:
+        _type: { type: string }
+        subject:
+          type: array
+          items: { $ref: "#/components/schemas/ArtifactProvenanceSubject" }
+        predicateType: { type: string }
+        predicate: { $ref: "#/components/schemas/ArtifactProvenancePredicate" }
+        attestation: { type: string, enum: [metadata] }
+        signed: { type: boolean }
+    ArtifactProvenanceSubject:
+      type: object
+      required: [name, digest]
+      properties:
+        name: { type: string }
+        digest:
+          type: object
+          required: [sha256]
+          properties:
+            sha256: { type: string }
+    ArtifactProvenancePredicate:
+      type: object
+      required: [buildDefinition, runDetails]
+      properties:
+        buildDefinition: { $ref: "#/components/schemas/ArtifactProvenanceBuildDefinition" }
+        runDetails: { $ref: "#/components/schemas/ArtifactProvenanceRunDetails" }
+    ArtifactProvenanceBuildDefinition:
+      type: object
+      required: [buildType, externalParameters, internalParameters]
+      properties:
+        buildType: { type: string }
+        externalParameters:
+          type: object
+          required: [artifact, artifact_size_bytes, artifact_created_at, repo, ref, sha, workflow_name, workflow_path, run_id, run_number, actor, event]
+          properties:
+            artifact: { type: string }
+            artifact_size_bytes: { type: integer, format: int64 }
+            artifact_created_at: { type: string, format: date-time }
+            repo: { type: string }
+            ref: { type: string }
+            sha: { type: string }
+            workflow_name: { type: string }
+            workflow_path: { type: string }
+            run_id: { type: string, format: uuid }
+            run_number: { type: integer }
+            actor: { type: string }
+            event: { type: string }
+        internalParameters: { type: object, additionalProperties: true }
+        resolvedDependencies:
+          type: array
+          items:
+            type: object
+            required: [uri, digest]
+            properties:
+              uri: { type: string }
+              digest:
+                type: object
+                required: [gitCommit]
+                properties:
+                  gitCommit: { type: string }
+    ArtifactProvenanceRunDetails:
+      type: object
+      required: [builder, metadata]
+      properties:
+        builder:
+          type: object
+          required: [id, name, runner_id, version]
+          properties:
+            id: { type: string }
+            name: { type: string }
+            runner_id: { type: string }
+            version: { type: string }
+        metadata:
+          type: object
+          required: [invocationId, run_created_at, startedOn, finishedOn, artifact_created_at]
+          properties:
+            invocationId: { type: string }
+            run_created_at: { type: string, format: date-time }
+            startedOn: { type: string, format: date-time, nullable: true }
+            finishedOn: { type: string, format: date-time, nullable: true }
+            artifact_created_at: { type: string, format: date-time }
     AuditEvent:
       type: object
       required: [id, org_id, action, target, actor, metadata, created_at]
