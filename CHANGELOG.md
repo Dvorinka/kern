@@ -7,6 +7,16 @@ versions follow [SemVer](https://semver.org/) — minor bumps for features, patc
 
 ### Changed
 
+- Replaced S3 `Append` read-modify-write with immutable part objects under
+  `<key>.parts/<seq>-<uuid>`. `ReadFrom`/`Open` merge the compacted base with
+  sorted parts, FinishStep and part/size thresholds compact back into `<key>`
+  and delete the parts, Put/Delete reclaim parts, per-key locking uses a fixed
+  256-shard striped mutex array (no per-key map leak), and S3 operations accept
+  caller contexts through `blobs.WithContext`. `ghcache` HA uploads now track
+  chunk activity via `gh_cache_uploads.updated_at` (migration
+  `0056_ghcache_ha_uploads.sql`) so multi-replica PATCH/commit sessions remain
+  live while active and only idle reservations are swept. Updated
+  `docs/architecture.md`, `docs/production.md`, and `plan.md` (`R4.4`).
 - Added cache-aware runner placement and an optional warm standby pool
   (`R4.3`). `FinishJob` records recent `(runner_id, project_id)` affinity
   (migration `0055_runner_affinity.sql`) and `ClaimJob` uses it as a soft

@@ -423,7 +423,7 @@ func (s *Server) checkLogExcerpt(ctx context.Context, jobs []store.Job) string {
 			if line := stepDiagnosisLine(st); line != "" {
 				b.WriteString(line + "\n\n")
 			}
-			if tail := s.logTail(st.LogRef, 4096); tail != "" {
+			if tail := s.logTail(ctx, st.LogRef, 4096); tail != "" {
 				fmt.Fprintf(&b, "```\n%s\n```\n\n", tail)
 			}
 		}
@@ -453,11 +453,11 @@ func stepDiagnosisLine(st store.Step) string {
 
 // logTail returns the last max bytes of a stored log, starting on a line
 // boundary so the excerpt does not open mid-line.
-func (s *Server) logTail(ref string, max int64) string {
+func (s *Server) logTail(ctx context.Context, ref string, max int64) string {
 	if ref == "" || s.Blobs == nil {
 		return ""
 	}
-	size, err := s.Blobs.Size(ref)
+	size, err := s.blobStore(ctx).Size(ref)
 	if err != nil || size == 0 {
 		return ""
 	}
@@ -465,7 +465,7 @@ func (s *Server) logTail(ref string, max int64) string {
 	if size > max {
 		off = size - max
 	}
-	data, _, err := s.Blobs.ReadFrom(ref, off, int(max))
+	data, _, err := s.blobStore(ctx).ReadFrom(ref, off, int(max))
 	if err != nil {
 		return ""
 	}

@@ -191,7 +191,7 @@ func (s *Server) mcpResourceRead(c *gin.Context, req rpcRequest) *rpcResponse {
 		if ref == "" {
 			return failRes("step has no log")
 		}
-		data, _, err := s.Blobs.ReadFrom(ref, 0, 1<<20)
+		data, _, err := s.blobStore(ctx).ReadFrom(ref, 0, 1<<20)
 		if err != nil {
 			return failRes(err.Error())
 		}

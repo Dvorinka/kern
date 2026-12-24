@@ -111,7 +111,7 @@ func (s *Server) cacheRestore(c *gin.Context) {
 		c.JSON(http.StatusOK, gin.H{"url": u, "key": entry.Key})
 		return
 	}
-	rc, size, err := s.Blobs.Open(entry.BlobRef)
+	rc, size, err := s.blobStore(c.Request.Context()).Open(entry.BlobRef)
 	if err != nil {
 		s.internalError(c, err)
 		return
@@ -170,7 +170,7 @@ func (s *Server) deleteCache(c *gin.Context) {
 		s.internalError(c, err)
 		return
 	}
-	if err := s.Blobs.Delete(blobRef); err != nil {
+	if err := s.blobStore(c.Request.Context()).Delete(blobRef); err != nil {
 		s.Log.Error("delete cache blob", zap.String("ref", blobRef), zap.Error(err))
 	}
 	s.Store.Audit(c.Request.Context(), user.OrgID, &user.ID, "cache.delete", id.String())
@@ -191,7 +191,7 @@ func (s *Server) evictCacheOverflow(ctx context.Context, projectID uuid.UUID) {
 		return
 	}
 	for _, ref := range refs {
-		if err := s.Blobs.Delete(ref); err != nil {
+		if err := s.blobStore(ctx).Delete(ref); err != nil {
 			s.Log.Error("delete overflow cache blob", zap.String("ref", ref), zap.Error(err))
 		}
 	}
@@ -232,13 +232,13 @@ func (s *Server) cacheSave(c *gin.Context) {
 	// concurrent save then deleted the winner's blob on ErrExists (#369).
 	blobRef := fmt.Sprintf("cache/%s/%s/%s-%s.tar.gz", run.ProjectID,
 		cacheScope(run), url.PathEscape(key), uuid.NewString())
-	size, _, err := s.Blobs.Put(blobRef, io.LimitReader(c.Request.Body, 4<<30))
+	size, _, err := s.blobStore(c.Request.Context()).Put(blobRef, io.LimitReader(c.Request.Body, 4<<30))
 	if err != nil {
 		s.internalError(c, err)
 		return
 	}
 	dropBlob := func() {
-		if derr := s.Blobs.Delete(blobRef); derr != nil {
+		if derr := s.blobStore(c.Request.Context()).Delete(blobRef); derr != nil {
 			s.Log.Error("delete cache blob", zap.String("ref", blobRef), zap.Error(derr))
 		}
 	}
@@ -329,25 +329,25 @@ func (s *Server) cacheCommitUpload(c *gin.Context) {
 		fail(c, http.StatusBadRequest, "invalid_ref", "blob_ref is not a cache upload for this run")
 		return
 	}
-	size, err := s.Blobs.Size(req.BlobRef)
+	size, err := s.blobStore(c.Request.Context()).Size(req.BlobRef)
 	if err != nil || size <= 0 {
 		fail(c, http.StatusBadRequest, "missing_blob", "upload not found — PUT to the signed URL first")
 		return
 	}
 	if max := s.Cfg.CacheMaxBytes; max > 0 && size > max {
-		_ = s.Blobs.Delete(req.BlobRef)
+		_ = s.blobStore(c.Request.Context()).Delete(req.BlobRef)
 		fail(c, http.StatusRequestEntityTooLarge, "cache_too_large",
 			"cache archive exceeds KERN_CACHE_MAX_BYTES")
 		return
 	}
 	_, err = s.Store.SaveCacheEntry(c.Request.Context(), run.ProjectID, key, "", cacheScope(run), req.BlobRef, size)
 	if errors.Is(err, store.ErrExists) {
-		_ = s.Blobs.Delete(req.BlobRef)
+		_ = s.blobStore(c.Request.Context()).Delete(req.BlobRef)
 		fail(c, http.StatusConflict, "cache_exists", "a cache with this key already exists")
 		return
 	}
 	if err != nil {
-		_ = s.Blobs.Delete(req.BlobRef)
+		_ = s.blobStore(c.Request.Context()).Delete(req.BlobRef)
 		s.internalError(c, err)
 		return
 	}

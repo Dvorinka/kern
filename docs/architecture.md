@@ -218,8 +218,16 @@ PostgreSQL is the single source of truth for run/job state. Logs and artifacts
 live in the blob store (`blobs.Store` interface); steps reference them by
 `log_ref`. Two drivers exist: filesystem (`KERN_BLOB_DIR`) and S3/MinIO
 (`internal/blobs/s3.go`, selected by `KERN_BLOB_S3_BUCKET`, with streaming
-multipart `Put` and optional presigned transfers). A streaming part-manifest
-scheme for `S3.Append` is tracked in `ROADMAP.md` (`R4.4`).
+multipart `Put` and optional presigned transfers). `S3.Append` writes
+immutable part objects under `<key>.parts/<seq>-<uuid>` (per-key
+serialization uses a fixed 256-shard striped lock array) and `ReadFrom`/`Open`
+merge the compacted base object with the sorted prefix listing; FinishStep and
+part/size thresholds compact the parts back into `<key>` and delete them.
+`blobs.WithContext` propagates caller deadlines and cancellation into S3
+operations. `ghcache` chunked upload sessions and chunk inventory live in
+Postgres (`gh_cache_uploads`, `gh_cache_upload_chunks`, migration `0056`) with
+immutable per-offset chunk objects in the blob store, so PATCH and commit work
+across API replicas.
 
 ## ADR-001: pgx with hand-written scans instead of sqlc
 

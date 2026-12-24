@@ -501,7 +501,7 @@ func (s *Server) stepLogs(c *gin.Context) {
 			"status": step.Status, "conclusion": step.Conclusion})
 		return
 	}
-	data, size, err := s.Blobs.ReadFrom(step.LogRef, offset, max)
+	data, size, err := s.blobStore(c.Request.Context()).ReadFrom(step.LogRef, offset, max)
 	if err != nil {
 		s.internalError(c, err)
 		return
@@ -525,7 +525,7 @@ func (s *Server) stepSummary(c *gin.Context) {
 		c.JSON(http.StatusOK, gin.H{"text": ""})
 		return
 	}
-	data, _, err := s.Blobs.ReadFrom(step.SummaryRef, 0, 1<<20)
+	data, _, err := s.blobStore(c.Request.Context()).ReadFrom(step.SummaryRef, 0, 1<<20)
 	if err != nil {
 		s.internalError(c, err)
 		return
@@ -569,7 +569,7 @@ func (s *Server) stepLogStream(c *gin.Context) {
 	deadline := time.Now().Add(2 * time.Hour)
 	for {
 		if step.LogRef != "" {
-			data, size, err := s.Blobs.ReadFrom(step.LogRef, offset, 64<<10)
+			data, size, err := s.blobStore(c.Request.Context()).ReadFrom(step.LogRef, offset, 64<<10)
 			if err != nil {
 				send("error", gin.H{"message": "log read failed"})
 				return
@@ -660,14 +660,14 @@ func (s *Server) runDiagnose(c *gin.Context) {
 		for _, st := range steps {
 			ds := diagStep{Step: st}
 			if failed(st) && st.LogRef != "" {
-				size, err := s.Blobs.Size(st.LogRef)
+				size, err := s.blobStore(c.Request.Context()).Size(st.LogRef)
 				if err == nil {
 					ds.LogSize = size
 					off := size - tail
 					if off < 0 {
 						off = 0
 					}
-					data, _, err := s.Blobs.ReadFrom(st.LogRef, off, int(tail))
+					data, _, err := s.blobStore(c.Request.Context()).ReadFrom(st.LogRef, off, int(tail))
 					if err == nil {
 						ds.LogTail = string(data)
 					}
@@ -761,7 +761,7 @@ func (s *Server) runStream(c *gin.Context) {
 				if st.LogRef == "" {
 					continue
 				}
-				data, _, err := s.Blobs.ReadFrom(st.LogRef, offsets[st.ID], 64<<10)
+				data, _, err := s.blobStore(c.Request.Context()).ReadFrom(st.LogRef, offsets[st.ID], 64<<10)
 				if err == nil && len(data) > 0 {
 					if !send("log", gin.H{"job_id": j.ID, "step": st.Number,
 						"step_id": st.ID, "offset": offsets[st.ID],

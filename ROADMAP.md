@@ -21,12 +21,12 @@ below in order, verifying each task before marking it `[x]`.
 | Phase 1 | P0 | Production reliability, hot-path DB/scheduler bottlenecks, RBAC & tooling hygiene | 7 (`R1.1`..`R1.7`) | 7/7 | Done |
 | Phase 2 | P1 | OpenAPI frontend migration, missing UI surfaces & Playwright E2E | 3 (`R2.1`..`R2.3`) | 3/3 | Done |
 | Phase 3 | P1 | GitHub Actions compatibility completion | 6 (`R3.1`..`R3.6`) | 6/6 | Done |
-| Phase 4 | P1 | Performance, parallelism & distributed storage (M6 completion) | 5 (`R4.1`..`R4.5`) | 3/5 | In progress |
+| Phase 4 | P1 | Performance, parallelism & distributed storage (M6 completion) | 5 (`R4.1`..`R4.5`) | 4/5 | In progress |
 | Phase 5 | P1 | Auto-healing, rolling fleet updates & flaky test intelligence | 4 (`R5.1`..`R5.4`) | 0/4 | Not started |
 | Phase 6 | P2 | Publishing, releases & deployment engine (M7 completion) | 3 (`R6.1`..`R6.3`) | 0/3 | Not started |
 | Phase 7 | P2 | Enterprise auth, multi-org, HA & observability (M8 completion) | 4 (`R7.1`..`R7.4`) | 0/4 | Not started |
 | Phase 8 | P2 | Agentic CI superpowers & `v1.0.0` release gate | 4 (`R8.1`..`R8.4`) | 0/4 | Not started |
-| **Total** | - | - | **36 tasks** | **19/36** | **53%** |
+| **Total** | - | - | **36 tasks** | **20/36** | **56%** |
 
 ## Execution Rules
 
@@ -498,7 +498,7 @@ Closes every remaining tracked gap in [docs/compatibility.md](docs/compatibility
 - **Guardrails / Non-Goals:** NEVER reuse executed containers across jobs; pre-warmed containers are single-use only.
 - **Verified:** `KERN_TEST_DATABASE_URL=... go test -race ./internal/store ./internal/runner -count=1`; `KERN_TEST_MIGRATIONS_URL=... go test ./migrations -count=1`; `go build ./... && go vet ./...`; `KERN_TEST_DATABASE_URL=... go test ./... -count=1`; `docsync check --baseline .docsync-baseline.txt`.
 
-### [ ] R4.4 - Streaming S3 log-append part manifests and HA `ghcache` chunked uploads (Priority: P1)
+### [x] R4.4 - Streaming S3 log-append part manifests and HA `ghcache` chunked uploads (Priority: P1)
 - **Depends on:** None
 - **Why / Problem:** `S3.Put` already streams multipart (`#369`), but `S3.Append` (`internal/blobs/s3.go`) still performs O(N^2) read-modify-write per log chunk and leaks one `*sync.Mutex` per key. Additionally, `ghcache` chunked upload state lives in API memory (breaks under multi-replica API).
 - **Files & Symbols:**
@@ -516,6 +516,7 @@ Closes every remaining tracked gap in [docs/compatibility.md](docs/compatibility
   - Unit tests cover concurrent `Append`, `ReadFrom` across chunk boundaries, compaction, `Delete`, and bounded lock memory (no map leak after 10k keys).
   - Run `go test -race ./internal/blobs ./internal/api -count=1` (and `KERN_TEST_S3_*` live test if MinIO/S3 available; document honestly if skipped).
 - **Guardrails / Non-Goals:** Keep filesystem `blobs.Store` driver behavior backward compatible and zero-overhead.
+- **Verified:** `go test -race ./internal/blobs ./internal/api -count=1`; `go build ./... && go vet ./...`; `KERN_TEST_DATABASE_URL="postgres://kern:kern@localhost:5432/kern_test?sslmode=disable" go test ./... -count=1`; `KERN_TEST_MIGRATIONS_URL="postgres://kern:kern@localhost:5432/kern_test?sslmode=disable" go test ./migrations -count=1`; `docsync check --baseline .docsync-baseline.txt`. Live `KERN_TEST_S3_*` tests skipped because no endpoint was configured; in-memory backend covers concurrent append, cross-boundary reads, compaction, delete, and striped-lock memory.
 
 ### [ ] R4.5 - Per-job phase timing instrumentation and `kern optimize --profile` flamegraph (Priority: P1)
 - **Depends on:** `R4.1`

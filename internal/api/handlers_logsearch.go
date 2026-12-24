@@ -104,7 +104,7 @@ func (s *Server) logSearchHits(ctx context.Context, orgID uuid.UUID, q, project 
 			truncated = true
 			break
 		}
-		rc, _, err := s.Blobs.Open(st.LogRef)
+		rc, _, err := s.blobStore(ctx).Open(st.LogRef)
 		if err != nil || rc == nil {
 			continue
 		}

@@ -134,7 +134,7 @@ func (s *Server) getExec(c *gin.Context) {
 	resp := gin.H{"exec": ex}
 	after := int64(parseInt(c.DefaultQuery("after", "-1"), -1))
 	if after >= 0 {
-		chunk, size, err := s.Blobs.ReadFrom(blobs.ExecOutKey(ex.JobID.String(), ex.ID.String()), after, 256<<10)
+		chunk, size, err := s.blobStore(c.Request.Context()).ReadFrom(blobs.ExecOutKey(ex.JobID.String(), ex.ID.String()), after, 256<<10)
 		if err != nil {
 			s.internalError(c, err)
 			return
@@ -170,7 +170,7 @@ func (s *Server) postExecStdin(c *gin.Context) {
 		fail(c, http.StatusBadRequest, "invalid_body", "stdin chunk too large or unreadable")
 		return
 	}
-	if _, err := s.Blobs.Append(blobs.ExecStdinKey(ex.JobID.String(), ex.ID.String()), body); err != nil {
+	if _, err := s.blobStore(c.Request.Context()).Append(blobs.ExecStdinKey(ex.JobID.String(), ex.ID.String()), body); err != nil {
 		s.internalError(c, err)
 		return
 	}
@@ -269,7 +269,7 @@ func (s *Server) execOutput(c *gin.Context) {
 		return
 	}
 	data := s.maskerForJob(c, job).MaskBytes(body)
-	size, err := s.Blobs.Append(blobs.ExecOutKey(job.ID.String(), ex.ID.String()), data)
+	size, err := s.blobStore(c.Request.Context()).Append(blobs.ExecOutKey(job.ID.String(), ex.ID.String()), data)
 	if err != nil {
 		s.internalError(c, err)
 		return
@@ -284,7 +284,7 @@ func (s *Server) execStdinFeed(c *gin.Context) {
 		return
 	}
 	after := int64(parseInt(c.DefaultQuery("after", "0"), 0))
-	chunk, size, err := s.Blobs.ReadFrom(blobs.ExecStdinKey(ex.JobID.String(), ex.ID.String()), after, 64<<10)
+	chunk, size, err := s.blobStore(c.Request.Context()).ReadFrom(blobs.ExecStdinKey(ex.JobID.String(), ex.ID.String()), after, 64<<10)
 	if err != nil {
 		s.internalError(c, err)
 		return

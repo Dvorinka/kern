@@ -674,7 +674,7 @@ func (s *Server) appendLog(c *gin.Context) {
 	// boundary and masked once complete (#368).
 	data := s.logStreamFor(c, job, n).Write(body)
 	key := blobs.LogKey(job.RunID.String(), job.ID.String(), n)
-	size, err := s.Blobs.Append(key, data)
+	size, err := s.blobStore(c.Request.Context()).Append(key, data)
 	if err != nil {
 		s.internalError(c, err)
 		return
@@ -706,7 +706,7 @@ func (s *Server) uploadStepSummary(c *gin.Context) {
 	}
 	masker := s.maskerForJob(c, job)
 	ref := blobs.SummaryKey(job.ID.String(), n)
-	if _, _, err := s.Blobs.Put(ref, bytes.NewReader(masker.MaskBytes(body))); err != nil {
+	if _, _, err := s.blobStore(c.Request.Context()).Put(ref, bytes.NewReader(masker.MaskBytes(body))); err != nil {
 		s.internalError(c, err)
 		return
 	}
@@ -841,6 +841,7 @@ func (s *Server) flushJobLogStreams(ctx context.Context, job store.Job) {
 		s.logMasks.Delete(key)
 		if n, err := strconv.Atoi(strings.TrimPrefix(key, prefix)); err == nil {
 			s.emitLogTail(ctx, job, n, v.(*secrets.Stream))
+			s.compactStepLog(ctx, job, n)
 		}
 		return true
 	})
@@ -852,10 +853,19 @@ func (s *Server) emitLogTail(ctx context.Context, job store.Job, n int, st *secr
 		return
 	}
 	logKey := blobs.LogKey(job.RunID.String(), job.ID.String(), n)
-	if _, err := s.Blobs.Append(logKey, tail); err != nil {
+	if _, err := s.blobStore(ctx).Append(logKey, tail); err != nil {
 		return
 	}
 	_ = s.Store.AppendStepLog(ctx, job.ID, n, logKey, len(tail))
+}
+
+// compactStepLog merges any S3 part objects for a finished step log into its
+// base object. No-op on the filesystem driver.
+func (s *Server) compactStepLog(ctx context.Context, job store.Job, n int) {
+	logKey := blobs.LogKey(job.RunID.String(), job.ID.String(), n)
+	if err := blobs.Compact(ctx, s.Blobs, logKey); err != nil && s.Log != nil {
+		s.Log.Warn("compact step log", zap.String("key", logKey), zap.Error(err))
+	}
 }
 
 type finishStepRequest struct {
@@ -900,8 +910,10 @@ func (s *Server) finishStep(c *gin.Context) {
 		s.internalError(c, err)
 		return
 	}
-	// The step's log stream is done — release any masked tail it held.
+	// The step's log stream is done — release any masked tail it held, then
+	// compact any S3 log parts into the final base object.
 	s.flushLogStream(c.Request.Context(), job, n)
+	s.compactStepLog(c.Request.Context(), job, n)
 	// Refresh the per-job check so the GitHub UI narrates the step that
 	// just finished and the one now running (#331).
 	run, rerr := s.Store.Run(c.Request.Context(), job.RunID)

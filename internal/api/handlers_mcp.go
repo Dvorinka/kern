@@ -678,7 +678,7 @@ func (s *Server) mcpCall(c *gin.Context, req rpcRequest) *rpcResponse {
 				offset = size - int64(tail)
 			}
 			var data []byte
-			data, _, err = s.Blobs.ReadFrom(ref, offset, tail)
+			data, _, err = s.blobStore(ctx).ReadFrom(ref, offset, tail)
 			if err == nil {
 				out = map[string]any{"step": n, "offset": offset, "bytes": len(data),
 					"total_size": size, "next_offset": offset + int64(len(data)),
@@ -1615,7 +1615,7 @@ func (s *Server) mcpDiagnoseRun(ctx context.Context, user store.User, runID uuid
 				if size > int64(want) {
 					offset = size - int64(want)
 				}
-				if data, _, rerr := s.Blobs.ReadFrom(st.LogRef, offset, want); rerr == nil {
+				if data, _, rerr := s.blobStore(ctx).ReadFrom(st.LogRef, offset, want); rerr == nil {
 					v.LogTail = string(data)
 					budget -= len(data)
 					tailed++
@@ -2009,14 +2009,14 @@ func (s *Server) mcpExecJob(ctx context.Context, user store.User, jobID uuid.UUI
 		}
 	}
 	key := blobs.ExecOutKey(ex.JobID.String(), ex.ID.String())
-	_, size, err := s.Blobs.ReadFrom(key, 0, 0)
+	_, size, err := s.blobStore(ctx).ReadFrom(key, 0, 0)
 	out := ""
 	if err == nil && size > 0 {
 		off := size - int64(tail)
 		if off < 0 {
 			off = 0
 		}
-		if data, _, rerr := s.Blobs.ReadFrom(key, off, tail); rerr == nil {
+		if data, _, rerr := s.blobStore(ctx).ReadFrom(key, off, tail); rerr == nil {
 			out = string(data)
 		}
 	}

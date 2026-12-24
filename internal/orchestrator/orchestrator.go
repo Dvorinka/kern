@@ -539,7 +539,7 @@ func (o *Orchestrator) runMaintenance(ctx context.Context) {
 			o.Log.Error("sweep expired artifacts", zap.Error(err))
 		} else {
 			for _, ref := range refs {
-				_ = o.Blobs.Delete(ref)
+				_ = blobs.WithContext(ctx, o.Blobs).Delete(ref)
 			}
 		}
 		if o.CacheMaxAge > 0 {
@@ -547,7 +547,7 @@ func (o *Orchestrator) runMaintenance(ctx context.Context) {
 				o.Log.Error("sweep stale cache", zap.Error(err))
 			} else {
 				for _, ref := range refs {
-					_ = o.Blobs.Delete(ref)
+					_ = blobs.WithContext(ctx, o.Blobs).Delete(ref)
 				}
 			}
 		}
@@ -567,7 +567,7 @@ func (o *Orchestrator) runMaintenance(ctx context.Context) {
 				o.Log.Error("prune project cache overflow", zap.Error(err))
 			} else {
 				for _, ref := range refs {
-					_ = o.Blobs.Delete(ref)
+					_ = blobs.WithContext(ctx, o.Blobs).Delete(ref)
 				}
 				if len(refs) > 0 {
 					o.Log.Info("cache overflow sweep evicted entries", zap.Int("entries", len(refs)))
@@ -579,7 +579,7 @@ func (o *Orchestrator) runMaintenance(ctx context.Context) {
 				o.Log.Error("prune step blobs", zap.Error(err))
 			} else {
 				for _, ref := range refs {
-					_ = o.Blobs.Delete(ref)
+					_ = blobs.WithContext(ctx, o.Blobs).Delete(ref)
 				}
 				if len(refs) > 0 {
 					o.Log.Info("log retention pruned step blobs", zap.Int("blobs", len(refs)))
@@ -1401,7 +1401,7 @@ func (o *Orchestrator) relieveDiskPressure(ctx context.Context) {
 		return
 	}
 	for _, ref := range refs {
-		_ = o.Blobs.Delete(ref)
+		_ = blobs.WithContext(ctx, o.Blobs).Delete(ref)
 	}
 	if len(refs) > 0 {
 		o.Log.Warn("blob disk below free-space floor; evicted least-recently-used cache",
@@ -1422,7 +1422,7 @@ func (o *Orchestrator) sweepSourceBundles(ctx context.Context) {
 		o.Log.Error("sweep source bundles: keep-set", zap.Error(err))
 		return
 	}
-	keys, err := o.Blobs.List("sources/")
+	keys, err := blobs.WithContext(ctx, o.Blobs).List("sources/")
 	if err != nil {
 		o.Log.Error("sweep source bundles: list", zap.Error(err))
 		return
@@ -1432,7 +1432,7 @@ func (o *Orchestrator) sweepSourceBundles(ctx context.Context) {
 		if keep[key] {
 			continue
 		}
-		if err := o.Blobs.Delete(key); err == nil {
+		if err := blobs.WithContext(ctx, o.Blobs).Delete(key); err == nil {
 			dropped++
 		}
 	}

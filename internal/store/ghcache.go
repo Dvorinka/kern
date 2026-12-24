@@ -119,9 +119,13 @@ func (s *Store) DeleteGHUpload(ctx context.Context, id int64) (GHUpload, bool, e
 // offset updates the row (its blob object is idempotently overwritten).
 func (s *Store) InsertGHChunk(ctx context.Context, uploadID, start, stop int64, blobRef string) error {
 	_, err := s.pool.Exec(ctx,
-		`INSERT INTO gh_cache_upload_chunks (upload_id, start, stop, blob_ref)
-		 VALUES ($1,$2,$3,$4)
-		 ON CONFLICT (upload_id, start) DO UPDATE SET stop=$3, blob_ref=$4`,
+		`WITH ins AS (
+		   INSERT INTO gh_cache_upload_chunks (upload_id, start, stop, blob_ref)
+		   VALUES ($1,$2,$3,$4)
+		   ON CONFLICT (upload_id, start) DO UPDATE SET stop=EXCLUDED.stop, blob_ref=EXCLUDED.blob_ref
+		   RETURNING upload_id)
+		 UPDATE gh_cache_uploads SET updated_at = now()
+		 WHERE id = $1 AND EXISTS (SELECT 1 FROM ins)`,
 		uploadID, start, stop, blobRef)
 	return err
 }
@@ -149,7 +153,7 @@ func (s *Store) GHChunks(ctx context.Context, uploadID int64) ([]GHChunk, error)
 func (s *Store) StaleGHUploads(ctx context.Context, cutoff time.Time) ([]GHUpload, error) {
 	rows, err := s.pool.Query(ctx,
 		`SELECT id, job_id, key, version, scope, blob_ref, created_at
-		 FROM gh_cache_uploads WHERE created_at < $1`, cutoff)
+		 FROM gh_cache_uploads WHERE updated_at < $1`, cutoff)
 	if err != nil {
 		return nil, err
 	}

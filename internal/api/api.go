@@ -126,6 +126,12 @@ type orgSettingsCacheEntry struct {
 
 var orgSettingsCacheTTL = 15 * time.Second
 
+// blobStore binds a request context to context-aware blob drivers so S3
+// network operations honor caller cancellation and deadlines.
+func (s *Server) blobStore(ctx context.Context) blobs.Store {
+	return blobs.WithContext(ctx, s.Blobs)
+}
+
 func (s *Server) cachedOrgSettings(ctx context.Context, orgID uuid.UUID) (json.RawMessage, error) {
 	now := time.Now()
 	s.orgSettingsMu.Lock()
