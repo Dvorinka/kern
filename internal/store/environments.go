@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"path"
+	"strconv"
 	"strings"
 	"time"
 
@@ -212,6 +213,12 @@ type Deployment struct {
 	JobName         string          `json:"job_name"`
 	CreatedAt       time.Time       `json:"created_at"`
 	CompletedAt     *time.Time      `json:"completed_at"`
+	// GitHubDeploymentID is the linked GitHub Deployment row; nil until the
+	// first successful sync.
+	GitHubDeploymentID *int64 `json:"github_deployment_id,omitempty"`
+	// PreviewURL is internal state stored in deployment metadata (never
+	// returned in JSON): the active preview capability URL, if any.
+	PreviewURL string `json:"-"`
 }
 
 const deploymentSelect = `
@@ -219,7 +226,8 @@ const deploymentSelect = `
 	       d.ref, d.sha, d.status, d.url, d.approvals, e.required_approvals,
 	       COALESCE((SELECT array_agg(u.email ORDER BY u.email) FROM users u WHERE u.id::text = ANY(e.reviewers)), '{}'),
 	       d.wait_until,
-	       r.run_number, p.slug, j.name, d.created_at, d.completed_at
+	       r.run_number, p.slug, j.name, d.created_at, d.completed_at,
+	       d.github_deployment_id, COALESCE(d.metadata->>'preview_url', '')
 	FROM deployments d
 	JOIN environments e ON e.id = d.environment_id
 	JOIN workflow_runs r ON r.id = d.run_id
@@ -230,7 +238,8 @@ func scanDeployment(row pgx.Row) (Deployment, error) {
 	var d Deployment
 	err := row.Scan(&d.ID, &d.ProjectID, &d.EnvironmentID, &d.EnvironmentName, &d.RunID, &d.JobID,
 		&d.Ref, &d.SHA, &d.Status, &d.URL, &d.Approvals, &d.Required, &d.ReviewerEmails, &d.WaitUntil,
-		&d.RunNumber, &d.ProjectSlug, &d.JobName, &d.CreatedAt, &d.CompletedAt)
+		&d.RunNumber, &d.ProjectSlug, &d.JobName, &d.CreatedAt, &d.CompletedAt,
+		&d.GitHubDeploymentID, &d.PreviewURL)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Deployment{}, ErrNotFound
 	}
@@ -459,10 +468,35 @@ func (s *Store) FailDeployment(ctx context.Context, jobID uuid.UUID, reason stri
 	return tx.Commit(ctx)
 }
 
+// SetDeploymentGitHubID persists the linked GitHub Deployment id after the
+// first successful create.
+func (s *Store) SetDeploymentGitHubID(ctx context.Context, id uuid.UUID, ghID int64) error {
+	_, err := s.pool.Exec(ctx, `UPDATE deployments SET github_deployment_id = $2 WHERE id = $1`, id, ghID)
+	return err
+}
+
+// SetDeploymentPreviewURL records the active preview capability URL in the
+// deployment metadata for GitHub environment_url reporting. Metadata is not
+// exposed by list/detail payloads.
+func (s *Store) SetDeploymentPreviewURL(ctx context.Context, jobID uuid.UUID, previewURL string) error {
+	_, err := s.pool.Exec(ctx, `
+		UPDATE deployments SET metadata = jsonb_set(metadata, '{preview_url}', to_jsonb($2::text), true)
+		WHERE id = (SELECT id FROM deployments WHERE job_id = $1 ORDER BY created_at DESC LIMIT 1)`,
+		jobID, previewURL)
+	return err
+}
+
 // ReleaseDueDeployments queues parked jobs whose approvals are met and whose
 // wait has elapsed. Opening the environment also releases them.
 func (s *Store) ReleaseDueDeployments(ctx context.Context) (int64, error) {
-	tag, err := s.pool.Exec(ctx, `
+	jobs, err := s.ReleaseDueDeploymentJobs(ctx)
+	return int64(len(jobs)), err
+}
+
+// ReleaseDueDeploymentJobs is ReleaseDueDeployments returning the released
+// job ids so callers can report the waiting_approval -> queued transition.
+func (s *Store) ReleaseDueDeploymentJobs(ctx context.Context) ([]uuid.UUID, error) {
+	rows, err := s.pool.Query(ctx, `
 		UPDATE jobs j
 		SET status = 'queued', queued_at = now()
 		FROM deployments d
@@ -476,11 +510,85 @@ func (s *Store) ReleaseDueDeployments(ctx context.Context) (int64, error) {
 		      (d.wait_until IS NULL OR d.wait_until <= now())
 		      AND COALESCE(jsonb_array_length(d.approvals), 0) >= e.required_approvals
 		    )
-		  )`)
+		  )
+		RETURNING j.id`)
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
-	return tag.RowsAffected(), nil
+	defer rows.Close()
+	var ids []uuid.UUID
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
+}
+
+// ClosePRDeployments expires previews and active deployments belonging to
+// runs matching a closed pull request's ref or pr_number. Returns preview ids
+// (to close tunnels) and deployment job ids (to report the terminal state).
+func (s *Store) ClosePRDeployments(ctx context.Context, projectID uuid.UUID, prNumber int, ref string) ([]uuid.UUID, []uuid.UUID, error) {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer tx.Rollback(ctx)
+	pr := strconv.Itoa(prNumber)
+	prows, err := tx.Query(ctx, `
+		UPDATE previews p SET state = 'ended'
+		FROM jobs j JOIN workflow_runs r ON r.id = j.run_id
+		WHERE p.job_id = j.id AND p.project_id = $1
+		  AND p.state IN ('pending', 'live') AND p.revoked_at IS NULL
+		  AND (($3 <> '' AND r.ref = $3) OR r.source->>'pr_number' = $2)
+		RETURNING p.id`, projectID, pr, ref)
+	if err != nil {
+		return nil, nil, err
+	}
+	var previewIDs []uuid.UUID
+	for prows.Next() {
+		var id uuid.UUID
+		if err := prows.Scan(&id); err != nil {
+			prows.Close()
+			return nil, nil, err
+		}
+		previewIDs = append(previewIDs, id)
+	}
+	prows.Close()
+	if err := prows.Err(); err != nil {
+		return nil, nil, err
+	}
+	drows, err := tx.Query(ctx, `
+		UPDATE deployments d SET status = 'failure', completed_at = COALESCE(d.completed_at, now())
+		FROM workflow_runs r
+		WHERE d.run_id = r.id AND d.project_id = $1
+		  AND d.status IN ('queued', 'in_progress')
+		  AND (($3 <> '' AND r.ref = $3) OR r.source->>'pr_number' = $2)
+		RETURNING d.job_id`, projectID, pr, ref)
+	if err != nil {
+		return nil, nil, err
+	}
+	var jobIDs []uuid.UUID
+	for drows.Next() {
+		var id *uuid.UUID
+		if err := drows.Scan(&id); err != nil {
+			drows.Close()
+			return nil, nil, err
+		}
+		if id != nil {
+			jobIDs = append(jobIDs, *id)
+		}
+	}
+	drows.Close()
+	if err := drows.Err(); err != nil {
+		return nil, nil, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return nil, nil, err
+	}
+	return previewIDs, jobIDs, nil
 }
 
 // SetJobWaitingApproval parks a job behind its environment's approval or wait.

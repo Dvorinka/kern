@@ -7,6 +7,23 @@ versions follow [SemVer](https://semver.org/) — minor bumps for features, patc
 
 ### Changed
 
+- Added bidirectional GitHub Deployments sync and PR-close environment
+  teardown (`R6.1`): migration `0060_github_deployment_id.sql` adds nullable
+  `deployments.github_deployment_id`. Environment-scoped deployment
+  transitions (`waiting_approval` -> `queued` -> `in_progress` ->
+  `success`/`failure`, including cancelled/rejected) create one GitHub
+  Deployment and post Deployment Statuses through the GitHub REST API with
+  `environment_url` from the job `environment.url` or active preview URL and
+  `log_url` to the KERN run. Sync rides the existing bounded async status
+  worker from `R1.2`, so scheduler ticks and runner requests never block on
+  GitHub; the manifest now requests `deployments: write` and HTTP 403 /
+  pre-existing Apps missing the permission degrade to a throttled warning.
+  `pull_request` `closed` webhooks find runs matching the PR ref/number, end
+  linked previews and tunnels, close active PR deployments, and dispatch the
+  optional `on_pr_close` project setting workflow from the default-branch head
+  with trust `trusted`. Updated `docs/compatibility.md`, `docs/deploy.md`,
+  `openapi.yaml`, `apps/web/src/lib/api.gen.ts`, and `AGENTS.md` migration
+  counts.
 - Added flaky test ingestion, quarantine tracking, CLI/MCP surfaces, and a Run
   detail `Tests` tab (`R5.4`): migration `0059_test_results.sql` adds
   `test_results` (project/workflow/run/job ids, SHA, job key, test name,

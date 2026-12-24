@@ -78,6 +78,10 @@ type Orchestrator struct {
 	// before a runner ever sees it — states the claim/finish path cannot
 	// report because no runner request carries them.
 	PostJobStatus func(ctx context.Context, run store.Run, job store.Job, state string)
+	// PostDeployment, when set, syncs one environment-scoped job's deployment
+	// row to the GitHub Deployments API. It rides the same bounded async
+	// worker pool as status hooks so scheduler ticks never block on GitHub.
+	PostDeployment func(ctx context.Context, jobID uuid.UUID)
 	// NotifySweep, when set, delivers due outbound notifications. It runs
 	// inside the leader-gated tick so exactly one replica sends at a time.
 	NotifySweep func(ctx context.Context)
@@ -149,6 +153,26 @@ func (o *Orchestrator) reportJobStatus(ctx context.Context, run store.Run, job s
 		defer cancel()
 		hook(callCtx, run, job, state)
 	})
+}
+
+// reportDeployment dispatches PostDeployment to the same bounded worker pool.
+func (o *Orchestrator) reportDeployment(ctx context.Context, jobID uuid.UUID) {
+	hook := o.PostDeployment
+	if hook == nil {
+		return
+	}
+	base := context.WithoutCancel(ctx)
+	o.enqueueStatus(func() {
+		callCtx, cancel := context.WithTimeout(base, statusHookTimeout)
+		defer cancel()
+		hook(callCtx, jobID)
+	})
+}
+
+// ReportDeployment schedules an async GitHub deployment sync for a job whose
+// deployment state just changed outside the scheduler (claim, finish, gate).
+func (o *Orchestrator) ReportDeployment(ctx context.Context, jobID uuid.UUID) {
+	o.reportDeployment(ctx, jobID)
 }
 
 func (o *Orchestrator) enqueueStatus(task func()) {
@@ -443,10 +467,13 @@ func (o *Orchestrator) tickCritical(ctx context.Context) {
 			}
 		}
 	}
-	if n, err := o.Store.ReleaseDueDeployments(ctx); err != nil {
+	if jobs, err := o.Store.ReleaseDueDeploymentJobs(ctx); err != nil {
 		o.Log.Error("release due deployments", zap.Error(err))
-	} else if n > 0 {
-		o.Log.Info("released deployments whose wait elapsed", zap.Int64("jobs", n))
+	} else if len(jobs) > 0 {
+		o.Log.Info("released deployments whose wait elapsed", zap.Int("jobs", len(jobs)))
+		for _, jobID := range jobs {
+			o.reportDeployment(ctx, jobID)
+		}
 	}
 	// Reclaim jobs whose runner lost its lease before advancing anything downstream.
 	reaped, err := o.Store.ReapExpiredLeases(ctx, o.MaxAttempts)
@@ -886,12 +913,14 @@ func (o *Orchestrator) AdvanceRun(ctx context.Context, runID uuid.UUID) error {
 					if err := o.Store.FailDeployment(ctx, job.ID, reason); err != nil {
 						return err
 					}
+					o.reportDeployment(ctx, job.ID)
 					continue
 				}
 				if env.Holds() {
 					if err := o.Store.SetJobWaitingApproval(ctx, job.ID); err != nil {
 						return err
 					}
+					o.reportDeployment(ctx, job.ID)
 					o.reportJobStatus(ctx, run, job, "queued")
 					changed = true
 					continue
@@ -925,6 +954,9 @@ func (o *Orchestrator) AdvanceRun(ctx context.Context, runID uuid.UUID) error {
 			}
 			if err := o.Store.SetJobQueuedWithConcurrency(ctx, job.ID, concurrencyGroup, cancelInProgress); err != nil {
 				return err
+			}
+			if job.Environment != "" {
+				o.reportDeployment(ctx, job.ID)
 			}
 			o.reportJobStatus(ctx, run, job, "queued")
 			changed = true

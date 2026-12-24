@@ -462,6 +462,7 @@ func New(cfg *config.Config, st *store.Store, orch *orchestrator.Orchestrator, b
 		ghSkipSHA:     make(map[string]time.Time),
 	}
 	s.wireCommitStatus()
+	s.wireDeployments()
 	if s.Orch != nil {
 		s.Orch.JobsReady = func(orgID uuid.UUID) {
 			s.jobWakeBus.publish(orgID.String())

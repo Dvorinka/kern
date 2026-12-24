@@ -550,6 +550,7 @@ func (s *Server) respondWithClaim(c *gin.Context, claimed *store.ClaimedJob, run
 	remediations, _ := s.Store.ApprovedFixes(c.Request.Context(), claimed.Job.ID)
 	policy, _ := s.Store.SelfHealPolicy(c.Request.Context(), claimed.Run.ID)
 	s.scheduleJobCheck(claimed.Run, claimed.Job, "in_progress")
+	s.reportDeployment(c.Request.Context(), claimed.Job.ID)
 	// Private repos clone with a short-lived installation token minted at
 	// claim time, scoped to the clone target repo with contents:read only.
 	// GITHUB_TOKEN is a per-run token scoped to the base repo and narrowed by
@@ -1045,6 +1046,7 @@ func (s *Server) finishJob(c *gin.Context) {
 		// A transient requeue is the same logical job, not a terminal state.
 		// Its preview rows stay usable for the next attempt; the dying runner's
 		// tunnel connections close with its executor cleanup.
+		s.reportDeployment(c.Request.Context(), job.ID)
 		c.JSON(http.StatusOK, gin.H{"ok": true, "requeued": true})
 		return
 	}
@@ -1077,6 +1079,7 @@ func (s *Server) finishJob(c *gin.Context) {
 	// HTTP request context and run GitHub check-run upserts + run advancement
 	// asynchronously so slow GitHub calls never stall /finish or trip runner timeouts.
 	postCtx, postCancel := context.WithTimeout(context.WithoutCancel(c.Request.Context()), 60*time.Second)
+	s.reportDeployment(postCtx, job.ID)
 	job.Conclusion = req.Conclusion
 	if s.metrics != nil {
 		s.metrics.observeJobFinish(req.Conclusion, classification)

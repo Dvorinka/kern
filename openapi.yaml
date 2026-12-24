@@ -2357,6 +2357,7 @@ components:
         max_transient_retries: { type: string, description: "0-10 or 'inherit'" }
         prime_workflow: { type: string, description: "Synced workflow path to prime runners; '' disables" }
         prime_auto: { type: string, enum: [on, off] }
+        on_pr_close: { type: string, description: "Synced workflow path or name to run when a pull request closes; '' disables" }
     Diagnostic:
       type: object
       properties:
@@ -3022,6 +3023,7 @@ components:
         job_name: { type: string }
         created_at: { type: string, format: date-time }
         completed_at: { type: string, format: date-time, nullable: true }
+        github_deployment_id: { type: integer, format: int64, nullable: true }
     DeploymentsResponse:
       type: object
       required: [deployments]
@@ -3193,7 +3195,7 @@ components:
         quarantine_dev_runners: { type: string }
     ProjectSettingsResponse:
       type: object
-      required: [settings, self_heal, fork_gate, pr_trust, flaky_quarantine, auto_concurrency, icon_path, notify_url, artifact_quota_mb, artifact_bytes, max_concurrent_jobs, max_transient_retries, prime_workflow, prime_auto]
+      required: [settings, self_heal, fork_gate, pr_trust, flaky_quarantine, auto_concurrency, icon_path, notify_url, artifact_quota_mb, artifact_bytes, max_concurrent_jobs, max_transient_retries, prime_workflow, prime_auto, on_pr_close]
       properties:
         settings: { type: object, additionalProperties: { type: string } }
         self_heal: { type: string }
@@ -3209,6 +3211,7 @@ components:
         max_transient_retries: { type: string }
         prime_workflow: { type: string }
         prime_auto: { type: string }
+        on_pr_close: { type: string }
     WriteMapResponse:
       type: object
       additionalProperties: { type: string }

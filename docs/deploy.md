@@ -139,12 +139,16 @@ The App is the event source and the status poster.
 1. Create the App (GitHub → Developer settings → GitHub Apps → New): any name,
    homepage `https://kern.example.com`, webhook URL
    `https://kern.example.com/api/v1/webhooks/github`, webhook secret = the
-   `KERN_GITHUB_WEBHOOK_SECRET` value, permissions: Contents read, Commit
-   statuses read/write, Checks read/write, Pull requests read. Events: push,
+   `KERN_GITHUB_WEBHOOK_SECRET` value, permissions: Contents read/write,
+   Commit statuses read/write, Checks read/write, Pull requests read,
+   Deployments read/write, Actions read/write. Events: push,
    pull_request, check_run, check_suite, merge_group (new manifest-flow apps
    subscribe to these; pre-existing Apps must tick the events in GitHub
    settings). Checks write is what lets GitHub render the job table on the
-   commit. Statuses still post if that permission is missing.
+   commit. Statuses still post if that permission is missing. Deployments
+   write enables GitHub Deployment/Deployment Status sync for environment jobs
+   (new manifest-flow apps request it automatically; pre-existing Apps must add
+   the permission, otherwise sync degrades to a throttled warning).
 2. Download the private key; place it at the path in
    `KERN_GITHUB_APP_PRIVATE_KEY_FILE` and `chmod 0644` — the api container runs
    as a non-root user and must be able to read it. The compose file mounts
@@ -156,6 +160,13 @@ Statuses then post as `<app-slug>[bot]` with context `kern/<workflow>`. The
 browser-based manifest flow (`Connect GitHub` on the projects page) is an
 alternative self-serve path for other users; it needs `KERN_PUBLIC_URL`
 pointing at the public URL.
+
+Environment-scoped jobs also create/update GitHub Deployments and Deployment
+Statuses (`deployments: write`) with `environment_url` from `environment.url`
+or an active preview URL and `log_url` back to the KERN run. On a
+`pull_request` `closed` delivery KERN expires linked previews, closes active
+PR deployments, and dispatches the project setting `on_pr_close` (a synced
+workflow path or name) from the default branch head when configured.
 
 ## 4. Ingress for webhooks
 

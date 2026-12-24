@@ -6262,6 +6262,8 @@ export interface components {
             prime_workflow?: string;
             /** @enum {string} */
             prime_auto?: "on" | "off";
+            /** @description Synced workflow path or name to run when a pull request closes; '' disables */
+            on_pr_close?: string;
         };
         Diagnostic: {
             level?: string;
@@ -6967,6 +6969,8 @@ export interface components {
             created_at: string;
             /** Format: date-time */
             completed_at: string | null;
+            /** Format: int64 */
+            github_deployment_id?: number | null;
         };
         DeploymentsResponse: {
             deployments: components["schemas"]["Deployment"][];
@@ -7136,6 +7140,7 @@ export interface components {
             max_transient_retries: string;
             prime_workflow: string;
             prime_auto: string;
+            on_pr_close: string;
         };
         WriteMapResponse: {
             [key: string]: string;

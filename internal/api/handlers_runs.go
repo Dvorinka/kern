@@ -377,6 +377,7 @@ func (s *Server) cancelRun(c *gin.Context) {
 		s.internalError(c, err)
 		return
 	}
+	s.reportRunDeployments(c.Request.Context(), id)
 	s.auditAs(c.Request.Context(), c, user, "run.cancel", run.ID.String())
 	c.JSON(http.StatusOK, gin.H{"run": run})
 }

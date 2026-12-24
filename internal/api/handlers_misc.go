@@ -488,6 +488,7 @@ type settingsRequest struct {
 	MaxTransientRetries *string `json:"max_transient_retries"`
 	PrimeWorkflow       *string `json:"prime_workflow"`
 	PrimeAuto           string  `json:"prime_auto"`
+	OnPRClose           *string `json:"on_pr_close"`
 }
 
 // orgSettingsRequest accepts either key. A self_heal-only body, which the
@@ -729,6 +730,7 @@ func (s *Server) getProjectSettings(c *gin.Context) {
 		"max_transient_retries": settingsValue(raw, "max_transient_retries", "inherit"),
 		"prime_workflow":        settingsValue(raw, "prime_workflow", ""),
 		"prime_auto":            settingsValue(raw, "prime_auto", "off"),
+		"on_pr_close":           settingsValue(raw, "on_pr_close", ""),
 	})
 }
 
@@ -795,8 +797,8 @@ func (s *Server) putProjectSettings(c *gin.Context) {
 		fail(c, http.StatusBadRequest, "invalid_body", "invalid JSON body")
 		return
 	}
-	if req.SelfHeal == "" && req.ForkGate == "" && req.PrTrust == "" && req.FlakyQuarantine == "" && req.AutoConcurrency == "" && req.IconPath == nil && req.NotifyURL == nil && req.ArtifactQuotaMB == nil && req.MaxConcurrentJobs == nil && req.MaxTransientRetries == nil && req.PrimeWorkflow == nil && req.PrimeAuto == "" {
-		fail(c, http.StatusBadRequest, "invalid_body", "self_heal, fork_gate, pr_trust, flaky_quarantine, auto_concurrency, icon_path, notify_url, artifact_quota_mb, max_concurrent_jobs, max_transient_retries, prime_workflow or prime_auto is required")
+	if req.SelfHeal == "" && req.ForkGate == "" && req.PrTrust == "" && req.FlakyQuarantine == "" && req.AutoConcurrency == "" && req.IconPath == nil && req.NotifyURL == nil && req.ArtifactQuotaMB == nil && req.MaxConcurrentJobs == nil && req.MaxTransientRetries == nil && req.PrimeWorkflow == nil && req.PrimeAuto == "" && req.OnPRClose == nil {
+		fail(c, http.StatusBadRequest, "invalid_body", "self_heal, fork_gate, pr_trust, flaky_quarantine, auto_concurrency, icon_path, notify_url, artifact_quota_mb, max_concurrent_jobs, max_transient_retries, prime_workflow, prime_auto or on_pr_close is required")
 		return
 	}
 	writes := map[string]string{}
@@ -925,6 +927,28 @@ func (s *Server) putProjectSettings(c *gin.Context) {
 		}
 		writes["prime_auto"] = req.PrimeAuto
 	}
+	if req.OnPRClose != nil {
+		v := strings.TrimSpace(*req.OnPRClose)
+		if v != "" {
+			wfs, werr := s.Store.Workflows(c.Request.Context(), p.ID)
+			if werr != nil {
+				s.internalError(c, werr)
+				return
+			}
+			found := false
+			for _, w := range wfs {
+				if w.Path == v || w.Name == v {
+					found = true
+					break
+				}
+			}
+			if !found {
+				fail(c, http.StatusBadRequest, "invalid_body", "on_pr_close must be a synced workflow path or name in this project")
+				return
+			}
+		}
+		writes["on_pr_close"] = v
+	}
 	for k, v := range writes {
 		if err := s.Store.PutProjectSetting(c.Request.Context(), p.ID, k, v); err != nil {
 			s.internalError(c, err)
@@ -960,6 +984,9 @@ func (s *Server) putProjectSettings(c *gin.Context) {
 	}
 	if _, ok := writes["prime_auto"]; ok {
 		resp["prime_auto"] = req.PrimeAuto
+	}
+	if _, ok := writes["on_pr_close"]; ok {
+		resp["on_pr_close"] = strings.TrimSpace(*req.OnPRClose)
 	}
 	c.JSON(http.StatusOK, resp)
 }

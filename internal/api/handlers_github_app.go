@@ -66,6 +66,10 @@ func (s *Server) githubAppManifest(c *gin.Context) {
 				// grant must accept the permission update in GitHub settings.
 				"actions":       "write",
 				"pull_requests": "read",
+				// deployments:write - environment deployments walk through
+				// GitHub's Deployments/Deployment Status APIs. Pre-existing
+				// Apps without it degrade to a throttled warning.
+				"deployments": "write",
 			},
 			// pull_request_target is not a subscribable App event. The webhook
 			// handler synthesizes it from pull_request deliveries.

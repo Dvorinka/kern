@@ -91,7 +91,7 @@ func (c *Client) do(ctx context.Context, method, path, accept string, body any, 
 		}
 		if resp.StatusCode >= 300 {
 			telemetry.IncGitHubAPI("error")
-			return fmt.Errorf("github %s %s: %d %s", method, path, resp.StatusCode, strings.TrimSpace(string(data)))
+			return &APIError{Method: method, Path: path, Status: resp.StatusCode, Body: strings.TrimSpace(string(data))}
 		}
 		telemetry.IncGitHubAPI("ok")
 		if out != nil && len(data) > 0 {

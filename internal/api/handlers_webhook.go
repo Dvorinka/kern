@@ -191,6 +191,7 @@ func (s *Server) actOnGithubEventCached(ctx context.Context, delivery, event str
 	}
 	var started []string
 	var skipped []string
+	var teardownNotes []string
 	for _, proj := range projects {
 		// Fork gate: a project can require operator approval before untrusted
 		// fork runs start. Held runs sit in awaiting_approval until released.
@@ -267,12 +268,119 @@ func (s *Server) actOnGithubEventCached(ctx context.Context, delivery, event str
 			}
 			started = append(started, fmt.Sprintf("%s #%d", wf.Name, run.RunNumber))
 		}
+		if event == "pull_request" {
+			if action, _ := t.extra["action"].(string); action == "closed" {
+				if note := s.teardownClosedPR(ctx, proj, t); note != "" {
+					teardownNotes = append(teardownNotes, note)
+				}
+			}
+		}
 	}
-	if len(started) == 0 && len(skipped) == 0 {
+	teardown := strings.Join(teardownNotes, ", ")
+	if len(started) == 0 && len(skipped) == 0 && teardown == "" {
 		return "ignored", "no workflows subscribed to " + t.event
 	}
-	return "processed", fmt.Sprintf("started: %s; skipped: %s",
+	if len(started) == 0 && len(skipped) == 0 {
+		return "processed", teardown
+	}
+	detail = fmt.Sprintf("started: %s; skipped: %s",
 		strings.Join(started, ", "), strings.Join(skipped, ", "))
+	if teardown != "" {
+		detail += "; teardown: " + teardown
+	}
+	return "processed", detail
+}
+
+// teardownClosedPR handles a pull_request closed delivery: it expires previews
+// and active deployments matching the PR ref/number and dispatches the
+// project's optional on_pr_close workflow from the default branch.
+func (s *Server) teardownClosedPR(ctx context.Context, proj store.Project, t *ghTrigger) string {
+	var parts []string
+	previewIDs, jobIDs, err := s.Store.ClosePRDeployments(ctx, proj.ID, t.prNumber, t.ref)
+	if err != nil {
+		parts = append(parts, "close deployments failed: "+err.Error())
+	}
+	if len(previewIDs) > 0 {
+		if s.previews != nil {
+			for _, id := range previewIDs {
+				s.previews.close(id)
+			}
+		}
+		parts = append(parts, fmt.Sprintf("expired %d previews", len(previewIDs)))
+	}
+	for _, jobID := range jobIDs {
+		s.reportDeployment(ctx, jobID)
+	}
+	if len(jobIDs) > 0 {
+		parts = append(parts, fmt.Sprintf("closed %d deployments", len(jobIDs)))
+	}
+	if raw, serr := s.Store.ProjectSettings(ctx, proj.ID); serr == nil {
+		if wfRef := strings.TrimSpace(settingsValue(raw, "on_pr_close", "")); wfRef != "" {
+			parts = append(parts, s.dispatchPRTeardown(ctx, proj, t, wfRef))
+		}
+	}
+	return strings.Join(parts, ", ")
+}
+
+// dispatchPRTeardown starts the project's configured on_pr_close workflow at
+// the default branch head (trusted, like pull_request_target) with the closed
+// PR metadata in source/expressions.
+func (s *Server) dispatchPRTeardown(ctx context.Context, proj store.Project, t *ghTrigger, wfRef string) string {
+	wfs, err := s.Store.Workflows(ctx, proj.ID)
+	if err != nil {
+		return "teardown lookup failed: " + err.Error()
+	}
+	var wf *store.Workflow
+	for i := range wfs {
+		if wfs[i].Path == wfRef || wfs[i].Name == wfRef {
+			wf = &wfs[i]
+			break
+		}
+	}
+	if wf == nil {
+		return "teardown workflow " + wfRef + " not found"
+	}
+	if wf.Disabled {
+		return "teardown workflow " + wf.Name + " is disabled"
+	}
+	branch := firstNonEmpty(proj.DefaultBranch, "main")
+	var sha string
+	if proj.RepoFullName != "" {
+		if gh, gerr := s.githubClientForOrg(ctx, proj.OrgID, proj.RepoFullName); gerr == nil {
+			if h, herr := gh.HeadSHA(ctx, proj.RepoFullName, branch); herr == nil {
+				sha = h
+			}
+		}
+	}
+	version, _, err := s.workflowAtSHA(ctx, proj.OrgID, proj.RepoFullName, proj.ID, *wf, sha, true)
+	if err != nil {
+		return "teardown workflow " + wf.Name + " unavailable: " + err.Error()
+	}
+	runSHA := firstNonEmpty(sha, version.CommitSHA, t.sha)
+	ref := firstNonEmpty(t.ref, fmt.Sprintf("refs/pull/%d/head", t.prNumber))
+	baseRef, _ := t.extra["base_ref"].(string)
+	source := map[string]any{
+		"repo_url": proj.RepoURL, "repo_full_name": firstNonEmpty(t.repoName, proj.RepoFullName),
+		"local_path": proj.LocalPath, "default_branch": proj.DefaultBranch,
+		"teardown": true, "action": "closed", "pr_number": t.prNumber,
+		"head_ref": t.headRef, "head_sha": t.headSHA,
+		"base_ref": firstNonEmpty(baseRef, branch),
+	}
+	for k, v := range t.extra {
+		if _, exists := source[k]; !exists {
+			source[k] = v
+		}
+	}
+	run, err := s.Orch.StartRun(ctx, store.CreateRunParams{
+		ProjectID: proj.ID, WorkflowID: wf.ID, WorkflowVersionID: version.ID,
+		Event: "pull_request", Ref: ref, SHA: runSHA,
+		CommitMessage: fmt.Sprintf("teardown for closed PR #%d", t.prNumber),
+		Actor:         t.actor, TrustLevel: "trusted", Source: source,
+	})
+	if err != nil {
+		return "teardown start failed: " + err.Error()
+	}
+	return fmt.Sprintf("dispatched %s #%d", wf.Name, run.RunNumber)
 }
 
 // parsePushTrigger normalises a push delivery. Returns (nil, status, detail)
@@ -393,8 +501,11 @@ func parsePRTrigger(body []byte, event string) (*ghTrigger, string, string) {
 		}
 		return tr, "", ""
 	}
-	if pr.Head.Repo.FullName == "" {
+	if pr.Head.Repo.FullName == "" && p.Action != "closed" {
 		return nil, "ignored", "head repository is gone (deleted fork?); nothing to check out"
+	}
+	if pr.Head.Repo.CloneURL == "" && p.Action == "closed" {
+		pr.Head.Repo.CloneURL = p.Repository.CloneURL
 	}
 	trust := "pull_request"
 	// Repo identity decides fork trust, not the repo.fork flag: GitHub sets
@@ -512,6 +623,7 @@ func (s *Server) cancelMergeGroupRuns(ctx context.Context, t *ghTrigger) (string
 			parts = append(parts, fmt.Sprintf("%s #%d (%s)", run.WorkflowName, run.RunNumber, err))
 			continue
 		}
+		s.reportRunDeployments(ctx, run.ID)
 		cancelled++
 		parts = append(parts, fmt.Sprintf("%s #%d cancelled", run.WorkflowName, run.RunNumber))
 	}

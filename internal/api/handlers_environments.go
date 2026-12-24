@@ -1,6 +1,8 @@
 package api
 
 import (
+	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"path"
@@ -8,7 +10,9 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
+	"go.uber.org/zap"
 
+	"github.com/dvorinka/kern/internal/github"
 	"github.com/dvorinka/kern/internal/store"
 )
 
@@ -206,6 +210,7 @@ func (s *Server) approveDeployment(c *gin.Context) {
 	}
 	s.Store.Audit(c.Request.Context(), user.OrgID, &user.ID, "deployment.approve",
 		dep.EnvironmentName+" job "+jobID.String())
+	s.reportDeployment(c.Request.Context(), jobID)
 	c.JSON(http.StatusOK, gin.H{"deployment": dep, "released": released})
 }
 
@@ -231,5 +236,165 @@ func (s *Server) rejectDeployment(c *gin.Context) {
 	}
 	s.Store.Audit(c.Request.Context(), user.OrgID, &user.ID, "deployment.reject",
 		dep.EnvironmentName+" job "+jobID.String())
+	s.reportDeployment(c.Request.Context(), jobID)
 	c.JSON(http.StatusOK, gin.H{"deployment": dep})
+}
+
+// wireDeployments hooks the orchestrator's async worker pool to the GitHub
+// Deployments sync so scheduler ticks and runner requests never block on API
+// calls.
+func (s *Server) wireDeployments() {
+	if s.Orch != nil {
+		s.Orch.PostDeployment = s.syncDeploymentToGitHub
+	}
+}
+
+// reportDeployment schedules an async GitHub deployment sync for jobID.
+func (s *Server) reportDeployment(ctx context.Context, jobID uuid.UUID) {
+	if s.Orch != nil {
+		s.Orch.ReportDeployment(ctx, jobID)
+	}
+}
+
+// reportRunDeployments resyncs every deployment job belonging to runID.
+func (s *Server) reportRunDeployments(ctx context.Context, runID uuid.UUID) {
+	if s.Store == nil {
+		return
+	}
+	deps, err := s.Store.DeploymentsForRun(ctx, runID)
+	if err != nil {
+		return
+	}
+	for _, dep := range deps {
+		s.reportDeployment(ctx, dep.JobID)
+	}
+}
+
+// githubDeploymentState maps KERN deployment/job state to the GitHub
+// Deployment Status state and description.
+func githubDeploymentState(dep store.Deployment, job store.Job) (state, description string) {
+	switch {
+	case dep.Status == "success":
+		return "success", "Deployment succeeded"
+	case dep.Status == "rolled_back":
+		return "inactive", "Deployment rolled back"
+	case dep.Status == "failure":
+		if job.Status == "cancelled" || job.Conclusion == "cancelled" {
+			return "failure", "Deployment cancelled"
+		}
+		if strings.Contains(strings.ToLower(job.Error), "rejected") {
+			return "failure", "Deployment rejected"
+		}
+		return "failure", "Deployment failed"
+	case dep.Status == "in_progress" || job.Status == "in_progress":
+		return "in_progress", "Deployment in progress"
+	case job.Status == "waiting_approval":
+		return "pending", "Waiting for deployment approval"
+	default:
+		return "queued", "Deployment queued"
+	}
+}
+
+// syncDeploymentToGitHub creates the linked GitHub Deployment (once) and
+// posts the current Deployment Status. The whole body is best-effort: a
+// missing deployments:write permission degrades to a throttled warning and
+// never affects the deployment or scheduler.
+func (s *Server) syncDeploymentToGitHub(ctx context.Context, jobID uuid.UUID) {
+	if s.Store == nil {
+		return
+	}
+	unlock := s.lockJobCheck(jobID)
+	defer unlock()
+	dep, err := s.Store.DeploymentForJob(ctx, jobID)
+	if err != nil {
+		return
+	}
+	run, err := s.Store.Run(ctx, dep.RunID)
+	if err != nil {
+		return
+	}
+	var src map[string]any
+	_ = json.Unmarshal(run.Source, &src)
+	repo, _ := src["repo_full_name"].(string)
+	if repo == "" || shouldSkipGitHubRun(run, src) {
+		return
+	}
+	job, err := s.Store.Job(ctx, dep.JobID)
+	if err != nil {
+		return
+	}
+	cl, err := s.githubClientForOrg(ctx, run.OrgID, repo)
+	if err != nil {
+		if s.noteGHFailure("github-client", repo, err) && s.Log != nil {
+			s.Log.Warn("github client", zap.String("repo", repo), zap.Error(err))
+		}
+		return
+	}
+	state, desc := githubDeploymentState(dep, job)
+	envURL := dep.PreviewURL
+	if envURL == "" {
+		envURL = dep.URL
+	}
+	ghID := int64(0)
+	if dep.GitHubDeploymentID != nil {
+		ghID = *dep.GitHubDeploymentID
+	} else {
+		ref := dep.Ref
+		if ref == "" {
+			ref = run.Ref
+		}
+		if ref == "" {
+			ref = dep.SHA
+		}
+		autoMerge := false
+		req := github.DeploymentRequest{
+			Ref: ref, Environment: dep.EnvironmentName,
+			Description:          "KERN deployment: " + dep.JobName,
+			RequiredContexts:     []string{},
+			AutoMerge:            &autoMerge,
+			TransientEnvironment: strings.HasPrefix(dep.Ref, "refs/pull/"),
+		}
+		err := s.githubCall(ctx, func(callCtx context.Context) error {
+			id, cerr := cl.CreateDeployment(callCtx, repo, req)
+			if cerr != nil {
+				return cerr
+			}
+			ghID = id
+			return nil
+		})
+		if err != nil {
+			s.warnDeploymentFailure(repo, "create", err)
+			return
+		}
+		if ghID == 0 {
+			return
+		}
+		if err := s.Store.SetDeploymentGitHubID(ctx, dep.ID, ghID); err != nil && s.Log != nil {
+			s.Log.Warn("persist github deployment id", zap.String("deployment", dep.ID.String()), zap.Error(err))
+		}
+		dep.GitHubDeploymentID = &ghID
+	}
+	status := github.DeploymentStatusRequest{
+		State: state, LogURL: s.runPageURL(ctx, run),
+		Description: desc, EnvironmentURL: envURL,
+	}
+	err = s.githubCall(ctx, func(callCtx context.Context) error {
+		return cl.CreateDeploymentStatus(callCtx, repo, ghID, status)
+	})
+	if err != nil {
+		s.warnDeploymentFailure(repo, "status", err)
+	}
+}
+
+// warnDeploymentFailure logs a throttled warning; 403 names the missing
+// GitHub App permission explicitly.
+func (s *Server) warnDeploymentFailure(repo, stage string, err error) {
+	if s.noteGHFailure("github-deployment-"+stage, repo, err) && s.Log != nil {
+		if github.StatusCode(err) == http.StatusForbidden {
+			s.Log.Warn("github deployment sync degraded: App lacks deployments:write permission",
+				zap.String("repo", repo), zap.String("stage", stage), zap.Error(err))
+			return
+		}
+		s.Log.Warn("github deployment sync failed", zap.String("repo", repo), zap.String("stage", stage), zap.Error(err))
+	}
 }

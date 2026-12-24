@@ -23,10 +23,10 @@ below in order, verifying each task before marking it `[x]`.
 | Phase 3 | P1 | GitHub Actions compatibility completion | 6 (`R3.1`..`R3.6`) | 6/6 | Done |
 | Phase 4 | P1 | Performance, parallelism & distributed storage (M6 completion) | 5 (`R4.1`..`R4.5`) | 5/5 | Done |
 | Phase 5 | P1 | Auto-healing, rolling fleet updates & flaky test intelligence | 4 (`R5.1`..`R5.4`) | 4/4 | Done |
-| Phase 6 | P2 | Publishing, releases & deployment engine (M7 completion) | 3 (`R6.1`..`R6.3`) | 0/3 | Not started |
+| Phase 6 | P2 | Publishing, releases & deployment engine (M7 completion) | 3 (`R6.1`..`R6.3`) | 1/3 | In progress |
 | Phase 7 | P2 | Enterprise auth, multi-org, HA & observability (M8 completion) | 4 (`R7.1`..`R7.4`) | 0/4 | Not started |
 | Phase 8 | P2 | Agentic CI superpowers & `v1.0.0` release gate | 4 (`R8.1`..`R8.4`) | 0/4 | Not started |
-| **Total** | - | - | **36 tasks** | **25/36** | **69%** |
+| **Total** | - | - | **36 tasks** | **26/36** | **72%** |
 
 ## Execution Rules
 
@@ -624,7 +624,7 @@ Closes every remaining tracked gap in [docs/compatibility.md](docs/compatibility
 
 ## Phase 6 (P2) - Publishing, Releases & Deployment Engine (M7 Completion)
 
-### [ ] R6.1 - Bidirectional GitHub Deployments API sync and PR `closed` teardown (Priority: P2)
+### [x] R6.1 - Bidirectional GitHub Deployments API sync and PR `closed` teardown (Priority: P2)
 - **Depends on:** `R1.2`, `R3.3`
 - **Why / Problem:** KERN tracks `deployments` internally, but GitHub PRs do not yet receive native Deployment / Deployment Status updates with preview URLs, and closed PRs do not automatically trigger preview-environment teardown workflows.
 - **Files & Symbols:**
@@ -642,6 +642,7 @@ Closes every remaining tracked gap in [docs/compatibility.md](docs/compatibility
   - Unit + httptest tests verify GitHub Deployment creation, status transitions, preview URL attachment, graceful degradation on HTTP 403, and PR-close teardown.
   - Run `go test ./migrations -count=1` and `go test -race ./internal/github ./internal/api ./internal/orchestrator -count=1`.
 - **Guardrails / Non-Goals:** Never block scheduler ticks on GitHub Deployment API calls (use async worker from `R1.2`).
+- **Verified:** `go test ./migrations -count=1`; `KERN_TEST_MIGRATIONS_URL="postgres://kern:kern@localhost:5432/kern_test?sslmode=disable" go test ./migrations -count=1`; `KERN_TEST_DATABASE_URL="postgres://kern:kern@localhost:5432/kern_test?sslmode=disable" go test -race ./internal/github ./internal/api ./internal/orchestrator -count=1`; `go build ./... && go vet ./...`; `KERN_TEST_DATABASE_URL="postgres://kern:kern@localhost:5432/kern_test?sslmode=disable" go test ./... -count=1`; `docsync check --baseline .docsync-baseline.txt`; `cd apps/web && pnpm lint --threads=1 && pnpm format:check && pnpm test && pnpm build`.
 
 ### [ ] R6.2 - Deployment promotion, rollback, health-check hooks, and deploy helpers (Priority: P2)
 - **Depends on:** `R6.1`
