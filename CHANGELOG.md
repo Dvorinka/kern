@@ -7,6 +7,17 @@ versions follow [SemVer](https://semver.org/) — minor bumps for features, patc
 
 ### Changed
 
+- Polished dashboard, run-detail, and runner pages: RunsChart day bars are
+  keyboard-accessible buttons with tooltips and descriptive labels,
+  ActivityMap decorative legend keys are hidden from screen readers, and
+  focus-visible/reduced-motion styles were added. Run Detail now exposes a
+  Trace/Gantt toggle wiring `RunGantt` with phase ticks and critical-path
+  highlighting, and its log viewer adds `role=log`, live status/count
+  announcements, keyboard line navigation, and pressed-state toggles. The
+  Runners route lazy-loads FleetMap/GeoPicker, cutting its initial JS chunk by
+  about 84%, with meter ARIA roles and improved focus states. Added 36
+  frontend unit tests (77 total), with live Playwright landing/console E2E and
+  visual checks passing across 390px-1440px in both themes.
 - Added deployment promotion, rollback, lineage, and post-deploy health checks
   (`R6.2`): migration `0061_deployment_history.sql` adds
   `previous_deployment_id`, `rollback_of`, `promoted_from_env`, and
