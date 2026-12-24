@@ -1805,6 +1805,7 @@ export interface paths {
                         "application/json": components["schemas"]["RunResponse"];
                     };
                 };
+                429: components["responses"]["Error"];
             };
         };
         delete?: never;
@@ -1874,6 +1875,7 @@ export interface paths {
                     };
                     content?: never;
                 };
+                429: components["responses"]["Error"];
             };
         };
         delete?: never;
@@ -5429,7 +5431,7 @@ export interface paths {
                 };
             };
         };
-        /** Upload an artifact (tar.gz); subject to project artifact_quota_mb */
+        /** Upload an artifact (tar.gz); subject to project artifact_quota_mb and org KERN_ORG_BLOB_QUOTA_MB */
         put: {
             parameters: {
                 query?: {
@@ -5456,7 +5458,7 @@ export interface paths {
                     };
                     content?: never;
                 };
-                /** @description quota_exceeded */
+                /** @description quota_exceeded (project artifact_quota_mb) or org_blob_quota_exceeded (KERN_ORG_BLOB_QUOTA_MB) */
                 413: {
                     headers: {
                         [name: string]: unknown;

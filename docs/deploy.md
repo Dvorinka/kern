@@ -32,6 +32,17 @@ Copy `.env.example` to `/opt/kern/.env` and fill in:
   `KERN_PUBLIC_URL`). Leave the key file empty to disable the feature; the
   discovery and JWKS documents live at `/.well-known/openid-configuration`
   and `/.well-known/jwks.json`.
+- Optional native TLS: set both `KERN_TLS_CERT` and `KERN_TLS_KEY` to PEM file
+  paths to switch `cmd/api` from `ListenAndServe` to `ListenAndServeTLS`.
+  Leaving both empty keeps plain HTTP for a TLS-terminating tunnel/proxy;
+  setting only one fails config validation at startup. Missing/unreadable
+  paths also fail at startup.
+- Optional org-wide quotas: `KERN_ORG_BLOB_QUOTA_MB` caps total live artifact
+  bytes per organization (over-quota uploads return `413
+  org_blob_quota_exceeded` and the rejected blob is deleted);
+  `KERN_ORG_MAX_RUNS_PER_HOUR` caps new runs per organization per rolling hour
+  (`429 org_run_quota_exceeded`). Both default to `0` (unlimited); enforcement
+  is Postgres-backed and org-scoped.
 - Optional: `KERN_RUNNER_CONCURRENCY` (jobs in parallel on this runner; unset
   means one worker per CPU, and `1` gives that single job every CPU unless
   `KERN_JOB_CPUS` is set), `KERN_RUNNER_LOAD_GATE` (pause claiming above n*CPU
@@ -137,6 +148,40 @@ bootstrap admin.
 Set `KERN_VERSION` to the release you are deploying (`v0.4.2`, not `dev`)
 before the build. An unstamped binary reports `dev`, and automatic apply
 refuses to compare that.
+
+## 2b. Multi-replica HA smoke deployment
+
+`deployments/docker-compose.ha.yml` runs two `api` replicas (`api1`, `api2`)
+behind a minimal HAProxy reverse proxy on `:8080` (stats at
+`http://127.0.0.1:8404/stats`) against shared PostgreSQL and MinIO (S3 blob
+driver), with a one-shot `minio-init` container creating the bucket. It is the
+reproducible HA smoke target; the single-replica
+`deployments/docker-compose.yml` remains the default lightweight deploy.
+
+```sh
+docker compose -f deployments/docker-compose.ha.yml --env-file /opt/kern/.env up -d --build
+curl -s localhost:8080/healthz
+```
+
+- Both replicas share Postgres and MinIO. Login failure buckets live in
+  `login_attempts` (migration `0065`), so the rate limit and lockout apply
+  uniformly across replicas; the scheduler loop remains leader-gated by the
+  Postgres advisory lock and job claiming is `FOR UPDATE SKIP LOCKED`.
+  `api2` waits for `api1` to become healthy so migrations and bootstrap finish
+  once before the second replica starts.
+- Org-wide quotas (`KERN_ORG_BLOB_QUOTA_MB`, `KERN_ORG_MAX_RUNS_PER_HOUR`) are
+  read by both replicas from the shared environment and enforced in Postgres
+  transactions with the org row locked (`413 org_blob_quota_exceeded` /
+  `429 org_run_quota_exceeded`).
+- Native TLS is direct-to-API only: set `KERN_TLS_CERT` and `KERN_TLS_KEY` on
+  a replica to serve HTTPS; the compose files terminate TLS at the ingress
+  proxy/tunnel instead.
+- Honest HA boundary: MCP streamable-HTTP sessions (`mcpSessions`) and live
+  preview reverse-tunnel connections (`previews`) are still per-replica
+  in-process state. Ordinary REST/UI traffic, webhooks, auth/session cookies,
+  login limits, scheduler leadership, claiming, and S3-backed artifacts/cache
+  work across replicas; use sticky routing or a single replica for MCP/preview
+  sessions until those hubs are shared.
 
 ## 2a. Automatic updates
 
@@ -351,8 +396,10 @@ commit status on the pushed SHA.
   `/healthz`/`/readyz` stay open for probes.
 - Shared live previews reverse-tunnel out of runners, so runners need no
   inbound ports. Tunnel state is in the API process; an API restart briefly
-  returns 502 for previews while runners reconnect, and multi-replica API
-  operation is not yet supported.
+  returns 502 for previews while runners reconnect. The two-replica HA smoke
+  compose runs shared Postgres + MinIO with Postgres-backed login limits, but
+  preview tunnels and MCP sessions remain in-process, so sticky routing (or
+  one replica) is still needed for those specific features.
 - `kern exec` source uploads are capped by `KERN_SOURCE_MAX_BYTES` (default
   `100000000` bytes, `0` unlimited). Keep it at or below any reverse-proxy
   upload ceiling; Cloudflare-proxied installs commonly cannot raise it above
@@ -364,7 +411,8 @@ commit status on the pushed SHA.
   `KERN_BLOB_MIN_FREE_PERCENT` (default 15) evicts the fleet's least-recently-used
   cache whenever the blob disk drops below that much free space,
   `KERN_WEBHOOK_RETENTION` prunes `webhook_deliveries` rows, artifacts expire after
-  90 days, `KERN_RUNNER_IMAGE_MAX_AGE` GCs pulled job images on the runner.
+  90 days, `KERN_RUNNER_IMAGE_MAX_AGE` GCs pulled job images on the runner, and
+  old `login_attempts` buckets are pruned with the hourly retention sweep.
 - Runner disk hygiene: stale per-job dirs under `KERN_RUNNER_WORK` are swept,
   remote actions are cached by commit SHA under `_cache/_actions`, and when
   free space drops below `KERN_RUNNER_DISK_MIN_FREE_PCT` (default `10`, `0`

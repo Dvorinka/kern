@@ -21,6 +21,9 @@ that class.
 | `KERN_TEST_RESULTS_RETENTION` | `720h` | `test_results` rows older than 30d (flake scoring uses the last 14d) |
 | `KERN_SESSION_TTL` | — | Web session lifetime, not data retention |
 
+`login_attempts` rows are internal rate-limit buckets pruned automatically
+with the hourly retention sweep after 24h; no operator knob is required.
+
 ## Runner
 
 | Var | Default | Governs |
@@ -36,7 +39,8 @@ that class.
   truth for history.
 - **Exec session blobs** (`exec/<job>/<exec>.{out,stdin}`) follow
   `KERN_LOG_RETENTION` — they are log-class data.
-- **Artifacts** are quota-bound per project and expire 90 days after
+- **Artifacts** are quota-bound per project (`artifact_quota_mb`) and per
+  organization (`KERN_ORG_BLOB_QUOTA_MB`, optional) and expire 90 days after
   upload by default; `actions/upload-artifact`'s `retention-days`
   (1–365) overrides that per artifact. The expiry sweep drops the row
   and the blob.

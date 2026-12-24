@@ -1,6 +1,11 @@
 package config
 
-import "testing"
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
 
 func TestLoadOIDCIssuerConfig(t *testing.T) {
 	t.Setenv("KERN_ENV", "development")
@@ -97,5 +102,71 @@ func TestLoadDeployAllowPrivate(t *testing.T) {
 	}
 	if cfg.DeployAllowPrivate {
 		t.Fatal("KERN_DEPLOY_ALLOW_PRIVATE=off enabled private health targets")
+	}
+}
+
+func TestLoadTLSConfigValidation(t *testing.T) {
+	t.Setenv("KERN_ENV", "development")
+	t.Setenv("KERN_TLS_CERT", "")
+	t.Setenv("KERN_TLS_KEY", "")
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("HTTP-only Load: %v", err)
+	}
+	if cfg.TLSCert != "" || cfg.TLSKey != "" {
+		t.Fatalf("unexpected TLS config: %q %q", cfg.TLSCert, cfg.TLSKey)
+	}
+
+	dir := t.TempDir()
+	cert := filepath.Join(dir, "cert.pem")
+	key := filepath.Join(dir, "key.pem")
+	if err := os.WriteFile(cert, []byte("cert"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(key, []byte("key"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("KERN_TLS_CERT", cert)
+	if _, err := Load(); err == nil || !strings.Contains(err.Error(), "set together") {
+		t.Fatalf("cert-only Load error = %v, want pairing error", err)
+	}
+	t.Setenv("KERN_TLS_CERT", "")
+	t.Setenv("KERN_TLS_KEY", key)
+	if _, err := Load(); err == nil || !strings.Contains(err.Error(), "set together") {
+		t.Fatalf("key-only Load error = %v, want pairing error", err)
+	}
+	t.Setenv("KERN_TLS_CERT", cert)
+	cfg, err = Load()
+	if err != nil {
+		t.Fatalf("paired TLS Load: %v", err)
+	}
+	if cfg.TLSCert != cert || cfg.TLSKey != key {
+		t.Fatalf("TLS fields = %q %q", cfg.TLSCert, cfg.TLSKey)
+	}
+	t.Setenv("KERN_TLS_CERT", filepath.Join(dir, "missing.pem"))
+	if _, err := Load(); err == nil {
+		t.Fatal("missing TLS cert accepted")
+	}
+}
+
+func TestLoadOrgQuotaConfig(t *testing.T) {
+	t.Setenv("KERN_ENV", "development")
+	t.Setenv("KERN_ORG_BLOB_QUOTA_MB", "512")
+	t.Setenv("KERN_ORG_MAX_RUNS_PER_HOUR", "120")
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.OrgBlobQuotaMB != 512 || cfg.OrgMaxRunsPerHour != 120 {
+		t.Fatalf("quota config = %d MB, %d runs/h", cfg.OrgBlobQuotaMB, cfg.OrgMaxRunsPerHour)
+	}
+	t.Setenv("KERN_ORG_BLOB_QUOTA_MB", "-1")
+	if _, err := Load(); err == nil {
+		t.Fatal("negative blob quota accepted")
+	}
+	t.Setenv("KERN_ORG_BLOB_QUOTA_MB", "0")
+	t.Setenv("KERN_ORG_MAX_RUNS_PER_HOUR", "-9")
+	if _, err := Load(); err == nil {
+		t.Fatal("negative run quota accepted")
 	}
 }

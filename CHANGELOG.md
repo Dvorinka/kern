@@ -7,6 +7,25 @@ versions follow [SemVer](https://semver.org/) — minor bumps for features, patc
 
 ### Added
 
+- Added multi-replica HA completeness, native TLS, and org-wide quotas
+  (`R7.3`): migration `0065_login_rate_limits.sql` adds `login_attempts`
+  keyed by `(bucket_key, window_start)`; `loginLimiter` now persists failure
+  buckets in Postgres so rate limits and successful-login resets are shared
+  across API replicas (in-memory fallback only for tests) and old buckets are
+  pruned with the hourly retention sweep. Optional `KERN_TLS_CERT` +
+  `KERN_TLS_KEY` switch `cmd/api` from `ListenAndServe` to
+  `ListenAndServeTLS` with startup validation that both files are set and
+  readable; plain HTTP remains the default. New org-wide quotas:
+  `KERN_ORG_BLOB_QUOTA_MB` caps live artifact bytes per org atomically across
+  projects (`413 org_blob_quota_exceeded`, rejected blob deleted);
+  `KERN_ORG_MAX_RUNS_PER_HOUR` caps rolling-hour runs per org inside
+  `CreateRun` with the org row locked (`429 org_run_quota_exceeded`), applied
+  to all `Orchestrator.StartRun` paths; both default to `0` (unlimited).
+  Added `deployments/docker-compose.ha.yml` (two API replicas behind HAProxy
+  with shared Postgres + MinIO) and updated `.env.example`, `docs/deploy.md`,
+  `docs/production.md`, `docs/compatibility.md`, `docs/retention.md`,
+  `AGENTS.md`, and `ROADMAP.md`.
+
 - Added multi-org management, the console org switcher, and an exhaustive
   two-org isolation suite (`R7.2`): migration `0064_multi_org.sql` adds
   nullable `sessions.active_org_id` (fallback to earliest membership preserves

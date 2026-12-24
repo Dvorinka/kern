@@ -23,6 +23,8 @@ env_missing_in_example|KERN_VM_STOP_CMD
 env_missing_in_example|KERN_VM_STOP_GRACE_SECONDS
 env_missing_in_example|KERN_VM_UP_RE
 env_missing_in_example|KERN_VM_WARM_CRON
+env_missing_in_example|MINIO_ROOT_PASSWORD
+env_missing_in_example|MINIO_ROOT_USER
 env_missing_in_example|NO_COLOR
 env_missing_in_example|PATH
 env_missing_in_example|POSTGRES_DB

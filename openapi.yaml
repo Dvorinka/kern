@@ -778,6 +778,7 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/RunResponse"
+        "429": { $ref: "#/components/responses/Error" }
   /projects/{project}/runs:
     post:
       tags: [runs]
@@ -818,6 +819,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/RunResponse"
         "422": { description: Workflow file missing or does not compile }
+        "429": { $ref: "#/components/responses/Error" }
   /projects/{project}/workflows/{workflowID}:
     patch:
       tags: [projects]
@@ -2071,7 +2073,7 @@ paths:
   /runners/jobs/{jobID}/artifacts/{name}:
     put:
       tags: [runner-protocol]
-      summary: Upload an artifact (tar.gz); subject to project artifact_quota_mb
+      summary: Upload an artifact (tar.gz); subject to project artifact_quota_mb and org KERN_ORG_BLOB_QUOTA_MB
       parameters:
         - { name: jobID, in: path, required: true, schema: { type: string, format: uuid } }
         - { name: name, in: path, required: true, schema: { type: string } }
@@ -2085,7 +2087,7 @@ paths:
           application/gzip: { schema: { type: string, format: binary } }
       responses:
         "201": { description: Stored }
-        "413": { description: "quota_exceeded" }
+        "413": { description: "quota_exceeded (project artifact_quota_mb) or org_blob_quota_exceeded (KERN_ORG_BLOB_QUOTA_MB)" }
     get:
       tags: [runner-protocol]
       summary: Download an artifact for actions/download-artifact

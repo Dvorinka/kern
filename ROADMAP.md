@@ -24,9 +24,9 @@ below in order, verifying each task before marking it `[x]`.
 | Phase 4 | P1 | Performance, parallelism & distributed storage (M6 completion) | 5 (`R4.1`..`R4.5`) | 5/5 | Done |
 | Phase 5 | P1 | Auto-healing, rolling fleet updates & flaky test intelligence | 4 (`R5.1`..`R5.4`) | 4/4 | Done |
 | Phase 6 | P2 | Publishing, releases & deployment engine (M7 completion) | 3 (`R6.1`..`R6.3`) | 3/3 | Done |
-| Phase 7 | P2 | Enterprise auth, multi-org, HA & observability (M8 completion) | 4 (`R7.1`..`R7.4`) | 2/4 | In progress |
+| Phase 7 | P2 | Enterprise auth, multi-org, HA & observability (M8 completion) | 4 (`R7.1`..`R7.4`) | 3/4 | In progress |
 | Phase 8 | P2 | Agentic CI superpowers & `v1.0.0` release gate | 4 (`R8.1`..`R8.4`) | 0/4 | Not started |
-| **Total** | - | - | **36 tasks** | **30/36** | **83%** |
+| **Total** | - | - | **36 tasks** | **31/36** | **86%** |
 
 ## Execution Rules
 
@@ -732,7 +732,7 @@ Closes every remaining tracked gap in [docs/compatibility.md](docs/compatibility
 - **Guardrails / Non-Goals:** Cross-org global super-admin panel is not required for v1.0.0.
 - **Verified:** `go test ./migrations -count=1`; `KERN_TEST_MIGRATIONS_URL="postgres://kern:kern@localhost:5432/kern_test?sslmode=disable" go test ./migrations -count=1`; `KERN_TEST_DATABASE_URL="postgres://kern:kern@localhost:5432/kern_test?sslmode=disable" go test -race ./internal/store ./internal/api -count=1`; `go test ./internal/api -run TestOpenAPIRouteParity -count=1`; `go build ./... && go vet ./...`; `KERN_TEST_DATABASE_URL="postgres://kern:kern@localhost:5432/kern_test?sslmode=disable" go test ./... -count=1`; `cd apps/web && pnpm lint --threads=1 && pnpm format:check && pnpm test && pnpm build`; `docsync check --baseline .docsync-baseline.txt`.
 
-### [ ] R7.3 - Multi-replica HA completeness, native TLS, and org quotas (Priority: P2)
+### [x] R7.3 - Multi-replica HA completeness, native TLS, and org quotas (Priority: P2)
 - **Depends on:** `R4.4`
 - **Why / Problem:** `loginLimiter` is still in-process memory (weakens per-replica under HA), `cmd/api` lacks optional native TLS (`KERN_TLS_CERT`/`KERN_TLS_KEY`), and org-wide blob/run-rate quotas are missing (`docs/production.md`).
 - **Files & Symbols:**
@@ -751,6 +751,7 @@ Closes every remaining tracked gap in [docs/compatibility.md](docs/compatibility
   - Tests verify distributed login rate limiting across two `Server` instances sharing Postgres, TLS startup with a self-signed test cert, and quota enforcement (`413`/`429`).
   - Run `go test ./migrations -count=1` and `KERN_TEST_DATABASE_URL=... go test -race ./internal/api ./internal/store -count=1`.
 - **Guardrails / Non-Goals:** Keep single-replica `deployments/docker-compose.yml` unchanged as the default lightweight deploy.
+- **Verified:** `go test ./migrations -count=1`; `KERN_TEST_MIGRATIONS_URL="postgres://kern:kern@localhost:5432/kern_test?sslmode=disable" go test ./migrations -count=1`; `KERN_TEST_DATABASE_URL="postgres://kern:kern@localhost:5432/kern_test?sslmode=disable" go test -race ./internal/api ./internal/store -count=1`; `go build ./... && go vet ./...`; `KERN_TEST_DATABASE_URL="postgres://kern:kern@localhost:5432/kern_test?sslmode=disable" go test ./... -count=1`; `docsync check --baseline .docsync-baseline.txt`.
 
 ### [ ] R7.4 - Observability hardening: OTLP compatibility, traceparent propagation, Prometheus client, backup script (Priority: P2)
 - **Depends on:** `R4.5`

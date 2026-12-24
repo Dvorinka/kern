@@ -455,7 +455,7 @@ func New(cfg *config.Config, st *store.Store, orch *orchestrator.Orchestrator, b
 	}
 	s := &Server{
 		Cfg: cfg, Store: st, Orch: orch, Blobs: blobStore, Cipher: cipher,
-		Log: log, Started: time.Now(), limiter: newLoginLimiter(8, time.Minute),
+		Log: log, Started: time.Now(), limiter: newLoginLimiterWithStore(st, 8, time.Minute),
 		GH:     &github.Resolver{App: app, PAT: github.New(cfg.GitHub.APIBaseURL, cfg.GitHub.StatusToken)},
 		Geo:    geoip.New(cfg.GeoIPURL),
 		ghApps: make(map[uuid.UUID]*github.App), ghRepoApp: make(map[string]uuid.UUID),
@@ -993,6 +993,10 @@ func (s *Server) internalError(c *gin.Context, err error) {
 	}
 	if errors.Is(err, orchestrator.ErrWorkflowDisabled) {
 		fail(c, http.StatusConflict, "workflow_disabled", err.Error())
+		return
+	}
+	if errors.Is(err, store.ErrOrgRunQuota) {
+		fail(c, http.StatusTooManyRequests, "org_run_quota_exceeded", "organization hourly run quota exceeded")
 		return
 	}
 	var inputErr *workflows.DispatchInputError

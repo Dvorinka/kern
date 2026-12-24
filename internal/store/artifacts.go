@@ -31,6 +31,14 @@ type Artifact struct {
 // uploader blocks until the first commits, then reads totals that already
 // include it — closing the check-then-insert race a plain read could not.
 func (s *Store) CreateArtifactIfQuota(ctx context.Context, runID, jobID uuid.UUID, name, blobRef string, size int64, sha256 string, quotaBytes int64, retentionDays int) (Artifact, error) {
+	return s.CreateArtifactIfQuotas(ctx, runID, jobID, name, blobRef, size, sha256, quotaBytes, 0, retentionDays)
+}
+
+// CreateArtifactIfQuotas also enforces an org-wide byte cap (orgQuotaBytes,
+// <= 0 = unlimited). When set, the org row is locked before the project row so
+// concurrent uploads across different projects of the same org serialize on
+// the org total as well.
+func (s *Store) CreateArtifactIfQuotas(ctx context.Context, runID, jobID uuid.UUID, name, blobRef string, size int64, sha256 string, quotaBytes, orgQuotaBytes int64, retentionDays int) (Artifact, error) {
 	if retentionDays <= 0 {
 		retentionDays = 90
 	}
@@ -40,9 +48,17 @@ func (s *Store) CreateArtifactIfQuota(ctx context.Context, runID, jobID uuid.UUI
 	}
 	defer tx.Rollback(ctx)
 
-	var projectID uuid.UUID
-	if err := tx.QueryRow(ctx, `SELECT project_id FROM workflow_runs WHERE id = $1`, runID).Scan(&projectID); err != nil {
+	var projectID, orgID uuid.UUID
+	if err := tx.QueryRow(ctx, `
+		SELECT r.project_id, p.org_id
+		FROM workflow_runs r JOIN projects p ON p.id = r.project_id
+		WHERE r.id = $1`, runID).Scan(&projectID, &orgID); err != nil {
 		return Artifact{}, err
+	}
+	if orgQuotaBytes > 0 {
+		if _, err := tx.Exec(ctx, `SELECT id FROM orgs WHERE id = $1 FOR UPDATE`, orgID); err != nil {
+			return Artifact{}, err
+		}
 	}
 	if _, err := tx.Exec(ctx, `SELECT id FROM projects WHERE id = $1 FOR UPDATE`, projectID); err != nil {
 		return Artifact{}, err
@@ -58,6 +74,20 @@ func (s *Store) CreateArtifactIfQuota(ctx context.Context, runID, jobID uuid.UUI
 	}
 	if quotaBytes > 0 && total-prev+size > quotaBytes {
 		return Artifact{}, ErrArtifactQuota
+	}
+	if orgQuotaBytes > 0 {
+		var orgTotal int64
+		if err := tx.QueryRow(ctx, `
+			SELECT coalesce(sum(a.size_bytes), 0)
+			FROM artifacts a
+			JOIN workflow_runs r ON r.id = a.run_id
+			JOIN projects p ON p.id = r.project_id
+			WHERE p.org_id = $1`, orgID).Scan(&orgTotal); err != nil {
+			return Artifact{}, err
+		}
+		if orgTotal-prev+size > orgQuotaBytes {
+			return Artifact{}, ErrOrgBlobQuota
+		}
 	}
 	var a Artifact
 	err = tx.QueryRow(ctx, `

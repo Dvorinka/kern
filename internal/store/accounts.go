@@ -18,6 +18,13 @@ var ErrNotFound = errors.New("not found")
 // live artifact bytes over its quota. quotaBytes <= 0 means unlimited.
 var ErrArtifactQuota = errors.New("artifact quota exceeded")
 
+// ErrOrgBlobQuota rejects an artifact insert that would push the org's live
+// artifact bytes over KERN_ORG_BLOB_QUOTA_MB. Zero disables the check.
+var ErrOrgBlobQuota = errors.New("organization blob quota exceeded")
+
+// ErrOrgRunQuota rejects a run insert beyond KERN_ORG_MAX_RUNS_PER_HOUR.
+var ErrOrgRunQuota = errors.New("organization run rate limit exceeded")
+
 // ErrConflict marks a state guard violation (e.g. demoting the last owner).
 var ErrConflict = errors.New("conflict")
 

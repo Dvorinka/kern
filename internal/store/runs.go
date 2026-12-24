@@ -121,6 +121,9 @@ type CreateRunParams struct {
 	// claim query can enforce the token's max_concurrent_jobs. Zero when
 	// the run came from a session, webhook or cron.
 	DispatchTokenID uuid.UUID
+	// MaxRunsPerHour, when > 0, rejects the insert while the project's org
+	// already created that many runs in the last hour (KERN_ORG_MAX_RUNS_PER_HOUR).
+	MaxRunsPerHour int
 }
 
 // releaseClassRun reports whether a run is release-class: a tag push or a
@@ -161,6 +164,27 @@ func (s *Store) createRunOnce(ctx context.Context, p CreateRunParams, jobs []Job
 	}
 	if p.TrustLevel == "" {
 		p.TrustLevel = "trusted"
+	}
+	if p.MaxRunsPerHour > 0 {
+		var orgID uuid.UUID
+		if err := tx.QueryRow(ctx, `SELECT org_id FROM projects WHERE id = $1`, p.ProjectID).Scan(&orgID); err != nil {
+			return Run{}, err
+		}
+		// Serialize org-wide run creation so concurrent triggers cannot both
+		// pass the hourly check and overshoot KERN_ORG_MAX_RUNS_PER_HOUR.
+		if _, err := tx.Exec(ctx, `SELECT id FROM orgs WHERE id = $1 FOR UPDATE`, orgID); err != nil {
+			return Run{}, err
+		}
+		var n int
+		if err := tx.QueryRow(ctx, `
+			SELECT count(*)
+			FROM workflow_runs r JOIN projects p ON p.id = r.project_id
+			WHERE p.org_id = $1 AND r.created_at > now() - interval '1 hour'`, orgID).Scan(&n); err != nil {
+			return Run{}, err
+		}
+		if n >= p.MaxRunsPerHour {
+			return Run{}, ErrOrgRunQuota
+		}
 	}
 
 	var id uuid.UUID

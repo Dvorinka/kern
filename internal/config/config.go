@@ -13,6 +13,8 @@ import (
 type Config struct {
 	Env            string
 	HTTPAddr       string
+	TLSCert        string
+	TLSKey         string
 	DatabaseURL    string
 	BlobDir        string
 	SessionSecret  string
@@ -46,6 +48,12 @@ type Config struct {
 	// and become its owner). Default true; KERN_ALLOW_ORG_CREATE=false hides
 	// and refuses it for single-tenant deployments.
 	AllowOrgCreate bool
+	// OrgBlobQuotaMB caps total live artifact bytes per organization
+	// (KERN_ORG_BLOB_QUOTA_MB, 0 = unlimited).
+	OrgBlobQuotaMB int64
+	// OrgMaxRunsPerHour caps new runs per organization per rolling hour
+	// (KERN_ORG_MAX_RUNS_PER_HOUR, 0 = unlimited).
+	OrgMaxRunsPerHour int
 
 	GitHub          GitHubConfig
 	RunnerJoinToken string
@@ -137,6 +145,8 @@ func Load() (*Config, error) {
 	cfg := &Config{
 		Env:                 env("KERN_ENV", "development"),
 		HTTPAddr:            env("KERN_HTTP_ADDR", ":8080"),
+		TLSCert:             env("KERN_TLS_CERT", ""),
+		TLSKey:              env("KERN_TLS_KEY", ""),
 		DatabaseURL:         env("KERN_DATABASE_URL", "postgres://kern:kern@localhost:5432/kern?sslmode=disable"),
 		BlobDir:             env("KERN_BLOB_DIR", "/var/lib/kern/blobs"),
 		SessionSecret:       env("KERN_SESSION_SECRET", ""),
@@ -157,6 +167,8 @@ func Load() (*Config, error) {
 		OIDCSSODefaultRole:  strings.ToLower(env("KERN_OIDC_DEFAULT_ROLE", "member")),
 		OIDCSSOJIT:          boolEnv("KERN_OIDC_JIT", false),
 		AllowOrgCreate:      boolEnv("KERN_ALLOW_ORG_CREATE", true),
+		OrgBlobQuotaMB:      int64Env("KERN_ORG_BLOB_QUOTA_MB", 0),
+		OrgMaxRunsPerHour:   integer("KERN_ORG_MAX_RUNS_PER_HOUR", 0),
 		GitHub: GitHubConfig{
 			AppID:         env("KERN_GITHUB_APP_ID", ""),
 			PrivateKeyPEM: strings.ReplaceAll(env("KERN_GITHUB_APP_PRIVATE_KEY", ""), `\n`, "\n"),
@@ -225,6 +237,22 @@ func Load() (*Config, error) {
 		} else {
 			return nil, fmt.Errorf("KERN_SECRET_KEY must be exactly 32 bytes (AES-256)")
 		}
+	}
+	if (cfg.TLSCert == "") != (cfg.TLSKey == "") {
+		return nil, fmt.Errorf("KERN_TLS_CERT and KERN_TLS_KEY must be set together")
+	}
+	if cfg.TLSCert != "" {
+		for key, path := range map[string]string{"KERN_TLS_CERT": cfg.TLSCert, "KERN_TLS_KEY": cfg.TLSKey} {
+			if _, err := os.Stat(path); err != nil {
+				return nil, fmt.Errorf("%s: %w", key, err)
+			}
+		}
+	}
+	if cfg.OrgBlobQuotaMB < 0 {
+		return nil, fmt.Errorf("KERN_ORG_BLOB_QUOTA_MB must be >= 0")
+	}
+	if cfg.OrgMaxRunsPerHour < 0 {
+		return nil, fmt.Errorf("KERN_ORG_MAX_RUNS_PER_HOUR must be >= 0")
 	}
 	if cfg.BootstrapEmail == "" {
 		cfg.BootstrapEmail = "admin@kern.local"

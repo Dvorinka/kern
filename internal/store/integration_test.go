@@ -57,7 +57,7 @@ func testStore(t testing.TB) (*Store, context.Context) {
 	for _, table := range []string{
 		"test_results", "steps", "job_leases", "jobs", "artifacts", "cache_entries",
 		"releases", "workflow_runs", "workflow_versions", "workflow_version_bodies", "workflows", "runners",
-		"webhook_deliveries",
+		"webhook_deliveries", "login_attempts",
 		// Membership rows are reset too: role mutations in one test (e.g.
 		// demoting the bootstrap owner) must not leak into the next, and
 		// Bootstrap's ON CONFLICT DO NOTHING cannot restore a changed role.

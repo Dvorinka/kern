@@ -27,7 +27,7 @@ func (s *Server) login(c *gin.Context) {
 		return
 	}
 	key := c.ClientIP() + "|" + strings.ToLower(req.Email)
-	if !s.limiter.allow(key) {
+	if !s.limiter.allow(c.Request.Context(), key) {
 		fail(c, http.StatusTooManyRequests, "rate_limited", "too many login attempts; try again later")
 		return
 	}
@@ -36,7 +36,7 @@ func (s *Server) login(c *gin.Context) {
 		s.invalidCredentials(c, err, key)
 		return
 	}
-	s.limiter.reset(key)
+	s.limiter.reset(c.Request.Context(), key)
 
 	token, hash, err := auth.NewToken("")
 	if err != nil {
@@ -71,7 +71,7 @@ func (s *Server) cliToken(c *gin.Context) {
 		return
 	}
 	key := c.ClientIP() + "|" + strings.ToLower(req.Email)
-	if !s.limiter.allow(key) {
+	if !s.limiter.allow(c.Request.Context(), key) {
 		fail(c, http.StatusTooManyRequests, "rate_limited", "too many login attempts; try again later")
 		return
 	}
@@ -80,7 +80,7 @@ func (s *Server) cliToken(c *gin.Context) {
 		s.invalidCredentials(c, err, key)
 		return
 	}
-	s.limiter.reset(key)
+	s.limiter.reset(c.Request.Context(), key)
 	if req.Name == "" {
 		req.Name = "kern-cli"
 	}
@@ -119,7 +119,7 @@ func (s *Server) invalidCredentials(c *gin.Context, err error, key string) {
 		s.internalError(c, err)
 		return
 	}
-	s.limiter.record(key)
+	s.limiter.record(c.Request.Context(), key)
 	fail(c, http.StatusUnauthorized, "invalid_credentials", "email or password is incorrect")
 }
 

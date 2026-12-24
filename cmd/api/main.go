@@ -123,6 +123,7 @@ func run() int {
 	orch.NotifyRetention = cfg.NotifyRetention
 	orch.WorkflowVersionRetention = cfg.WorkflowVersionRetention
 	orch.TestResultsRetention = cfg.TestResultsRetention
+	orch.OrgMaxRunsPerHour = cfg.OrgMaxRunsPerHour
 	orch.Blobs = blobStore
 	srv := api.New(cfg, st, orch, blobStore, cipher, log)
 	orch.NotifySweep = srv.DeliverNotifyBatch
@@ -134,8 +135,9 @@ func run() int {
 	httpServer := &http.Server{Addr: cfg.HTTPAddr, Handler: srv.Engine, ReadHeaderTimeout: 10 * time.Second}
 	errCh := make(chan error, 1)
 	go func() {
-		log.Info("kern api listening", zap.String("addr", cfg.HTTPAddr), zap.String("env", cfg.Env), zap.String("version", version.Version))
-		if serveErr := httpServer.ListenAndServe(); serveErr != nil && !errors.Is(serveErr, http.ErrServerClosed) {
+		log.Info("kern api listening", zap.String("addr", cfg.HTTPAddr), zap.Bool("tls", cfg.TLSCert != ""),
+			zap.String("env", cfg.Env), zap.String("version", version.Version))
+		if serveErr := listenAndServe(httpServer, cfg); serveErr != nil && !errors.Is(serveErr, http.ErrServerClosed) {
 			errCh <- serveErr
 		}
 	}()
@@ -152,6 +154,18 @@ func run() int {
 	defer shutdownCancel()
 	_ = httpServer.Shutdown(shutdownCtx)
 	return 0
+}
+
+// listenAndServe serves HTTP by default and switches to native TLS only when
+// both KERN_TLS_CERT and KERN_TLS_KEY are configured.
+func listenAndServe(httpServer *http.Server, cfg *config.Config) error {
+	if (cfg.TLSCert == "") != (cfg.TLSKey == "") {
+		return fmt.Errorf("KERN_TLS_CERT and KERN_TLS_KEY must be set together")
+	}
+	if cfg.TLSCert != "" {
+		return httpServer.ListenAndServeTLS(cfg.TLSCert, cfg.TLSKey)
+	}
+	return httpServer.ListenAndServe()
 }
 
 func schedulerLoop(ctx context.Context, cfg *config.Config, orch *orchestrator.Orchestrator, log *zap.Logger) {

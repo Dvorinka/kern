@@ -64,7 +64,11 @@ type Orchestrator struct {
 	// TestResultsRetention drops test_results rows older than this
 	// (KERN_TEST_RESULTS_RETENTION). Zero disables pruning.
 	TestResultsRetention time.Duration
-	lastRetentionSweep   time.Time
+	// OrgMaxRunsPerHour caps new runs per organization per rolling hour
+	// (KERN_ORG_MAX_RUNS_PER_HOUR). Zero disables the cap.
+	OrgMaxRunsPerHour  int
+	lastRetentionSweep time.Time
+	lastLoginSweep     time.Time
 	// BlobMinFreePercent keeps this share of the blob filesystem free by
 	// evicting least-recently-used cache entries fleet-wide
 	// (KERN_BLOB_MIN_FREE_PERCENT). Zero disables it.
@@ -412,6 +416,9 @@ func (o *Orchestrator) StartRun(ctx context.Context, p store.CreateRunParams) (s
 			return store.Run{}, err
 		}
 	}
+	if p.MaxRunsPerHour == 0 && o.OrgMaxRunsPerHour > 0 {
+		p.MaxRunsPerHour = o.OrgMaxRunsPerHour
+	}
 	run, err := o.Store.CreateRun(ctx, p, seeds)
 	if err != nil {
 		return store.Run{}, err
@@ -596,6 +603,16 @@ func (o *Orchestrator) runMaintenance(ctx context.Context) {
 		if o.BlobMinFreePercent > 0 && time.Since(o.lastDiskCheck) > time.Minute {
 			o.lastDiskCheck = time.Now()
 			o.relieveDiskPressure(ctx)
+		}
+	}
+	// Login failure buckets are short-lived; prune old rows hourly regardless
+	// of the operator retention toggles.
+	if time.Since(o.lastLoginSweep) > time.Hour {
+		o.lastLoginSweep = time.Now()
+		if n, err := o.Store.PruneLoginAttempts(ctx, 24*time.Hour); err != nil {
+			o.Log.Error("prune login attempts", zap.Error(err))
+		} else if n > 0 {
+			o.Log.Info("login rate-limit buckets pruned", zap.Int64("rows", n))
 		}
 	}
 	// One clock for every hourly prune. Log pruning used to stamp the clock

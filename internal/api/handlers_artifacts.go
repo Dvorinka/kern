@@ -42,8 +42,17 @@ func (s *Server) uploadArtifact(c *gin.Context) {
 		s.internalError(c, err)
 		return
 	}
-	a, err := s.Store.CreateArtifactIfQuota(c.Request.Context(), job.RunID, job.ID,
-		name, key, size, sha, s.artifactQuotaBytes(c, job.RunID), retention)
+	var orgQuota int64
+	if s.Cfg != nil && s.Cfg.OrgBlobQuotaMB > 0 {
+		orgQuota = s.Cfg.OrgBlobQuotaMB << 20
+	}
+	a, err := s.Store.CreateArtifactIfQuotas(c.Request.Context(), job.RunID, job.ID,
+		name, key, size, sha, s.artifactQuotaBytes(c, job.RunID), orgQuota, retention)
+	if errors.Is(err, store.ErrOrgBlobQuota) {
+		_ = s.blobStore(c.Request.Context()).Delete(key)
+		fail(c, http.StatusRequestEntityTooLarge, "org_blob_quota_exceeded", "organization blob quota exceeded")
+		return
+	}
 	if errors.Is(err, store.ErrArtifactQuota) {
 		_ = s.blobStore(c.Request.Context()).Delete(key)
 		fail(c, http.StatusRequestEntityTooLarge, "quota_exceeded", "artifact quota exceeded")
