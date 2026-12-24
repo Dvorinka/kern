@@ -7,6 +7,16 @@ versions follow [SemVer](https://semver.org/) — minor bumps for features, patc
 
 ### Changed
 
+- Added cache-aware runner placement and an optional warm standby pool
+  (`R4.3`). `FinishJob` records recent `(runner_id, project_id)` affinity
+  (migration `0055_runner_affinity.sql`) and `ClaimJob` uses it as a soft
+  tiebreak among equally utilized, eligible peers without suppressing claims
+  when the warm peer is busy, draining or paused. `KERN_RUNNER_WARM_POOL=N`
+  (default `0` off) keeps up to `N` pre-created `KERN_DEFAULT_IMAGE`
+  containers (`sleep infinity`) for `trusted`/`protected` docker jobs,
+  resets each on borrow and destroys it after the job (single-use; never
+  reused or served to `fork`/`pull_request`). Updated `.env.example`,
+  `docs/compatibility.md`, and `docs/runner-contract.md`.
 - Privileged docker jobs now default to a per-job bridge network with
   `host.docker.internal:host-gateway` and the docker socket still mounted.
   Port-declaring service containers share the job container netns

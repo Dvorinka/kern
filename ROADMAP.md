@@ -21,12 +21,12 @@ below in order, verifying each task before marking it `[x]`.
 | Phase 1 | P0 | Production reliability, hot-path DB/scheduler bottlenecks, RBAC & tooling hygiene | 7 (`R1.1`..`R1.7`) | 7/7 | Done |
 | Phase 2 | P1 | OpenAPI frontend migration, missing UI surfaces & Playwright E2E | 3 (`R2.1`..`R2.3`) | 3/3 | Done |
 | Phase 3 | P1 | GitHub Actions compatibility completion | 6 (`R3.1`..`R3.6`) | 6/6 | Done |
-| Phase 4 | P1 | Performance, parallelism & distributed storage (M6 completion) | 5 (`R4.1`..`R4.5`) | 2/5 | In progress |
+| Phase 4 | P1 | Performance, parallelism & distributed storage (M6 completion) | 5 (`R4.1`..`R4.5`) | 3/5 | In progress |
 | Phase 5 | P1 | Auto-healing, rolling fleet updates & flaky test intelligence | 4 (`R5.1`..`R5.4`) | 0/4 | Not started |
 | Phase 6 | P2 | Publishing, releases & deployment engine (M7 completion) | 3 (`R6.1`..`R6.3`) | 0/3 | Not started |
 | Phase 7 | P2 | Enterprise auth, multi-org, HA & observability (M8 completion) | 4 (`R7.1`..`R7.4`) | 0/4 | Not started |
 | Phase 8 | P2 | Agentic CI superpowers & `v1.0.0` release gate | 4 (`R8.1`..`R8.4`) | 0/4 | Not started |
-| **Total** | - | - | **36 tasks** | **18/36** | **50%** |
+| **Total** | - | - | **36 tasks** | **19/36** | **53%** |
 
 ## Execution Rules
 
@@ -477,11 +477,11 @@ Closes every remaining tracked gap in [docs/compatibility.md](docs/compatibility
 - **Guardrails / Non-Goals:** Never attach `fork` or `pull_request` jobs to `host.docker.internal` or mount `/var/run/docker.sock`.
 - **Verified:** `go test -race ./internal/runner -count=1`; `go build ./... && go vet ./...`; `go test ./... -count=1`; `go test ./migrations -count=1`; `docsync check --baseline .docsync-baseline.txt`. No migration required: runner networking is runner-local.
 
-### [ ] R4.3 - Cache-aware runner placement and optional warm standby container pool (Priority: P1)
+### [x] R4.3 - Cache-aware runner placement and optional warm standby container pool (Priority: P1)
 - **Depends on:** `R1.1`, `R4.1`
 - **Why / Problem:** M6 requires cache-aware placement and warm runner pools to eliminate cold setup overhead.
 - **Files & Symbols:**
-  - `migrations/0053_runner_affinity.sql` (new)
+  - `migrations/0055_runner_affinity.sql` (new)
   - `internal/store/jobs.go` (`ClaimJob`)
   - `internal/store/runners.go` (`Heartbeat` / `runner_project_affinity` upsert on finish)
   - `internal/runner/warmpool.go` (new)
@@ -496,6 +496,7 @@ Closes every remaining tracked gap in [docs/compatibility.md](docs/compatibility
   - Runner unit test verifies warm pool never serves `fork`/`pull_request` jobs and cleans up cleanly on shutdown.
   - Run `KERN_TEST_DATABASE_URL=... go test -race ./internal/store ./internal/runner -count=1`.
 - **Guardrails / Non-Goals:** NEVER reuse executed containers across jobs; pre-warmed containers are single-use only.
+- **Verified:** `KERN_TEST_DATABASE_URL=... go test -race ./internal/store ./internal/runner -count=1`; `KERN_TEST_MIGRATIONS_URL=... go test ./migrations -count=1`; `go build ./... && go vet ./...`; `KERN_TEST_DATABASE_URL=... go test ./... -count=1`; `docsync check --baseline .docsync-baseline.txt`.
 
 ### [ ] R4.4 - Streaming S3 log-append part manifests and HA `ghcache` chunked uploads (Priority: P1)
 - **Depends on:** None
@@ -503,7 +504,7 @@ Closes every remaining tracked gap in [docs/compatibility.md](docs/compatibility
 - **Files & Symbols:**
   - `internal/blobs/s3.go` (`Append`, `ReadFrom`, `Open`, `Delete`, mutex map cleanup)
   - `internal/api/handlers_ghcache.go`
-  - `migrations/0054_ghcache_ha_uploads.sql` (if storing upload session state in Postgres)
+  - `migrations/0056_ghcache_ha_uploads.sql` (if storing upload session state in Postgres)
   - `internal/blobs/s3_live_test.go`
   - `docs/production.md`, `docs/architecture.md`
 - **Implementation Specification:**

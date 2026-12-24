@@ -153,6 +153,28 @@ uid 1000, `--cap-drop ALL`, `no-new-privileges`, `--read-only`, `/tmp` and
 builds and sock mounts are trusted-tier features. Steps run under
 `bash -eo pipefail`.
 
+## Cache-aware placement and warm standby pool
+
+`ClaimJob` uses each runner's most recent completed job per project as a soft
+placement tiebreak. `FinishJob` upserts `(runner_id, project_id, last_job_at)`
+into `runner_project_affinity`; among eligible peers at the same free-slot
+ratio, within the CPU margin and with no memory-headroom winner, the peer
+that ran the same project most recently wins the claim so its local
+`_cache/_repos` mirrors and BuildKit layers stay warm. A busy, draining or
+paused warm peer never suppresses another runner's claim.
+
+`KERN_RUNNER_WARM_POOL=N` (default `0`, off) keeps up to `N` idle containers
+of `KERN_DEFAULT_IMAGE` pre-created with `sleep infinity` for `trusted` and
+`protected` docker jobs. On borrow, the per-slot `/github/cmd`, workspace and
+work-root files are reset in place and the container joins the job's bridge
+network. Pre-warmed containers are single-use: cleanup destroys the container
+after job completion and it is never returned to the pool or reused across
+jobs. `fork` and `pull_request` runs never borrow a warm container. Jobs with
+services, per-job `KERN_JOB_MEMORY`/`KERN_JOB_CPUS` overrides,
+`KERN_RUNNER_HOST_NET=1`, host execution or a non-matching image fall back to
+a fresh container. Runner shutdown removes every idle warm container and its
+slot work directory.
+
 ## Image pulls and metadata cache
 
 `KERN_RUNNER_PULL_POLICY` controls job and service image pulls:

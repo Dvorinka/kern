@@ -313,6 +313,29 @@ func (s *Store) ClaimJob(ctx context.Context, runnerID uuid.UUID, lease time.Dur
 							OR (ABS(COALESCE(o.cpu_percent, 100) - COALESCE(me_f.cpu_percent, 100)) <= $3
 								AND o.mem_pct IS NOT NULL AND me_f.mem_pct IS NOT NULL
 								AND o.mem_pct < me_f.mem_pct - $3)
+							-- Cache-aware placement: when every utilization
+							-- tiebreak above is a wash, prefer the eligible
+							-- peer whose most recent job was the same project
+							-- (warm local cache, mirrors, BuildKit layers).
+							-- Still only reached for a peer with a free slot,
+							-- unpaused, online and non-draining.
+							OR (
+								COALESCE(o.cpu_percent, 100) >= COALESCE(me_f.cpu_percent, 100) - $3
+								AND NOT (
+									o.mem_pct IS NOT NULL AND me_f.mem_pct IS NOT NULL
+									AND o.mem_pct < me_f.mem_pct - $3
+								)
+								AND EXISTS (
+									SELECT 1 FROM runner_project_affinity wa
+									WHERE wa.runner_id = o.id
+									  AND wa.project_id = r.project_id
+									  AND wa.last_job_at > COALESCE((
+										SELECT ma.last_job_at FROM runner_project_affinity ma
+										WHERE ma.runner_id = me_f.id
+										  AND ma.project_id = r.project_id
+									  ), '-infinity'::timestamptz)
+								)
+							)
 						))
 				  )
 			  )
@@ -574,7 +597,7 @@ func (s *Store) FinishJob(ctx context.Context, runnerID, jobID uuid.UUID, conclu
 	}
 	defer tx.Rollback(ctx)
 
-	var orgID uuid.UUID
+	var orgID, projectID uuid.UUID
 	err = tx.QueryRow(ctx, `
 		WITH done AS (
 			UPDATE jobs SET
@@ -589,11 +612,11 @@ func (s *Store) FinishJob(ctx context.Context, runnerID, jobID uuid.UUID, conclu
 			WHERE id = $1 AND runner_id = $2 AND status = 'in_progress'
 			RETURNING id, run_id
 		)
-		SELECT done.id, p.org_id
+		SELECT done.id, p.org_id, p.id
 		FROM done
 		JOIN workflow_runs r ON r.id = done.run_id
 		JOIN projects p ON p.id = r.project_id`,
-		jobID, runnerID, conclusion, errMsg, outputsJSON, metrics, classification).Scan(&jobID, &orgID)
+		jobID, runnerID, conclusion, errMsg, outputsJSON, metrics, classification).Scan(&jobID, &orgID, &projectID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
 	}
@@ -602,6 +625,15 @@ func (s *Store) FinishJob(ctx context.Context, runnerID, jobID uuid.UUID, conclu
 	}
 	if _, err := tx.Exec(ctx, `
 		UPDATE job_leases SET released_at = now() WHERE job_id = $1 AND released_at IS NULL`, jobID); err != nil {
+		return false, err
+	}
+	// Remember which project this runner just warmed so ClaimJob's
+	// cache-aware tiebreak prefers it for the project's next job.
+	if _, err := tx.Exec(ctx, `
+		INSERT INTO runner_project_affinity (runner_id, project_id, last_job_at)
+		VALUES ($1, $2, now())
+		ON CONFLICT (runner_id, project_id)
+		DO UPDATE SET last_job_at = EXCLUDED.last_job_at`, runnerID, projectID); err != nil {
 		return false, err
 	}
 	depStatus := "failure"

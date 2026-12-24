@@ -174,6 +174,14 @@ type executor struct {
 
 	jobID     string
 	container string
+	// warmPool is the agent's optional standby pool; warmWorkRoot/warmWS are
+	// set only when this job borrowed a pre-warmed single-use container.
+	warm         *warmPool
+	warmWorkRoot string
+	warmWS       string
+	// baseWorkRoot is the standard per-job dir created before prepare; when a
+	// warm slot is borrowed cleanup removes it alongside the warm slot root.
+	baseWorkRoot string
 	// metrics accumulates docker stats peaks while the job container runs;
 	// nil on the host executor and before the sampler starts (#134).
 	metrics *jobMetrics
@@ -300,27 +308,8 @@ func newJobExecutor(cfg Config, c *client, claim *Claim, secretMap, varMap map[s
 		return nil, fmt.Errorf("job id is empty")
 	}
 	workRoot := filepath.Join(cfg.WorkRoot, id)
-	for _, dir := range []string{"workspace", "cmd", "scripts", "actions", "home", "tmp"} {
-		p := filepath.Join(workRoot, dir)
-		if err := os.MkdirAll(p, 0o755); err != nil {
-			return nil, fmt.Errorf("create %s dir: %w", dir, err)
-		}
-		if dir == "scripts" || dir == "actions" {
-			continue // mounted read-only
-		}
-		// Job containers run as uid 1000; MkdirAll honours umask, so chmod
-		// explicitly. Docker Desktop's uid mapping hid this on dev machines.
-		if err := os.Chmod(p, 0o777); err != nil {
-			return nil, fmt.Errorf("chmod %s dir: %w", dir, err)
-		}
-	}
-	// File-command targets exist before any step runs so non-shell executors
-	// (JavaScript and Docker actions) find them already present; containers
-	// run as uid 1000 so the files must be world-writable.
-	for _, f := range []string{"GITHUB_ENV", "PATH_LINES", "GITHUB_OUTPUT", "STEP_SUMMARY", "GITHUB_STATE"} {
-		p := filepath.Join(workRoot, "cmd", f)
-		_ = os.WriteFile(p, nil, 0o666)
-		_ = os.Chmod(p, 0o666)
+	if err := initExecutorWorkRoot(workRoot); err != nil {
+		return nil, err
 	}
 	// The persistent runner cache survives cleanup(); tool caches pointed at
 	// it (GOMODCACHE, npm, pip) make warm runs skip network fetches entirely.
@@ -365,6 +354,7 @@ func newJobExecutor(cfg Config, c *client, claim *Claim, secretMap, varMap map[s
 		cfg: cfg, c: c, claim: claim, secrets: secretMap, vars: varMap, log: log, logMask: logMask,
 		jobID:          claim.Job.ID,
 		container:      fmt.Sprintf("kern-job-%s-%d", id, claim.Job.Attempt),
+		baseWorkRoot:   workRoot,
 		enc:            newEnvBuilder(claim, secretMap),
 		stepResults:    map[string]*stepOutcome{},
 		stop:           make(chan struct{}),
@@ -373,9 +363,82 @@ func newJobExecutor(cfg Config, c *client, claim *Claim, secretMap, varMap map[s
 	}, nil
 }
 
+// initExecutorWorkRoot prepares the standard per-job work-root layout. Warm
+// slots call it too so a borrowed container sees the same directory shape.
+func initExecutorWorkRoot(workRoot string) error {
+	for _, dir := range []string{"workspace", "cmd", "scripts", "actions", "home", "tmp"} {
+		p := filepath.Join(workRoot, dir)
+		if err := os.MkdirAll(p, 0o755); err != nil {
+			return fmt.Errorf("create %s dir: %w", dir, err)
+		}
+		if dir == "scripts" || dir == "actions" {
+			continue // mounted read-only
+		}
+		// Job containers run as uid 1000; MkdirAll honours umask, so chmod
+		// explicitly. Docker Desktop's uid mapping hid this on dev machines.
+		if err := os.Chmod(p, 0o777); err != nil {
+			return fmt.Errorf("chmod %s dir: %w", dir, err)
+		}
+	}
+	// File-command targets exist before any step runs so non-shell executors
+	// (JavaScript and Docker actions) find them already present; containers
+	// run as uid 1000 so the files must be world-writable.
+	for _, f := range []string{"GITHUB_ENV", "PATH_LINES", "GITHUB_OUTPUT", "STEP_SUMMARY", "GITHUB_STATE"} {
+		p := filepath.Join(workRoot, "cmd", f)
+		_ = os.WriteFile(p, nil, 0o666)
+		_ = os.Chmod(p, 0o666)
+	}
+	return nil
+}
+
+// resetExecutorWorkRoot clears a warm slot in place: the container bind
+// mounts point at these directory inodes, so contents are removed without
+// unlinking the mounted roots themselves.
+func resetExecutorWorkRoot(workRoot string) error {
+	for _, dir := range []string{"workspace", "cmd", "scripts", "actions", "home", "tmp"} {
+		p := filepath.Join(workRoot, dir)
+		if err := os.MkdirAll(p, 0o755); err != nil {
+			return err
+		}
+		entries, err := os.ReadDir(p)
+		if err != nil {
+			return err
+		}
+		for _, e := range entries {
+			if err := os.RemoveAll(filepath.Join(p, e.Name())); err != nil {
+				return err
+			}
+		}
+	}
+	entries, err := os.ReadDir(workRoot)
+	if err != nil {
+		return err
+	}
+	keep := map[string]bool{
+		"workspace": true, "cmd": true, "scripts": true,
+		"actions": true, "home": true, "tmp": true, "event.json": true,
+	}
+	for _, e := range entries {
+		if keep[e.Name()] {
+			continue
+		}
+		if err := os.RemoveAll(filepath.Join(workRoot, e.Name())); err != nil {
+			return err
+		}
+	}
+	if err := initExecutorWorkRoot(workRoot); err != nil {
+		return err
+	}
+	// Truncate in place: event.json is also bind-mounted into the container.
+	return os.WriteFile(filepath.Join(workRoot, "event.json"), nil, 0o644)
+}
+
 func sanitizeID(id string) string { return nonIDRe.ReplaceAllString(id, "-") }
 
 func (e *executor) workRoot() string {
+	if e.warmWorkRoot != "" {
+		return e.warmWorkRoot
+	}
 	return filepath.Join(e.cfg.WorkRoot, sanitizeID(e.claim.Job.ID))
 }
 
@@ -387,6 +450,9 @@ func (e *executor) workRoot() string {
 // rewrites it mid-run and the daemon mounts the wrong (or a wiped)
 // workspace.
 func (e *executor) wsContainer() string {
+	if e.warmWS != "" {
+		return e.warmWS
+	}
 	if e.privileged() {
 		return "/github/workspaces/" + sanitizeID(e.claim.Job.ID)
 	}
@@ -708,6 +774,9 @@ func (e *executor) startContainer(ctx context.Context) error {
 	if e.privileged() {
 		e.ensureBuildxBuilder(ctx)
 	}
+	if e.tryStartWarm(ctx) {
+		return nil
+	}
 	meta := e.imageMetadata(ctx)
 	workRoot := e.workRoot()
 	// GITHUB_EVENT_PATH: third-party actions read github.event.* from this
@@ -843,11 +912,18 @@ func (e *executor) startContainer(ctx context.Context) error {
 	if err := e.docker(ctx, "start", e.container); err != nil {
 		return err
 	}
+	e.finishContainerStart(ctx, meta, strings.TrimSpace(string(out)))
+	return nil
+}
+
+// finishContainerStart publishes container identity, picks the shell and
+// applies privileged post-start setup. Shared by fresh and warm containers.
+func (e *executor) finishContainerStart(ctx context.Context, meta imageMetadata, containerID string) {
 	// The container ID is the only handle a step has for docker-network
 	// fixtures that must join the job netns — persist it like a
 	// $GITHUB_ENV write so every later step and `env.` expression sees it.
-	if id := strings.TrimSpace(string(out)); id != "" {
-		e.enc.persistKV("KERN_JOB_CONTAINER_ID", id)
+	if containerID != "" {
+		e.enc.persistKV("KERN_JOB_CONTAINER_ID", containerID)
 		e.enc.persistKV("KERN_JOB_CONTAINER", e.container)
 	}
 	e.shell = "/bin/sh"
@@ -876,7 +952,47 @@ func (e *executor) startContainer(ctx context.Context) error {
 			}
 		}
 	}
-	return nil
+}
+
+// tryStartWarm borrows a pre-warmed single-use container for an eligible
+// trusted job. It resets the slot work root, attaches the per-job bridge and
+// refreshes the event payload. Failures fall back to a fresh container.
+func (e *executor) tryStartWarm(ctx context.Context) bool {
+	if e.warm == nil || e.host || e.cfg.Local || e.cfg.HostNet || !e.privileged() {
+		return false
+	}
+	if !warmClaimEligible(e.claim) || e.claim.Job.Image != e.warm.image {
+		return false
+	}
+	wc := e.warm.borrow(ctx, e.claim)
+	if wc == nil {
+		return false
+	}
+	if e.privilegedBridgeJob() {
+		if err := e.docker(ctx, "network", "connect", e.serviceNet(), wc.name); err != nil {
+			e.log.Warn("warm container network attach failed; using fresh container",
+				zap.String("container", wc.name), zap.Error(err))
+			e.warm.destroy(wc)
+			return false
+		}
+	}
+	oldContainer, oldWS := e.container, e.warmWS
+	e.container = wc.name
+	e.warmWorkRoot = wc.workRoot
+	e.warmWS = wc.ws
+	e.eventPayload = e.eventPayloadMap()
+	if _, err := e.writeEventPayload(); err != nil {
+		e.log.Warn("warm container event payload failed; using fresh container", zap.Error(err))
+		e.warm.destroy(wc)
+		e.container = oldContainer
+		e.warmWorkRoot = ""
+		e.warmWS = oldWS
+		return false
+	}
+	meta := e.imageMetadata(ctx)
+	e.imagePath = meta.Path
+	e.finishContainerStart(ctx, meta, wc.id)
+	return true
 }
 
 // jobEnv is the environment every step sees, expressed mode-aware: container
@@ -1600,6 +1716,9 @@ func (e *executor) cleanup() {
 		e.stopServices(ctx)
 	}
 	_ = os.RemoveAll(e.workRoot())
+	if e.baseWorkRoot != "" && e.baseWorkRoot != e.workRoot() {
+		_ = os.RemoveAll(e.baseWorkRoot)
+	}
 	if !e.cfg.Local && !e.host && e.privileged() && dirExists("/github") {
 		_ = os.Remove(filepath.Join("/github", "workspaces", sanitizeID(e.claim.Job.ID)))
 	}

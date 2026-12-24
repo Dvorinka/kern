@@ -80,6 +80,12 @@ type Config struct {
 	// (KERN_RUNNER_HOST_NET=1). Default false runs each privileged job on its
 	// own per-job bridge so service-backed jobs do not serialize on host ports.
 	HostNet bool
+	// WarmPool keeps up to this many idle containers of WarmPoolImage
+	// pre-created for trusted jobs (KERN_RUNNER_WARM_POOL, default 0=off).
+	WarmPool int
+	// WarmPoolImage is the image pre-warmed by the pool (KERN_DEFAULT_IMAGE;
+	// default ubuntu:24.04).
+	WarmPoolImage string
 	// ActionsPreseed lists owner/repo@ref remote actions warmed into the
 	// persistent _actions cache at startup and hourly
 	// (KERN_ACTIONS_PRESEED, comma-separated). Nil means the built-in
@@ -221,6 +227,9 @@ type Agent struct {
 	toolsetTicks int
 	dockerOnce   sync.Once
 	dockerOKV    bool
+	// warmPool is non-nil when KERN_RUNNER_WARM_POOL > 0; started and closed
+	// by Run on docker-executor agents.
+	warmPool *warmPool
 }
 
 // toolsetHealCooldown bounds retries of an unchanged missing set. A sweep
@@ -237,6 +246,9 @@ func New(cfg Config, log *zap.Logger) *Agent {
 	}
 	a := &Agent{cfg: cfg, log: log, pruneCh: make(chan struct{}, 1)}
 	a.lastActivity.Store(time.Now().UnixNano())
+	if cfg.WarmPool > 0 {
+		a.warmPool = newWarmPool(cfg, log)
+	}
 	return a
 }
 
@@ -486,6 +498,10 @@ func (a *Agent) Run(ctx context.Context) error {
 	}
 	if a.executor() == "docker" {
 		a.ensureCacheMountLink()
+		if a.warmPool != nil {
+			a.warmPool.start(ctx)
+			defer a.warmPool.close()
+		}
 		if a.cfg.ImageMaxAge > 0 {
 			wg.Add(1)
 			go func() {
@@ -1053,6 +1069,7 @@ func (a *Agent) runSteps(ctx context.Context, log *zap.Logger, claim *Claim) (st
 		return "", nil, nil, err
 	}
 	exec.sweepOrphans = func(ctx context.Context) { a.sweepOrphanServices(ctx) }
+	exec.warm = a.warmPool
 	a.envMu.RLock()
 	exec.runnerEnv = a.envOverrides
 	a.envMu.RUnlock()
