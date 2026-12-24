@@ -819,6 +819,7 @@ func TestTenantIsolationExhaustiveREST(t *testing.T) {
 		{route: "GET /api/v1/instance/update", path: api + "/instance/update", auth: "session", want: 200},
 		{route: "GET /api/v1/geo/reverse", path: api + "/geo/reverse?lat=999&lon=0", auth: "session", want: 400},
 		{route: "GET /api/v1/metrics", path: api + "/metrics", auth: "session", want: 200},
+		{route: "GET /api/v1/events/stream", path: api + "/events/stream?once=1", auth: "session", want: 200},
 		{route: "POST /api/v1/mcp", path: api + "/mcp", auth: "session", want: 200,
 			body: map[string]any{"jsonrpc": "2.0", "id": 1, "method": "ping"}},
 		{route: "GET /api/v1/mcp", path: api + "/mcp", auth: "session", want: 400},
@@ -840,6 +841,8 @@ func TestTenantIsolationExhaustiveREST(t *testing.T) {
 		{route: "GET /api/v1/exec/:id", path: api + "/exec/" + A.exec.ID.String(), auth: "session", want: 404},
 		{route: "POST /api/v1/exec/:id/stdin", path: api + "/exec/" + A.exec.ID.String() + "/stdin?eof=1",
 			auth: "session", want: 404},
+		{route: "POST /api/v1/exec/:id/resize", path: api + "/exec/" + A.exec.ID.String() + "/resize",
+			auth: "session", want: 404, body: map[string]any{"cols": 120, "rows": 40}},
 		{route: "DELETE /api/v1/exec/:id", path: api + "/exec/" + A.exec.ID.String(), auth: "session", want: 404},
 
 		// Secrets, vars, artifacts.
@@ -1195,6 +1198,7 @@ func TestTenantIsolationExhaustiveMCP(t *testing.T) {
 		{"kern_optimize_project", map[string]any{"project": A.project.Slug}, true},
 		{"kern_list_flakes", map[string]any{"project": A.project.Slug}, true},
 		{"kern_exec_job", map[string]any{"job_id": A.job.ID.String(), "command": "id"}, true},
+		{"kern_exec_repro", map[string]any{"project": A.project.Slug, "patch_diff": "--- a/x\n+++ b/x\n@@ -1 +1 @@\n-a\n+b\n", "command": "true"}, true},
 		{"kern_mint_agent_token", map[string]any{"name": "iso-agent-token"}, false},
 	}
 	for _, p := range probes {

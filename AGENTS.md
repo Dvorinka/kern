@@ -14,7 +14,7 @@ Settled architecture (authoritative - supersedes earlier notes in `project.md`):
 | Layer | Actual Implementation |
 | --- | --- |
 | Backend | Go 1.27, modular monolith, Gin, `zap`, CGO-free binaries |
-| Database | PostgreSQL 16+, `pgx/v5` hand-written store (`MaxConns=32`), versioned `goose` SQL migrations (`0001`..`0066`) |
+| Database | PostgreSQL 16+, `pgx/v5` hand-written store (`MaxConns=32`), versioned `goose` SQL migrations (`0001`..`0067`) |
 | Queue | PostgreSQL only (`FOR UPDATE SKIP LOCKED`, leases, heartbeats, `not_before` retry backoff). No Redis/NATS |
 | Blob storage | `internal/blobs`: filesystem driver (`KERN_BLOB_DIR`) and S3/MinIO driver (`internal/blobs/s3.go`, streaming multipart `Put`, presigned transfers) |
 | Auth | Local argon2id passwords, HMAC-signed HttpOnly cookie sessions (`kern_session`), hashed API tokens (`kern_...`), hashed runner tokens (`kernr_...`). No Better Auth. Generic OIDC SSO (`internal/oidc/client.go`, `R7.1`) with discovery/JWKS rotation validation, org-bound `auth_identities`, optional JIT (`auth_source=oidc`), and local break-glass login |
@@ -69,7 +69,7 @@ Settled architecture (authoritative - supersedes earlier notes in `project.md`):
 3. **Secret safety:** Encrypt secrets with AES-256-GCM bound with AAD. Mask secrets server-side and runner-side (plus claim-time tokens and `::add-mask::`). Never return secret values in API responses, MCP outputs, logs, diagnoses, or audit entries.
 4. **No code execution in control plane:** `cmd/api` NEVER runs repository code or arbitrary commands. Workflows compile into a static `Plan`; runners only see a `ClaimedJob`.
 5. **Honest diagnostics:** Never silently ignore an unsupported GitHub Actions feature. Emit an explicit compile diagnostic (warning or error) and keep [docs/compatibility.md](docs/compatibility.md) honest. Never fake tests, stubs, or dead buttons.
-6. **Migrations (goose):** Schema changes happen ONLY via a new sequential numbered goose SQL file under `migrations/` (next free number is `0067`). Migrations are forward-only in production. Any plpgsql `$$` function body MUST be wrapped in `-- +goose StatementBegin` and `-- +goose StatementEnd` (`TestDollarQuotedBodiesUseStatementBlocks` enforces this).
+6. **Migrations (goose):** Schema changes happen ONLY via a new sequential numbered goose SQL file under `migrations/` (next free number is `0068`). Migrations are forward-only in production. Any plpgsql `$$` function body MUST be wrapped in `-- +goose StatementBegin` and `-- +goose StatementEnd` (`TestDollarQuotedBodiesUseStatementBlocks` enforces this).
 7. **OpenAPI contract:** Every route added or modified in `internal/api/api.go` MUST be updated in `openapi.yaml` (`TestOpenAPIRouteParity` fails CI otherwise). Regenerate `apps/web/src/lib/api.gen.ts` whenever `openapi.yaml` changes:
    ```sh
    cd apps/web && npx -y -p openapi-typescript@7.13.0 -p typescript@5.9.3 openapi-typescript ../../openapi.yaml -o src/lib/api.gen.ts

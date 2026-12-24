@@ -17,6 +17,9 @@ type ExecRequest struct {
 	JobID       uuid.UUID  `json:"job_id"`
 	Command     string     `json:"command"`
 	Interactive bool       `json:"interactive"`
+	TTY         bool       `json:"tty"`
+	TTYCols     int        `json:"tty_cols"`
+	TTYRows     int        `json:"tty_rows"`
 	State       string     `json:"state"` // pending | running | done | failed | cancelled
 	Error       string     `json:"error,omitempty"`
 	ExitCode    *int       `json:"exit_code"`
@@ -27,17 +30,17 @@ type ExecRequest struct {
 	FinishedAt  *time.Time `json:"finished_at"`
 }
 
-const execCols = `id, job_id, command, interactive, state, error, exit_code,
+const execCols = `id, job_id, command, interactive, tty, tty_cols, tty_rows, state, error, exit_code,
 	stdin_closed, created_by, created_at, started_at, finished_at`
 
 // execColsE is execCols table-qualified for the jobs join — bare names like
 // `error` are ambiguous there (jobs has its own error column).
-const execColsE = `e.id, e.job_id, e.command, e.interactive, e.state, e.error, e.exit_code,
+const execColsE = `e.id, e.job_id, e.command, e.interactive, e.tty, e.tty_cols, e.tty_rows, e.state, e.error, e.exit_code,
 	e.stdin_closed, e.created_by, e.created_at, e.started_at, e.finished_at`
 
 func scanExec(row pgx.Row) (ExecRequest, error) {
 	var e ExecRequest
-	err := row.Scan(&e.ID, &e.JobID, &e.Command, &e.Interactive, &e.State,
+	err := row.Scan(&e.ID, &e.JobID, &e.Command, &e.Interactive, &e.TTY, &e.TTYCols, &e.TTYRows, &e.State,
 		&e.Error, &e.ExitCode, &e.StdinClosed, &e.CreatedBy,
 		&e.CreatedAt, &e.StartedAt, &e.FinishedAt)
 	return e, err
@@ -46,10 +49,32 @@ func scanExec(row pgx.Row) (ExecRequest, error) {
 // CreateExec queues an exec request for a job. The caller has already
 // verified the job is in_progress on a docker-executor runner.
 func (s *Store) CreateExec(ctx context.Context, jobID uuid.UUID, command string, interactive bool, createdBy *uuid.UUID) (ExecRequest, error) {
+	return s.CreateExecTTY(ctx, jobID, command, interactive, false, createdBy)
+}
+
+// CreateExecTTY queues an exec request with optional PTY framing (R8.2).
+// Interactive line-mode remains the default; tty=true allocates a PTY inside
+// the job container and initializes it to 80x24 until resized.
+func (s *Store) CreateExecTTY(ctx context.Context, jobID uuid.UUID, command string, interactive, tty bool, createdBy *uuid.UUID) (ExecRequest, error) {
 	return scanExec(s.pool.QueryRow(ctx,
-		`INSERT INTO exec_requests (job_id, command, interactive, created_by)
-		 VALUES ($1, $2, $3, $4) RETURNING `+execCols,
-		jobID, command, interactive, createdBy))
+		`INSERT INTO exec_requests (job_id, command, interactive, tty, created_by)
+		 VALUES ($1, $2, $3, $4, $5) RETURNING `+execCols,
+		jobID, command, interactive, tty, createdBy))
+}
+
+// ResizeExec records the client terminal dimensions for a live exec session.
+// Pending/running sessions only; ErrNotFound when the session is terminal.
+func (s *Store) ResizeExec(ctx context.Context, execID uuid.UUID, cols, rows int) error {
+	tag, err := s.pool.Exec(ctx,
+		`UPDATE exec_requests SET tty_cols = $2, tty_rows = $3
+		  WHERE id = $1 AND state IN ('pending', 'running')`, execID, cols, rows)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrNotFound
+	}
+	return nil
 }
 
 // Exec returns one exec request.

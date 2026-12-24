@@ -25,8 +25,8 @@ below in order, verifying each task before marking it `[x]`.
 | Phase 5 | P1 | Auto-healing, rolling fleet updates & flaky test intelligence | 4 (`R5.1`..`R5.4`) | 4/4 | Done |
 | Phase 6 | P2 | Publishing, releases & deployment engine (M7 completion) | 3 (`R6.1`..`R6.3`) | 3/3 | Done |
 | Phase 7 | P2 | Enterprise auth, multi-org, HA & observability (M8 completion) | 4 (`R7.1`..`R7.4`) | 4/4 | Done |
-| Phase 8 | P2 | Agentic CI superpowers & `v1.0.0` release gate | 4 (`R8.1`..`R8.4`) | 1/4 | In progress |
-| **Total** | - | - | **36 tasks** | **33/36** | **92%** |
+| Phase 8 | P2 | Agentic CI superpowers & `v1.0.0` release gate | 4 (`R8.1`..`R8.4`) | 2/4 | In progress |
+| **Total** | - | - | **36 tasks** | **34/36** | **94%** |
 
 ## Execution Rules
 
@@ -795,7 +795,7 @@ Closes every remaining tracked gap in [docs/compatibility.md](docs/compatibility
 - **Guardrails / Non-Goals:** `agent_auto_token` defaults to `off` and never outranks the project owner's role.
 - **Verified:** `go build ./... && go vet ./...`; `go test -race ./internal/api -run 'TestDispatch|TestEventsStream|TestMCPExecRepro|TestOpenAPIRouteParity' -count=1`.
 
-### [ ] R8.2 - Optional PTY framing for `kern ssh --tty` and `kern compose up` image-load wrapper (Priority: P2)
+### [x] R8.2 - Optional PTY framing for `kern ssh --tty` and `kern compose up` image-load wrapper (Priority: P2)
 - **Depends on:** `R1.7`
 - **Why / Problem:** `kern ssh` currently runs line-mode without a PTY (no `vim`/`top`/colors/resize), and `docs/remote-exec.md` notes `kern compose up` (load remote-built image artifact then run local compose) is not yet implemented.
 - **Files & Symbols:**
@@ -811,6 +811,7 @@ Closes every remaining tracked gap in [docs/compatibility.md](docs/compatibility
   - Unit tests cover `cmd_ssh` flag handling + guaranteed restore helper, and `cmd_compose` artifact selection + dry-run command construction.
   - Run `go test -race ./internal/runner ./internal/api ./cmd/kern -count=1` and `TestOpenAPIRouteParity`.
 - **Guardrails / Non-Goals:** Keep `exec` strictly restricted to `admin` role and `trusted`/`protected` Docker jobs.
+- **Verified:** `go test -race ./internal/runner ./internal/api ./cmd/kern -count=1`; `go test ./migrations -count=1`; `KERN_TEST_MIGRATIONS_URL="postgres://kern:kern@localhost:5432/kern_test?sslmode=disable" go test ./migrations -count=1`; `go test ./internal/api -run TestOpenAPIRouteParity -count=1`.
 
 ### [ ] R8.3 - Auto-connect repositories on GitHub App `installation` webhooks (Priority: P2)
 - **Depends on:** `R1.2`, `R7.2`

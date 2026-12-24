@@ -2265,7 +2265,17 @@ paths:
     post:
       tags: [runs]
       summary: Queue a live-exec session on a running job (admin)
+      description: Admin role required; fork/pull_request and deployment runs are refused. Line mode is the default; tty=true allocates a PTY for full-screen programs.
       parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                command: { type: string, description: "Command to run; required unless interactive or tty is true" }
+                interactive: { type: boolean, description: "Forward stdin as an interactive shell" }
+                tty: { type: boolean, description: "Allocate a PTY inside the job container; terminal resize events are forwarded" }
       responses:
         "201": { description: Exec session created }
   /exec/{id}:
@@ -2292,6 +2302,24 @@ paths:
       parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
       responses:
         "200": { description: Ack }
+  /exec/{id}/resize:
+    post:
+      tags: [runs]
+      summary: Forward a terminal resize to a PTY live-exec session (admin)
+      parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [cols, rows]
+              properties:
+                cols: { type: integer, minimum: 1, maximum: 1000 }
+                rows: { type: integer, minimum: 1, maximum: 1000 }
+      responses:
+        "200": { description: Resized }
+        "409": { description: Exec session is finished }
   /runners/exec/{execID}/start:
     post:
       tags: [runner-protocol]

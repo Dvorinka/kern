@@ -62,8 +62,10 @@ Runs:
 Remote offload:
   exec [<workflow>|--run CMD|-- CMD] [--dir DIR] [--pull DIR] [--exclude GLOB]
                         bundle the working tree, run on the fleet, stream logs
-  ssh <job-id|run-id> [--job KEY] [-c CMD]
+  ssh <job-id|run-id> [--job KEY] [-c CMD] [--tty]
                         live shell into a running job's container
+  compose up --run ID [--artifact NAME] [--file FILE] [--dry-run]
+                        load run-built image tarballs and run docker compose up locally
   testbox [workflow] [--job KEY] [--env-file F]
                         run a workflow job locally — no push, no server
 
@@ -330,8 +332,22 @@ conclusion. Examples:
 `
 
 	case "ssh":
-		return `kern ssh <job-id|run-id> [--job KEY] [-c CMD] — live shell into a running job's container
+		return `kern ssh <job-id|run-id> [--job KEY] [-c CMD] [--tty] — live shell into a running job's container
+
+  --tty, -t     allocate a PTY for full-screen programs (vim, top, colors);
+                terminal resizes and raw mode are forwarded and restored on exit
+  -c CMD        run one command in line mode (no PTY by default)
 `
+	case "compose":
+		return `kern compose up --run <run-id> [--artifact NAME] [--file FILE] [--project-name NAME] [--dry-run] [-- COMPOSE_ARGS...]
+
+  --run, -r ID        run whose image tarball artifact(s) were built remotely
+  --artifact, -a N    artifact name/ID/glob to load (default: image tarballs)
+  --file, -f FILE     compose file (default docker-compose.yml)
+  --dry-run           print the docker load + docker compose plan without running
+  -- ARGS...          extra arguments appended to docker compose up (e.g. -d)
+`
+
 	case "testbox":
 		return `kern testbox [workflow] [--job KEY] [--dir DIR] [--env-file F] [--with-needs] — run a job locally in the docker executor; --with-needs runs the transitive needs: DAG in dependency order first
 `
@@ -604,6 +620,11 @@ func dispatch(c *cli, args []string) int {
 		sctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 		defer stop()
 		err = c.cmdSSH(sctx, rest)
+	case "compose":
+		// compose up can run in the foreground indefinitely; same Ctrl-C budget.
+		cctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
+		err = c.cmdCompose(cctx, rest)
 	case "testbox":
 		// Local job execution needs no auth; same Ctrl-C budget as exec.
 		tctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)

@@ -6006,7 +6006,10 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Queue a live-exec session on a running job (admin) */
+        /**
+         * Queue a live-exec session on a running job (admin)
+         * @description Admin role required; fork/pull_request and deployment runs are refused. Line mode is the default; tty=true allocates a PTY for full-screen programs.
+         */
         post: {
             parameters: {
                 query?: never;
@@ -6016,7 +6019,18 @@ export interface paths {
                 };
                 cookie?: never;
             };
-            requestBody?: never;
+            requestBody?: {
+                content: {
+                    "application/json": {
+                        /** @description Command to run; required unless interactive or tty is true */
+                        command?: string;
+                        /** @description Forward stdin as an interactive shell */
+                        interactive?: boolean;
+                        /** @description Allocate a PTY inside the job container; terminal resize events are forwarded */
+                        tty?: boolean;
+                    };
+                };
+            };
             responses: {
                 /** @description Exec session created */
                 201: {
@@ -6124,6 +6138,56 @@ export interface paths {
             responses: {
                 /** @description Ack */
                 200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/exec/{id}/resize": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Forward a terminal resize to a PTY live-exec session (admin) */
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    id: string;
+                };
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": {
+                        cols: number;
+                        rows: number;
+                    };
+                };
+            };
+            responses: {
+                /** @description Resized */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Exec session is finished */
+                409: {
                     headers: {
                         [name: string]: unknown;
                     };

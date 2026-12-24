@@ -28,17 +28,21 @@ func (s *Server) createExec(c *gin.Context) {
 	var req struct {
 		Command     string `json:"command"`
 		Interactive bool   `json:"interactive"`
+		TTY         bool   `json:"tty"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
 		fail(c, http.StatusBadRequest, "invalid_body", "invalid exec body")
 		return
 	}
-	if !req.Interactive && strings.TrimSpace(req.Command) == "" {
+	if !req.Interactive && !req.TTY && strings.TrimSpace(req.Command) == "" {
 		fail(c, http.StatusBadRequest, "invalid_body", "command is required for a non-interactive exec")
 		return
 	}
+	if req.TTY && strings.TrimSpace(req.Command) == "" {
+		req.Interactive = true
+	}
 	user, _ := currentUser(c)
-	ex, err := s.createExecSession(c.Request.Context(), user, id, req.Command, req.Interactive)
+	ex, err := s.createExecSession(c.Request.Context(), user, id, req.Command, req.Interactive, req.TTY)
 	if err != nil {
 		s.writeErr(c, err)
 		return
@@ -49,7 +53,7 @@ func (s *Server) createExec(c *gin.Context) {
 // createExecSession runs the exec gates — job running on a docker runner,
 // trusted run only — then creates the session. Shared by the HTTP route
 // and the kern_exec_job MCP tool.
-func (s *Server) createExecSession(ctx context.Context, user store.User, jobID uuid.UUID, command string, interactive bool) (store.ExecRequest, error) {
+func (s *Server) createExecSession(ctx context.Context, user store.User, jobID uuid.UUID, command string, interactive, tty bool) (store.ExecRequest, error) {
 	job, err := s.Store.Job(ctx, jobID)
 	if errors.Is(err, store.ErrNotFound) {
 		return store.ExecRequest{}, &statusError{http.StatusNotFound, "not_found", "job not found"}
@@ -69,7 +73,7 @@ func (s *Server) createExecSession(ctx context.Context, user store.User, jobID u
 	if job.Status != "in_progress" || job.RunnerID == nil {
 		return store.ExecRequest{}, &statusError{http.StatusConflict, "job_not_running", "job is not running on a runner"}
 	}
-	if run.TrustLevel == "fork" || run.TrustLevel == "pull_request" {
+	if run.TrustLevel != "trusted" && run.TrustLevel != "protected" {
 		return store.ExecRequest{}, &statusError{http.StatusForbidden, "untrusted_run", "exec is disabled for untrusted runs"}
 	}
 	runner, err := s.Store.Runner(ctx, *job.RunnerID)
@@ -79,7 +83,7 @@ func (s *Server) createExecSession(ctx context.Context, user store.User, jobID u
 	if runner.Executor != "" && runner.Executor != "docker" {
 		return store.ExecRequest{}, &statusError{http.StatusConflict, "host_executor", "exec needs the docker executor; this job runs on a host executor"}
 	}
-	ex, err := s.Store.CreateExec(ctx, job.ID, command, interactive, &user.ID)
+	ex, err := s.Store.CreateExecTTY(ctx, job.ID, command, interactive, tty, &user.ID)
 	if err != nil {
 		return store.ExecRequest{}, err
 	}
@@ -295,7 +299,40 @@ func (s *Server) execStdinFeed(c *gin.Context) {
 		"next_offset": after + int64(len(chunk)),
 		"closed":      ex.StdinClosed,
 		"cancelled":   ex.State == "cancelled",
+		"tty":         ex.TTY,
+		"cols":        ex.TTYCols,
+		"rows":        ex.TTYRows,
 	})
+}
+
+// resizeExec records the client terminal dimensions for a live PTY session.
+// Admin-only like every exec route; line-mode sessions ignore the update.
+func (s *Server) resizeExec(c *gin.Context) {
+	ex, ok := s.execForUser(c)
+	if !ok {
+		return
+	}
+	var req struct {
+		Cols int `json:"cols"`
+		Rows int `json:"rows"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		fail(c, http.StatusBadRequest, "invalid_body", "invalid resize body")
+		return
+	}
+	if req.Cols < 1 || req.Cols > 1000 || req.Rows < 1 || req.Rows > 1000 {
+		fail(c, http.StatusBadRequest, "invalid_size", "cols and rows must be between 1 and 1000")
+		return
+	}
+	if err := s.Store.ResizeExec(c.Request.Context(), ex.ID, req.Cols, req.Rows); err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			fail(c, http.StatusConflict, "exec_finished", "exec session is finished")
+			return
+		}
+		s.internalError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"ok": true, "cols": req.Cols, "rows": req.Rows})
 }
 
 // execFinish records the exit state for a session.

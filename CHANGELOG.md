@@ -7,6 +7,23 @@ versions follow [SemVer](https://semver.org/) — minor bumps for features, patc
 
 ### Added
 
+- Added optional PTY framing for live exec and the `kern compose up` image-load
+  wrapper (`R8.2`): migration `0067_exec_tty.sql` adds `tty`, `tty_cols`,
+  `tty_rows` on `exec_requests`; `POST /api/v1/jobs/:id/exec` accepts
+  `tty: true`, `POST /api/v1/exec/:id/resize` records client dimensions
+  (admin-only, 409 once finished), and the runner wraps `docker exec -i -t`
+  in util-linux `script` on POSIX with initial `stty` sizing and resize
+  signaling. `kern ssh --tty` enables raw terminal mode only on a real TTY
+  with a guaranteed `term.Restore` on return/error/panic and forwards
+  `SIGWINCH` resizes. Exec remains admin-only and restricted to
+  trusted/protected Docker runs (`deployment` is now refused alongside
+  `fork`/`pull_request`). Added `kern compose up --run <id> [--artifact NAME]
+  [--file FILE] [--dry-run] [-- ARGS...]`, which downloads run-built image
+  tarballs, runs `docker load`, and invokes `docker compose ... up --pull
+  never`; `--dry-run` prints the exact plan. Updated `openapi.yaml`,
+  `apps/web/src/lib/api.gen.ts`, `docs/live-exec.md`, and
+  `docs/remote-exec.md`.
+
 - Added autonomous CI-fixer dispatch and the sandboxed `kern_exec_repro` MCP
   tool (`R8.1`): org/project `agent_webhook_url` + encrypted
   `agent_webhook_secret` settings (SSRF-guarded, same dial checks as

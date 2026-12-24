@@ -282,6 +282,9 @@ type execOffer struct {
 	JobID       string `json:"job_id"`
 	Command     string `json:"command"`
 	Interactive bool   `json:"interactive"`
+	TTY         bool   `json:"tty"`
+	TTYCols     int    `json:"tty_cols"`
+	TTYRows     int    `json:"tty_rows"`
 }
 
 func (c *client) heartbeat(ctx context.Context, m heartbeatMetrics) (heartbeatResponse, error) {
@@ -400,21 +403,40 @@ func (c *client) execOutput(ctx context.Context, execID string, data []byte) err
 	return c.do(ctx, http.MethodPost, "/api/v1/runners/exec/"+url.PathEscape(execID)+"/output", data, nil)
 }
 
+// execStdinState is one poll of the session's stdin pipe plus the live PTY
+// dimensions (R8.2) the runner applies as a resize signal.
+type execStdinState struct {
+	Data      []byte
+	Size      int64
+	Closed    bool
+	Cancelled bool
+	TTY       bool
+	Cols      int
+	Rows      int
+}
+
 // execStdin returns stdin bytes after offset, the total size, whether
-// the client closed the pipe, and whether the session was cancelled.
-func (c *client) execStdin(ctx context.Context, execID string, after int64) ([]byte, int64, bool, bool, error) {
+// the client closed the pipe, whether the session was cancelled, and the
+// current PTY size.
+func (c *client) execStdin(ctx context.Context, execID string, after int64) (execStdinState, error) {
 	var out struct {
 		Data      string `json:"data"`
 		Size      int64  `json:"size"`
 		Closed    bool   `json:"closed"`
 		Cancelled bool   `json:"cancelled"`
+		TTY       bool   `json:"tty"`
+		Cols      int    `json:"cols"`
+		Rows      int    `json:"rows"`
 	}
+	var st execStdinState
 	path := fmt.Sprintf("/api/v1/runners/exec/%s/stdin?after=%d", url.PathEscape(execID), after)
 	if err := c.do(ctx, http.MethodGet, path, nil, &out); err != nil {
-		return nil, 0, false, false, err
+		return st, err
 	}
 	data, err := base64.StdEncoding.DecodeString(out.Data)
-	return data, out.Size, out.Closed, out.Cancelled, err
+	st.Data, st.Size, st.Closed, st.Cancelled = data, out.Size, out.Closed, out.Cancelled
+	st.TTY, st.Cols, st.Rows = out.TTY, out.Cols, out.Rows
+	return st, err
 }
 
 func (c *client) execFinish(ctx context.Context, execID string, exitCode *int, errText string) error {

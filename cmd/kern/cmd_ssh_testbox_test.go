@@ -9,34 +9,46 @@ import (
 )
 
 func TestParseSSHArgs(t *testing.T) {
-	target, job, cmd, err := parseSSHArgs([]string{"abc-123", "-c", "ls -la"})
+	opts, err := parseSSHArgs([]string{"abc-123", "-c", "ls -la"})
 	if err != nil {
 		t.Fatalf("unexpected err: %v", err)
 	}
-	if target != "abc-123" || job != "" || cmd != "ls -la" {
-		t.Fatalf("got target=%q job=%q cmd=%q", target, job, cmd)
+	if opts.target != "abc-123" || opts.jobKey != "" || opts.cmd != "ls -la" || opts.tty {
+		t.Fatalf("got %+v", opts)
 	}
 
-	target, job, cmd, err = parseSSHArgs([]string{"abc-123", "--job", "build", "-c=uname -a"})
+	opts, err = parseSSHArgs([]string{"abc-123", "--job", "build", "-c=uname -a"})
 	if err != nil {
 		t.Fatalf("unexpected err: %v", err)
 	}
-	if target != "abc-123" || job != "build" || cmd != "uname -a" {
-		t.Fatalf("got target=%q job=%q cmd=%q", target, job, cmd)
+	if opts.target != "abc-123" || opts.jobKey != "build" || opts.cmd != "uname -a" {
+		t.Fatalf("got %+v", opts)
 	}
 
-	target, job, cmd, err = parseSSHArgs([]string{"abc-123", "--", "curl", "--json", "{}"})
+	opts, err = parseSSHArgs([]string{"abc-123", "--", "curl", "--json", "{}"})
 	if err != nil {
 		t.Fatalf("unexpected err: %v", err)
 	}
-	if target != "abc-123" || job != "" || cmd != "curl --json {}" {
-		t.Fatalf("terminator broken: target=%q job=%q cmd=%q", target, job, cmd)
+	if opts.target != "abc-123" || opts.jobKey != "" || opts.cmd != "curl --json {}" {
+		t.Fatalf("terminator broken: %+v", opts)
 	}
 
-	if _, _, _, err := parseSSHArgs([]string{"abc-123", "-c"}); err == nil {
+	opts, err = parseSSHArgs([]string{"abc-123", "--tty", "--job", "build"})
+	if err != nil {
+		t.Fatalf("unexpected err: %v", err)
+	}
+	if !opts.tty || opts.jobKey != "build" || opts.cmd != "" {
+		t.Fatalf("--tty parse failed: %+v", opts)
+	}
+	opts, err = parseSSHArgs([]string{"-t", "abc-123"})
+	if err == nil && (opts.target != "abc-123" || !opts.tty) {
+		t.Fatalf("-t parse failed: %+v", opts)
+	}
+
+	if _, err := parseSSHArgs([]string{"abc-123", "-c"}); err == nil {
 		t.Fatal("expected error for missing -c argument")
 	}
-	if _, _, _, err := parseSSHArgs([]string{"abc-123", "--bogus"}); err == nil {
+	if _, err := parseSSHArgs([]string{"abc-123", "--bogus"}); err == nil {
 		t.Fatal("expected error for unknown flag")
 	}
 }

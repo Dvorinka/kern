@@ -81,7 +81,12 @@ to keep streaming anyway.
 - **Files** — `actions/upload-artifact` in the remote workflow → `kern exec --pull`
   or `kern artifacts download` → local directory. Compose can mount it.
 - **Docker images** — remote step `docker build` + `docker save img | gzip` →
-  upload-artifact → laptop `docker load` → `docker compose up` uses the local tag.
+  upload-artifact → laptop `kern compose up --run <id> [--artifact NAME]
+  [--file docker-compose.yml]`. The CLI downloads the image tarball
+  artifact(s), runs `docker load`, and executes `docker compose ... up
+  --pull never` so compose uses the freshly loaded local tags. Pass
+  `--dry-run` to print the exact `docker load` + `docker compose` plan, and
+  `-- ARGS...` to forward extra compose `up` flags (for example `-- -d`).
 - **Caches** — runner dependency caches persist automatically; repeat
   `kern exec` runs get faster without touching the laptop.
 

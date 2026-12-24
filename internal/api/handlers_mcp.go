@@ -2041,7 +2041,7 @@ func (s *Server) mcpExecJob(ctx context.Context, user store.User, jobID uuid.UUI
 	if tail <= 0 || tail > 64<<10 {
 		tail = 8192
 	}
-	ex, err := s.createExecSession(ctx, user, jobID, command, false)
+	ex, err := s.createExecSession(ctx, user, jobID, command, false, false)
 	if err != nil {
 		return nil, err
 	}

@@ -13,7 +13,7 @@ import (
 var topLevelCommands = []string{
 	"auth", "context", "open", "install", "status", "top", "login", "logout", "whoami",
 	"token", "invite", "config", "projects", "init", "migrate",
-	"runs", "logs", "diagnose", "doctor", "exec", "ssh", "testbox",
+	"runs", "logs", "diagnose", "doctor", "exec", "ssh", "compose", "testbox",
 	"settings", "runners", "artifacts", "cache",
 	"secrets", "vars", "environments", "deployments", "releases", "tests",
 	"split", "optimize", "lint", "hooks", "completion", "upgrade", "version",
@@ -46,6 +46,7 @@ var subCommands = map[string][]string{
 	"migrate":      {},
 	"exec":         {},
 	"ssh":          {},
+	"compose":      {},
 	"testbox":      {},
 	"diagnose":     {},
 	"doctor":       {},

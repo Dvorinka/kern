@@ -17,25 +17,25 @@ import (
 )
 
 // cmdSSH opens a live-exec session into a running job's container (#133):
-// `kern ssh <job-id|run-id> [--job KEY] [-c CMD]`. With no -c the session is
-// interactive — a line-mode shell (no PTY; full-screen programs won't
-// render). The remote command runs verbatim, nothing is rewritten locally.
+// `kern ssh <job-id|run-id> [--job KEY] [-c CMD] [--tty]`. Without -c the
+// session is interactive — line mode by default; pass --tty for a PTY so
+// full-screen programs (vim, top, colors) render and resize events forward.
 func (c *cli) cmdSSH(ctx context.Context, args []string) error {
 	if err := c.requireAuth(); err != nil {
 		return err
 	}
-	target, jobKey, cmd, err := parseSSHArgs(args)
+	opts, err := parseSSHArgs(args)
 	if err != nil {
 		return err
 	}
-	id, err := uuid.Parse(target)
+	id, err := uuid.Parse(opts.target)
 	if err != nil {
-		return fmt.Errorf("job or run id must be a uuid — got %q", target)
+		return fmt.Errorf("job or run id must be a uuid — got %q", opts.target)
 	}
 	var execID string
-	if jobKey == "" {
+	if opts.jobKey == "" {
 		// Try the id as a job first; a 404 means it names a run instead.
-		execID, err = c.openExec(ctx, id.String(), cmd)
+		execID, err = c.openExec(ctx, id.String(), opts.cmd, opts.tty)
 		if err != nil {
 			if ae, ok := err.(*apiError); !ok || ae.Status != http.StatusNotFound {
 				return err
@@ -43,22 +43,30 @@ func (c *cli) cmdSSH(ctx context.Context, args []string) error {
 		}
 	}
 	if execID == "" {
-		jobID, err := c.liveJobForRun(ctx, id.String(), jobKey)
+		jobID, err := c.liveJobForRun(ctx, id.String(), opts.jobKey)
 		if err != nil {
 			return err
 		}
-		execID, err = c.openExec(ctx, jobID, cmd)
+		execID, err = c.openExec(ctx, jobID, opts.cmd, opts.tty)
 		if err != nil {
 			return err
 		}
 	}
-	return c.streamExec(ctx, execID, cmd == "")
+	return c.streamSSH(ctx, execID, opts.cmd == "", opts.tty)
 }
 
-// parseSSHArgs parses `kern ssh <job-id|run-id> [--job KEY] [-c CMD] [-- CMD...]`.
+type sshOptions struct {
+	target string
+	jobKey string
+	cmd    string
+	tty    bool
+}
+
+// parseSSHArgs parses `kern ssh <job-id|run-id> [--job KEY] [-c CMD] [--tty] [-- CMD...]`.
 // Handled directly instead of parseFlags so single-dash `-c` works as documented
 // and `--` preserves remote flags verbatim.
-func parseSSHArgs(args []string) (target, jobKey, cmd string, err error) {
+func parseSSHArgs(args []string) (sshOptions, error) {
+	var opts sshOptions
 	var pos []string
 	for i := 0; i < len(args); i++ {
 		a := args[i]
@@ -67,52 +75,99 @@ func parseSSHArgs(args []string) (target, jobKey, cmd string, err error) {
 			break
 		}
 		switch {
+		case a == "--tty" || a == "-t":
+			opts.tty = true
 		case a == "-c" || a == "--c":
 			if i+1 >= len(args) {
-				return "", "", "", fmt.Errorf("%s requires a command", a)
+				return opts, fmt.Errorf("%s requires a command", a)
 			}
 			i++
-			cmd = args[i]
+			opts.cmd = args[i]
 		case strings.HasPrefix(a, "-c="):
-			cmd = strings.TrimPrefix(a, "-c=")
+			opts.cmd = strings.TrimPrefix(a, "-c=")
 		case strings.HasPrefix(a, "--c="):
-			cmd = strings.TrimPrefix(a, "--c=")
+			opts.cmd = strings.TrimPrefix(a, "--c=")
 		case a == "--job":
 			if i+1 >= len(args) {
-				return "", "", "", fmt.Errorf("--job requires a value")
+				return opts, fmt.Errorf("--job requires a value")
 			}
 			i++
-			jobKey = args[i]
+			opts.jobKey = args[i]
 		case strings.HasPrefix(a, "--job="):
-			jobKey = strings.TrimPrefix(a, "--job=")
+			opts.jobKey = strings.TrimPrefix(a, "--job=")
 		case strings.HasPrefix(a, "--"):
-			return "", "", "", fmt.Errorf("unknown flag %s", a)
+			return opts, fmt.Errorf("unknown flag %s", a)
 		default:
 			pos = append(pos, a)
 		}
 	}
 	if len(pos) == 0 {
-		return "", "", "", fmt.Errorf("usage: kern ssh <job-id|run-id> [--job KEY] [-c CMD]")
+		return opts, fmt.Errorf("usage: kern ssh <job-id|run-id> [--job KEY] [-c CMD] [--tty]")
 	}
-	target = pos[0]
-	if cmd == "" && len(pos) > 1 {
-		cmd = strings.Join(pos[1:], " ")
+	opts.target = pos[0]
+	if opts.cmd == "" && len(pos) > 1 {
+		opts.cmd = strings.Join(pos[1:], " ")
 	}
-	return target, jobKey, cmd, nil
+	return opts, nil
 }
 
 // openExec requests a session on a job and returns its exec ID.
-func (c *cli) openExec(ctx context.Context, jobID, cmd string) (string, error) {
+func (c *cli) openExec(ctx context.Context, jobID, cmd string, tty bool) (string, error) {
 	var out struct {
 		Exec struct {
 			ID string `json:"id"`
 		} `json:"exec"`
 	}
-	body := map[string]any{"command": cmd, "interactive": cmd == ""}
+	body := map[string]any{"command": cmd, "interactive": cmd == "", "tty": tty}
 	if err := c.api().post(ctx, "/jobs/"+jobID+"/exec", body, &out); err != nil {
 		return "", err
 	}
 	return out.Exec.ID, nil
+}
+
+// streamSSH wraps streamExec with optional raw-terminal mode and resize
+// forwarding. Raw mode is restored on every exit path (return, error, panic)
+// before the deferred restore returns to main.
+func (c *cli) streamSSH(ctx context.Context, execID string, interactive, tty bool) error {
+	fd := int(os.Stdin.Fd())
+	isTTY := tty && term.IsTerminal(fd)
+	return runWithTerminalRaw(isTTY, fd, term.MakeRaw, term.Restore, func() error {
+		if tty {
+			stop := watchTerminalResize(ctx, func(cols, rows int) {
+				_ = c.postExecResize(ctx, execID, cols, rows)
+			})
+			defer stop()
+		}
+		return c.streamExec(ctx, execID, interactive)
+	})
+}
+
+// runWithTerminalRaw enables raw mode only for a terminal and guarantees the
+// restore call runs before returning — including when fn panics. If restore
+// itself fails on a clean path, that error is surfaced.
+func runWithTerminalRaw(isTTY bool, fd int, makeRaw func(int) (*term.State, error),
+	restore func(int, *term.State) error, fn func() error) (err error) {
+	if !isTTY {
+		return fn()
+	}
+	state, err := makeRaw(fd)
+	if err != nil {
+		return fmt.Errorf("set raw terminal: %w", err)
+	}
+	defer func() {
+		if rerr := restore(fd, state); rerr != nil && err == nil {
+			err = rerr
+		}
+		if r := recover(); r != nil {
+			panic(r)
+		}
+	}()
+	return fn()
+}
+
+// postExecResize forwards the local terminal dimensions to the exec session.
+func (c *cli) postExecResize(ctx context.Context, execID string, cols, rows int) error {
+	return c.api().post(ctx, "/exec/"+execID+"/resize", map[string]int{"cols": cols, "rows": rows}, nil)
 }
 
 // liveJobForRun picks the single in_progress job on a run, or the one --job

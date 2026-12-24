@@ -782,6 +782,7 @@ func (s *Server) buildRouter() *gin.Engine {
 		admin.POST("/jobs/:id/exec", s.createExec)
 		admin.GET("/exec/:id", s.getExec)
 		admin.POST("/exec/:id/stdin", s.postExecStdin)
+		admin.POST("/exec/:id/resize", s.resizeExec)
 		admin.DELETE("/exec/:id", s.cancelExec)
 
 		auth.GET("/secrets", s.listSecrets)

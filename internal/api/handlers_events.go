@@ -90,8 +90,6 @@ func (s *Server) agentEventHub() *eventHub {
 // comment every 15s so proxies do not time it out.
 func (s *Server) eventsStream(c *gin.Context) {
 	user, _ := currentUser(c)
-	ch, unsub := s.agentEventHub().subscribe(user.OrgID)
-	defer unsub()
 	flusher, ok := c.Writer.(http.Flusher)
 	if !ok {
 		fail(c, http.StatusInternalServerError, "streaming_unsupported", "streaming is not supported by this server")
@@ -102,6 +100,16 @@ func (s *Server) eventsStream(c *gin.Context) {
 	h.Set("Cache-Control", "no-cache")
 	h.Set("Connection", "keep-alive")
 	h.Set("X-Accel-Buffering", "no")
+	if c.Query("once") == "1" {
+		// Connectivity/preflight probe: headers + one SSE comment, then close.
+		// Still authenticated and still org-scoped (no events are leaked).
+		c.Status(http.StatusOK)
+		_, _ = fmt.Fprint(c.Writer, ": connected\n\n")
+		flusher.Flush()
+		return
+	}
+	ch, unsub := s.agentEventHub().subscribe(user.OrgID)
+	defer unsub()
 	c.Status(http.StatusOK)
 	flusher.Flush()
 
