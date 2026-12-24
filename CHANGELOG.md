@@ -68,6 +68,19 @@ versions follow [SemVer](https://semver.org/) — minor bumps for features, patc
 
 ### Added
 
+- Enforced `strategy.max-parallel` and job-level `jobs.<id>.concurrency`.
+  Migration `migrations/0053_job_concurrency_max_parallel.sql` adds
+  `max_parallel`, `matrix_group`, resolved `concurrency_group` /
+  `cancel_in_progress`, raw concurrency expression columns and partial
+  in-progress indexes on `jobs`; dynamic-matrix children inherit the template
+  fields. `ClaimJob` caps concurrent matrix siblings per `(run_id,
+  matrix_group)`, serializes job-level concurrency groups per `(project_id,
+  concurrency_group)` with pending queue depth 1, and cancels the older
+  in-progress job, its steps, lease and deployment when a newer queued job
+  sets `cancel-in-progress: true`. Enqueue-time resolution evaluates job
+  concurrency against the full `github`/`inputs`/`vars`/`matrix`/`needs`
+  context, and the old `max-parallel` and job-level concurrency compile
+  warnings are removed.
 - Added dynamic `strategy.matrix` evaluation: a whole-expression matrix
   (`${{ fromJSON(needs.<id>.outputs.<key>) }}`) or dynamic axis value now
   compiles to one waiting placeholder carrying the raw matrix/template

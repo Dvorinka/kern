@@ -406,7 +406,9 @@ func (s *Store) RunnerActiveJobsBatch(ctx context.Context, runnerIDs []uuid.UUID
 		       j.lease_expires_at, j.error, j.outputs, j.outputs_spec, j.environment, j.environment_url,
 		       j.inputs, j.services, j.permissions, j.metrics, j.classification,
 		       j.runner_name, j.runner_version, j.config_warnings,
-		       j.dynamic_matrix_expr, j.dynamic_matrix_spec
+		       j.dynamic_matrix_expr, j.dynamic_matrix_spec,
+		       j.max_parallel, j.matrix_group, j.concurrency_group, j.cancel_in_progress,
+		       j.concurrency_group_expr, j.concurrency_cancel_expr
 		FROM jobs j WHERE j.runner_id = ANY($1) AND j.status = 'in_progress'`, runnerIDs)
 	if err != nil {
 		return nil, err
@@ -434,7 +436,9 @@ func (s *Store) RunnerActiveJobs(ctx context.Context, runnerID uuid.UUID) ([]Job
 		       j.lease_expires_at, j.error, j.outputs, j.outputs_spec, j.environment, j.environment_url,
 		       j.inputs, j.services, j.permissions, j.metrics, j.classification,
 		       j.runner_name, j.runner_version, j.config_warnings,
-		       j.dynamic_matrix_expr, j.dynamic_matrix_spec
+		       j.dynamic_matrix_expr, j.dynamic_matrix_spec,
+		       j.max_parallel, j.matrix_group, j.concurrency_group, j.cancel_in_progress,
+		       j.concurrency_group_expr, j.concurrency_cancel_expr
 		FROM jobs j WHERE j.runner_id = $1 AND j.status = 'in_progress'`, runnerID)
 	if err != nil {
 		return nil, err

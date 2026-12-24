@@ -59,7 +59,25 @@ type ClaimedJob struct {
 func (s *Store) ClaimJob(ctx context.Context, runnerID uuid.UUID, lease time.Duration) (*ClaimedJob, error) {
 	leaseSeconds := int(lease.Seconds())
 	var jobID uuid.UUID
-	err := s.pool.QueryRow(ctx, `
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("begin claim: %w", err)
+	}
+	defer tx.Rollback(ctx)
+	// Serialize claims per org: max-parallel and job-level concurrency compare
+	// against in-progress counts, and concurrent claim statements would
+	// otherwise share a stale snapshot and overshoot the cap. The lock lives
+	// only for the claim statement (released at commit below).
+	tag, err := tx.Exec(ctx, `
+		SELECT pg_advisory_xact_lock(hashtextextended(org_id::text, 0))
+		FROM runners WHERE id = $1`, runnerID)
+	if err != nil {
+		return nil, fmt.Errorf("lock claim runner org: %w", err)
+	}
+	if tag.RowsAffected() == 0 {
+		return nil, nil
+	}
+	err = tx.QueryRow(ctx, `
 		WITH me AS (
 			SELECT * FROM runners WHERE id = $1
 		), fleet AS MATERIALIZED (
@@ -111,6 +129,47 @@ func (s *Store) ClaimJob(ctx context.Context, runnerID uuid.UUID, lease time.Dur
 			FROM api_tokens t
 			WHERE t.max_concurrent_jobs > 0
 			FOR UPDATE OF t
+		), cancelled AS (
+			-- Job-level concurrency: keep queue depth at 1 per
+			-- (project_id, concurrency_group) and cancel the older in-progress
+			-- job when a newer queued job sets cancel-in-progress: true.
+			-- Data-modifying CTEs share this statement's snapshot, so the
+			-- candidate query excludes RETURNING ids explicitly.
+			UPDATE jobs o SET
+				status = 'cancelled',
+				conclusion = 'cancelled',
+				completed_at = now(),
+				runner_id = NULL,
+				lease_expires_at = NULL,
+				error = CASE WHEN o.status = 'in_progress'
+					THEN 'cancelled by newer job in concurrency group (cancel-in-progress)'
+					ELSE 'superseded by newer queued job in concurrency group' END
+			FROM workflow_runs o_runs
+			CROSS JOIN me
+			JOIN projects p ON p.id = o_runs.project_id AND p.org_id = me.org_id
+			JOIN workflow_runs n_runs ON n_runs.project_id = o_runs.project_id
+			JOIN jobs n ON n.run_id = n_runs.id
+			WHERE o_runs.id = o.run_id
+			  AND o.concurrency_group <> ''
+			  AND o.status IN ('queued', 'in_progress')
+			  AND n.id <> o.id
+			  AND n.concurrency_group = o.concurrency_group
+			  AND n.status = 'queued'
+			  AND (n.queued_at, n.id) > (o.queued_at, o.id)
+			  AND (o.status = 'queued' OR n.cancel_in_progress)
+			RETURNING o.id
+		), cancelled_steps AS (
+			UPDATE steps SET status = 'cancelled', conclusion = 'cancelled', completed_at = now()
+			WHERE job_id IN (SELECT id FROM cancelled) AND status IN ('queued', 'running')
+			RETURNING 1
+		), cancelled_leases AS (
+			UPDATE job_leases SET released_at = now()
+			WHERE released_at IS NULL AND job_id IN (SELECT id FROM cancelled)
+			RETURNING 1
+		), cancelled_deploys AS (
+			UPDATE deployments SET status = 'failure', completed_at = now()
+			WHERE job_id IN (SELECT id FROM cancelled) AND status IN ('queued', 'in_progress')
+			RETURNING 1
 		), candidate AS (
 			SELECT j.id
 			FROM jobs j
@@ -125,6 +184,32 @@ func (s *Store) ClaimJob(ctx context.Context, runnerID uuid.UUID, lease time.Dur
 			LEFT JOIN proj_caps cap ON cap.project_id = r.project_id
 			LEFT JOIN token_caps tcap ON tcap.token_id = r.dispatch_token_id
 			WHERE j.status = 'queued'
+			  AND NOT EXISTS (SELECT 1 FROM cancelled c WHERE c.id = j.id)
+			  -- strategy.max-parallel: sibling matrix jobs share
+			  -- (run_id, matrix_group); only max_parallel may be in progress.
+			  AND (
+				j.max_parallel <= 0
+				OR (SELECT count(*) FROM jobs q
+					WHERE q.run_id = j.run_id
+					  AND q.matrix_group = j.matrix_group
+					  AND q.status = 'in_progress'
+					  AND NOT EXISTS (SELECT 1 FROM cancelled c WHERE c.id = q.id)
+				   ) < j.max_parallel
+			  )
+			  -- jobs.<id>.concurrency: at most one in-progress job per
+			  -- (project_id, concurrency_group).
+			  AND (
+				j.concurrency_group = ''
+				OR NOT EXISTS (
+					SELECT 1 FROM jobs q
+					JOIN workflow_runs qr ON qr.id = q.run_id
+					WHERE qr.project_id = r.project_id
+					  AND q.concurrency_group = j.concurrency_group
+					  AND q.status = 'in_progress'
+					  AND q.id <> j.id
+					  AND NOT EXISTS (SELECT 1 FROM cancelled c WHERE c.id = q.id)
+				)
+			  )
 			  -- Requeue backoff (#373): a transient retry waits out its
 			  -- jittered delay before re-entering the claim pool.
 			  AND (j.not_before IS NULL OR j.not_before <= now())
@@ -240,6 +325,9 @@ func (s *Store) ClaimJob(ctx context.Context, runnerID uuid.UUID, lease time.Dur
 				(j.queued_at < now() - make_interval(secs => $4)) DESC,
 				CASE WHEN j.queued_at < now() - make_interval(secs => $4) THEN 0 ELSE j.est_seconds END DESC,
 				j.queued_at
+			-- Lock the job row (existing claim race guard); the transaction
+			-- advisory lock taken before this statement serializes claims per
+			-- org so max-parallel and concurrency-group counts never race.
 			FOR UPDATE OF j SKIP LOCKED
 			LIMIT 1
 		), claimed AS (
@@ -267,6 +355,9 @@ func (s *Store) ClaimJob(ctx context.Context, runnerID uuid.UUID, lease time.Dur
 	if err != nil {
 		return nil, fmt.Errorf("claim job: %w", err)
 	}
+	if err := tx.Commit(ctx); err != nil {
+		return nil, fmt.Errorf("commit claim: %w", err)
+	}
 	// A claimed deployment job is now actually deploying.
 	if _, err := s.pool.Exec(ctx, `
 		UPDATE deployments SET status = 'in_progress'
@@ -283,6 +374,8 @@ func (s *Store) ClaimJob(ctx context.Context, runnerID uuid.UUID, lease time.Dur
 		       j.lease_expires_at, j.error, j.outputs, j.outputs_spec, j.environment, j.environment_url,
 		       j.inputs, j.services, j.permissions, j.classification,
 		       j.runner_name, j.runner_version, j.config_warnings,
+		       j.max_parallel, j.matrix_group, j.concurrency_group, j.cancel_in_progress,
+		       j.concurrency_group_expr, j.concurrency_cancel_expr,
 		       r.id, r.project_id, r.workflow_id, r.workflow_version_id, r.run_number, r.event,
 		       r.ref, r.sha, r.commit_message, r.actor, r.status, r.conclusion, r.trust_level,
 		       r.source, r.concurrency_group, r.started_at, r.completed_at, r.created_at,
@@ -303,6 +396,8 @@ func (s *Store) ClaimJob(ctx context.Context, runnerID uuid.UUID, lease time.Dur
 			&out.Job.Outputs, &out.Job.OutputsSpec, &out.Job.Environment, &out.Job.EnvironmentURL,
 			&out.Job.Inputs, &out.Job.Services, &out.Job.Permissions, &out.Job.Classification,
 			&out.Job.RunnerName, &out.Job.RunnerVersion, &out.Job.ConfigWarnings,
+			&out.Job.MaxParallel, &out.Job.MatrixGroup, &out.Job.ConcurrencyGroup,
+			&out.Job.CancelInProgress, &out.Job.ConcurrencyGroupExpr, &out.Job.ConcurrencyCancelExpr,
 			&out.Run.ID, &out.Run.ProjectID, &runID, &versionID, &out.Run.RunNumber, &out.Run.Event,
 			&out.Run.Ref, &out.Run.SHA, &out.Run.CommitMessage, &out.Run.Actor, &out.Run.Status,
 			&out.Run.Conclusion, &out.Run.TrustLevel, &out.Run.Source, &out.Run.ConcurrencyGroup,
@@ -893,6 +988,23 @@ func (s *Store) SetJobQueued(ctx context.Context, jobID uuid.UUID) error {
 		FROM updated
 		JOIN workflow_runs r ON r.id = updated.run_id
 		JOIN projects p ON p.id = r.project_id`, jobID, JobsReadyChannel)
+	return err
+}
+
+// SetJobQueuedWithConcurrency queues a waiting job with its resolved
+// job-level concurrency group and cancel-in-progress flag.
+func (s *Store) SetJobQueuedWithConcurrency(ctx context.Context, jobID uuid.UUID, group string, cancel bool) error {
+	_, err := s.pool.Exec(ctx, `
+		WITH updated AS (
+			UPDATE jobs j SET status = 'queued', queued_at = now(),
+				concurrency_group = $3, cancel_in_progress = $4
+			WHERE j.id = $1 AND j.status = 'waiting'
+			RETURNING j.run_id
+		)
+		SELECT pg_notify($2, p.org_id::text)
+		FROM updated
+		JOIN workflow_runs r ON r.id = updated.run_id
+		JOIN projects p ON p.id = r.project_id`, jobID, JobsReadyChannel, group, cancel)
 	return err
 }
 

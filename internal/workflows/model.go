@@ -508,6 +508,15 @@ type JobPlan struct {
 	// strategy.matrix is evaluated at runtime. The orchestrator serializes it
 	// onto the job row and replaces the placeholder with expanded child jobs.
 	DynamicMatrix *DynamicMatrixSpec `json:"-"`
+	// MaxParallel caps concurrent in-progress matrix siblings sharing JobID
+	// within one run (0 = unlimited).
+	MaxParallel int `json:"max_parallel,omitempty"`
+	// ConcurrencyGroupExpr and CancelInProgressExpr are the raw job-level
+	// jobs.<id>.concurrency templates. They resolve at enqueue time against the
+	// full github/inputs/vars/matrix/needs context.
+	ConcurrencyGroupExpr string `json:"concurrency_group_expr,omitempty"`
+	CancelInProgress     bool   `json:"cancel_in_progress,omitempty"`
+	CancelInProgressExpr string `json:"cancel_in_progress_expr,omitempty"`
 }
 
 // ServicePlan is one service container beside the job.

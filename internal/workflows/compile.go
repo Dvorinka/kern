@@ -229,14 +229,6 @@ func compile(content string, c Compiler, depth int, calls *int, deps map[string]
 				}
 			}
 		}
-		if job.Concurrency.Group != "" || job.Concurrency.CancelInProgress || job.Concurrency.CancelExpr != "" {
-			d.warnf("concurrency", "jobs."+id+".concurrency",
-				"job-level concurrency is not enforced separately from workflow-level concurrency")
-		}
-		if job.Strategy != nil && job.Strategy.MaxParallel > 0 {
-			d.warnf("strategy", "jobs."+id+".strategy.max-parallel",
-				"strategy.max-parallel is recorded but not yet enforced by the scheduler")
-		}
 		if job.Strategy != nil {
 			if job.Strategy.MatrixDynamic {
 				d.info("matrix", "jobs."+id+".strategy.matrix", "dynamic matrix expression is evaluated at run time")
@@ -467,31 +459,37 @@ func compileJob(wf Workflow, id string, job *Job, matrix map[string]any, c Compi
 		return JobPlan{}, err
 	}
 	splitN, splitAuto := 0, false
+	maxParallel := 0
 	if job.Strategy != nil {
 		splitN, splitAuto = job.Strategy.Split.N, job.Strategy.Split.Auto
+		maxParallel = job.Strategy.MaxParallel
 	}
 
 	return JobPlan{
-		Key:             key,
-		JobID:           id,
-		Name:            displayName,
-		Needs:           dedupe(job.Needs),
-		RunsOn:          runsOn,
-		Image:           image,
-		Matrix:          matrix,
-		Env:             env,
-		If:              job.If,
-		Outputs:         job.Outputs,
-		TimeoutSeconds:  timeout,
-		ContinueOnError: job.ContinueOnError,
-		FailFast:        failFast(job),
-		Priority:        job.Priority,
-		Environment:     envName,
-		EnvironmentURL:  envURL,
-		SplitN:          splitN,
-		SplitAuto:       splitAuto,
-		Steps:           steps,
-		Permissions:     effectivePermissions(wf, job),
+		Key:                  key,
+		JobID:                id,
+		Name:                 displayName,
+		Needs:                dedupe(job.Needs),
+		RunsOn:               runsOn,
+		Image:                image,
+		Matrix:               matrix,
+		Env:                  env,
+		If:                   job.If,
+		Outputs:              job.Outputs,
+		TimeoutSeconds:       timeout,
+		ContinueOnError:      job.ContinueOnError,
+		FailFast:             failFast(job),
+		Priority:             job.Priority,
+		Environment:          envName,
+		EnvironmentURL:       envURL,
+		SplitN:               splitN,
+		SplitAuto:            splitAuto,
+		MaxParallel:          maxParallel,
+		ConcurrencyGroupExpr: job.Concurrency.Group,
+		CancelInProgress:     job.Concurrency.CancelInProgress,
+		CancelInProgressExpr: job.Concurrency.CancelExpr,
+		Steps:                steps,
+		Permissions:          effectivePermissions(wf, job),
 	}, nil
 }
 

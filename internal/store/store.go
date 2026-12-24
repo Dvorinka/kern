@@ -195,15 +195,25 @@ type Job struct {
 	// template on the single waiting placeholder row before expansion.
 	DynamicMatrixExpr string          `json:"-"`
 	DynamicMatrixSpec json.RawMessage `json:"-"`
-	QueuedAt          time.Time       `json:"queued_at"`
-	StartedAt         *time.Time      `json:"started_at"`
-	CompletedAt       *time.Time      `json:"completed_at"`
-	LeaseExpiresAt    *time.Time      `json:"lease_expires_at"`
-	Error             string          `json:"error"`
-	Outputs           json.RawMessage `json:"outputs"`
-	OutputsSpec       json.RawMessage `json:"outputs_spec"`
-	Inputs            json.RawMessage `json:"inputs"`
-	Services          json.RawMessage `json:"services"`
+	// MaxParallel and MatrixGroup enforce strategy.max-parallel over matrix
+	// siblings sharing (run_id, matrix_group). ConcurrencyGroup and
+	// CancelInProgress are the resolved job-level jobs.<id>.concurrency values;
+	// the raw templates remain for reruns.
+	MaxParallel           int             `json:"max_parallel,omitempty"`
+	MatrixGroup           string          `json:"matrix_group,omitempty"`
+	ConcurrencyGroup      string          `json:"concurrency_group,omitempty"`
+	CancelInProgress      bool            `json:"cancel_in_progress,omitempty"`
+	ConcurrencyGroupExpr  string          `json:"-"`
+	ConcurrencyCancelExpr string          `json:"-"`
+	QueuedAt              time.Time       `json:"queued_at"`
+	StartedAt             *time.Time      `json:"started_at"`
+	CompletedAt           *time.Time      `json:"completed_at"`
+	LeaseExpiresAt        *time.Time      `json:"lease_expires_at"`
+	Error                 string          `json:"error"`
+	Outputs               json.RawMessage `json:"outputs"`
+	OutputsSpec           json.RawMessage `json:"outputs_spec"`
+	Inputs                json.RawMessage `json:"inputs"`
+	Services              json.RawMessage `json:"services"`
 	// Permissions is the job's GitHub Actions permissions ceiling, used to
 	// scope the per-run GITHUB_TOKEN at claim time.
 	Permissions    json.RawMessage `json:"permissions"`

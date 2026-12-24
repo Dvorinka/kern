@@ -50,7 +50,17 @@ type JobSeed struct {
 	// template on the single placeholder job row (see migrations/0052).
 	DynamicMatrixExpr string
 	DynamicMatrixSpec json.RawMessage
-	Steps             []StepSeed
+	// MaxParallel caps in-progress matrix siblings sharing MatrixGroup inside
+	// the run (0 = unlimited). ConcurrencyGroup / CancelInProgress are the
+	// resolved job-level concurrency values; ConcurrencyGroupExpr /
+	// CancelInProgressExpr keep the raw templates for enqueue-time resolution.
+	MaxParallel          int
+	MatrixGroup          string
+	ConcurrencyGroup     string
+	CancelInProgress     bool
+	ConcurrencyGroupExpr string
+	CancelInProgressExpr string
+	Steps                []StepSeed
 }
 
 // ServiceSeed is a service container spec persisted with the job.
@@ -240,6 +250,9 @@ func insertJobSeedTx(ctx context.Context, tx pgx.Tx, runID uuid.UUID, j JobSeed,
 	if j.Priority == 0 {
 		j.Priority = boost
 	}
+	if j.MatrixGroup == "" {
+		j.MatrixGroup = j.JobKey
+	}
 	var est float64
 	for _, st := range j.Steps {
 		est += medians[j.JobKey][st.Name]
@@ -250,13 +263,17 @@ func insertJobSeedTx(ctx context.Context, tx pgx.Tx, runID uuid.UUID, j JobSeed,
 			(run_id, job_key, key, name, status, needs, runs_on, image, matrix, env,
 			 if_condition, timeout_seconds, continue_on_error, fail_fast, priority, outputs_spec,
 			 environment, environment_url, inputs, services, permissions, needs_docker, secrets_map,
-			 est_seconds, dynamic_matrix_expr, dynamic_matrix_spec)
-		VALUES ($1, $2, $3, $4, 'waiting', $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25)
+			 est_seconds, dynamic_matrix_expr, dynamic_matrix_spec,
+			 max_parallel, matrix_group, concurrency_group, cancel_in_progress,
+			 concurrency_group_expr, concurrency_cancel_expr)
+		VALUES ($1, $2, $3, $4, 'waiting', $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, $31)
 		RETURNING id`,
 		runID, j.JobKey, j.Key, j.Name, j.Needs, j.RunsOn, j.Image, matrix, env,
 		j.IfCondition, j.TimeoutSeconds, j.ContinueOnError, j.FailFast, j.Priority, outputsSpec,
 		j.Environment, j.EnvironmentURL, inputs, services, permissions, j.NeedsDocker, secretsMap,
-		est, j.DynamicMatrixExpr, dynSpec).Scan(&jobID)
+		est, j.DynamicMatrixExpr, dynSpec,
+		j.MaxParallel, j.MatrixGroup, j.ConcurrencyGroup, j.CancelInProgress,
+		j.ConcurrencyGroupExpr, j.CancelInProgressExpr).Scan(&jobID)
 	if err != nil {
 		return uuid.Nil, fmt.Errorf("insert job %s: %w", j.Key, err)
 	}
@@ -553,7 +570,9 @@ func (s *Store) JobsForRunsInOrg(ctx context.Context, orgID uuid.UUID, runIDs []
 		       j.queued_at, j.started_at, j.completed_at, j.lease_expires_at, j.error, j.outputs, j.outputs_spec,
 		       j.environment, j.environment_url, j.inputs, j.services, j.permissions, j.metrics, j.classification,
 		       j.runner_name, j.runner_version, j.config_warnings,
-		       j.dynamic_matrix_expr, j.dynamic_matrix_spec
+		       j.dynamic_matrix_expr, j.dynamic_matrix_spec,
+		       j.max_parallel, j.matrix_group, j.concurrency_group, j.cancel_in_progress,
+		       j.concurrency_group_expr, j.concurrency_cancel_expr
 		FROM jobs j
 		JOIN workflow_runs r ON r.id = j.run_id
 		JOIN projects p ON p.id = r.project_id
@@ -586,7 +605,9 @@ func (s *Store) JobsForRuns(ctx context.Context, runIDs []uuid.UUID) ([]Job, err
 		       queued_at, started_at, completed_at, lease_expires_at, error, outputs, outputs_spec,
 		       environment, environment_url, inputs, services, permissions, metrics, classification,
 		       runner_name, runner_version, config_warnings,
-		       dynamic_matrix_expr, dynamic_matrix_spec
+		       dynamic_matrix_expr, dynamic_matrix_spec,
+		       max_parallel, matrix_group, concurrency_group, cancel_in_progress,
+		       concurrency_group_expr, concurrency_cancel_expr
 		FROM jobs WHERE run_id = ANY($1) ORDER BY run_id, queued_at, key`, runIDs)
 	if err != nil {
 		return nil, err
@@ -610,7 +631,9 @@ func (s *Store) jobsForRun(ctx context.Context, runID uuid.UUID, withSteps bool)
 		       queued_at, started_at, completed_at, lease_expires_at, error, outputs, outputs_spec,
 		       environment, environment_url, inputs, services, permissions, metrics, classification,
 		       runner_name, runner_version, config_warnings,
-		       dynamic_matrix_expr, dynamic_matrix_spec
+		       dynamic_matrix_expr, dynamic_matrix_spec,
+		       max_parallel, matrix_group, concurrency_group, cancel_in_progress,
+		       concurrency_group_expr, concurrency_cancel_expr
 		FROM jobs WHERE run_id = $1 ORDER BY queued_at, key`, runID)
 	if err != nil {
 		return nil, err
@@ -700,7 +723,9 @@ func scanJob(row pgx.Row) (Job, error) {
 		&j.StartedAt, &j.CompletedAt, &j.LeaseExpiresAt, &j.Error, &j.Outputs, &j.OutputsSpec,
 		&j.Environment, &j.EnvironmentURL, &j.Inputs, &j.Services, &j.Permissions, &j.Metrics,
 		&j.Classification, &j.RunnerName, &j.RunnerVersion, &j.ConfigWarnings,
-		&j.DynamicMatrixExpr, &j.DynamicMatrixSpec)
+		&j.DynamicMatrixExpr, &j.DynamicMatrixSpec,
+		&j.MaxParallel, &j.MatrixGroup, &j.ConcurrencyGroup, &j.CancelInProgress,
+		&j.ConcurrencyGroupExpr, &j.ConcurrencyCancelExpr)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Job{}, ErrNotFound
 	}
@@ -715,7 +740,9 @@ func (s *Store) Job(ctx context.Context, id uuid.UUID) (Job, error) {
 		       j.lease_expires_at, j.error, j.outputs, j.outputs_spec, j.environment, j.environment_url,
 		       j.inputs, j.services, j.permissions, j.metrics, j.classification,
 		       j.runner_name, j.runner_version, j.config_warnings,
-		       j.dynamic_matrix_expr, j.dynamic_matrix_spec
+		       j.dynamic_matrix_expr, j.dynamic_matrix_spec,
+		       j.max_parallel, j.matrix_group, j.concurrency_group, j.cancel_in_progress,
+		       j.concurrency_group_expr, j.concurrency_cancel_expr
 		FROM jobs j WHERE j.id = $1`, id))
 	if err != nil {
 		return Job{}, err

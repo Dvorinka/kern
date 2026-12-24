@@ -243,29 +243,34 @@ func jobSeedFromPlan(jp workflows.JobPlan, baseInputs map[string]string, varsCtx
 		return store.JobSeed{}, fmt.Errorf("job %q resolved to zero runs-on labels", jp.Key)
 	}
 	seed := store.JobSeed{
-		Key:             jp.Key,
-		JobKey:          jp.JobID,
-		Name:            jp.Name,
-		Needs:           jp.Needs,
-		RunsOn:          runsOn,
-		Image:           jp.Image,
-		Matrix:          jp.Matrix,
-		Env:             jp.Env,
-		IfCondition:     jp.If,
-		TimeoutSeconds:  jp.TimeoutSeconds,
-		ContinueOnError: jp.ContinueOnError,
-		FailFast:        jp.FailFast,
-		Priority:        jp.Priority,
-		OutputsSpec:     jp.Outputs,
-		Environment:     jp.Environment,
-		EnvironmentURL:  jp.EnvironmentURL,
-		SplitN:          jp.SplitN,
-		SplitAuto:       jp.SplitAuto,
-		Inputs:          inputs,
-		Services:        serviceSeeds(jp.Services),
-		Permissions:     jp.Permissions,
-		SecretsMap:      jp.SecretsMap,
-		NeedsDocker:     jobNeedsDocker(jp.Steps),
+		Key:                  jp.Key,
+		JobKey:               jp.JobID,
+		Name:                 jp.Name,
+		Needs:                jp.Needs,
+		RunsOn:               runsOn,
+		Image:                jp.Image,
+		Matrix:               jp.Matrix,
+		Env:                  jp.Env,
+		IfCondition:          jp.If,
+		TimeoutSeconds:       jp.TimeoutSeconds,
+		ContinueOnError:      jp.ContinueOnError,
+		FailFast:             jp.FailFast,
+		Priority:             jp.Priority,
+		OutputsSpec:          jp.Outputs,
+		Environment:          jp.Environment,
+		EnvironmentURL:       jp.EnvironmentURL,
+		SplitN:               jp.SplitN,
+		SplitAuto:            jp.SplitAuto,
+		Inputs:               inputs,
+		Services:             serviceSeeds(jp.Services),
+		Permissions:          jp.Permissions,
+		SecretsMap:           jp.SecretsMap,
+		NeedsDocker:          jobNeedsDocker(jp.Steps),
+		MaxParallel:          jp.MaxParallel,
+		MatrixGroup:          jp.JobID,
+		ConcurrencyGroupExpr: jp.ConcurrencyGroupExpr,
+		CancelInProgress:     jp.CancelInProgress,
+		CancelInProgressExpr: jp.CancelInProgressExpr,
 	}
 	if jp.DynamicMatrix != nil {
 		raw, err := json.Marshal(jp.DynamicMatrix)
@@ -845,7 +850,33 @@ func (o *Orchestrator) AdvanceRun(ctx context.Context, runID uuid.UUID) error {
 					continue
 				}
 			}
-			if err := o.Store.SetJobQueued(ctx, job.ID); err != nil {
+			// Resolve job-level concurrency at enqueue time with the full
+			// github/inputs/vars/matrix/needs context (needs are terminal now).
+			concurrencyGroup := job.ConcurrencyGroup
+			if job.ConcurrencyGroupExpr != "" {
+				resolved, cerr := expressions.Interpolate(job.ConcurrencyGroupExpr, ctxMap)
+				if cerr != nil {
+					if err := o.failWaitingJob(ctx, run, job, "concurrency group: "+cerr.Error()); err != nil {
+						return err
+					}
+					changed = true
+					continue
+				}
+				concurrencyGroup = resolved
+			}
+			cancelInProgress := job.CancelInProgress
+			if job.ConcurrencyCancelExpr != "" {
+				resolved, cerr := expressions.EvaluateCondition(job.ConcurrencyCancelExpr, ctxMap)
+				if cerr != nil {
+					if err := o.failWaitingJob(ctx, run, job, "concurrency cancel-in-progress: "+cerr.Error()); err != nil {
+						return err
+					}
+					changed = true
+					continue
+				}
+				cancelInProgress = resolved
+			}
+			if err := o.Store.SetJobQueuedWithConcurrency(ctx, job.ID, concurrencyGroup, cancelInProgress); err != nil {
 				return err
 			}
 			o.reportJobStatus(ctx, run, job, "queued")
@@ -889,6 +920,12 @@ func (o *Orchestrator) AdvanceRun(ctx context.Context, runID uuid.UUID) error {
 // failDynamicMatrix records a terminal dynamic-matrix expansion diagnostic on
 // the placeholder job and posts its failed check state.
 func (o *Orchestrator) failDynamicMatrix(ctx context.Context, run store.Run, job store.Job, reason string) error {
+	return o.failWaitingJob(ctx, run, job, reason)
+}
+
+// failWaitingJob marks a waiting job completed/failure with the diagnostic and
+// posts its failed check state.
+func (o *Orchestrator) failWaitingJob(ctx context.Context, run store.Run, job store.Job, reason string) error {
 	if err := o.Store.SetJobFailed(ctx, job.ID, reason); err != nil {
 		return err
 	}

@@ -20,13 +20,13 @@ below in order, verifying each task before marking it `[x]`.
 | --- | --- | --- | --- | --- | --- |
 | Phase 1 | P0 | Production reliability, hot-path DB/scheduler bottlenecks, RBAC & tooling hygiene | 7 (`R1.1`..`R1.7`) | 7/7 | Done |
 | Phase 2 | P1 | OpenAPI frontend migration, missing UI surfaces & Playwright E2E | 3 (`R2.1`..`R2.3`) | 3/3 | Done |
-| Phase 3 | P1 | GitHub Actions compatibility completion | 6 (`R3.1`..`R3.6`) | 1/6 | In progress |
+| Phase 3 | P1 | GitHub Actions compatibility completion | 6 (`R3.1`..`R3.6`) | 2/6 | In progress |
 | Phase 4 | P1 | Performance, parallelism & distributed storage (M6 completion) | 5 (`R4.1`..`R4.5`) | 0/5 | Not started |
 | Phase 5 | P1 | Auto-healing, rolling fleet updates & flaky test intelligence | 4 (`R5.1`..`R5.4`) | 0/4 | Not started |
 | Phase 6 | P2 | Publishing, releases & deployment engine (M7 completion) | 3 (`R6.1`..`R6.3`) | 0/3 | Not started |
 | Phase 7 | P2 | Enterprise auth, multi-org, HA & observability (M8 completion) | 4 (`R7.1`..`R7.4`) | 0/4 | Not started |
 | Phase 8 | P2 | Agentic CI superpowers & `v1.0.0` release gate | 4 (`R8.1`..`R8.4`) | 0/4 | Not started |
-| **Total** | - | - | **36 tasks** | **11/36** | **31%** |
+| **Total** | - | - | **36 tasks** | **12/36** | **33%** |
 
 ## Execution Rules
 
@@ -326,7 +326,7 @@ Closes every remaining tracked gap in [docs/compatibility.md](docs/compatibility
 - **Guardrails / Non-Goals:** Never allow unbounded Cartesian expansion in memory.
 - **Verified:** `KERN_TEST_DATABASE_URL="postgres://kern:kern@localhost:5432/kern_test?sslmode=disable" go test -race ./internal/workflows ./internal/expressions ./internal/orchestrator ./internal/store -count=1`; `KERN_TEST_MIGRATIONS_URL="postgres://kern:kern@localhost:5432/kern_test?sslmode=disable" go test ./migrations -count=1`; `go build ./... && go vet ./... && KERN_TEST_DATABASE_URL="postgres://kern:kern@localhost:5432/kern_test?sslmode=disable" go test ./... -count=1`; `docsync check --baseline .docsync-baseline.txt`.
 
-### [ ] R3.2 - Enforce `strategy.max-parallel` and support job-level `jobs.<id>.concurrency` (Priority: P1)
+### [x] R3.2 - Enforce `strategy.max-parallel` and support job-level `jobs.<id>.concurrency` (Priority: P1)
 - **Depends on:** `R3.1`
 - **Why / Problem:** `internal/workflows/compile.go` records `strategy.max-parallel` with a warning (`not yet enforced`) and ignores job-level `concurrency:`.
 - **Files & Symbols:**
@@ -346,6 +346,7 @@ Closes every remaining tracked gap in [docs/compatibility.md](docs/compatibility
   - Store tests verify: (a) 5-way matrix with `max-parallel: 2` never has >2 concurrent `in_progress` jobs under parallel claims, (b) job-level `concurrency` serializes and cancels in-progress jobs when `cancel-in-progress: true`.
   - Run `go test ./migrations ./internal/workflows -count=1` and `KERN_TEST_DATABASE_URL=... go test -race ./internal/store ./internal/orchestrator -count=1`.
 - **Guardrails / Non-Goals:** Keep `ClaimJob` performance tight using partial indexes on `(run_id, matrix_group) WHERE status = 'in_progress'` and `(concurrency_group) WHERE status = 'in_progress'`.
+- **Verified:** `KERN_TEST_DATABASE_URL="postgres://kern:kern@localhost:5432/kern_test?sslmode=disable" go test -race ./internal/store ./internal/orchestrator -count=1`; `KERN_TEST_MIGRATIONS_URL="postgres://kern:kern@localhost:5432/kern_test?sslmode=disable" go test ./migrations -count=1`; `go test ./migrations ./internal/workflows -count=1`; `go build ./... && go vet ./...`; `KERN_TEST_DATABASE_URL="postgres://kern:kern@localhost:5432/kern_test?sslmode=disable" go test ./internal/store ./internal/api -count=1`; `go test ./... -count=1`; `docsync check --baseline .docsync-baseline.txt`.
 
 ### [ ] R3.3 - GitHub Merge Queue (`on: merge_group`) and PR `paths`/`paths-ignore` filters (Priority: P1)
 - **Depends on:** None
