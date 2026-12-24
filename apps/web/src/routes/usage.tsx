@@ -310,17 +310,14 @@ function MinutesChart({
 				<div className="runschart">
 					<div className="bars" style={{ height: 96 }}>
 						{buckets.map((b, i) => (
-							<i
+							<button
 								key={i}
+								type="button"
 								className={b.today ? "tdy" : ""}
-								role="link"
-								tabIndex={0}
 								style={{ height: `${Math.max((b.mins / yMax) * 100, b.mins > 0 ? 3 : 0)}%` }}
-								title={`${b.label} · ${b.mins} billed min${b.failed ? `, ${b.failed} failed jobs` : ""} — open runs`}
+								title={`${b.label} - ${b.mins} billed min${b.failed ? `, ${b.failed} failed jobs` : ""} - open runs`}
+								aria-label={`${b.label}: ${b.mins} billed minutes${b.failed ? `, ${b.failed} failed jobs` : ""}`}
 								onClick={() => nav(`/runs?day=${b.date}`)}
-								onKeyDown={(e) => {
-									if (e.key === "Enter") nav(`/runs?day=${b.date}`);
-								}}
 							>
 								{b.failed > 0 && (
 									<em
@@ -329,7 +326,7 @@ function MinutesChart({
 										}}
 									/>
 								)}
-							</i>
+							</button>
 						))}
 					</div>
 					<div className="bax">
