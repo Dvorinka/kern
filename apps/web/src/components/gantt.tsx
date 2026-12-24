@@ -91,11 +91,13 @@ export function RunGantt({
 	jobs,
 	runners,
 	onPickJob,
+	showHeader = true,
 }: {
 	run: Run;
 	jobs: Job[];
 	runners: Map<string, string>;
 	onPickJob?: (jobID: string) => void;
+	showHeader?: boolean;
 }) {
 	const t0 = Date.parse(run.started_at ?? run.created_at);
 	const live = run.status === "in_progress" || run.status === "queued";
@@ -201,12 +203,14 @@ export function RunGantt({
 
 	return (
 		<div className="tsec">
-			<div className="sec2">
-				<h3>Trace</h3>
-				<span>
-					{jobs.length} job{jobs.length === 1 ? "" : "s"} · one clock for every job
-				</span>
-			</div>
+			{showHeader && (
+				<div className="sec2">
+					<h3>Trace</h3>
+					<span>
+						{jobs.length} job{jobs.length === 1 ? "" : "s"} · one clock for every job
+					</span>
+				</div>
+			)}
 			<div className="plate">
 				<div className="tw">
 					{/* lane labels */}

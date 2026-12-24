@@ -411,7 +411,6 @@ export function LogView({
 							type="button"
 							className={cn("lchip", lvl === "err" && "on")}
 							aria-pressed={lvl === "err"}
-							aria-label={`Filter errors (${counts.err})`}
 							onClick={() => setLvl(lvl === "err" ? "" : "err")}
 						>
 							<i className="e-dot" aria-hidden="true" />
@@ -423,7 +422,6 @@ export function LogView({
 							type="button"
 							className={cn("lchip", lvl === "warn" && "on")}
 							aria-pressed={lvl === "warn"}
-							aria-label={`Filter warnings (${counts.warn})`}
 							onClick={() => setLvl(lvl === "warn" ? "" : "warn")}
 						>
 							<i className="w-dot" aria-hidden="true" />
@@ -435,7 +433,6 @@ export function LogView({
 							type="button"
 							className={cn("lchip", lvl === "cmd" && "on")}
 							aria-pressed={lvl === "cmd"}
-							aria-label={`Filter commands (${counts.cmd})`}
 							onClick={() => setLvl(lvl === "cmd" ? "" : "cmd")}
 						>
 							<i className="c-dot" aria-hidden="true" />
@@ -468,21 +465,17 @@ export function LogView({
 							</span>
 						)}
 					</label>
-					<button
-						type="button"
-						onClick={copyAll}
-						aria-label={copied ? "Log copied to clipboard" : "Copy entire log"}
-					>
+					<button type="button" onClick={copyAll} title="Copy entire log">
 						{copied ? "Copied" : "Copy"}
 					</button>
-					<button type="button" onClick={download} aria-label="Download log as file">
+					<button type="button" onClick={download} title="Download log as file">
 						Save
 					</button>
 					<button
 						type="button"
 						className={cn(wrap && "on")}
 						aria-pressed={wrap}
-						aria-label="Toggle line wrapping"
+						title="Toggle line wrapping"
 						onClick={() => setWrap((w) => !w)}
 					>
 						Wrap
@@ -491,7 +484,7 @@ export function LogView({
 						type="button"
 						className={cn(follow && !filtering && "on")}
 						aria-pressed={follow && !filtering}
-						aria-label="Toggle auto-scroll to latest"
+						title="Toggle auto-scroll to latest"
 						onClick={() => setFollow((f) => !f)}
 					>
 						Follow
@@ -506,7 +499,7 @@ export function LogView({
 						type="button"
 						onClick={loadMore}
 						style={{ marginLeft: 8 }}
-						aria-label="Load next page of log output"
+						title="Load next page of log output"
 					>
 						load more
 					</button>
@@ -643,7 +636,7 @@ export function LogView({
 					<button
 						type="button"
 						className="jump"
-						aria-label="Scroll to latest log output"
+						title="Scroll to latest log output"
 						onClick={() => {
 							setFollow(true);
 							const el = logRef.current;

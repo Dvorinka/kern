@@ -35,9 +35,7 @@ describe("LogView", () => {
 			expect(screen.getByText(/log truncated/)).toBeInTheDocument();
 		});
 		expect(screen.getByText(/showing 256 of 512 bytes/)).toBeInTheDocument();
-		expect(
-			screen.getByRole("button", { name: /load next page of log output/i }),
-		).toBeInTheDocument();
+		expect(screen.getByRole("button", { name: "load more" })).toBeInTheDocument();
 	});
 
 	it("exposes log container with role=log and accessible label", async () => {
@@ -78,12 +76,12 @@ describe("LogView", () => {
 		render(<LogView stepId="step-1" active={false} header="build" />);
 		await screen.findByText("line one");
 
-		const wrapBtn = screen.getByRole("button", { name: /toggle line wrapping/i });
+		const wrapBtn = screen.getByRole("button", { name: "Wrap" });
 		expect(wrapBtn).toHaveAttribute("aria-pressed", "true");
 		fireEvent.click(wrapBtn);
 		expect(wrapBtn).toHaveAttribute("aria-pressed", "false");
 
-		const followBtn = screen.getByRole("button", { name: /toggle auto-scroll/i });
+		const followBtn = screen.getByRole("button", { name: "Follow" });
 		expect(followBtn).toHaveAttribute("aria-pressed", "true");
 	});
 
@@ -103,12 +101,12 @@ describe("LogView", () => {
 		render(<LogView stepId="step-1" active={false} header="build" />);
 		await screen.findByText("boom");
 
-		const errChip = screen.getByRole("button", { name: /filter errors \(1\)/i });
+		const errChip = screen.getByRole("button", { name: /Errors/ });
 		expect(errChip).toHaveAttribute("aria-pressed", "false");
 		fireEvent.click(errChip);
 		expect(errChip).toHaveAttribute("aria-pressed", "true");
 
-		const warnChip = screen.getByRole("button", { name: /filter warnings \(1\)/i });
+		const warnChip = screen.getByRole("button", { name: /Warn/ });
 		expect(warnChip).toBeInTheDocument();
 	});
 
@@ -159,7 +157,7 @@ describe("LogView", () => {
 		render(<LogView stepId="step-1" active={false} header="build" />);
 		await screen.findByText("copy me");
 
-		const copyBtn = screen.getByRole("button", { name: /copy entire log/i });
+		const copyBtn = screen.getByRole("button", { name: "Copy" });
 		fireEvent.click(copyBtn);
 
 		await waitFor(() => {

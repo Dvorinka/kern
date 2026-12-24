@@ -500,6 +500,7 @@ export function RunDetailPage() {
 									run={run}
 									jobs={jobs}
 									runners={runnerNames}
+									showHeader={false}
 									onPickJob={(jobID) => {
 										const j = jobs.find(
 											(x) => x.id === jobID || x.job_key === jobID || x.key === jobID,
