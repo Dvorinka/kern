@@ -7,6 +7,12 @@ versions follow [SemVer](https://semver.org/) — minor bumps for features, patc
 
 ### Changed
 
+- Polished the authenticated console shell: added a keyboard skip-to-content
+  link, branded loading state with reduced-motion support, `aria-live` nav
+  attention badges, removed the polling-driven brand letter-spacing that caused
+  cumulative layout shift, disabled skeleton shimmer under reduced-motion, and
+  hardened the shared E2E login helper against the new password visibility
+  toggle. Added Vitest coverage (`layout.test.tsx`); 36 frontend tests pass.
 - Completed GitHub Actions compatibility polish: `actions/cache` now accepts
   workspace-relative and `~/`/`$HOME/` paths under the job's isolated HOME
   with traversal and symlink-escape rejection and restored-UID ownership;
