@@ -121,6 +121,41 @@ Gaps the drill surfaced:
   standard pg paths, but run the documented variant once before relying
   on it for a same-name restore.
 
+## Drill record — 2026-12-24 (verification stack)
+
+Executed `deployments/backup.sh` against a scratch PostgreSQL 16 container
+(`KERN_PG_CONTAINER`, database `kern_test`, no production data or hosts) with
+a temporary blob directory and placeholder env file:
+
+```text
+backup: wrote 785382 bytes to kern-20261224-232043.dump
+backup: archiving blobs ... wrote 198 bytes to blobs-20261224-232043.tar.gz
+backup: copied env file to env-20261224-232043   (mode 600)
+backup: pruning archives older than 14 days
+backup: complete
+```
+
+Restore into a fresh `postgres:16-alpine` scratch container (waited for
+"ready to accept connections" after first-boot initdb, then):
+
+```text
+pg_restore -U kern -d kern_restore --no-owner --exit-on-error /tmp/restore.dump
+goose_version=67
+tables=39
+orgs=705  runs=229  jobs=55  artifacts=4
+```
+
+Blob tar listing/extraction verified (the sample step-log entry restored
+with exact content) and the env archive copy remained mode `600`. The source
+scratch DB held integration-test leftover rows, so the row counts validate
+fidelity of the restore rather than production volume.
+
+Gaps surfaced:
+
+- `pg_isready` can answer during first-boot initdb before the final restart;
+  wait for the "ready to accept connections" log line (or retry the restore
+  once) on a brand-new container.
+
 ## Failure modes to know
 
 - **Dump exists but blobs are gone** — runs show but logs/artifacts 404.

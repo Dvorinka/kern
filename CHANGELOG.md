@@ -3,9 +3,16 @@
 All notable changes to KERN. Format follows [Keep a Changelog](https://keepachangelog.com/);
 versions follow [SemVer](https://semver.org/) — minor bumps for features, patch for fixes.
 
-## [Unreleased]
+## [1.0.0] - 2026-12-25
 
 ### Added
+
+- KERN `v1.0.0` release gate: all 36 roadmap tasks complete (`R1.1`..`R8.4`).
+  Recorded post-optimization KPI baseline (`docs/kpi-baseline.md`) and a
+  scratch PostgreSQL backup/restore drill (`docs/backups.md`), updated the
+  compatibility and production ledgers, and marked `plan.md` M6/M7/M8 done.
+  Full Go unit/race/Postgres migration suites, web lint/format/unit/build/E2E,
+  docsync and security scans pass on the release branch.
 
 - Added GitHub App repository auto-connect (`R8.3`): org setting
   `auto_connect_repos=on` (default `off`) makes `installation` (`created`)

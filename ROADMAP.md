@@ -25,8 +25,8 @@ below in order, verifying each task before marking it `[x]`.
 | Phase 5 | P1 | Auto-healing, rolling fleet updates & flaky test intelligence | 4 (`R5.1`..`R5.4`) | 4/4 | Done |
 | Phase 6 | P2 | Publishing, releases & deployment engine (M7 completion) | 3 (`R6.1`..`R6.3`) | 3/3 | Done |
 | Phase 7 | P2 | Enterprise auth, multi-org, HA & observability (M8 completion) | 4 (`R7.1`..`R7.4`) | 4/4 | Done |
-| Phase 8 | P2 | Agentic CI superpowers & `v1.0.0` release gate | 4 (`R8.1`..`R8.4`) | 3/4 | In progress |
-| **Total** | - | - | **36 tasks** | **35/36** | **97%** |
+| Phase 8 | P2 | Agentic CI superpowers & `v1.0.0` release gate | 4 (`R8.1`..`R8.4`) | 4/4 | Done |
+| **Total** | - | - | **36 tasks** | **36/36** | **100%** |
 
 ## Execution Rules
 
@@ -830,7 +830,7 @@ Closes every remaining tracked gap in [docs/compatibility.md](docs/compatibility
 - **Guardrails / Non-Goals:** Never delete existing projects or run history automatically on uninstall.
 - **Verified:** `go test -race ./internal/api -run 'TestAutoConnect|TestInstallationWebhook' -count=1`; `go build ./... && go vet ./...`; `go test ./internal/api -run TestOpenAPIRouteParity -count=1`; `docsync check --baseline .docsync-baseline.txt`.
 
-### [ ] R8.4 - `v1.0.0` Release Gate & Final Verification (Priority: P2)
+### [x] R8.4 - `v1.0.0` Release Gate & Final Verification (Priority: P2)
 - **Depends on:** ALL tasks `R1.1`..`R8.3`
 - **Why / Problem:** Formal gate proving every claim before tagging `v1.0.0`.
 - **Files & Symbols:**
@@ -858,3 +858,4 @@ Closes every remaining tracked gap in [docs/compatibility.md](docs/compatibility
   - All 36 tasks in `ROADMAP.md` are marked `[x]` with verification evidence.
   - Zero private infrastructure details, secrets, or emojis anywhere in `git diff`.
 - **Guardrails / Non-Goals:** Do not push, tag, or deploy `v1.0.0` automatically without owner confirmation.
+- **Verified (2026-12-25, owner-authorized release):** `go build ./... && go vet ./... && go test ./... -count=1`; `go test -race ./internal/... ./cmd/... -count=1`; `KERN_TEST_MIGRATIONS_URL="postgres://kern:kern@localhost:5432/kern_test_r84?sslmode=disable" go test ./migrations -count=1`; `KERN_TEST_DATABASE_URL="postgres://kern:kern@localhost:5432/kern_test_r84?sslmode=disable" go test ./internal/store ./internal/api -count=1`; `cd apps/web && pnpm lint --threads=1 && pnpm format:check && pnpm test && pnpm build` (21 files/94 tests); `pnpm test:e2e` against live api + disposable Postgres (14 passed); `docsync check --baseline .docsync-baseline.txt` (0 critical); `govulncheck ./...` (0 vulnerabilities); `trivy fs --scanners vuln,misconfig,secret --severity HIGH,CRITICAL .` (0 HIGH/CRITICAL); `gitleaks dir --redact .` (0 findings after `.gitleaksignore` for the empty `KERN_BLOB_S3_ACCESS_KEY=` placeholder in `.env.example`); `osv-scanner` not installed in this environment (noted, not skipped silently); `deployments/backup.sh` restore drill against scratch PostgreSQL 16 (goose 67, 39 tables, blob + env archives verified, recorded in `docs/backups.md`); fresh KPI metrics recorded in `docs/kpi-baseline.md`; `plan.md` M6/M7/M8 DONE and private hostname scrubbed.
