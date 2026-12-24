@@ -1,21 +1,21 @@
 name: Feature request
-description: Propose an improvement or new capability
+description: Propose an improvement, compatibility fix, or new capability
 labels: [enhancement]
 body:
   - type: textarea
     attributes:
       label: Problem
-      description: What are you trying to do that KERN doesn't support well today?
+      description: What workflow or operational problem are you trying to solve?
     validations:
       required: true
   - type: textarea
     attributes:
       label: Proposed shape
-      description: How you'd expect it to work — CLI surface, workflow YAML semantics, UI.
+      description: Describe the expected CLI, API, workflow YAML, or console behavior.
   - type: checkboxes
     attributes:
       label: Scope
       options:
-        - label: This affects workflow compatibility with GitHub Actions
-        - label: This affects the public /api/v1 contract
-        - label: I'm willing to send a PR
+        - label: Affects GitHub Actions workflow compatibility
+        - label: Affects the public `/api/v1` OpenAPI contract or MCP tools
+        - label: I am willing to submit a pull request

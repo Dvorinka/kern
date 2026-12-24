@@ -1,8 +1,11 @@
 blank_issues_enabled: false
 contact_links:
+  - name: Documentation index
+    url: https://github.com/Dvorinka/kern/blob/master/docs/README.md
+    about: Browse setup, architecture, operations, and compatibility guides.
   - name: Feature matrix
     url: https://github.com/Dvorinka/kern/blob/master/docs/compatibility.md
-    about: What GitHub Actions YAML KERN supports today — check before filing a compat bug.
+    about: Check current GitHub Actions YAML compatibility before filing a bug.
   - name: Security
     url: https://github.com/Dvorinka/kern/security/policy
-    about: Report vulnerabilities privately per SECURITY.md — never in a public issue.
+    about: Report vulnerabilities privately per SECURITY.md - never in a public issue.

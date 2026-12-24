@@ -1,5 +1,5 @@
-// Rasterized dot-matrix world (Natural Earth 110m, equirectangular),
-// ported verbatim from design/kern-soft.html — rows of "1" = land.
+// Rasterized dot-matrix world (Natural Earth 110m, equirectangular).
+// Rows of "1" mark land cells rendered by the Fleet topology map.
 export const WORLD_DOTS: string[] = [
 	"000000000000000000000000000000111111110111111111111101110000000000000000000000000000000000000000000000000000000000000000",
 	"000000000000000000000010011101011110111111111111111110000000000011000000000000000000000000000110000000000000000000000000",

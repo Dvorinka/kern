@@ -55,8 +55,8 @@ work, and stops it after `KERN_VM_IDLE_MINUTES` idle — then force-stops via
 status are plain shell commands, so Proxmox (`qm`, `pct`), libvirt, cloud
 CLIs or ssh all fit; `KERN_VM_WARM_CRON` pre-warms on a schedule.
 
-The original single-VM script `deployments/macos-vm-scaler.sh` is kept for
-the deployed the Proxmox host timer; new groups should use `deployments/vm-scaler.sh`. The macOS
+- The original single-VM script `deployments/macos-vm-scaler.sh` is kept for
+  legacy single-host timers; new groups should use `deployments/vm-scaler.sh`. The macOS
 runner (VM) runs launchd + host executor inside the guest; see
 `docs/production.md` for the guest layout. Boot latency is roughly two
 minutes — queue wait on a cold VM is expected.
@@ -93,9 +93,9 @@ The p95 gate has now been measured on production (host, `84fc9e4`,
 - `kern_claim_query_seconds` ≈ 0.6ms average — claiming is not the cost.
 - `kern_scheduler_tick_duration_seconds` ≈ 17ms — the scheduler is not
   the cost.
-- Runner logs show the actual constraint: CT902's load gate pauses claims
-  at `loadavg1 ≈ 12–13` vs gate 12 — **host CPU saturation during bursts**,
-  not queue machinery.
+- Runner logs show the actual constraint: a busy runner host's load gate
+  pauses claims at `loadavg1 ~= 12-13` vs gate 12 - **host CPU saturation
+  during bursts**, not queue machinery.
 
 Reading: real queue pain exists, but its cause is finite runner CPU on a
 hand-managed fleet — adding runners relieves it directly, and no scaler

@@ -153,7 +153,7 @@ count stays in the jobs table — the payload field only corroborates it.
 - Concurrency groups: `PromoteQueuedRunsDetail` serialises runs sharing a
   group, honours `cancel-in-progress`, and applies platform auto-concurrency
   defaults unless `auto_concurrency: "off"`. Job-level concurrency and
-  `strategy.max-parallel` are tracked in `ROADMAP.md` (`R3.2`).
+  `strategy.max-parallel` are enforced in the `ClaimJob` CTE (`R3.2`).
 - Cancellation: run/job cancel flips status; the runner's `cancel-check` and
   lease renewal both observe it and kill the in-flight step.
 
@@ -164,9 +164,10 @@ count stays in the jobs table — the payload field only corroborates it.
   clients without tight DB polling.
 - **MCP server:** `/api/v1/mcp` implements Streamable HTTP (`2025-06-18` /
   `2025-03-26`) with `POST`/`GET`/`DELETE`, sessions (`Mcp-Session-Id`),
-  resources, prompts, tool annotations, and 27 tools covering projects, runs,
-  diagnosis, logs, artifacts, previews, runners, remediation, deployments,
-  secrets metadata, live exec, and scoped agent token minting.
+  resources, prompts, tool annotations, and 28+ tools covering projects, runs,
+  diagnosis, logs, test flakes, artifacts, provenance, previews, runners,
+  remediation, deployments, secrets metadata, live exec, and scoped agent token
+  minting.
 - **Remote offload (`kern exec`) and live exec (`kern ssh`):** Content-addressed
   workspace tarballs replace `git clone` for ad-hoc or registered workflows;
   live exec runs `docker exec -i` inside trusted running Docker jobs via
@@ -180,8 +181,8 @@ count stays in the jobs table — the payload field only corroborates it.
   Query SPA adopting the unified Fan console design across 15 routes.
 - **Observability:** `zap` JSON logs, Prometheus `/api/v1/metrics` (behind
   auth), opt-in Sentry/Rustrak error reporting (`SENTRY_DSN`), and opt-in
-  OTLP/HTTP tracing (`OTEL_EXPORTER_OTLP_ENDPOINT`). Hardening tracked in
-  `ROADMAP.md` (`R7.4`).
+  OTLP/HTTP tracing (`OTEL_EXPORTER_OTLP_ENDPOINT`), plus per-job phase timing
+  (`metrics.phases`) and `kern optimize --profile` flamegraph output.
 
 ## Secrets
 
@@ -195,7 +196,10 @@ against every secret value for the run's project + org.
 
 - Users: argon2id passwords; sessions are random tokens stored SHA-256 hashed,
   carried in an HttpOnly cookie (`kern_session`, 14d). Cookie writes are origin
-  checked (CSRF). Login is rate limited in-process.
+  checked (CSRF). Generic OIDC SSO (`internal/oidc/client.go`, `R7.1`) adds
+  PKCE S256 login, JWKS rotation, verified-email linking, role mapping, and
+  optional JIT provisioning alongside local break-glass login. Multi-org
+  membership switching (`R7.2`) updates the session's active `org_id`.
 - API tokens (`kern_…`) and runner tokens (`kernr_…`): random, stored hashed.
 - Authorization has two axes. Token scopes (`read`/`write`/`admin`) constrain
   API tokens only — sessions are full-power. Org roles (`member`/`admin`/`owner`)

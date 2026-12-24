@@ -5,11 +5,11 @@ What KERN actually guarantees when it runs code, verified against
 Every row below names the code that enforces it. Where a guarantee does not
 exist, this document says so.
 
-Scope: single KERN control plane, jobs executed by `kern-runner` agents on
-Docker or host executors. Multi-org `org_id` tenant isolation landed across
-store/API/MCP/exec/artifacts (`#368`); tightening `GET /api/v1/exec/:id` to
-`admin` (`R1.7`) and the exhaustive two-org test suite (`R7.2`) are tracked
-in [ROADMAP.md](../ROADMAP.md).
+Scope: single or multi-replica KERN control plane, jobs executed by
+`kern-runner` agents on Docker or host executors. Multi-org `org_id` tenant
+isolation is enforced across store, API, MCP, exec, and artifacts (`#368`);
+`GET /api/v1/exec/:id` is restricted to `admin` (`R1.7`), and the exhaustive
+two-org REST + MCP isolation suite (`R7.2`) protects every route and tool.
 
 ## Trust tiers
 
@@ -342,7 +342,7 @@ matrix above; they would deepen the sandbox column.
 
 Executed against a real runner (`dev-verify`, work root on `$HOME`,
 `KERN_JOB_CPUS=2` for the 4-CPU Docker VM) and the local API on :8180,
-project `egress-demo` (`/home/tdvorak/kern-egress-demo`,
+project `egress-demo` (`/tmp/kern-egress-demo`,
 `container: golang:1.26`). Trust tier driven through the first-class
 `triggerRun` `trust_level` parameter — same code path the webhook takes
 after classification.
