@@ -176,15 +176,18 @@ const HERO_OUTPUTS: { kind: FanKind; cx: number; cy: number; cord: string; fill:
  * Animated hero version of the fan mark for the unauthenticated sign-in
  * stage. Cords draw themselves in, then carry a flowing dash; output nodes
  * pulse gently. Hovering or focusing a node (or its legend entry) highlights
- * that cord and node while the rest dim back. All motion is CSS-driven and
- * collapses under prefers-reduced-motion / data-reduce-motion.
+ * that cord and node while the rest dim back. Clicking pins the highlight
+ * until clicked again. All motion is CSS-driven and collapses under
+ * prefers-reduced-motion / data-reduce-motion.
  */
 export function HeroFanMark({
 	activeKind,
-	onActiveKind,
+	onHoverKind,
+	onToggleKind,
 }: {
 	activeKind: FanKind | null;
-	onActiveKind: (kind: FanKind | null) => void;
+	onHoverKind: (kind: FanKind | null) => void;
+	onToggleKind: (kind: FanKind) => void;
 }) {
 	return (
 		<svg
@@ -222,15 +225,15 @@ export function HeroFanMark({
 						role="button"
 						aria-label={`${o.kind} jobs`}
 						aria-pressed={on}
-						onMouseEnter={() => onActiveKind(o.kind)}
-						onMouseLeave={() => onActiveKind(null)}
-						onFocus={() => onActiveKind(o.kind)}
-						onBlur={() => onActiveKind(null)}
-						onClick={() => onActiveKind(on ? null : o.kind)}
+						onMouseEnter={() => onHoverKind(o.kind)}
+						onMouseLeave={() => onHoverKind(null)}
+						onFocus={() => onHoverKind(o.kind)}
+						onBlur={() => onHoverKind(null)}
+						onClick={() => onToggleKind(o.kind)}
 						onKeyDown={(e) => {
 							if (e.key === "Enter" || e.key === " ") {
 								e.preventDefault();
-								onActiveKind(on ? null : o.kind);
+								onToggleKind(o.kind);
 							}
 						}}
 					>

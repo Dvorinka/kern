@@ -88,6 +88,20 @@ describe("LoginPage", () => {
 		expect(legendBtn).toHaveAttribute("aria-pressed", "false");
 	});
 
+	it("click pins the kind highlight until clicked again", () => {
+		stubFetch(null);
+		render(<LoginPage />, { wrapper });
+		const legendBtn = screen.getByRole("button", { name: "Test" });
+		// Click pins: stays pressed after mouse leave.
+		fireEvent.click(legendBtn);
+		fireEvent.mouseLeave(legendBtn);
+		expect(legendBtn).toHaveAttribute("aria-pressed", "true");
+		// Click again unpins.
+		fireEvent.click(legendBtn);
+		fireEvent.mouseLeave(legendBtn);
+		expect(legendBtn).toHaveAttribute("aria-pressed", "false");
+	});
+
 	it("toggles password visibility", () => {
 		stubFetch(null);
 		render(<LoginPage />, { wrapper });

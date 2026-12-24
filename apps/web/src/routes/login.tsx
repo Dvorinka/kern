@@ -48,7 +48,9 @@ export function LoginPage() {
 	const [busy, setBusy] = useState(false);
 	const [showPw, setShowPw] = useState(false);
 	const [capsLock, setCapsLock] = useState(false);
-	const [activeKind, setActiveKind] = useState<FanKind | null>(null);
+	const [hoverKind, setHoverKind] = useState<FanKind | null>(null);
+	const [pinnedKind, setPinnedKind] = useState<FanKind | null>(null);
+	const activeKind = hoverKind ?? pinnedKind;
 	const [theme, toggleTheme] = useTheme();
 	const { data: meta } = useQuery({
 		queryKey: ["meta"],
@@ -87,7 +89,11 @@ export function LoginPage() {
 			<TextureDefs />
 			<section className="fan-signin-stage" aria-label="About KERN">
 				<div className="fan-signin-hero">
-					<HeroFanMark activeKind={activeKind} onActiveKind={setActiveKind} />
+					<HeroFanMark
+						activeKind={activeKind}
+						onHoverKind={setHoverKind}
+						onToggleKind={(kind) => setPinnedKind((prev) => (prev === kind ? null : kind))}
+					/>
 					<ul className="legend hero-legend" aria-label="What the fills mean">
 						{KINDS.map((k) => (
 							<li key={k.kind}>
@@ -95,11 +101,11 @@ export function LoginPage() {
 									type="button"
 									className={`hero-legend-btn${activeKind === k.kind ? " on" : ""}`}
 									aria-pressed={activeKind === k.kind}
-									onMouseEnter={() => setActiveKind(k.kind)}
-									onMouseLeave={() => setActiveKind(null)}
-									onFocus={() => setActiveKind(k.kind)}
-									onBlur={() => setActiveKind(null)}
-									onClick={() => setActiveKind(activeKind === k.kind ? null : k.kind)}
+									onMouseEnter={() => setHoverKind(k.kind)}
+									onMouseLeave={() => setHoverKind(null)}
+									onFocus={() => setHoverKind(k.kind)}
+									onBlur={() => setHoverKind(null)}
+									onClick={() => setPinnedKind((prev) => (prev === k.kind ? null : k.kind))}
 								>
 									<span className={`hero-swatch hero-swatch-${k.kind}`} aria-hidden="true" />
 									{k.label}
