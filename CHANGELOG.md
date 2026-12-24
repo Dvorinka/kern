@@ -7,6 +7,34 @@ versions follow [SemVer](https://semver.org/) — minor bumps for features, patc
 
 ### Added
 
+- Added multi-org management, the console org switcher, and an exhaustive
+  two-org isolation suite (`R7.2`): migration `0064_multi_org.sql` adds
+  nullable `sessions.active_org_id` (fallback to earliest membership preserves
+  single-org sessions). New routes: `GET /api/v1/orgs` (memberships with
+  active flag + role), `POST /api/v1/orgs` (existing owners create an org they
+  own; gated by `KERN_ALLOW_ORG_CREATE`, default `true`, `403` when disabled,
+  `409` duplicate slug), and `POST /api/v1/auth/switch-org` (verifies
+  membership, updates only the calling session's active org, `404` foreign
+  orgs, audited `org.create`/`org.switch`). `/api/v1/meta` reports
+  `allow_org_create`. The Fan shell shows an org switcher only when the user
+  belongs to >1 org; Settings adds an Organizations card with membership
+  switching and optional creation. Added
+  `internal/api/tenant_isolation_full_test.go`: seeds Org A and Org B with
+  projects, workflows, runs, jobs, steps, logs, artifacts, cache, secrets,
+  vars, environments, deployments, runners, exec sessions, previews, invites,
+  webhook deliveries, notification deliveries, audit events, releases, test
+  results, org/project settings, and GitHub Apps, then drives Org B against
+  every registered REST route, all 28 MCP tools, and MCP resources, expecting
+  `404`/empty filtered lists and asserting Org A remains untouched. Closed
+  isolation gaps uncovered by the suite: foreign run diagnose/stream, MCP
+  diagnose/wait/resource reads, cross-org member role oracle, silent success
+  deleting foreign GitHub Apps/API tokens, foreign deployment approval 409s,
+  and JIT runner creation failing on the invalid `pending` status (now inserts
+  `offline` with nil labels normalized); `secrets.DecryptAAD` now rejects
+  malformed nonce lengths instead of panicking. Updated `openapi.yaml`,
+  `apps/web/src/lib/api.gen.ts`, `.env.example`, `docs/deploy.md`,
+  `docs/compatibility.md`, `docs/production.md`, `AGENTS.md`, and `ROADMAP.md`.
+
 - Added generic OIDC / SSO authentication (`R7.1`): migration
   `0063_oidc_sso.sql` adds `oidc_flows` (server-side single-use PKCE/state/nonce
   rows, 10m TTL), `auth_identities` (provider+subject unique, org-bound), and

@@ -5,6 +5,7 @@ import type { components } from "./api.gen";
 type Schemas = components["schemas"];
 
 export type User = Schemas["User"];
+export type UserOrg = Schemas["UserOrg"];
 export type Project = Schemas["Project"];
 export type ProjectSummary = Schemas["ProjectSummary"];
 export type Workflow = Schemas["Workflow"];

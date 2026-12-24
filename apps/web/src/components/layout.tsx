@@ -1,6 +1,7 @@
 import { Link, NavLink, Outlet, useNavigate } from "react-router-dom";
 import {
 	Activity,
+	Building2,
 	FolderGit2,
 	House,
 	LogOut,
@@ -11,7 +12,7 @@ import {
 	Sun,
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { client, unwrap } from "../lib/client";
 import { useAuth } from "../lib/auth";
 import { runFanState } from "../lib/fan-adapter";
@@ -165,6 +166,20 @@ export function Layout() {
 		staleTime: 30 * 60_000,
 		retry: 0,
 	});
+	const { data: orgsData } = useQuery({
+		queryKey: ["orgs"],
+		queryFn: async () => unwrap(await client.GET("/orgs")),
+		staleTime: 60_000,
+	});
+	const switchOrg = useMutation({
+		mutationFn: async (orgId: string) =>
+			unwrap(await client.POST("/auth/switch-org", { body: { org_id: orgId } })),
+		onSuccess: () => {
+			nav("/");
+			void qc.resetQueries();
+		},
+	});
+	const orgs = orgsData?.orgs ?? [];
 
 	useEffect(() => {
 		if (!loading && !user) nav("/login", { replace: true });
@@ -275,6 +290,31 @@ export function Layout() {
 					{links}
 				</nav>
 				<div className="fan-tools">
+					{orgs.length > 1 && (
+						<label className="fan-org-switch" title="Switch organization">
+							<Building2 size={14} aria-hidden="true" />
+							<select
+								aria-label="Active organization"
+								value={user.org_id}
+								disabled={switchOrg.isPending}
+								onChange={(e) => {
+									const next = e.target.value;
+									if (next && next !== user.org_id) switchOrg.mutate(next);
+								}}
+							>
+								{orgs.map((o) => (
+									<option key={o.id} value={o.id}>
+										{o.name}
+									</option>
+								))}
+							</select>
+						</label>
+					)}
+					{switchOrg.isError && (
+						<span className="sr-only" role="alert">
+							Could not switch organization: {switchOrg.error?.message}
+						</span>
+					)}
 					<button
 						type="button"
 						className="fan-search-btn"

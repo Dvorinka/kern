@@ -663,6 +663,9 @@ func (s *Server) buildRouter() *gin.Engine {
 	{
 		auth.POST("/auth/logout", s.logout)
 		auth.GET("/auth/me", s.me)
+		auth.GET("/orgs", s.listOrgs)
+		write.POST("/orgs", s.createOrg)
+		write.POST("/auth/switch-org", s.switchOrg)
 		auth.GET("/auth/cli/lookup", s.cliAuthLookup)
 		auth.POST("/auth/cli/approve", s.cliAuthApprove)
 		write.PUT("/auth/me/prefs", s.putPrefs)
@@ -1042,5 +1045,6 @@ func (s *Server) meta(c *gin.Context) {
 		"oidc_issuer":       oidcIssuer,
 		"oidc_default_role": oidcDefaultRole,
 		"oidc_jit":          oidcJIT,
+		"allow_org_create":  s.Cfg != nil && s.Cfg.AllowOrgCreate,
 	})
 }

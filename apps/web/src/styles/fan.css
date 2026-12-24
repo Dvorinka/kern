@@ -596,6 +596,37 @@
 	flex: none;
 }
 
+.fan-org-switch {
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+	height: 34px;
+	padding: 0 10px;
+	border: 1px solid var(--line);
+	border-radius: 999px;
+	background: var(--sheet);
+	color: var(--dim);
+}
+.fan-org-switch:focus-within {
+	border-color: var(--edge);
+}
+.fan-org-switch select {
+	max-width: 150px;
+	border: 0;
+	background: transparent;
+	color: var(--ink);
+	font: inherit;
+	font-size: 12.5px;
+	font-weight: 600;
+	outline: none;
+	cursor: pointer;
+	text-overflow: ellipsis;
+}
+.fan-org-switch select:disabled {
+	opacity: 0.6;
+	cursor: wait;
+}
+
 .fan-search-btn {
 	display: inline-flex;
 	align-items: center;

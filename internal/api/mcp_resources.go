@@ -102,12 +102,12 @@ func (s *Server) mcpResourceRead(c *gin.Context, req rpcRequest) *rpcResponse {
 		return len(granted) == 0 || grantHas(granted, slug)
 	}
 	runAllowed := func(id uuid.UUID) bool {
+		run, err := s.Store.Run(ctx, id)
+		if err != nil || run.OrgID != user.OrgID {
+			return false
+		}
 		if len(granted) == 0 {
 			return true
-		}
-		run, err := s.Store.Run(ctx, id)
-		if err != nil {
-			return false
 		}
 		pr, err := s.Store.ProjectByID(ctx, run.ProjectID)
 		return err == nil && grantHas(granted, pr.Slug)
@@ -181,6 +181,10 @@ func (s *Server) mcpResourceRead(c *gin.Context, req rpcRequest) *rpcResponse {
 		jobID, _ := uuid.Parse(m[2])
 		if !runAllowed(runID) {
 			return failRes("run outside this token's grant")
+		}
+		job, jerr := s.Store.Job(ctx, jobID)
+		if jerr != nil || job.RunID != runID {
+			return failRes("step has no log")
 		}
 		n := 0
 		fmt.Sscanf(m[3], "%d", &n)

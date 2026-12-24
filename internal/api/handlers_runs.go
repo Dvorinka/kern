@@ -615,14 +615,13 @@ func (s *Server) runDiagnose(c *gin.Context) {
 	if !ok {
 		return
 	}
+	run, ok := s.runForOrg(c, id)
+	if !ok {
+		return
+	}
 	tail := int64(parseInt(c.DefaultQuery("tail", "65536"), 65536))
 	if tail <= 0 || tail > 1<<20 {
 		tail = 64 << 10
-	}
-	run, err := s.Store.Run(c.Request.Context(), id)
-	if err != nil {
-		s.internalError(c, err)
-		return
 	}
 	jobs, err := s.Store.JobsForRun(c.Request.Context(), run.ID)
 	if err != nil {
@@ -698,6 +697,9 @@ func (s *Server) runStream(c *gin.Context) {
 	user, _ := currentUser(c)
 	id, ok := s.runIDParam(c, user.OrgID)
 	if !ok {
+		return
+	}
+	if _, ok := s.runForOrg(c, id); !ok {
 		return
 	}
 	follow := c.Query("follow") != "0"

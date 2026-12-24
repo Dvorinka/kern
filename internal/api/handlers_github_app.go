@@ -305,6 +305,9 @@ func (s *Server) appForRow(row store.GitHubApp) (*github.App, error) {
 	if app, ok := s.ghApps[row.ID]; ok {
 		return app, nil
 	}
+	if s.Cipher == nil {
+		return nil, fmt.Errorf("secret cipher unavailable")
+	}
 	pemData, err := s.Cipher.DecryptAAD(row.PEMCiphertext, row.PEMNonce,
 		fmt.Sprintf("ghapp|%s|%s", row.OrgID, row.Slug))
 	if err != nil {
@@ -334,6 +337,9 @@ func (s *Server) webhookSecrets(ctx context.Context) []webhookSecret {
 	var out []webhookSecret
 	if s.Cfg.GitHub.WebhookSecret != "" {
 		out = append(out, webhookSecret{value: s.Cfg.GitHub.WebhookSecret})
+	}
+	if s.Cipher == nil {
+		return out
 	}
 	rows, err := s.Store.AllGitHubApps(ctx)
 	if err != nil {

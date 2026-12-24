@@ -89,6 +89,26 @@ KERN_OIDC_JIT=false
   sessions in Settings -> Sessions or via `DELETE /api/v1/auth/sessions/{id}`.
   See [sso-oidc.md](sso-oidc.md) for the full design and non-goals.
 
+### Multi-org switching (optional)
+
+A user can belong to more than one organization through `org_members`. A
+browser session remembers its active org (`sessions.active_org_id`, migration
+`migrations/0064_multi_org.sql`); the console header shows an org switcher only when the
+user belongs to more than one org, and Settings -> Organizations lists
+memberships with a Switch action.
+
+- `GET /api/v1/orgs` lists the caller's memberships (active flag, role).
+- `POST /api/v1/auth/switch-org` verifies membership and updates the calling
+  session's active org (`{"org_id": "<uuid>"}` or `{"slug": "..."}`); non-members
+  and foreign org ids return `404`. API tokens are not switched per session.
+- `POST /api/v1/orgs` lets an existing `owner` create a new org (created with
+  that user as owner) when `KERN_ALLOW_ORG_CREATE=true` (default). Set
+  `KERN_ALLOW_ORG_CREATE=false` to keep a single-tenant deployment: creation
+  returns `403` and `/api/v1/meta` reports `allow_org_create: false`.
+- Roles, RBAC, secrets, runners, audit, and all project resources remain scoped
+  to the session's active org; the exhaustive two-org isolation suite covers
+  every registered REST route, all 28 MCP tools, and MCP resources.
+
 ## 2. Bring the stack up
 
 ```sh

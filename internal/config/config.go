@@ -42,6 +42,11 @@ type Config struct {
 	OIDCSSODefaultRole  string
 	OIDCSSOJIT          bool
 
+	// AllowOrgCreate gates POST /orgs (existing org owners create a new org
+	// and become its owner). Default true; KERN_ALLOW_ORG_CREATE=false hides
+	// and refuses it for single-tenant deployments.
+	AllowOrgCreate bool
+
 	GitHub          GitHubConfig
 	RunnerJoinToken string
 	RunnerTokenTTL  time.Duration
@@ -151,6 +156,7 @@ func Load() (*Config, error) {
 		OIDCSSORoleClaim:    env("KERN_OIDC_ROLE_CLAIM", "groups"),
 		OIDCSSODefaultRole:  strings.ToLower(env("KERN_OIDC_DEFAULT_ROLE", "member")),
 		OIDCSSOJIT:          boolEnv("KERN_OIDC_JIT", false),
+		AllowOrgCreate:      boolEnv("KERN_ALLOW_ORG_CREATE", true),
 		GitHub: GitHubConfig{
 			AppID:         env("KERN_GITHUB_APP_ID", ""),
 			PrivateKeyPEM: strings.ReplaceAll(env("KERN_GITHUB_APP_PRIVATE_KEY", ""), `\n`, "\n"),

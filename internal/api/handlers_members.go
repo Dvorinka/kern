@@ -112,8 +112,12 @@ func (s *Server) patchMember(c *gin.Context) {
 	}
 	if target != user.ID {
 		var t store.User
-		t, err = s.Store.UserByID(ctx, target)
-		if err == nil && t.Role == "owner" && user.Role != "owner" {
+		t, err = s.Store.UserInOrg(ctx, target, user.OrgID)
+		if err != nil {
+			s.internalError(c, err)
+			return
+		}
+		if t.Role == "owner" && user.Role != "owner" {
 			fail(c, http.StatusForbidden, "forbidden", "only an owner can change an owner's role")
 			return
 		}

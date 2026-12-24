@@ -405,4 +405,7 @@ deregister.
 - Egress allowlist covers HTTP/S through the proxy only; non-HTTP
   protocols are denied by topology, not filtered.
 - `pull_request` egress is unrestricted (see above).
-- Multi-tenant (multi-org) isolation is not audited here.
+- Multi-tenant (multi-org) isolation is covered by automated tests
+  (`internal/store/tenant_isolation_test.go` and
+  `internal/api/tenant_isolation_full_test.go` across every REST route, all MCP
+  tools, and MCP resources), not by an external penetration test.

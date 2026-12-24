@@ -1,7 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState, type FormEvent, type ReactNode } from "react";
 import { Check, Copy, PlugZap, RefreshCw, Trash2 } from "lucide-react";
-import { Link, useOutletContext } from "react-router-dom";
+import { Link, useNavigate, useOutletContext } from "react-router-dom";
 import type { DensityChoice, RefreshChoice, ShellContext, ThemeChoice } from "../components/layout";
 import { WorkspaceNav } from "../components/fan/workspace-nav";
 import { ADMIN_ONLY_TITLE, WRITE_ONLY_TITLE } from "../lib/access";
@@ -79,6 +79,7 @@ const SECTIONS: { id: string; label: string }[] = [
 	{ id: "s-wake", label: "Wake on demand" },
 	{ id: "s-members", label: "Members" },
 	{ id: "s-sessions", label: "Sessions" },
+	{ id: "s-orgs", label: "Organizations" },
 	{ id: "s-sso", label: "SSO" },
 	{ id: "s-notify", label: "Notifications" },
 	{ id: "s-tokens", label: "Tokens" },
@@ -147,6 +148,9 @@ export function SettingsPage() {
 			</div>
 			<div id="s-sessions">
 				<SessionsCard />
+			</div>
+			<div id="s-orgs">
+				<OrganizationsCard />
 			</div>
 			<div id="s-sso">
 				<SSOCard />
@@ -1119,6 +1123,122 @@ function SessionsCard() {
 			{(revoke.error || revokeOthers.error) && (
 				<div className="px-4 py-2 text-xs text-[var(--err)]">
 					{(revoke.error ?? revokeOthers.error)?.message}
+				</div>
+			)}
+		</Card>
+	);
+}
+
+export function OrganizationsCard() {
+	const qc = useQueryClient();
+	const nav = useNavigate();
+	const { data: meta } = useQuery({
+		queryKey: ["meta"],
+		queryFn: async () => unwrap(await client.GET("/meta")),
+	});
+	const { data, isLoading } = useQuery({
+		queryKey: ["orgs"],
+		queryFn: async () => unwrap(await client.GET("/orgs")),
+	});
+	const [creating, setCreating] = useState(false);
+	const switchOrg = useMutation({
+		mutationFn: async (orgId: string) =>
+			unwrap(await client.POST("/auth/switch-org", { body: { org_id: orgId } })),
+		onSuccess: () => {
+			nav("/");
+			void qc.resetQueries();
+		},
+	});
+	const create = useMutation({
+		mutationFn: async (body: { name: string; slug: string }) =>
+			unwrap(await client.POST("/orgs", { body })),
+		onSuccess: () => {
+			setCreating(false);
+			qc.invalidateQueries({ queryKey: ["orgs"] });
+		},
+	});
+	const allowCreate = Boolean(meta?.allow_org_create);
+	const orgs = data?.orgs ?? [];
+	const submit = (e: FormEvent<HTMLFormElement>) => {
+		e.preventDefault();
+		const fd = new FormData(e.currentTarget);
+		create.mutate({
+			name: String(fd.get("name")).trim(),
+			slug: String(fd.get("slug")).trim(),
+		});
+		e.currentTarget.reset();
+	};
+	return (
+		<Card className="mb-4">
+			<CardHeader
+				title="Organizations"
+				sub="Every org you belong to - switching changes the console tenant and session scope"
+				actions={
+					allowCreate ? (
+						<Button size="sm" variant="primary" onClick={() => setCreating((v) => !v)}>
+							New organization
+						</Button>
+					) : undefined
+				}
+			/>
+			{creating && allowCreate && (
+				<form
+					onSubmit={submit}
+					className="flex flex-wrap items-center gap-3 border-b border-[var(--line)] px-4 py-3"
+				>
+					<Input name="name" placeholder="organization name" required className="w-56" />
+					<Input
+						name="slug"
+						placeholder="slug (optional)"
+						pattern="[a-z0-9][a-z0-9-]*"
+						className="w-44"
+					/>
+					<Button type="submit" variant="primary" size="sm" disabled={create.isPending}>
+						Create
+					</Button>
+					{create.error && (
+						<span className="text-xs text-[var(--err)]">{create.error.message}</span>
+					)}
+				</form>
+			)}
+			{isLoading ? (
+				<Spinner />
+			) : orgs.length === 0 ? (
+				<EmptyState title="No organizations" hint="You are not a member of any organization." />
+			) : (
+				orgs.map((o) => (
+					<Row key={o.id} className="flex-wrap">
+						<span className="min-w-0 flex-1 truncate font-medium">
+							{o.name}
+							<span className="ml-2 font-mono text-xs text-[var(--faint)]">{o.slug}</span>
+							{o.active && (
+								<span className="ml-2 rounded bg-[var(--ok)]/15 px-1.5 py-0.5 text-[10px] text-[var(--ok)]">
+									active
+								</span>
+							)}
+						</span>
+						<span className="w-24 flex-none text-xs text-[var(--dim)]">{o.role}</span>
+						{!o.active && (
+							<Button
+								size="sm"
+								variant="ghost"
+								disabled={switchOrg.isPending}
+								onClick={() => switchOrg.mutate(o.id)}
+							>
+								Switch
+							</Button>
+						)}
+					</Row>
+				))
+			)}
+			{!allowCreate && (
+				<p className="px-4 pb-3 pt-2 text-xs text-[var(--dim)]" role="note">
+					Organization creation is disabled on this instance (KERN_ALLOW_ORG_CREATE=false).
+				</p>
+			)}
+			{(switchOrg.error || create.error) && (
+				<div className="px-4 py-2 text-xs text-[var(--err)]" role="alert">
+					{(switchOrg.error ?? create.error)?.message}
 				</div>
 			)}
 		</Card>

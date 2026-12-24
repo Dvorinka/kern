@@ -1219,7 +1219,7 @@ func (s *Server) mcpCall(c *gin.Context, req rpcRequest) *rpcResponse {
 		if timeout <= 0 || timeout > 600 {
 			timeout = 120
 		}
-		out, err = s.mcpWaitRun(ctx, runID, time.Duration(timeout)*time.Second,
+		out, err = s.mcpWaitRun(ctx, user, runID, time.Duration(timeout)*time.Second,
 			s.mcpProgressFn(c, req))
 	case "kern_list_artifacts":
 		runID, perr := uuid.Parse(mcpArgStringOr(call.Arguments, "run_id"))
@@ -1586,6 +1586,9 @@ func (s *Server) mcpDiagnoseRun(ctx context.Context, user store.User, runID uuid
 	if err != nil {
 		return nil, err
 	}
+	if run.OrgID != user.OrgID {
+		return nil, fmt.Errorf("run not found")
+	}
 	jobs, err := s.Store.JobsForRun(ctx, runID)
 	if err != nil {
 		return nil, err
@@ -1732,13 +1735,16 @@ func mcpRunContext(run store.Run) map[string]any {
 
 // mcpWaitRun polls until the run reaches a terminal status or the timeout
 // lapses — an agent blocking on a result burns one call instead of polling.
-func (s *Server) mcpWaitRun(ctx context.Context, runID uuid.UUID, timeout time.Duration,
+func (s *Server) mcpWaitRun(ctx context.Context, user store.User, runID uuid.UUID, timeout time.Duration,
 	progress func(total, done int, msg string)) (map[string]any, error) {
 	deadline := time.Now().Add(timeout)
 	for {
 		run, err := s.Store.Run(ctx, runID)
 		if err != nil {
 			return nil, err
+		}
+		if run.OrgID != user.OrgID {
+			return nil, fmt.Errorf("run not found")
 		}
 		switch run.Status {
 		case "completed", "cancelled":

@@ -332,6 +332,67 @@ paths:
                   prefs: { type: object, additionalProperties: true }
         "400": { $ref: "#/components/responses/Error" }
         "401": { $ref: "#/components/responses/Error" }
+  /auth/switch-org:
+    post:
+      tags: [auth]
+      summary: Switch the browser session's active organization (membership checked)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                org_id: { type: string, format: uuid }
+                slug: { type: string }
+      responses:
+        "200":
+          description: Switched active organization
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SwitchOrgResponse"
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+  /orgs:
+    get:
+      tags: [auth]
+      summary: List organizations the caller belongs to (active flagged)
+      responses:
+        "200":
+          description: Caller's organization memberships
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OrgsResponse"
+        "401": { $ref: "#/components/responses/Error" }
+    post:
+      tags: [auth]
+      summary: Create an organization owned by the caller (owners; KERN_ALLOW_ORG_CREATE)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name]
+              properties:
+                name: { type: string, maxLength: 128 }
+                slug: { type: string, description: Optional lowercase slug derived from name when omitted }
+      responses:
+        "201":
+          description: Created organization
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [org]
+                properties:
+                  org: { $ref: "#/components/schemas/UserOrg" }
+        "400": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
   /auth/tokens:
     get:
       tags: [auth]
@@ -2404,7 +2465,7 @@ components:
         created_at: { type: string, format: date-time }
     MetaResponse:
       type: object
-      required: [name, version, env, source_max_bytes, previews, oidc_enabled, oidc_issuer, oidc_default_role, oidc_jit]
+      required: [name, version, env, source_max_bytes, previews, oidc_enabled, oidc_issuer, oidc_default_role, oidc_jit, allow_org_create]
       properties:
         name: { type: string }
         version: { type: string }
@@ -2415,6 +2476,30 @@ components:
         oidc_issuer: { type: string }
         oidc_default_role: { type: string }
         oidc_jit: { type: boolean }
+        allow_org_create: { type: boolean }
+    UserOrg:
+      type: object
+      required: [id, slug, name, role, active, created_at]
+      properties:
+        id: { type: string, format: uuid }
+        slug: { type: string }
+        name: { type: string }
+        role: { type: string, enum: [owner, admin, member] }
+        active: { type: boolean }
+        created_at: { type: string, format: date-time }
+    OrgsResponse:
+      type: object
+      required: [orgs]
+      properties:
+        orgs:
+          type: array
+          items: { $ref: "#/components/schemas/UserOrg" }
+    SwitchOrgResponse:
+      type: object
+      required: [user, org]
+      properties:
+        user: { $ref: "#/components/schemas/User" }
+        org: { $ref: "#/components/schemas/UserOrg" }
     Session:
       type: object
       required: [id]

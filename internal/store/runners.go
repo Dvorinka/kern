@@ -44,6 +44,7 @@ type RegisterRunnerParams struct {
 }
 
 func (s *Store) RegisterRunner(ctx context.Context, p RegisterRunnerParams) (Runner, error) {
+	labels := textArray(p.Labels)
 	return scanRunner(s.pool.QueryRow(ctx, `
 		INSERT INTO runners (org_id, name, hostname, os, arch, cpus, memory_bytes, disk_bytes,
 		                     labels, version, status, ephemeral, token_hash, last_heartbeat_at,
@@ -60,25 +61,26 @@ func (s *Store) RegisterRunner(ctx context.Context, p RegisterRunnerParams) (Run
 			executor = EXCLUDED.executor, concurrency = EXCLUDED.concurrency
 		RETURNING `+runnerCols,
 		p.OrgID, p.Name, p.Hostname, p.OS, p.Arch, p.CPUs, p.MemoryBytes, p.DiskBytes,
-		p.Labels, p.Version, p.Ephemeral, p.TokenHash, p.Executor, p.Concurrency))
+		labels, p.Version, p.Ephemeral, p.TokenHash, p.Executor, p.Concurrency))
 }
 
 // InsertRunner creates a runner row without the (org, name) upsert used by
 // registration. The JIT endpoint uses it so a name collision fails instead of
 // silently rotating an existing runner's credential.
 func (s *Store) InsertRunner(ctx context.Context, p RegisterRunnerParams) (Runner, error) {
+	labels := textArray(p.Labels)
 	return scanRunner(s.pool.QueryRow(ctx, `
 		INSERT INTO runners (org_id, name, hostname, os, arch, cpus, memory_bytes, disk_bytes,
 		                     labels, version, status, ephemeral, token_hash, last_heartbeat_at,
 		                     executor, concurrency)
-		-- 'pending': an unbooted JIT runner cannot claim (fleet requires
+		-- 'offline': an unbooted JIT runner cannot claim (fleet requires
 		-- status='online') and must not absorb yield either. The first
 		-- heartbeat flips it online (#372).
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 'pending', $11, $12, now(),
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 'offline', $11, $12, now(),
 		        COALESCE(NULLIF($13, ''), 'docker'), GREATEST($14, 1))
 		RETURNING `+runnerCols,
 		p.OrgID, p.Name, p.Hostname, p.OS, p.Arch, p.CPUs, p.MemoryBytes, p.DiskBytes,
-		p.Labels, p.Version, p.Ephemeral, p.TokenHash, p.Executor, p.Concurrency))
+		labels, p.Version, p.Ephemeral, p.TokenHash, p.Executor, p.Concurrency))
 }
 
 // runnerCols is the full runners column list; keep scan order in lockstep.

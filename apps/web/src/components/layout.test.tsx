@@ -1,8 +1,9 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ReactNode } from "react";
+import { client } from "../lib/client";
 
 // Mock the auth context to simulate a loading state and an authenticated state.
 const mockUseAuth = vi.fn();
@@ -45,6 +46,18 @@ function wrapper({ children }: { children: ReactNode }) {
 describe("Layout shell", () => {
 	beforeEach(() => {
 		mockUseAuth.mockReset();
+		vi.clearAllMocks();
+		const getMock = client.GET as unknown as {
+			mockImplementation: (fn: (path: string) => Promise<unknown>) => void;
+		};
+		getMock.mockImplementation(async (path: string) => {
+			if (path === "/orgs") return { data: { orgs: [] }, response: { ok: true } };
+			if (path === "/overview")
+				return { data: { overview: { jobs_running: 0 } }, response: { ok: true } };
+			if (path === "/runners") return { data: { runners: [] }, response: { ok: true } };
+			if (path === "/notifications") return { data: { notifications: [] }, response: { ok: true } };
+			return { data: {}, response: { ok: true } };
+		});
 		localStorage.clear();
 		document.documentElement.removeAttribute("data-theme");
 		document.documentElement.removeAttribute("data-reduce-motion");
@@ -112,5 +125,103 @@ describe("Layout shell", () => {
 		render(<Layout />, { wrapper });
 		expect(screen.getByRole("navigation", { name: "Mobile navigation" })).toBeInTheDocument();
 		expect(screen.getByRole("navigation", { name: "Main" })).toBeInTheDocument();
+	});
+
+	it("shows the org switcher only for multi-org members and POSTs the switch", async () => {
+		mockUseAuth.mockReturnValue({
+			user: { id: "u1", email: "owner@kern.local", role: "owner", org_id: "org-a" },
+			prefs: {},
+			loading: false,
+			logout: vi.fn(),
+		});
+		const getMock = client.GET as unknown as {
+			mockImplementation: (fn: (path: string) => Promise<unknown>) => void;
+		};
+		getMock.mockImplementation(async (path: string) => {
+			if (path === "/orgs")
+				return {
+					data: {
+						orgs: [
+							{
+								id: "org-a",
+								slug: "acme",
+								name: "Acme",
+								role: "owner",
+								active: true,
+								created_at: "",
+							},
+							{
+								id: "org-b",
+								slug: "beta",
+								name: "Beta",
+								role: "admin",
+								active: false,
+								created_at: "",
+							},
+						],
+					},
+					response: { ok: true },
+				};
+			if (path === "/overview")
+				return { data: { overview: { jobs_running: 0 } }, response: { ok: true } };
+			if (path === "/runners") return { data: { runners: [] }, response: { ok: true } };
+			if (path === "/notifications") return { data: { notifications: [] }, response: { ok: true } };
+			return { data: {}, response: { ok: true } };
+		});
+		const postMock = client.POST as unknown as {
+			mockResolvedValue: (value: unknown) => void;
+		};
+		postMock.mockResolvedValue({ data: {}, response: { ok: true } });
+		render(<Layout />, { wrapper });
+		const select = await screen.findByLabelText("Active organization");
+		expect(select).toHaveValue("org-a");
+		expect(screen.getByRole("option", { name: "Acme" })).toBeInTheDocument();
+		expect(screen.getByRole("option", { name: "Beta" })).toBeInTheDocument();
+		fireEvent.change(select, { target: { value: "org-b" } });
+		await waitFor(() =>
+			expect(client.POST).toHaveBeenCalledWith("/auth/switch-org", {
+				body: { org_id: "org-b" },
+			}),
+		);
+	});
+
+	it("hides the org switcher for a single-org user", async () => {
+		mockUseAuth.mockReturnValue({
+			user: { id: "u1", email: "owner@kern.local", role: "owner", org_id: "org-a" },
+			prefs: {},
+			loading: false,
+			logout: vi.fn(),
+		});
+		const getMock = client.GET as unknown as {
+			mockImplementation: (fn: (path: string) => Promise<unknown>) => void;
+		};
+		getMock.mockImplementation(async (path: string) => {
+			if (path === "/orgs")
+				return {
+					data: {
+						orgs: [
+							{
+								id: "org-a",
+								slug: "acme",
+								name: "Acme",
+								role: "owner",
+								active: true,
+								created_at: "",
+							},
+						],
+					},
+					response: { ok: true },
+				};
+			if (path === "/overview")
+				return { data: { overview: { jobs_running: 0 } }, response: { ok: true } };
+			if (path === "/runners") return { data: { runners: [] }, response: { ok: true } };
+			if (path === "/notifications") return { data: { notifications: [] }, response: { ok: true } };
+			return { data: {}, response: { ok: true } };
+		});
+		render(<Layout />, { wrapper });
+		await waitFor(() =>
+			expect(screen.getByRole("link", { name: "KERN overview" })).toBeInTheDocument(),
+		);
+		expect(screen.queryByLabelText("Active organization")).not.toBeInTheDocument();
 	});
 });

@@ -513,6 +513,17 @@ func (s *Store) ApproveDeployment(ctx context.Context, orgID, jobID, userID uuid
 	}
 	defer tx.Rollback(ctx)
 
+	var pendingCheck int
+	if err := tx.QueryRow(ctx, `
+		SELECT 1 FROM jobs j
+		JOIN workflow_runs r ON r.id = j.run_id
+		JOIN projects p ON p.id = r.project_id
+		WHERE j.id = $1 AND p.org_id = $2`, jobID, orgID).Scan(&pendingCheck); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return Deployment{}, false, ErrNotFound
+		}
+		return Deployment{}, false, err
+	}
 	var depID uuid.UUID
 	var approvals json.RawMessage
 	var required int
@@ -578,6 +589,17 @@ func (s *Store) RejectDeployment(ctx context.Context, orgID, jobID, userID uuid.
 	}
 	defer tx.Rollback(ctx)
 
+	var pendingCheck int
+	if err := tx.QueryRow(ctx, `
+		SELECT 1 FROM jobs j
+		JOIN workflow_runs r ON r.id = j.run_id
+		JOIN projects p ON p.id = r.project_id
+		WHERE j.id = $1 AND p.org_id = $2`, jobID, orgID).Scan(&pendingCheck); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return Deployment{}, ErrNotFound
+		}
+		return Deployment{}, err
+	}
 	var depID uuid.UUID
 	var reviewers []string
 	err = tx.QueryRow(ctx, `
