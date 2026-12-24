@@ -22,11 +22,11 @@ below in order, verifying each task before marking it `[x]`.
 | Phase 2 | P1 | OpenAPI frontend migration, missing UI surfaces & Playwright E2E | 3 (`R2.1`..`R2.3`) | 3/3 | Done |
 | Phase 3 | P1 | GitHub Actions compatibility completion | 6 (`R3.1`..`R3.6`) | 6/6 | Done |
 | Phase 4 | P1 | Performance, parallelism & distributed storage (M6 completion) | 5 (`R4.1`..`R4.5`) | 5/5 | Done |
-| Phase 5 | P1 | Auto-healing, rolling fleet updates & flaky test intelligence | 4 (`R5.1`..`R5.4`) | 1/4 | In progress |
+| Phase 5 | P1 | Auto-healing, rolling fleet updates & flaky test intelligence | 4 (`R5.1`..`R5.4`) | 2/4 | In progress |
 | Phase 6 | P2 | Publishing, releases & deployment engine (M7 completion) | 3 (`R6.1`..`R6.3`) | 0/3 | Not started |
 | Phase 7 | P2 | Enterprise auth, multi-org, HA & observability (M8 completion) | 4 (`R7.1`..`R7.4`) | 0/4 | Not started |
 | Phase 8 | P2 | Agentic CI superpowers & `v1.0.0` release gate | 4 (`R8.1`..`R8.4`) | 0/4 | Not started |
-| **Total** | - | - | **36 tasks** | **22/36** | **61%** |
+| **Total** | - | - | **36 tasks** | **23/36** | **64%** |
 
 ## Execution Rules
 
@@ -562,7 +562,7 @@ Closes every remaining tracked gap in [docs/compatibility.md](docs/compatibility
 - **Guardrails / Non-Goals:** Never leave all runners in a label pool draining simultaneously.
 - **Verified:** `go test ./migrations -count=1`; `KERN_TEST_DATABASE_URL=... go test -race ./internal/api ./internal/store ./internal/runner -count=1`; `go build ./... && go vet ./...`; `go test ./... -count=1`; `docsync check --baseline .docsync-baseline.txt`.
 
-### [ ] R5.2 - Service container TCP readiness probes, health logs, and transient recreate (Priority: P1)
+### [x] R5.2 - Service container TCP readiness probes, health logs, and transient recreate (Priority: P1)
 - **Depends on:** `R4.1`
 - **Why / Problem:** Service containers without a Docker `HEALTHCHECK` can pass `running` before their listening socket accepts connections, causing flaky step-1 `ECONNREFUSED`. Service crashes/OOMs also lack explicit diagnoses.
 - **Files & Symbols:**
@@ -577,6 +577,7 @@ Closes every remaining tracked gap in [docs/compatibility.md](docs/compatibility
   - Unit tests cover TCP probe retry/timeout, `service_oom`/`service_crashed` diagnosis classification, and single bounded recreate.
   - Run `go test -race ./internal/runner -count=1`.
 - **Guardrails / Non-Goals:** Do not retry indefinitely or expose service secrets in captured health logs (pass through masker).
+- **Verified:** `go test -race ./internal/runner -count=1`; `go build ./... && go vet ./...`; `KERN_TEST_DATABASE_URL="postgres://kern:kern@localhost:5432/kern_test?sslmode=disable" go test ./... -count=1`; `go test ./migrations -count=1`; `docsync check --baseline .docsync-baseline.txt`.
 
 ### [ ] R5.3 - Authoritative OOM inspection, memory-tier retry bump, and sharper `network` diagnoses (Priority: P1)
 - **Depends on:** None

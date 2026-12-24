@@ -248,6 +248,17 @@ func TestLooksTransientError(t *testing.T) {
 	if got := classifyJobError("create container: Cannot connect to the Docker daemon"); got != "daemon_gone" {
 		t.Errorf("classifyJobError daemon = %q", got)
 	}
+	for _, tc := range []struct {
+		msg  string
+		want string
+	}{
+		{"start services: service pg: service_oom: OOMKilled=true ExitCode=137", "service_oom"},
+		{"start services: service pg: service_crashed: OOMKilled=false ExitCode=1", "service_crashed"},
+	} {
+		if got := classifyJobError(tc.msg); got != tc.want || !transientRetryKinds[got] {
+			t.Errorf("classifyJobError(%q) = %q, want retryable %s", tc.msg, got, tc.want)
+		}
+	}
 }
 
 // Git transport deaths during prepare must reach the retryable

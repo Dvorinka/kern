@@ -1125,6 +1125,9 @@ var transientRetryKinds = map[string]bool{
 	"build_killed": true,
 	// Windows AV/search-indexer archive locks are the same class of flake.
 	"windows_file_lock": true,
+	// Service containers crashing/OOM-killed during startup are transient
+	// infra failures (bounded by max_transient_retries).
+	"service_oom": true, "service_crashed": true,
 }
 
 // maybeRequeueTransient puts a failed job back on the queue when every
@@ -1203,6 +1206,10 @@ func classifyJobError(msg string) string {
 	case strings.Contains(m, "no space left on device"), strings.Contains(m, "disk full"),
 		strings.Contains(m, "disk_quota"):
 		return "disk_full"
+	case strings.Contains(m, "service_oom"), strings.Contains(m, "oomkilled=true"):
+		return "service_oom"
+	case strings.Contains(m, "service_crashed"), strings.Contains(m, "service exited during startup"):
+		return "service_crashed"
 	case strings.Contains(m, "docker daemon"), strings.Contains(m, "error during connect"),
 		strings.Contains(m, "docker.sock: connect:"):
 		return "daemon_gone"

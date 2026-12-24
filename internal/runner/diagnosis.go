@@ -1,6 +1,7 @@
 package runner
 
 import (
+	"fmt"
 	"regexp"
 	"strings"
 )
@@ -15,9 +16,38 @@ type diagnosis struct {
 	AgentPrompt string `json:"agent_prompt"`
 	// Runner names the host that produced this diagnosis — the missing
 	// tool's blast radius is per-host, and the drift report keys on it.
-	Runner      string       `json:"runner,omitempty"`
-	Fixable     bool         `json:"fixable"`
+	Runner  string `json:"runner,omitempty"`
+	Fixable bool   `json:"fixable"`
+	// Retryable marks a transient infrastructure/startup failure that a
+	// bounded auto-requeue can resolve (for example a service startup crash).
+	Retryable   bool         `json:"retryable,omitempty"`
 	Remediation *remediation `json:"remediation,omitempty"`
+}
+
+// serviceDiagnosis builds the service_oom / service_crashed verdict from the
+// authoritative Docker state captured during service startup. transient marks
+// startup crashes eligible for one bounded recreate and auto-requeue; an exit
+// during startup with code 0 is a deterministic image/command error.
+func serviceDiagnosis(service string, oomKilled bool, exitCode int, detail string, transient bool) *diagnosis {
+	d := &diagnosis{Retryable: transient}
+	fail := func(kind, summary, suggestion string) *diagnosis {
+		d.Kind, d.Summary, d.Suggestion = kind, summary, suggestion
+		d.Detail = detail
+		d.AgentPrompt = "A CI job's service container `" + service + "` failed during startup. " +
+			summary + " Suggested fix: " + suggestion
+		if detail != "" {
+			d.AgentPrompt += "\n\nService detail:\n" + detail
+		}
+		return d
+	}
+	if oomKilled || exitCode == 137 {
+		return fail("service_oom",
+			fmt.Sprintf("Service container `%s` was OOM-killed during startup (exit code %d)", service, exitCode),
+			"raise the service's memory limit or reduce its startup memory footprint")
+	}
+	return fail("service_crashed",
+		fmt.Sprintf("Service container `%s` exited during startup (exit code %d)", service, exitCode),
+		"inspect the service logs below and fix the image, command, environment, or healthcheck")
 }
 
 // remediation carries an allow-listed command plan. Commands are built from
@@ -94,6 +124,16 @@ func diagnose(step StepSpec, exitCode int, logTail, stepErr, jobMemory, trustLev
 	case strings.Contains(stepErr, "timed out"):
 		return fail("step_timeout", "Step exceeded timeout-minutes and was killed",
 			"raise timeout-minutes or split the work in the step")
+	case strings.Contains(lower, "service_oom"):
+		d = fail("service_oom", "A service container was OOM-killed during startup",
+			"raise the service's memory limit or reduce its startup memory footprint")
+		d.Retryable = true
+		return d
+	case strings.Contains(lower, "service_crashed"):
+		d = fail("service_crashed", "A service container exited during startup",
+			"inspect the service logs and fix the image, command, environment, or healthcheck")
+		d.Retryable = true
+		return d
 	case strings.Contains(stepErr, "not supported"):
 		return fail("unsupported_action",
 			"The step uses an action KERN does not support yet",

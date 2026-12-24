@@ -350,6 +350,13 @@ func newJobExecutor(cfg Config, c *client, claim *Claim, secretMap, varMap map[s
 	if claim.Job.OIDCToken != "" {
 		maskValues = append(maskValues, claim.Job.OIDCToken)
 	}
+	// Service registry credentials never reach step env, but a failed service
+	// log/command can echo them — mask them in runner-side output too.
+	for _, svc := range claim.Job.Services {
+		if svc.Credentials != nil && svc.Credentials.Password != "" {
+			maskValues = append(maskValues, svc.Credentials.Password)
+		}
+	}
 	var logMask *secrets.Masker
 	if len(maskValues) > 0 {
 		logMask = secrets.NewMasker(maskValues)

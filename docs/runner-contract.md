@@ -86,9 +86,24 @@ Two access models, same as GitHub's:
 `options:` accepts only docker `--health-*` flags
 (`--health-cmd/--health-interval/--health-timeout/--health-retries/--health-start-period`);
 anything else warns and is dropped. Steps wait for every service to
-report `healthy` (or simply `running` when no healthcheck is defined),
-bounded at 2 minutes — so `pg_isready`-style options are honoured and
-manual probe loops are unnecessary.
+report `healthy`, bounded at 2 minutes — so `pg_isready`-style options are
+honoured and manual probe loops are unnecessary. When no Docker
+`HEALTHCHECK` exists and the service declares `ports:`, the runner also
+polls active TCP connections to every declared published port (IPv4/IPv6
+loopback for host executors/legacy host-net, or the job container's bridge
+addresses for netns-shared services) and only declares readiness once all
+accept connections; the wait and dials respect context cancellation.
+
+A service that goes `unhealthy` or exits during startup retains its
+container state until cleanup and records masked `State.Health.Log`,
+`State.OOMKilled`, `State.ExitCode`, and the last 30 lines of container
+logs in the first step's log and structured diagnosis (`service_oom` for
+OOM/exit 137, `service_crashed` otherwise, marked retryable when the exit
+is a transient non-zero startup crash). A transient startup crash before
+step 1 gets one bounded recreate-and-retry; persistent crashes fail with
+the verdict and never recreate indefinitely. Service logs and captured
+details pass through the runner secret masker and server-side stored-secret
+masker.
 
 `credentials:` authenticates the service image pull via a throwaway
 `docker --config` login, deleted after pull. `volumes:` warns and is

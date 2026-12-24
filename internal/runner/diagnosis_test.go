@@ -64,6 +64,25 @@ func TestDiagnose(t *testing.T) {
 	}
 }
 
+func TestDiagnoseServiceOOMAndCrashVerdicts(t *testing.T) {
+	if d := serviceDiagnosis("postgres", true, 137, "OOMKilled=true ExitCode=137", true); d.Kind != "service_oom" || !d.Retryable || d.Summary == "" || d.Suggestion == "" || !strings.Contains(d.Detail, "OOMKilled=true") {
+		t.Fatalf("oom service diagnosis = %+v", d)
+	}
+	if d := serviceDiagnosis("redis", false, 1, "OOMKilled=false ExitCode=1", true); d.Kind != "service_crashed" || !d.Retryable || !strings.Contains(d.Summary, "redis") {
+		t.Fatalf("crash service diagnosis = %+v", d)
+	}
+	if d := serviceDiagnosis("redis", false, 0, "OOMKilled=false ExitCode=0", false); d.Kind != "service_crashed" || d.Retryable {
+		t.Fatalf("non-transient exit-0 diagnosis = %+v", d)
+	}
+	// Generic step diagnosis also recognizes service verdict markers.
+	if d := diagnose(StepSpec{}, 1, "", "service_crashed: OOMKilled=false ExitCode=1", "6g", "trusted", nil); d.Kind != "service_crashed" || !d.Retryable {
+		t.Fatalf("diagnose service_crashed = %+v", d)
+	}
+	if d := diagnose(StepSpec{}, 137, "", "service_oom: OOMKilled=true ExitCode=137", "6g", "trusted", nil); d.Kind != "service_oom" || !d.Retryable {
+		t.Fatalf("diagnose service_oom = %+v", d)
+	}
+}
+
 func TestDiagnoseKotlinCompileDoesNotRecommendRetry(t *testing.T) {
 	tail := "Could not GET 'https://repo.maven.apache.org/maven2/x/y.pom'. Received status code 502 from server: Bad Gateway\n" +
 		"e: file:///workspace/engine-core/src/test/java/dev/example/SolarCalculatorTest.kt:8:12 Unresolved reference 'Assert'\n" +
