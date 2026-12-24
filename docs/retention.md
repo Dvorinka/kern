@@ -16,6 +16,7 @@ that class.
 | `KERN_WEBHOOK_RETENTION` | `720h` | `webhook_deliveries` rows |
 | `KERN_AUDIT_RETENTION` | `8760h` | `audit_events` rows (one year) |
 | `KERN_NOTIFY_RETENTION` | `720h` | `notify_deliveries` rows |
+| `KERN_WORKFLOW_VERSION_RETENTION` | `2160h` | Unreferenced `workflow_versions` rows older than 90d (the latest trusted valid version per workflow and any version referenced by a run are always kept); content bodies are deduplicated by SHA-256 across commits |
 | `KERN_SESSION_TTL` | — | Web session lifetime, not data retention |
 
 ## Runner

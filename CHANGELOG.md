@@ -22,6 +22,18 @@ versions follow [SemVer](https://semver.org/) — minor bumps for features, patc
   with 15s per-call contexts, bounded transient retry/backoff, and throttled
   failure warnings so DNS/GitHub outages cannot starve scheduling.
 
+### Added
+
+- Migration `migrations/0049_workflow_version_dedup.sql` adds
+  `workflow_versions.content_sha256` plus a shared `workflow_version_bodies`
+  table so identical workflow YAML, compiled plan, and resolved deps store
+  once across commit SHAs while each commit keeps its own version row and
+  trusted flag. Untrusted writes cannot overwrite trusted rows for the same
+  commit, and the hourly retention sweep prunes unreferenced versions past
+  `KERN_WORKFLOW_VERSION_RETENTION` (default `2160h`/90d, batches of 1000)
+  while keeping the latest trusted valid version and every version referenced
+  by a run.
+
 ## [0.30.0] - 2026-12-22
 
 ### Added

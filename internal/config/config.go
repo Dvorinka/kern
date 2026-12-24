@@ -53,8 +53,11 @@ type Config struct {
 	WebhookRetention time.Duration
 	AuditRetention   time.Duration
 	NotifyRetention  time.Duration
-	AllowedOrigins   []string
-	DefaultImage     string
+	// WorkflowVersionRetention prunes unreferenced old workflow_versions rows
+	// (KERN_WORKFLOW_VERSION_RETENTION). 0 disables pruning.
+	WorkflowVersionRetention time.Duration
+	AllowedOrigins           []string
+	DefaultImage             string
 	// Arm64Image substitutes DefaultImage for jobs claimed by arm64 runners
 	// (KERN_ARM64_IMAGE). Empty disables substitution.
 	Arm64Image string
@@ -116,28 +119,29 @@ func Load() (*Config, error) {
 			StatusToken:   env("KERN_GITHUB_TOKEN", ""),
 			ClientID:      env("KERN_GITHUB_CLIENT_ID", ""),
 		},
-		RunnerJoinToken:      env("KERN_RUNNER_JOIN_TOKEN", "kern-runner-join"),
-		RunnerTokenTTL:       duration("KERN_RUNNER_TOKEN_TTL", 24*time.Hour),
-		SessionTTL:           duration("KERN_SESSION_TTL", 14*24*time.Hour),
-		SchedulerTick:        duration("KERN_SCHEDULER_TICK", 2*time.Second),
-		JobLease:             duration("KERN_JOB_LEASE", 90*time.Second),
-		MaxJobAttempts:       integer("KERN_MAX_JOB_ATTEMPTS", 3),
-		LogRetention:         duration("KERN_LOG_RETENTION", 30*24*time.Hour),
-		SourceRetention:      duration("KERN_SOURCE_RETENTION", 30*24*time.Hour),
-		CacheMaxAge:          duration("KERN_CACHE_MAX_AGE", 7*24*time.Hour),
-		CacheProjectMaxBytes: int64Env("KERN_CACHE_PROJECT_MAX_BYTES", 10<<30),
-		CacheMaxBytes:        int64Env("KERN_CACHE_MAX_BYTES", 10<<30),
-		BlobMinFreePercent:   integer("KERN_BLOB_MIN_FREE_PERCENT", 15),
-		SourceMaxBytes:       int64Env("KERN_SOURCE_MAX_BYTES", 100_000_000),
-		WebhookRetention:     duration("KERN_WEBHOOK_RETENTION", 30*24*time.Hour),
-		AuditRetention:       duration("KERN_AUDIT_RETENTION", 365*24*time.Hour),
-		NotifyRetention:      duration("KERN_NOTIFY_RETENTION", 30*24*time.Hour),
-		AllowedOrigins:       splitList(env("KERN_ALLOWED_ORIGINS", "http://localhost:5173,http://localhost:8081")),
-		DefaultImage:         env("KERN_DEFAULT_IMAGE", "ubuntu:24.04"),
-		Arm64Image:           env("KERN_ARM64_IMAGE", ""),
-		WebDir:               env("KERN_WEB_DIR", ""),
-		ReleaseRepo:          env("KERN_RELEASE_REPO", "Dvorinka/kern"),
-		GeoIPURL:             env("KERN_GEOIP_URL", "https://ipwho.is/{ip}"),
+		RunnerJoinToken:          env("KERN_RUNNER_JOIN_TOKEN", "kern-runner-join"),
+		RunnerTokenTTL:           duration("KERN_RUNNER_TOKEN_TTL", 24*time.Hour),
+		SessionTTL:               duration("KERN_SESSION_TTL", 14*24*time.Hour),
+		SchedulerTick:            duration("KERN_SCHEDULER_TICK", 2*time.Second),
+		JobLease:                 duration("KERN_JOB_LEASE", 90*time.Second),
+		MaxJobAttempts:           integer("KERN_MAX_JOB_ATTEMPTS", 3),
+		LogRetention:             duration("KERN_LOG_RETENTION", 30*24*time.Hour),
+		SourceRetention:          duration("KERN_SOURCE_RETENTION", 30*24*time.Hour),
+		CacheMaxAge:              duration("KERN_CACHE_MAX_AGE", 7*24*time.Hour),
+		CacheProjectMaxBytes:     int64Env("KERN_CACHE_PROJECT_MAX_BYTES", 10<<30),
+		CacheMaxBytes:            int64Env("KERN_CACHE_MAX_BYTES", 10<<30),
+		BlobMinFreePercent:       integer("KERN_BLOB_MIN_FREE_PERCENT", 15),
+		SourceMaxBytes:           int64Env("KERN_SOURCE_MAX_BYTES", 100_000_000),
+		WebhookRetention:         duration("KERN_WEBHOOK_RETENTION", 30*24*time.Hour),
+		AuditRetention:           duration("KERN_AUDIT_RETENTION", 365*24*time.Hour),
+		NotifyRetention:          duration("KERN_NOTIFY_RETENTION", 30*24*time.Hour),
+		WorkflowVersionRetention: duration("KERN_WORKFLOW_VERSION_RETENTION", 90*24*time.Hour),
+		AllowedOrigins:           splitList(env("KERN_ALLOWED_ORIGINS", "http://localhost:5173,http://localhost:8081")),
+		DefaultImage:             env("KERN_DEFAULT_IMAGE", "ubuntu:24.04"),
+		Arm64Image:               env("KERN_ARM64_IMAGE", ""),
+		WebDir:                   env("KERN_WEB_DIR", ""),
+		ReleaseRepo:              env("KERN_RELEASE_REPO", "Dvorinka/kern"),
+		GeoIPURL:                 env("KERN_GEOIP_URL", "https://ipwho.is/{ip}"),
 	}
 	cfg.BlobS3.Endpoint = env("KERN_BLOB_S3_ENDPOINT", "")
 	cfg.BlobS3.Region = env("KERN_BLOB_S3_REGION", "us-east-1")

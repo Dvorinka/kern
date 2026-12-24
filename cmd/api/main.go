@@ -120,6 +120,7 @@ func run() int {
 	orch.WebhookRetention = cfg.WebhookRetention
 	orch.AuditRetention = cfg.AuditRetention
 	orch.NotifyRetention = cfg.NotifyRetention
+	orch.WorkflowVersionRetention = cfg.WorkflowVersionRetention
 	orch.Blobs = blobStore
 	srv := api.New(cfg, st, orch, blobStore, cipher, log)
 	orch.NotifySweep = srv.DeliverNotifyBatch

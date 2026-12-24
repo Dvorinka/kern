@@ -287,12 +287,13 @@ func (s *Store) ClaimJob(ctx context.Context, runnerID uuid.UUID, lease time.Dur
 		       r.ref, r.sha, r.commit_message, r.actor, r.status, r.conclusion, r.trust_level,
 		       r.source, r.concurrency_group, r.started_at, r.completed_at, r.created_at,
 		       w.name, w.path, p.slug, p.name, p.org_id,
-		       v.content
+		       CASE WHEN v.content_sha256 <> '' THEN vb.content ELSE v.content END
 		FROM jobs j
 		JOIN workflow_runs r ON r.id = j.run_id
 		JOIN workflows w ON w.id = r.workflow_id
 		JOIN projects p ON p.id = r.project_id
 		JOIN workflow_versions v ON v.id = r.workflow_version_id
+		LEFT JOIN workflow_version_bodies vb ON vb.content_sha256 = v.content_sha256 AND v.content_sha256 <> ''
 		WHERE j.id = $1`, jobID).
 		Scan(&out.Job.ID, &out.Job.RunID, &out.Job.JobKey, &out.Job.Key, &out.Job.Name, &out.Job.Status,
 			&out.Job.Conclusion, &out.Job.Needs, &out.Job.RunsOn, &out.Job.Image, &out.Job.Matrix,

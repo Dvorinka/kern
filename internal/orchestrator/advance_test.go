@@ -60,7 +60,7 @@ func testStore(t *testing.T) (*store.Store, context.Context) {
 	}
 	for _, table := range []string{
 		"steps", "job_leases", "jobs", "artifacts", "cache_entries",
-		"workflow_runs", "workflow_versions", "workflows", "runners",
+		"workflow_runs", "workflow_versions", "workflow_version_bodies", "workflows", "runners",
 	} {
 		if _, err := s.Pool().Exec(ctx, "DELETE FROM "+table); err != nil {
 			t.Fatalf("clean %s: %v", table, err)
