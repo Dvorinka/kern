@@ -393,7 +393,9 @@ function CommandK({ onClose }: { onClose: () => void }) {
 			}
 		}
 		for (const r of runs?.runs ?? []) {
-			if (match(`${r.workflow_name} #${r.run_number} ${r.project_slug} ${r.commit_message} ${r.sha}`)) {
+			if (
+				match(`${r.workflow_name} #${r.run_number} ${r.project_slug} ${r.commit_message} ${r.sha}`)
+			) {
 				out.push({
 					key: `run:${r.id}`,
 					to: `/runs/${r.id}`,

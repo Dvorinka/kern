@@ -118,7 +118,9 @@ export function FleetMap({
 	const [view, setView] = useState<View>({ ...VB });
 	const [hover, setHover] = useState<string | null>(null);
 	const [tip, setTip] = useState<{ x: number; y: number } | null>(null);
-	const drag = useRef<{ px: number; py: number; vx: number; vy: number; moved: boolean } | null>(null);
+	const drag = useRef<{ px: number; py: number; vx: number; vy: number; moved: boolean } | null>(
+		null,
+	);
 	const suppressClick = useRef(false);
 
 	const control = data.control;
@@ -148,7 +150,10 @@ export function FleetMap({
 			const rect = svgRef.current?.getBoundingClientRect();
 			if (!rect) return [0, 0];
 			const v = view;
-			return [v.x + ((cx - rect.left) / rect.width) * v.w, v.y + ((cy - rect.top) / rect.height) * v.h];
+			return [
+				v.x + ((cx - rect.left) / rect.width) * v.w,
+				v.y + ((cy - rect.top) / rect.height) * v.h,
+			];
 		},
 		[view],
 	);
@@ -212,8 +217,7 @@ export function FleetMap({
 			const x1 = c.an === "start" ? c.x : c.an === "end" ? c.x - w : c.x - w / 2;
 			return { x1, y1: c.y - h * 0.78, x2: x1 + w, y2: c.y + h * 0.22 };
 		};
-		const overlaps = (a: Box, b: Box) =>
-			a.x1 < b.x2 && a.x2 > b.x1 && a.y1 < b.y2 && a.y2 > b.y1;
+		const overlaps = (a: Box, b: Box) => a.x1 < b.x2 && a.x2 > b.x1 && a.y1 < b.y2 && a.y2 > b.y1;
 
 		const map = new Map<string, { x: number; y: number; an: "start" | "middle" | "end" }>();
 		const sorted = [...sites].sort((a, b) => a.x - b.x || a.y - b.y);
@@ -225,7 +229,12 @@ export function FleetMap({
 		}));
 		if (control && !hubSharedWithSite) placed.push(boxFor(controlLabel));
 		for (const s of sorted) {
-			const preferLeft = s.x > MW * 0.7 || sites.some((o) => o.key !== s.key && o.x > s.x && o.x - s.x < 60 * mk && Math.abs(o.y - s.y) < 30 * mk);
+			const preferLeft =
+				s.x > MW * 0.7 ||
+				sites.some(
+					(o) =>
+						o.key !== s.key && o.x > s.x && o.x - s.x < 60 * mk && Math.abs(o.y - s.y) < 30 * mk,
+				);
 			const cands: { x: number; y: number; an: "start" | "middle" | "end" }[] = preferLeft
 				? [
 						{ x: s.x - 18 * mk, y: s.y + 5 * mk, an: "end" },
@@ -243,10 +252,11 @@ export function FleetMap({
 						{ x: s.x + 14 * mk, y: s.y - 20 * mk, an: "start" },
 						{ x: s.x - 14 * mk, y: s.y + 30 * mk, an: "end" },
 					];
-			const chosen = cands.find((c) => {
-				const b = boxFor(c);
-				return placed.every((p) => !overlaps(b, p));
-			}) ?? cands[0]!;
+			const chosen =
+				cands.find((c) => {
+					const b = boxFor(c);
+					return placed.every((p) => !overlaps(b, p));
+				}) ?? cands[0]!;
 			placed.push(boxFor(chosen));
 			map.set(s.key, chosen);
 		}
@@ -311,7 +321,13 @@ export function FleetMap({
 				{/* the land dot-matrix — persists at every zoom */}
 				<g opacity={dotsA} className={dotsInv ? "fm-dots-inv" : ""}>
 					{DOTS.map((d, i) => (
-						<circle key={i} cx={d.x.toFixed(1)} cy={d.y.toFixed(1)} r={dotR.toFixed(2)} className="fm-dot" />
+						<circle
+							key={i}
+							cx={d.x.toFixed(1)}
+							cy={d.y.toFixed(1)}
+							r={dotR.toFixed(2)}
+							className="fm-dot"
+						/>
 					))}
 				</g>
 				{/* logo-fan arcs to the hub — one per live job, one dashed per quiet site */}
@@ -424,7 +440,13 @@ export function FleetMap({
 							)}
 							{s.st === "live" && (
 								<>
-									<circle className="halosvg" cx={s.x} cy={s.y} r={8 * mk} fill={tone === "stage" ? "var(--stage-live-soft)" : "var(--live)"} />
+									<circle
+										className="halosvg"
+										cx={s.x}
+										cy={s.y}
+										r={8 * mk}
+										fill={tone === "stage" ? "var(--stage-live-soft)" : "var(--live)"}
+									/>
 									<circle
 										cx={s.x}
 										cy={s.y}
@@ -498,7 +520,9 @@ export function FleetMap({
 					<div className="fm-tip-name">{hovered.city}</div>
 					<div className="fm-tip-sub">
 						{hovered.runners.map((r) => r.name).join(", ")} ·{" "}
-						{hovered.st === "live" ? `${hovered.jobs.length} live job${hovered.jobs.length === 1 ? "" : "s"}` : hovered.st}
+						{hovered.st === "live"
+							? `${hovered.jobs.length} live job${hovered.jobs.length === 1 ? "" : "s"}`
+							: hovered.st}
 					</div>
 					{hovered.jobs.length > 0 && (
 						<div className="fm-tip-jobs">
@@ -528,8 +552,8 @@ export function FleetMap({
 			)}
 			{unlocated > 0 && (
 				<span className="fm-note">
-					{unlocated} runner{unlocated === 1 ? "" : "s"} without a location — resolves on
-					next heartbeat or edit manually on the runners page
+					{unlocated} runner{unlocated === 1 ? "" : "s"} without a location — resolves on next
+					heartbeat or edit manually on the runners page
 				</span>
 			)}
 		</div>
@@ -550,7 +574,9 @@ export function GeoPicker({
 }) {
 	const svgRef = useRef<SVGSVGElement>(null);
 	const [view, setView] = useState<View>({ ...VB });
-	const drag = useRef<{ px: number; py: number; vx: number; vy: number; moved: boolean } | null>(null);
+	const drag = useRef<{ px: number; py: number; vx: number; vy: number; moved: boolean } | null>(
+		null,
+	);
 	const suppressClick = useRef(false);
 
 	const px = lng != null ? LON(lng) : null;
@@ -563,7 +589,10 @@ export function GeoPicker({
 			const rect = svgRef.current?.getBoundingClientRect();
 			if (!rect) return [0, 0];
 			const v = view;
-			return [v.x + ((cx - rect.left) / rect.width) * v.w, v.y + ((cy - rect.top) / rect.height) * v.h];
+			return [
+				v.x + ((cx - rect.left) / rect.width) * v.w,
+				v.y + ((cy - rect.top) / rect.height) * v.h,
+			];
 		},
 		[view],
 	);
@@ -652,10 +681,32 @@ export function GeoPicker({
 				</g>
 				{px != null && py != null && (
 					<g pointerEvents="none">
-						<circle cx={px} cy={py} r={10} fill="none" stroke="var(--live)" strokeWidth={2} className="geopick-ring" />
+						<circle
+							cx={px}
+							cy={py}
+							r={10}
+							fill="none"
+							stroke="var(--live)"
+							strokeWidth={2}
+							className="geopick-ring"
+						/>
 						<circle cx={px} cy={py} r={4} fill="var(--live)" />
-						<line x1={px - 16} y1={py} x2={px + 16} y2={py} stroke="var(--live)" strokeWidth={1.5} />
-						<line x1={px} y1={py - 16} x2={px} y2={py + 16} stroke="var(--live)" strokeWidth={1.5} />
+						<line
+							x1={px - 16}
+							y1={py}
+							x2={px + 16}
+							y2={py}
+							stroke="var(--live)"
+							strokeWidth={1.5}
+						/>
+						<line
+							x1={px}
+							y1={py - 16}
+							x2={px}
+							y2={py + 16}
+							stroke="var(--live)"
+							strokeWidth={1.5}
+						/>
 					</g>
 				)}
 			</svg>
@@ -670,11 +721,11 @@ export function GeoPicker({
 					<RotateCcw size={12} />
 				</button>
 			</div>
-		{lat != null && lng != null && (
-			<span className="fm-note geopick-coords">
-				{lat.toFixed(4)}, {lng.toFixed(4)}
-			</span>
-		)}
+			{lat != null && lng != null && (
+				<span className="fm-note geopick-coords">
+					{lat.toFixed(4)}, {lng.toFixed(4)}
+				</span>
+			)}
 		</div>
 	);
 }

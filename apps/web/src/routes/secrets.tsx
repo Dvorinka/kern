@@ -115,10 +115,10 @@ export function SecretsPage() {
 			if (needle && !s.name.toLowerCase().includes(needle)) continue;
 			const scopeSlug = s.project_id ? slugByID.get(s.project_id) : undefined;
 			const envLabel = s.environment_id ? env : undefined;
-			const key = envLabel ? `${scopeSlug ?? slug}/${envLabel}` : scopeSlug ?? "_org";
+			const key = envLabel ? `${scopeSlug ?? slug}/${envLabel}` : (scopeSlug ?? "_org");
 			if (!out.has(key)) {
 				out.set(key, {
-					label: envLabel ? `${scopeSlug ?? slug} / ${envLabel}` : scopeSlug ?? "organization",
+					label: envLabel ? `${scopeSlug ?? slug} / ${envLabel}` : (scopeSlug ?? "organization"),
 					slug: scopeSlug,
 					envName: envLabel,
 					items: [],
@@ -127,14 +127,20 @@ export function SecretsPage() {
 			out.get(key)!.items.push(s);
 		}
 		return [...out.values()].sort((a, b) =>
-			a.label === "organization" ? -1 : b.label === "organization" ? 1 : a.label.localeCompare(b.label),
+			a.label === "organization"
+				? -1
+				: b.label === "organization"
+					? 1
+					: a.label.localeCompare(b.label),
 		);
 		// eslint-disable-next-line react-hooks/exhaustive-deps
 	}, [data, q]);
 
 	const allSecrets = data?.secrets ?? [];
 	const stale = allSecrets.filter((s) => Date.now() - Date.parse(s.updated_at) > STALE).length;
-	const fresh = allSecrets.filter((s) => Date.now() - Date.parse(s.updated_at) < 7 * 86_400_000).length;
+	const fresh = allSecrets.filter(
+		(s) => Date.now() - Date.parse(s.updated_at) < 7 * 86_400_000,
+	).length;
 
 	// ghcr-token diagnostics mean a workflow pushes to GHCR with GITHUB_TOKEN,
 	// which KERN's installation tokens cannot do — nudge toward GHCR_TOKEN.
@@ -148,7 +154,8 @@ export function SecretsPage() {
 	return (
 		<>
 			<WorkspaceNav />
-			<PageHeader mark="ok"
+			<PageHeader
+				mark="ok"
 				title="Secrets"
 				sub={`Encrypted at rest; delivered only to trusted runs and masked in logs — showing ${scopeLabel}`}
 				actions={
@@ -207,7 +214,9 @@ export function SecretsPage() {
 					</div>
 					<div className="kpi">
 						<div className="k">stale</div>
-						<div className="v" style={stale ? { color: "var(--err)" } : undefined}>{stale}</div>
+						<div className="v" style={stale ? { color: "var(--err)" } : undefined}>
+							{stale}
+						</div>
 						<div className="c">older than 90d — rotate</div>
 					</div>
 					<div className="kpi">
@@ -222,10 +231,10 @@ export function SecretsPage() {
 					<div className="text-sm font-medium">GHCR push needs a token secret</div>
 					<p className="mt-1 text-xs text-[var(--dim)]">
 						A workflow in <span className="font-mono">{slug}</span> pushes to ghcr.io with{" "}
-						<span className="font-mono">GITHUB_TOKEN</span>, which GitHub App installation tokens cannot
-						do. Create a classic PAT with <span className="font-mono">write:packages</span> and add it
-						here as <span className="font-mono">GHCR_TOKEN</span>, then point docker login at{" "}
-						<span className="font-mono">{"${{ secrets.GHCR_TOKEN }}"}</span>.
+						<span className="font-mono">GITHUB_TOKEN</span>, which GitHub App installation tokens
+						cannot do. Create a classic PAT with <span className="font-mono">write:packages</span>{" "}
+						and add it here as <span className="font-mono">GHCR_TOKEN</span>, then point docker
+						login at <span className="font-mono">{"${{ secrets.GHCR_TOKEN }}"}</span>.
 					</p>
 				</Card>
 			)}
@@ -271,7 +280,8 @@ export function SecretsPage() {
 			) : (
 				<Card>
 					{!data || data.secrets.length === 0 ? (
-						<EmptyState icon={<KeyRound size={19} />}
+						<EmptyState
+							icon={<KeyRound size={19} />}
 							title="No secrets"
 							hint={
 								slug
@@ -303,55 +313,57 @@ export function SecretsPage() {
 										) : (
 											g.label
 										)}
-										<span>{g.items.length} secret{g.items.length === 1 ? "" : "s"}</span>
+										<span>
+											{g.items.length} secret{g.items.length === 1 ? "" : "s"}
+										</span>
 									</div>
 								)}
 								{g.items.map((s) => {
 									const isStale = Date.now() - Date.parse(s.updated_at) > STALE;
 									return (
-									<div className="vrow" key={s.id}>
-										<i className={isStale ? "vkey stale" : "vkey"} />
-										<span className="font-mono min-w-0 truncate text-[13px]">{s.name}</span>
-										{isStale && <span className="vstale">stale</span>}
-										<span className="vdots" aria-hidden="true">••••••••••</span>
-										<span className="vacts">
-											<button
-												className="ract"
-												title={`Copy name ${s.name}`}
-												onClick={() => navigator.clipboard.writeText(s.name)}
-											>
-												<Copy size={12} />
-											</button>
-											<button
-												className="ract"
-												title={`Copy workflow snippet  secrets.${s.name}`}
-												onClick={() =>
-													navigator.clipboard.writeText(`\${{ secrets.${s.name} }}`)
-												}
-											>
-												<Code2 size={12} />
-											</button>
-											<button
-												className="ract"
-												title="Rotate value"
-												onClick={() => setRotating(s)}
-											>
-												<Pencil size={12} />
-											</button>
-											<button
-												className="ract err"
-												title="Delete secret"
-												disabled={del.isPending}
-												onClick={() => {
-													if (confirm(`Delete secret ${s.name}?`))
-														del.mutate({ name: s.name, qs: rowQs(s) });
-												}}
-											>
-												<Trash2 size={12} />
-											</button>
-										</span>
-										<span className="vwhen">updated {relTime(s.updated_at)}</span>
-									</div>
+										<div className="vrow" key={s.id}>
+											<i className={isStale ? "vkey stale" : "vkey"} />
+											<span className="font-mono min-w-0 truncate text-[13px]">{s.name}</span>
+											{isStale && <span className="vstale">stale</span>}
+											<span className="vdots" aria-hidden="true">
+												••••••••••
+											</span>
+											<span className="vacts">
+												<button
+													className="ract"
+													title={`Copy name ${s.name}`}
+													onClick={() => navigator.clipboard.writeText(s.name)}
+												>
+													<Copy size={12} />
+												</button>
+												<button
+													className="ract"
+													title={`Copy workflow snippet  secrets.${s.name}`}
+													onClick={() => navigator.clipboard.writeText(`\${{ secrets.${s.name} }}`)}
+												>
+													<Code2 size={12} />
+												</button>
+												<button
+													className="ract"
+													title="Rotate value"
+													onClick={() => setRotating(s)}
+												>
+													<Pencil size={12} />
+												</button>
+												<button
+													className="ract err"
+													title="Delete secret"
+													disabled={del.isPending}
+													onClick={() => {
+														if (confirm(`Delete secret ${s.name}?`))
+															del.mutate({ name: s.name, qs: rowQs(s) });
+													}}
+												>
+													<Trash2 size={12} />
+												</button>
+											</span>
+											<span className="vwhen">updated {relTime(s.updated_at)}</span>
+										</div>
 									);
 								})}
 							</div>
@@ -403,7 +415,8 @@ function VarsCard({ slug }: { slug: string }) {
 
 	return (
 		<div className="mt-6">
-			<PageHeader mark="ok"
+			<PageHeader
+				mark="ok"
 				title="Variables"
 				sub={`Project configuration for the vars context — plaintext, delivered to all runs — ${slug}`}
 				actions={
@@ -443,7 +456,8 @@ function VarsCard({ slug }: { slug: string }) {
 			) : (
 				<Card>
 					{vars.length === 0 ? (
-						<EmptyState icon={<Code2 size={19} />}
+						<EmptyState
+							icon={<Code2 size={19} />}
 							title="No variables"
 							hint={`Add one, or use kern vars set NAME VALUE --project ${slug}.`}
 						/>
@@ -452,7 +466,9 @@ function VarsCard({ slug }: { slug: string }) {
 							<div className="vrow" key={v.id}>
 								<i className="vkey" />
 								<span className="font-mono min-w-0 truncate text-[13px]">{v.name}</span>
-								<span className="vval font-mono" title={v.value}>{v.value}</span>
+								<span className="vval font-mono" title={v.value}>
+									{v.value}
+								</span>
 								<span className="vacts">
 									<button
 										className="ract"
@@ -464,9 +480,7 @@ function VarsCard({ slug }: { slug: string }) {
 									<button
 										className="ract"
 										title={`Copy workflow snippet  vars.${v.name}`}
-										onClick={() =>
-											navigator.clipboard.writeText(`\${{ vars.${v.name} }}`)
-										}
+										onClick={() => navigator.clipboard.writeText(`\${{ vars.${v.name} }}`)}
 									>
 										<Code2 size={12} />
 									</button>

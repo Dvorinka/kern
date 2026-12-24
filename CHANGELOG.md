@@ -30,6 +30,12 @@ versions follow [SemVer](https://semver.org/) — minor bumps for features, patc
 
 ### Added
 
+- Frontend tooling: `apps/web/.oxfmtrc.json` codifies the repository style
+  (tabs, double quotes, semicolons, 100-column width, trailing commas),
+  Vitest with Testing Library and jsdom is configured with unit tests for
+  `format.ts`, `fan-adapter.ts`, `status.tsx`, and `log-view.tsx`, and the
+  `KERN CI` workflow now runs a `web` job (frozen pnpm install, lint, format
+  check, tests, build) with pnpm cached under `/kern/cache`.
 - Migration `migrations/0050_runners_hot_updates.sql` sets `runners`/
   `jobs` fillfactor for HOT updates and adds the pending exec-request and
   `api_tokens.token_hash` lookup indexes. Runner lease renewal now uses a 20s

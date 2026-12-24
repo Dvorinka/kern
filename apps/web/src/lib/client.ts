@@ -17,14 +17,8 @@ type FetchResult<T> = { data?: T; error?: unknown; response: Response };
 // idiomatic. The spec's Error schema types `error` already.
 export function unwrap<T>(r: FetchResult<T>): T {
 	if (r.error !== undefined || !r.response.ok) {
-		const e = (
-			r.error as { error?: { code?: string; message?: string } } | undefined
-		)?.error;
-		throw new ApiError(
-			r.response.status,
-			e?.code ?? "error",
-			e?.message ?? r.response.statusText,
-		);
+		const e = (r.error as { error?: { code?: string; message?: string } } | undefined)?.error;
+		throw new ApiError(r.response.status, e?.code ?? "error", e?.message ?? r.response.statusText);
 	}
 	return r.data as T;
 }

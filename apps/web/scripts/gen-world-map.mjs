@@ -12,7 +12,9 @@ if (!depsDir || !outFile) {
 }
 const require = createRequire(depsDir + "/");
 const topo = JSON.parse(readFileSync(depsDir + "/node_modules/world-atlas/land-110m.json", "utf8"));
-const countries = JSON.parse(readFileSync(depsDir + "/node_modules/world-atlas/countries-110m.json", "utf8"));
+const countries = JSON.parse(
+	readFileSync(depsDir + "/node_modules/world-atlas/countries-110m.json", "utf8"),
+);
 const { feature, mesh } = require("topojson-client");
 const { geoEquirectangular, geoPath, geoGraticule10 } = require("d3-geo");
 
@@ -39,4 +41,11 @@ export const WORLD_GRATICULE_PATH = ${JSON.stringify(gratD)};
 export const WORLD_BORDERS_PATH = ${JSON.stringify(bordersD)};
 `,
 );
-console.log("land bytes:", landD.length, "graticule bytes:", gratD.length, "borders bytes:", bordersD.length);
+console.log(
+	"land bytes:",
+	landD.length,
+	"graticule bytes:",
+	gratD.length,
+	"borders bytes:",
+	bordersD.length,
+);

@@ -53,8 +53,17 @@ export function FanTrace({
 		for (const j of jobs) {
 			const q = j.queued_at ? Date.parse(j.queued_at) : t0;
 			const a = j.started_at ? Date.parse(j.started_at) : q;
-			const b = j.completed_at ? Date.parse(j.completed_at) : j.status === "in_progress" ? now : a + 1000;
-			map.set(j.id, { q, a, b: Math.max(a + 1000, b), dur: Math.max(1, (Math.max(a + 1000, b) - a) / 1000) });
+			const b = j.completed_at
+				? Date.parse(j.completed_at)
+				: j.status === "in_progress"
+					? now
+					: a + 1000;
+			map.set(j.id, {
+				q,
+				a,
+				b: Math.max(a + 1000, b),
+				dur: Math.max(1, (Math.max(a + 1000, b) - a) / 1000),
+			});
 		}
 		return map;
 	}, [jobs, t0, now]);
@@ -131,7 +140,7 @@ export function FanTrace({
 	};
 
 	const at = cursor ? timeAt(cursor.x) : 0;
-	const under = cursor ? jobs[cursor.lane] ?? null : null;
+	const under = cursor ? (jobs[cursor.lane] ?? null) : null;
 	const underStep = under ? stepAtTime(under, at) : undefined;
 	const selBounds = bounds.get(selectedJob.id);
 	const playhead =
@@ -176,14 +185,16 @@ export function FanTrace({
 								);
 							})}
 						</defs>
-						{Array.from({ length: Math.floor(total / 1000 / step) + 1 }, (_, i) => i * step).map((s) => (
-							<g key={s} className="grid">
-								<line x1={x(t0 + s * 1000)} x2={x(t0 + s * 1000)} y1={TOP - 6} y2={H - 8} />
-								<text x={x(t0 + s * 1000)} y={20} textAnchor={s ? "middle" : "start"}>
-									{clock(s)}
-								</text>
-							</g>
-						))}
+						{Array.from({ length: Math.floor(total / 1000 / step) + 1 }, (_, i) => i * step).map(
+							(s) => (
+								<g key={s} className="grid">
+									<line x1={x(t0 + s * 1000)} x2={x(t0 + s * 1000)} y1={TOP - 6} y2={H - 8} />
+									<text x={x(t0 + s * 1000)} y={20} textAnchor={s ? "middle" : "start"}>
+										{clock(s)}
+									</text>
+								</g>
+							),
+						)}
 						{jobs.map((j, i) => (
 							<rect
 								key={j.id}
@@ -251,13 +262,7 @@ export function FanTrace({
 							return (
 								<g key={j.id} className={`bar ${st} ${j.id === selectedJob.id ? "sel" : ""}`}>
 									{waitLine && (
-										<line
-											className="queue-cord"
-											x1={x(b.q)}
-											x2={x(b.a)}
-											y1={y(i)}
-											y2={y(i)}
-										/>
+										<line className="queue-cord" x1={x(b.q)} x2={x(b.a)} y1={y(i)} y2={y(i)} />
 									)}
 									{j.id === selectedJob.id && (
 										<rect
@@ -270,12 +275,25 @@ export function FanTrace({
 										/>
 									)}
 									<g clipPath={`url(#clip-job-${j.id})`}>
-										<rect x={x(b.a)} y={top} width={w} height={BAR} style={{ fill: texture(kind, tone) }} />
+										<rect
+											x={x(b.a)}
+											y={top}
+											width={w}
+											height={BAR}
+											style={{ fill: texture(kind, tone) }}
+										/>
 										{(j.steps ?? []).slice(1).map((s) => {
 											if (!s.started_at) return null;
 											const sx = x(Date.parse(s.started_at));
 											return sx > x(b.a) + 3 && sx < x(b.b) - 3 ? (
-												<rect key={s.id} className="kern" x={sx - 1} y={top} width="2" height={BAR} />
+												<rect
+													key={s.id}
+													className="kern"
+													x={sx - 1}
+													y={top}
+													width="2"
+													height={BAR}
+												/>
 											) : null;
 										})}
 									</g>
@@ -300,7 +318,9 @@ export function FanTrace({
 						{playhead != null && (
 							<line className="playhead" x1={playhead} x2={playhead} y1={TOP - 6} y2={H - 8} />
 						)}
-						{cursor && <line className="scrub" x1={cursor.x} x2={cursor.x} y1={TOP - 6} y2={H - 8} />}
+						{cursor && (
+							<line className="scrub" x1={cursor.x} x2={cursor.x} y1={TOP - 6} y2={H - 8} />
+						)}
 					</svg>
 				)}
 				{jobs.map((j, i) => {
@@ -333,7 +353,10 @@ export function FanTrace({
 				{cursor && under && (
 					<div
 						className="scrubtip"
-						style={{ left: Math.min(Math.max(cursor.x, 96), W - 96), top: Math.max(0, y(cursor.lane) - 58) }}
+						style={{
+							left: Math.min(Math.max(cursor.x, 96), W - 96),
+							top: Math.max(0, y(cursor.lane) - 58),
+						}}
 					>
 						<b>{clock((at - t0) / 1000)}</b>
 						{under.name}

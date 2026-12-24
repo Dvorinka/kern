@@ -17,7 +17,8 @@ interface LogChunk {
 // Strip CSI, OSC (hyperlinks, clipboard writes), charset/single escapes and
 // stray C0 controls — runner logs are attacker-adjacent text, not a terminal.
 // oxlint-disable-next-line no-control-regex -- stripping ANSI escapes is the point
-const ANSI = /\x1b\[[0-9;?]*[A-Za-z]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[()][0-2]?|\x1b[=>M78DHc]|[\x00-\x08\x0b-\x1f\x7f]/g;
+const ANSI =
+	/\x1b\[[0-9;?]*[A-Za-z]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[()][0-2]?|\x1b[=>M78DHc]|[\x00-\x08\x0b-\x1f\x7f]/g;
 
 // jarvis: token scan is O(lines × one regex pass); fine to ~10k lines, beyond
 // that the viewer stays usable but highlighting costs a frame on big pastes.
@@ -43,7 +44,8 @@ function classify(raw: string): { text: string; lvl: Lvl } | null {
 		if (kind === "group") return { text, lvl: "grp" };
 		if (kind === "error") return { text, lvl: "err" };
 		if (kind === "warning" || kind === "notice") return { text, lvl: "warn" };
-		if (kind === "debug" || kind === "command") return { text, lvl: kind === "command" ? "cmd" : "dim" };
+		if (kind === "debug" || kind === "command")
+			return { text, lvl: kind === "command" ? "cmd" : "dim" };
 		return { text, lvl: "" };
 	}
 	if (RE_ERR.test(raw)) return { text: raw, lvl: "err" };
@@ -287,9 +289,7 @@ export function LogView({
 		};
 		return parsed.filter(
 			(l) =>
-				!hidden(l) &&
-				(!lvl || l.lvl === lvl) &&
-				(!needle || l.text.toLowerCase().includes(needle)),
+				!hidden(l) && (!lvl || l.lvl === lvl) && (!needle || l.text.toLowerCase().includes(needle)),
 		);
 	}, [parsed, q, lvl, collapsed]);
 
@@ -376,11 +376,7 @@ export function LogView({
 		const d = await res.json();
 		setText((t) => t + (d.text ?? ""));
 		appendText(d.text ?? "");
-		setTrunc(
-			(d.size ?? 0) > (d.next_offset ?? 0)
-				? { next: d.next_offset, size: d.size }
-				: null,
-		);
+		setTrunc((d.size ?? 0) > (d.next_offset ?? 0) ? { next: d.next_offset, size: d.size } : null);
 	};
 
 	return (
@@ -395,30 +391,49 @@ export function LogView({
 				<span style={{ color: "#555" }}>
 					{parsed.length} lines{counts.err ? ` · ${counts.err} errors` : ""}
 				</span>
-				<span className="r" style={{ display: "flex", gap: 6, alignItems: "center", flexWrap: "wrap" }}>
+				<span
+					className="r"
+					style={{ display: "flex", gap: 6, alignItems: "center", flexWrap: "wrap" }}
+				>
 					<button className={cn("lchip", lvl === "" && "on")} onClick={() => setLvl("")}>
 						All
 					</button>
 					{counts.err > 0 && (
-						<button className={cn("lchip", lvl === "err" && "on")} onClick={() => setLvl(lvl === "err" ? "" : "err")}>
+						<button
+							className={cn("lchip", lvl === "err" && "on")}
+							onClick={() => setLvl(lvl === "err" ? "" : "err")}
+						>
 							<i className="e-dot" />
 							Errors <span className="c">{counts.err}</span>
 						</button>
 					)}
 					{counts.warn > 0 && (
-						<button className={cn("lchip", lvl === "warn" && "on")} onClick={() => setLvl(lvl === "warn" ? "" : "warn")}>
+						<button
+							className={cn("lchip", lvl === "warn" && "on")}
+							onClick={() => setLvl(lvl === "warn" ? "" : "warn")}
+						>
 							<i className="w-dot" />
 							Warn <span className="c">{counts.warn}</span>
 						</button>
 					)}
 					{counts.cmd > 0 && (
-						<button className={cn("lchip", lvl === "cmd" && "on")} onClick={() => setLvl(lvl === "cmd" ? "" : "cmd")}>
+						<button
+							className={cn("lchip", lvl === "cmd" && "on")}
+							onClick={() => setLvl(lvl === "cmd" ? "" : "cmd")}
+						>
 							<i className="c-dot" />
 							Cmds <span className="c">{counts.cmd}</span>
 						</button>
 					)}
 					<label className="lsrch">
-						<svg width="10" height="10" fill="none" stroke="currentColor" strokeWidth="2" viewBox="0 0 24 24">
+						<svg
+							width="10"
+							height="10"
+							fill="none"
+							stroke="currentColor"
+							strokeWidth="2"
+							viewBox="0 0 24 24"
+						>
 							<circle cx="11" cy="11" r="7" />
 							<path d="M21 21l-4-4" />
 						</svg>
@@ -442,8 +457,8 @@ export function LogView({
 			</div>
 			{trunc && (
 				<div className="ltrunc" style={{ padding: "4px 10px", color: "#a80", fontSize: 12 }}>
-					log truncated — showing {trunc.next.toLocaleString()} of{" "}
-					{trunc.size.toLocaleString()} bytes{" "}
+					log truncated — showing {trunc.next.toLocaleString()} of {trunc.size.toLocaleString()}{" "}
+					bytes{" "}
 					<button onClick={loadMore} style={{ marginLeft: 8 }}>
 						load more
 					</button>
@@ -476,7 +491,13 @@ export function LogView({
 					return (
 						<div
 							id={`L${l.n}`}
-							className={cn("l", l.lvl && `l-l${l.lvl === "grp" ? "g" : l.lvl === "err" ? "e" : l.lvl === "warn" ? "w" : l.lvl === "cmd" ? "c" : "d"}`, active && l.n === parsed[parsed.length - 1]?.n && "l-lv", selLine === l.n && "l-sel")}
+							className={cn(
+								"l",
+								l.lvl &&
+									`l-l${l.lvl === "grp" ? "g" : l.lvl === "err" ? "e" : l.lvl === "warn" ? "w" : l.lvl === "cmd" ? "c" : "d"}`,
+								active && l.n === parsed[parsed.length - 1]?.n && "l-lv",
+								selLine === l.n && "l-sel",
+							)}
 							key={l.n}
 						>
 							<span
@@ -496,7 +517,8 @@ export function LogView({
 										? () =>
 												setCollapsed((s) => {
 													const n = new Set(s);
-													if (n.has(l.n)) n.delete(l.n); else n.add(l.n);
+													if (n.has(l.n)) n.delete(l.n);
+													else n.add(l.n);
 													return n;
 												})
 										: undefined
@@ -509,23 +531,33 @@ export function LogView({
 						</div>
 					);
 				})}
-				{partial && (() => {
-					const c = classify(partial);
-					if (!c) return null;
-					const n = parsed.length + 1;
-					if (filtering && !partial.toLowerCase().includes(q.trim().toLowerCase()) && q.trim()) return null;
-					return (
-						<div className={cn("l", c.lvl && `l-l${c.lvl === "grp" ? "g" : c.lvl === "err" ? "e" : c.lvl === "warn" ? "w" : c.lvl === "cmd" ? "c" : "d"}`, active && "l-lv", selLine === n && "l-sel")}>
-							<span className="lnum" onClick={() => setSelLine(selLine === n ? null : n)}>
-								{n}
-							</span>
-							<span className="lm">
-								{withHits(c.text, toks(c.text), q.trim())}
-								{active && <span className="cursor" />}
-							</span>
-						</div>
-					);
-				})()}
+				{partial &&
+					(() => {
+						const c = classify(partial);
+						if (!c) return null;
+						const n = parsed.length + 1;
+						if (filtering && !partial.toLowerCase().includes(q.trim().toLowerCase()) && q.trim())
+							return null;
+						return (
+							<div
+								className={cn(
+									"l",
+									c.lvl &&
+										`l-l${c.lvl === "grp" ? "g" : c.lvl === "err" ? "e" : c.lvl === "warn" ? "w" : c.lvl === "cmd" ? "c" : "d"}`,
+									active && "l-lv",
+									selLine === n && "l-sel",
+								)}
+							>
+								<span className="lnum" onClick={() => setSelLine(selLine === n ? null : n)}>
+									{n}
+								</span>
+								<span className="lm">
+									{withHits(c.text, toks(c.text), q.trim())}
+									{active && <span className="cursor" />}
+								</span>
+							</div>
+						);
+					})()}
 				{err && (
 					<div className="l">
 						<span className="lnum">!</span>

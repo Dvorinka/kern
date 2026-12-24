@@ -26,7 +26,8 @@ export function RunWorkflowDialog({
 
 	const { data: wfData, isLoading: wfLoading } = useQuery({
 		queryKey: ["workflows", activeSlug],
-		queryFn: () => api.get<{ workflows: Workflow[] }>(`/projects/${encodeURIComponent(activeSlug)}/workflows`),
+		queryFn: () =>
+			api.get<{ workflows: Workflow[] }>(`/projects/${encodeURIComponent(activeSlug)}/workflows`),
 		enabled: Boolean(activeSlug),
 	});
 	const workflows = (wfData?.workflows ?? []).filter((w) => !w.disabled);

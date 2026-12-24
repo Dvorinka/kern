@@ -36,13 +36,13 @@ export function CachePage() {
 	const slugOf = new Map((projects?.projects ?? []).map((p) => [p.id, p.slug]));
 	// entries unused for 7 days are evicted — count down honestly
 	const EVICT = 7 * 86_400_000;
-	const evictIn = (e: CacheEntry) =>
-		Math.max(0, EVICT - (Date.now() - Date.parse(e.last_used_at)));
+	const evictIn = (e: CacheEntry) => Math.max(0, EVICT - (Date.now() - Date.parse(e.last_used_at)));
 
 	return (
 		<>
 			<WorkspaceNav />
-			<PageHeader mark="lint"
+			<PageHeader
+				mark="lint"
 				title="Cache"
 				sub={`${entryCount} entr${entryCount === 1 ? "y" : "ies"} · ${bytes(totalBytes)} stored · entries unused for 7 days are evicted`}
 			/>
@@ -69,7 +69,11 @@ export function CachePage() {
 					<div className="kpi">
 						<div className="k">next eviction</div>
 						<div className="v" style={{ fontSize: 24 }}>
-							{evictIn(entries.reduce((a, b) => (Date.parse(a.last_used_at) < Date.parse(b.last_used_at) ? a : b))) < 86_400_000
+							{evictIn(
+								entries.reduce((a, b) =>
+									Date.parse(a.last_used_at) < Date.parse(b.last_used_at) ? a : b,
+								),
+							) < 86_400_000
 								? "<1d"
 								: `${Math.ceil(evictIn(entries.reduce((a, b) => (Date.parse(a.last_used_at) < Date.parse(b.last_used_at) ? a : b))) / 86_400_000)}d`}
 						</div>
@@ -88,7 +92,10 @@ export function CachePage() {
 					</div>
 				) : (
 					entries.map((e) => (
-						<div key={e.id} className="flex items-center gap-3 border-b border-[var(--line)] px-4 py-2.5 last:border-0">
+						<div
+							key={e.id}
+							className="flex items-center gap-3 border-b border-[var(--line)] px-4 py-2.5 last:border-0"
+						>
 							<div className="min-w-0 flex-1">
 								<div className="truncate font-mono text-xs text-[var(--ink)]">{e.key}</div>
 								<div className="mt-0.5 truncate font-mono text-[11px] text-[var(--faint)]">
@@ -120,8 +127,13 @@ export function CachePage() {
 								title={`Last used ${e.last_used_at} — evicts after 7 unused days`}
 							>
 								{relTime(e.last_used_at)}
-								<small className="block" style={{ color: evictIn(e) < 86_400_000 ? "var(--err)" : undefined }}>
-									{evictIn(e) < 86_400_000 ? "evicts <1d" : `evicts ${Math.floor(evictIn(e) / 86_400_000)}d`}
+								<small
+									className="block"
+									style={{ color: evictIn(e) < 86_400_000 ? "var(--err)" : undefined }}
+								>
+									{evictIn(e) < 86_400_000
+										? "evicts <1d"
+										: `evicts ${Math.floor(evictIn(e) / 86_400_000)}d`}
 								</small>
 							</span>
 							<Button

@@ -17,8 +17,24 @@ import {
 	X,
 } from "lucide-react";
 import { api } from "../lib/api";
-import { fmtSecs, inferJobKind, jobElapsedSeconds, jobFanState, runFanState } from "../lib/fan-adapter";
-import type { Annotation, Artifact, Deployment, Job, Preview, Run, RunDetail, Runner, Step } from "../lib/types";
+import {
+	fmtSecs,
+	inferJobKind,
+	jobElapsedSeconds,
+	jobFanState,
+	runFanState,
+} from "../lib/fan-adapter";
+import type {
+	Annotation,
+	Artifact,
+	Deployment,
+	Job,
+	Preview,
+	Run,
+	RunDetail,
+	Runner,
+	Step,
+} from "../lib/types";
 import { useAuth } from "../lib/auth";
 import { LogView } from "../components/log-view";
 import { FanTrace } from "../components/fan/trace";
@@ -115,7 +131,9 @@ export function RunDetailPage() {
 	const selectedJob: Job | undefined = useMemo(() => {
 		if (!jobs.length) return undefined;
 		if (wantJob) {
-			const hit = jobs.find((j) => j.job_key === wantJob || j.id === wantJob || j.key === wantJob || j.name === wantJob);
+			const hit = jobs.find(
+				(j) => j.job_key === wantJob || j.id === wantJob || j.key === wantJob || j.name === wantJob,
+			);
 			if (hit) return hit;
 		}
 		return (
@@ -189,7 +207,9 @@ export function RunDetailPage() {
 			} else if (e.key === "e") {
 				jumpToError();
 			} else if (e.key === "/") {
-				const filterInput = document.querySelector<HTMLInputElement>('.recorder-console input[aria-label="Filter log lines"]');
+				const filterInput = document.querySelector<HTMLInputElement>(
+					'.recorder-console input[aria-label="Filter log lines"]',
+				);
 				if (filterInput) {
 					e.preventDefault();
 					filterInput.focus();
@@ -258,7 +278,9 @@ export function RunDetailPage() {
 			? runnersData?.runners.find((r) => r.id === selectedJob.runner_id)
 			: runnersData?.runners.find((r) => r.name === selectedJob?.runner_name);
 	const canRerunJob =
-		Boolean(selectedJob) && !live && (selectedJob!.status === "completed" || selectedJob!.status === "cancelled");
+		Boolean(selectedJob) &&
+		!live &&
+		(selectedJob!.status === "completed" || selectedJob!.status === "cancelled");
 	const allAnnotations = selectedStep?.annotations ?? [];
 
 	return (
@@ -302,17 +324,32 @@ export function RunDetailPage() {
 				</div>
 				<div className="acts">
 					{run.status === "awaiting_approval" && (
-						<button type="button" className="btn solid" onClick={() => approve.mutate()} disabled={approve.isPending}>
+						<button
+							type="button"
+							className="btn solid"
+							onClick={() => approve.mutate()}
+							disabled={approve.isPending}
+						>
 							Approve run
 						</button>
 					)}
 					{live && (
-						<button type="button" className="btn" onClick={() => cancel.mutate()} disabled={cancel.isPending}>
+						<button
+							type="button"
+							className="btn"
+							onClick={() => cancel.mutate()}
+							disabled={cancel.isPending}
+						>
 							Cancel run
 						</button>
 					)}
 					{failedJob && (
-						<button type="button" className="btn" onClick={() => rerun.mutate({ failed: true })} disabled={rerun.isPending}>
+						<button
+							type="button"
+							className="btn"
+							onClick={() => rerun.mutate({ failed: true })}
+							disabled={rerun.isPending}
+						>
 							<RotateCw size={14} aria-hidden="true" /> Re-run failed
 						</button>
 					)}
@@ -396,7 +433,11 @@ export function RunDetailPage() {
 								<ArrowDown size={14} aria-hidden="true" /> Jump to error
 							</button>
 							<button type="button" className="btn" onClick={() => void copyDiagnosis()}>
-								{diagCopied ? <Check size={14} aria-hidden="true" /> : <Copy size={14} aria-hidden="true" />}{" "}
+								{diagCopied ? (
+									<Check size={14} aria-hidden="true" />
+								) : (
+									<Copy size={14} aria-hidden="true" />
+								)}{" "}
 								<span aria-live="polite">{diagCopied ? "Copied" : "Copy diagnosis"}</span>
 							</button>
 						</div>
@@ -620,7 +661,11 @@ export function RunDetailPage() {
 											<dd>
 												<CopyButton text={bundleText} label="Copy JSON" />
 												{!bundleText && (
-													<button type="button" className="btn ghost-stage tiny" onClick={() => void loadDiagnose()}>
+													<button
+														type="button"
+														className="btn ghost-stage tiny"
+														onClick={() => void loadDiagnose()}
+													>
 														Load bundle
 													</button>
 												)}
@@ -655,22 +700,40 @@ function RemediationBar({ job, step }: { job: Job; step: Step }) {
 	});
 	const rem = step.diagnosis?.remediation;
 	if (!rem) return null;
-	const pending = Boolean(step.diagnosis?.fixable && !rem.approved && !rem.applied && !rem.dismissed);
+	const pending = Boolean(
+		step.diagnosis?.fixable && !rem.approved && !rem.applied && !rem.dismissed,
+	);
 	return (
 		<div className="rem-bar">
 			{rem.fix?.length > 0 && <code>{rem.fix.join(" && ")}</code>}
 			{pending ? (
 				<div className="acts">
-					<Button size="sm" variant="primary" disabled={approve.isPending} onClick={() => approve.mutate()}>
+					<Button
+						size="sm"
+						variant="primary"
+						disabled={approve.isPending}
+						onClick={() => approve.mutate()}
+					>
 						<Wrench size={12} /> Approve and retry
 					</Button>
-					<Button size="sm" variant="ghost" disabled={dismiss.isPending} onClick={() => dismiss.mutate()}>
+					<Button
+						size="sm"
+						variant="ghost"
+						disabled={dismiss.isPending}
+						onClick={() => dismiss.mutate()}
+					>
 						<X size={12} /> Dismiss
 					</Button>
 				</div>
 			) : (
 				<span className="rem-state">
-					{rem.applied ? "applied" : rem.approved ? "approved" : rem.dismissed ? "dismissed" : rem.result || "proposed"}
+					{rem.applied
+						? "applied"
+						: rem.approved
+							? "approved"
+							: rem.dismissed
+								? "dismissed"
+								: rem.result || "proposed"}
 				</span>
 			)}
 		</div>
@@ -679,7 +742,11 @@ function RemediationBar({ job, step }: { job: Job; step: Step }) {
 
 function AnnotationList({ annotations }: { annotations: Annotation[] }) {
 	const color = (l: string) =>
-		l === "error" ? "var(--stage-fail)" : l === "warning" ? "var(--stage-hold)" : "var(--stage-dim)";
+		l === "error"
+			? "var(--stage-fail)"
+			: l === "warning"
+				? "var(--stage-hold)"
+				: "var(--stage-dim)";
 	return (
 		<div className="ann-list">
 			{annotations.map((a, i) => (
@@ -745,7 +812,12 @@ function JobPreviews({ job, active }: { job: Job; active: boolean }) {
 							aria-label="Preview port"
 							className="port-input"
 						/>
-						<button type="button" className="btn stage-btn" disabled={!canCreate || create.isPending} onClick={() => create.mutate(portN)}>
+						<button
+							type="button"
+							className="btn stage-btn"
+							disabled={!canCreate || create.isPending}
+							onClick={() => create.mutate(portN)}
+						>
 							<Link2 size={12} aria-hidden="true" /> Expose port
 						</button>
 					</div>
@@ -768,11 +840,22 @@ function JobPreviews({ job, active }: { job: Job; active: boolean }) {
 			) : (
 				visible.map((p) => (
 					<div key={p.id} className="preview-row">
-						<span className={cn("rpill", p.state === "live" ? "ok" : p.state === "pending" ? "warn" : "")}>{p.state}</span>
+						<span
+							className={cn(
+								"rpill",
+								p.state === "live" ? "ok" : p.state === "pending" ? "warn" : "",
+							)}
+						>
+							{p.state}
+						</span>
 						<code>port {p.port}</code>
 						<small>created {relTime(p.created_at)}</small>
 						{p.state !== "revoked" && p.state !== "ended" && (
-							<button type="button" className="btn ghost-stage tiny" onClick={() => revoke.mutate(p.id)}>
+							<button
+								type="button"
+								className="btn ghost-stage tiny"
+								onClick={() => revoke.mutate(p.id)}
+							>
 								Revoke
 							</button>
 						)}
@@ -801,7 +884,11 @@ function RunArtifacts({ runId }: { runId: string }) {
 					<div key={a.id} className="preview-row">
 						<code className="truncate">{a.name}</code>
 						<small>{bytes(a.size_bytes)}</small>
-						<a href={`/api/v1/artifacts/${a.id}/download`} download className="btn ghost-stage tiny">
+						<a
+							href={`/api/v1/artifacts/${a.id}/download`}
+							download
+							className="btn ghost-stage tiny"
+						>
 							<Download size={12} aria-hidden="true" /> Download
 						</a>
 					</div>
@@ -849,7 +936,13 @@ function ApprovalGate({
 				<h2>Deployment approval ({pending.length})</h2>
 			</div>
 			{pending.map((d) => (
-				<ApprovalRow key={d.id} d={d} email={user?.email ?? ""} role={user?.role ?? ""} onDone={onDone} />
+				<ApprovalRow
+					key={d.id}
+					d={d}
+					email={user?.email ?? ""}
+					role={user?.role ?? ""}
+					onDone={onDone}
+				/>
 			))}
 		</section>
 	);
@@ -889,10 +982,20 @@ function ApprovalRow({
 			<div className="acts">
 				{allowed ? (
 					<>
-						<Button size="sm" variant="primary" disabled={act.isPending || mine} onClick={() => act.mutate("approve")}>
+						<Button
+							size="sm"
+							variant="primary"
+							disabled={act.isPending || mine}
+							onClick={() => act.mutate("approve")}
+						>
 							{mine ? "Approved" : "Approve"}
 						</Button>
-						<Button size="sm" variant="danger" disabled={act.isPending} onClick={() => act.mutate("reject")}>
+						<Button
+							size="sm"
+							variant="danger"
+							disabled={act.isPending}
+							onClick={() => act.mutate("reject")}
+						>
 							Reject
 						</Button>
 					</>

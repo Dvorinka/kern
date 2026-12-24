@@ -18,7 +18,7 @@ below in order, verifying each task before marking it `[x]`.
 
 | Phase | Priority | Scope | Tasks | Done | Status |
 | --- | --- | --- | --- | --- | --- |
-| Phase 1 | P0 | Production reliability, hot-path DB/scheduler bottlenecks, RBAC & tooling hygiene | 7 (`R1.1`..`R1.7`) | 5/7 | In progress |
+| Phase 1 | P0 | Production reliability, hot-path DB/scheduler bottlenecks, RBAC & tooling hygiene | 7 (`R1.1`..`R1.7`) | 6/7 | In progress |
 | Phase 2 | P1 | OpenAPI frontend migration, missing UI surfaces & Playwright E2E | 3 (`R2.1`..`R2.3`) | 0/3 | Not started |
 | Phase 3 | P1 | GitHub Actions compatibility completion | 6 (`R3.1`..`R3.6`) | 0/6 | Not started |
 | Phase 4 | P1 | Performance, parallelism & distributed storage (M6 completion) | 5 (`R4.1`..`R4.5`) | 0/5 | Not started |
@@ -26,7 +26,7 @@ below in order, verifying each task before marking it `[x]`.
 | Phase 6 | P2 | Publishing, releases & deployment engine (M7 completion) | 3 (`R6.1`..`R6.3`) | 0/3 | Not started |
 | Phase 7 | P2 | Enterprise auth, multi-org, HA & observability (M8 completion) | 4 (`R7.1`..`R7.4`) | 0/4 | Not started |
 | Phase 8 | P2 | Agentic CI superpowers & `v1.0.0` release gate | 4 (`R8.1`..`R8.4`) | 0/4 | Not started |
-| **Total** | - | - | **36 tasks** | **5/36** | **14%** |
+| **Total** | - | - | **36 tasks** | **6/36** | **17%** |
 
 ## Execution Rules
 
@@ -181,7 +181,7 @@ Addresses bottlenecks observed under sustained multi-project production traffic 
 - **Guardrails / Non-Goals:** Do not extend `KERN_JOB_LEASE` blindly; keep dead-runner detection fast. Do not run `VACUUM FULL` inside a migration (locks table).
 - **Verified:** `go build ./... && go vet ./...`; `go test ./migrations -count=1`; `KERN_TEST_MIGRATIONS_URL="postgres://kern:kern@localhost:5432/kern_test?sslmode=disable" go test ./migrations -count=1`; `go test -race ./internal/runner ./internal/api -count=1`; `KERN_TEST_DATABASE_URL="postgres://kern:kern@localhost:5432/kern_test?sslmode=disable" go test ./internal/store ./internal/api -count=1`; `go test ./... -count=1`.
 
-### [ ] R1.6 - Fix `apps/web` formatting config, add Vitest unit tests, and add `web` job to CI (Priority: P0)
+### [x] R1.6 - Fix `apps/web` formatting config, add Vitest unit tests, and add `web` job to CI (Priority: P0)
 - **Depends on:** None
 - **Why / Problem:** `cd apps/web && pnpm format:check` currently fails on all 52 files because no `.oxfmtrc.json` exists (repo uses tabs; `oxfmt` defaults to spaces). There are zero frontend unit/component tests in `apps/web/src`, and `.github/workflows/kern.yml` only tests Go.
 - **Files & Symbols:**
@@ -203,6 +203,7 @@ Addresses bottlenecks observed under sustained multi-project production traffic 
   - `cd apps/web && pnpm lint --threads=1 && pnpm format:check && pnpm test && pnpm build` all exit `0`.
   - `.github/workflows/kern.yml` passes `kern lint .github/workflows/kern.yml` (if `kern` CLI installed) or `go test ./internal/workflows`.
 - **Guardrails / Non-Goals:** Do not break existing Fan UI styles or reformat Go files. Keep CI compatible with both KERN and GitHub Actions.
+- **Verified:** `cd apps/web && pnpm install --frozen-lockfile && pnpm lint --threads=1 && pnpm format:check && pnpm test && pnpm build`; `kern lint .github/workflows/kern.yml`; `go test ./internal/workflows -count=1`.
 
 ### [ ] R1.7 - Tighten `GET /api/v1/exec/:id` to `admin` group and fix `docsync` critical drift (Priority: P0)
 - **Depends on:** None

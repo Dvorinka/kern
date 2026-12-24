@@ -14,11 +14,7 @@ export function WorkspaceNav() {
 	return (
 		<nav className="workspace-nav" aria-label="Workspace">
 			{WORKSPACE_LINKS.map((item) => (
-				<NavLink
-					key={item.to}
-					to={item.to}
-					className={({ isActive }) => (isActive ? "on" : "")}
-				>
+				<NavLink key={item.to} to={item.to} className={({ isActive }) => (isActive ? "on" : "")}>
 					{item.label}
 				</NavLink>
 			))}

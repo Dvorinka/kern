@@ -1837,7 +1837,11 @@ input:focus-visible {
 	content: "";
 	position: absolute;
 	inset: 0;
-	background: radial-gradient(circle at 30% 20%, color-mix(in srgb, var(--live) 18%, transparent), transparent 60%);
+	background: radial-gradient(
+		circle at 30% 20%,
+		color-mix(in srgb, var(--live) 18%, transparent),
+		transparent 60%
+	);
 	pointer-events: none;
 }
 [data-theme="ink"] .lp svg g[stroke],

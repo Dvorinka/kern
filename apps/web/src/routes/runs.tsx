@@ -127,7 +127,8 @@ export function RunsPage() {
 			runs.filter((r) => {
 				if (branch && refName(r.ref) !== branch) return false;
 				if (terms.length > 0) {
-					const hay = `${r.commit_message} ${r.workflow_name} #${r.run_number} ${r.actor} ${r.sha} ${r.project_slug} ${refName(r.ref)}`.toLowerCase();
+					const hay =
+						`${r.commit_message} ${r.workflow_name} #${r.run_number} ${r.actor} ${r.sha} ${r.project_slug} ${refName(r.ref)}`.toLowerCase();
 					if (!terms.every((t) => hay.includes(t))) return false;
 				}
 				return true;
@@ -209,12 +210,18 @@ export function RunsPage() {
 		);
 
 	const jobCountOf = (p: PushGroup) =>
-		Math.max(1, p.runs.reduce((n, r) => n + Math.max(1, p.jobsByRun.get(r.id)?.length ?? 1), 0));
+		Math.max(
+			1,
+			p.runs.reduce((n, r) => n + Math.max(1, p.jobsByRun.get(r.id)?.length ?? 1), 0),
+		);
 	const ceiling = Math.max(1, ...recent.map(jobCountOf));
 
 	const onStripKey = (e: KeyboardEvent<HTMLDivElement>) => {
 		if (!recent.length) return;
-		const idx = Math.max(0, recent.findIndex((p) => p.id === selected?.id));
+		const idx = Math.max(
+			0,
+			recent.findIndex((p) => p.id === selected?.id),
+		);
 		if (e.key === "ArrowRight") {
 			e.preventDefault();
 			setPickedPushId(recent[(idx + 1) % recent.length]!.id);
@@ -225,7 +232,13 @@ export function RunsPage() {
 	};
 
 	const preferredState: FanState | undefined =
-		tab === "failed" ? "failed" : tab === "running" ? "live" : tab === "cancelled" ? "cancelled" : undefined;
+		tab === "failed"
+			? "failed"
+			: tab === "running"
+				? "live"
+				: tab === "cancelled"
+					? "cancelled"
+					: undefined;
 
 	return (
 		<>
@@ -246,7 +259,11 @@ export function RunsPage() {
 							onClick={togglePlayback}
 						>
 							<i aria-hidden="true" />
-							{paused ? <Play size={13} aria-hidden="true" /> : <Pause size={13} aria-hidden="true" />}
+							{paused ? (
+								<Play size={13} aria-hidden="true" />
+							) : (
+								<Pause size={13} aria-hidden="true" />
+							)}
 							{paused ? "Resume" : "Pause"}
 						</button>
 						{tab === "cancelled" && (counts?.cancelled ?? 0) > 0 && (
@@ -259,7 +276,11 @@ export function RunsPage() {
 								{clearCancelled.isPending ? "Clearing..." : `Clear ${counts?.cancelled} cancelled`}
 							</button>
 						)}
-						<button type="button" className="btn solid" onClick={() => openRun(project || undefined)}>
+						<button
+							type="button"
+							className="btn solid"
+							onClick={() => openRun(project || undefined)}
+						>
 							<Play size={15} aria-hidden="true" /> Run a workflow
 						</button>
 					</div>
@@ -298,7 +319,9 @@ export function RunsPage() {
 													<i
 														key={run.id}
 														className={runFanState(run, push.jobsByRun.get(run.id))}
-														style={{ flexGrow: Math.max(1, push.jobsByRun.get(run.id)?.length ?? 1) }}
+														style={{
+															flexGrow: Math.max(1, push.jobsByRun.get(run.id)?.length ?? 1),
+														}}
 													/>
 												))}
 											</span>
@@ -352,7 +375,9 @@ export function RunsPage() {
 										type="button"
 										className="btn ghost-stage"
 										onClick={() => {
-											const target = selected.runs.find((r) => r.status === "in_progress" || r.status === "queued");
+											const target = selected.runs.find(
+												(r) => r.status === "in_progress" || r.status === "queued",
+											);
 											if (target) cancelRun.mutate(target.id);
 										}}
 									>
@@ -501,7 +526,9 @@ export function RunsPage() {
 								disabled={isFetchingNextPage}
 								onClick={() => fetchNextPage()}
 							>
-								{isFetchingNextPage ? "Loading..." : `Load older runs (${total - runs.length} left)`}
+								{isFetchingNextPage
+									? "Loading..."
+									: `Load older runs (${total - runs.length} left)`}
 							</button>
 						</div>
 					)}
@@ -549,7 +576,9 @@ function DispatchBranches({ push, showBeads }: { push: PushGroup; showBeads?: bo
 											>
 												<Swatch
 													kind={inferJobKind(j.job_key, j.name)}
-													tone={js === "live" ? "stage-live" : js === "failed" ? "stage-fail" : "stage"}
+													tone={
+														js === "live" ? "stage-live" : js === "failed" ? "stage-fail" : "stage"
+													}
 													size={13}
 												/>
 												<span>{j.name}</span>

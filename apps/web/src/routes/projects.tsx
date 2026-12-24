@@ -175,10 +175,7 @@ export function ProjectsPage() {
 		if (next) setPickedSlug(next.slug);
 	};
 
-	const maxRuns = Math.max(
-		1,
-		...orderedForStrip.map((p) => summaries[p.slug]?.total_runs ?? 0),
-	);
+	const maxRuns = Math.max(1, ...orderedForStrip.map((p) => summaries[p.slug]?.total_runs ?? 0));
 
 	const headline =
 		projects.length === 0
@@ -196,8 +193,8 @@ export function ProjectsPage() {
 					<div>
 						<h1 className="big">{headline}</h1>
 						<p>
-							{totals.workflows} workflow{totals.workflows === 1 ? "" : "s"} across{" "}
-							{totals.runs} recorded run{totals.runs === 1 ? "" : "s"}
+							{totals.workflows} workflow{totals.workflows === 1 ? "" : "s"} across {totals.runs}{" "}
+							recorded run{totals.runs === 1 ? "" : "s"}
 							{totals.active > 0 ? ` - ${totals.active} active right now` : ""}
 						</p>
 					</div>
@@ -208,7 +205,11 @@ export function ProjectsPage() {
 							onClick={togglePlayback}
 						>
 							<i aria-hidden="true" />
-							{paused ? <Play size={13} aria-hidden="true" /> : <Pause size={13} aria-hidden="true" />}
+							{paused ? (
+								<Play size={13} aria-hidden="true" />
+							) : (
+								<Pause size={13} aria-hidden="true" />
+							)}
 							{paused ? "Resume" : "Pause"}
 						</button>
 						<button
@@ -219,11 +220,7 @@ export function ProjectsPage() {
 						>
 							{connect.isPending ? "Connecting..." : "Connect GitHub"}
 						</button>
-						<button
-							type="button"
-							className="btn solid"
-							onClick={() => setCreating((c) => !c)}
-						>
+						<button type="button" className="btn solid" onClick={() => setCreating((c) => !c)}>
 							<Plus size={14} aria-hidden="true" />
 							New project
 						</button>
@@ -745,7 +742,9 @@ export function ProjectDetailPage() {
 	const { data: envsData } = useQuery({
 		queryKey: ["environments", slug],
 		queryFn: () =>
-			api.get<{ environments: Environment[] }>(`/projects/${encodeURIComponent(slug ?? "")}/environments`),
+			api.get<{ environments: Environment[] }>(
+				`/projects/${encodeURIComponent(slug ?? "")}/environments`,
+			),
 		enabled: Boolean(slug) && tab === "environments",
 	});
 	const { data: secretsData } = useQuery({
@@ -837,7 +836,9 @@ export function ProjectDetailPage() {
 
 	if (isLoading || !data) return <Spinner />;
 	const { project, workflows } = data;
-	const rate = counts?.completed ? Math.round(((counts.success ?? 0) / counts.completed) * 100) : null;
+	const rate = counts?.completed
+		? Math.round(((counts.success ?? 0) / counts.completed) * 100)
+		: null;
 	const median = counts?.median_seconds || null;
 	const totalRuns = counts?.all ?? runsData?.total ?? 0;
 	const fails = Math.max(0, (counts?.completed ?? 0) - (counts?.success ?? 0));
@@ -875,7 +876,10 @@ export function ProjectDetailPage() {
 						</div>
 					</div>
 					<div className="acts">
-						<Link to={`/runs?project=${encodeURIComponent(project.slug)}`} className="btn stage-btn">
+						<Link
+							to={`/runs?project=${encodeURIComponent(project.slug)}`}
+							className="btn stage-btn"
+						>
 							Runs
 						</Link>
 						<button
@@ -884,7 +888,11 @@ export function ProjectDetailPage() {
 							onClick={() => sync.mutate()}
 							disabled={sync.isPending}
 						>
-							<RefreshCw size={13} className={sync.isPending ? "animate-spin" : ""} aria-hidden="true" />
+							<RefreshCw
+								size={13}
+								className={sync.isPending ? "animate-spin" : ""}
+								aria-hidden="true"
+							/>
 							Sync workflows
 						</button>
 						<button type="button" className="btn solid" onClick={() => openRun(project.slug)}>
@@ -938,8 +946,8 @@ export function ProjectDetailPage() {
 									<div className="wf-card-meta">
 										{latest ? (
 											<span className={`wf-st ${runFanState(latest)}`}>
-												<StateNode state={runFanState(latest)} size={13} decorative />
-												#{latest.run_number} {relTime(latest.created_at)}
+												<StateNode state={runFanState(latest)} size={13} decorative />#
+												{latest.run_number} {relTime(latest.created_at)}
 											</span>
 										) : (
 											<span>awaiting trigger</span>
@@ -1623,7 +1631,11 @@ function DispatchPanel({
 							<label
 								key={r.id}
 								className="rpill cursor-pointer select-none"
-								style={picked.has(r.name) ? { borderColor: "var(--ink)", color: "var(--ink)" } : undefined}
+								style={
+									picked.has(r.name)
+										? { borderColor: "var(--ink)", color: "var(--ink)" }
+										: undefined
+								}
 							>
 								<input
 									type="checkbox"

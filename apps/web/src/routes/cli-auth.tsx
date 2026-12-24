@@ -17,7 +17,10 @@ type LookupResponse = {
 };
 
 function formatCode(raw: string): string {
-	const clean = raw.toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 8);
+	const clean = raw
+		.toUpperCase()
+		.replace(/[^A-Z0-9]/g, "")
+		.slice(0, 8);
 	return clean.length > 4 ? `${clean.slice(0, 4)}-${clean.slice(4)}` : clean;
 }
 
@@ -177,7 +180,8 @@ export function CliAuthPage() {
 					</div>
 				) : data.status !== "pending" ? (
 					<div className="rounded-xl border border-[var(--line)] bg-[var(--raise2)] p-4 text-xs text-[var(--dim)]">
-						This code has already been <span className="font-semibold text-[var(--ink)]">{data.status}</span>.
+						This code has already been{" "}
+						<span className="font-semibold text-[var(--ink)]">{data.status}</span>.
 					</div>
 				) : (
 					<div className="space-y-4">
@@ -190,7 +194,8 @@ export function CliAuthPage() {
 							</div>
 							{data.hostname && (
 								<div className="mt-1 text-[11px] text-[var(--faint)]">
-									Requested from <span className="font-mono text-[var(--dim)]">{data.hostname}</span>
+									Requested from{" "}
+									<span className="font-mono text-[var(--dim)]">{data.hostname}</span>
 								</div>
 							)}
 						</div>

@@ -37,3 +37,36 @@ jobs:
         run: go vet ./...
       - name: test
         run: go test ./... -count=1
+  web:
+    runs-on: [self-hosted, linux, x64]
+    container:
+      image: node:24
+    env:
+      # Keep the pnpm binary and content-addressable store on the persistent
+      # cache mount so warm frontend jobs skip registry downloads.
+      PNPM_HOME: /kern/cache/pnpm-home
+      pnpm_config_store_dir: /kern/cache/pnpm-store
+    steps:
+      - uses: actions/checkout@v7
+      - name: install pnpm
+        run: |
+          mkdir -p "$PNPM_HOME" "$pnpm_config_store_dir"
+          if ! command -v pnpm >/dev/null 2>&1; then
+            npm i -g pnpm@12.24.0 --prefix "$PNPM_HOME"
+            echo "$PNPM_HOME/bin" >> "$GITHUB_PATH"
+          fi
+      - name: install dependencies
+        working-directory: apps/web
+        run: pnpm install --frozen-lockfile
+      - name: lint
+        working-directory: apps/web
+        run: pnpm lint --threads=1
+      - name: format check
+        working-directory: apps/web
+        run: pnpm format:check
+      - name: unit tests
+        working-directory: apps/web
+        run: pnpm test
+      - name: build
+        working-directory: apps/web
+        run: pnpm build

@@ -37,7 +37,11 @@ export function DeliveriesPage() {
 	return (
 		<>
 			<WorkspaceNav />
-			<PageHeader mark="build" title="Webhooks" sub="Provider deliveries received by the control plane" />
+			<PageHeader
+				mark="build"
+				title="Webhooks"
+				sub="Provider deliveries received by the control plane"
+			/>
 			{isLoading ? (
 				<Spinner />
 			) : (
@@ -53,7 +57,9 @@ export function DeliveriesPage() {
 								<div className="k">failed</div>
 								<div className="v">{counts.failed ?? 0}</div>
 								<div className="c">
-									{total ? `${Math.round(((total - (counts.failed ?? 0)) / total) * 100)}% processed` : "—"}
+									{total
+										? `${Math.round(((total - (counts.failed ?? 0)) / total) * 100)}% processed`
+										: "—"}
 								</div>
 							</div>
 							<div className="kpi">
@@ -73,7 +79,8 @@ export function DeliveriesPage() {
 					)}
 					<div className="panel">
 						{total === 0 ? (
-							<EmptyState icon={<Webhook size={19} />}
+							<EmptyState
+								icon={<Webhook size={19} />}
 								title="No deliveries"
 								hint="Configure a GitHub webhook or App to point at /api/v1/webhooks/github."
 							/>

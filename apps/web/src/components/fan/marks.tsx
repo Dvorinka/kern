@@ -284,20 +284,19 @@ function jobDepPositions(
 	return out.length ? out : [fallback];
 }
 
-export function RunGlyph({
-	run,
-	jobs,
-	height = 32,
-}: {
-	run: Run;
-	jobs?: Job[];
-	height?: number;
-}) {
+export function RunGlyph({ run, jobs, height = 32 }: { run: Run; jobs?: Job[]; height?: number }) {
 	const list = (jobs && jobs.length > 0 ? jobs : []).slice(0, 12);
 	if (list.length === 0) {
 		const s = runFanState(run);
 		return (
-			<svg className="glyph" height={height} width={height * 1.15} viewBox="0 0 42 40" role="img" aria-label={`${run.workflow_name}: ${STATE_WORD[s]}`}>
+			<svg
+				className="glyph"
+				height={height}
+				width={height * 1.15}
+				viewBox="0 0 42 40"
+				role="img"
+				aria-label={`${run.workflow_name}: ${STATE_WORD[s]}`}
+			>
 				<path className={s === "queued" ? "c off" : "c"} d="M9 20H30" />
 				<circle className="hub" cx="9" cy="20" r="6" />
 				<circle className={`j ${s}`} cx="30" cy="20" r="4.5" />
@@ -326,7 +325,13 @@ export function RunGlyph({
 		`M${x1} ${y1}C${x1 + 10} ${y1} ${x2 - 11} ${y2} ${x2} ${y2}`;
 	const idle = (j: Job) => {
 		const st = jobFanState(j);
-		return st === "blocked" || st === "queued" || st === "skipped" || st === "cancelled" || st === "approval";
+		return (
+			st === "blocked" ||
+			st === "queued" ||
+			st === "skipped" ||
+			st === "cancelled" ||
+			st === "approval"
+		);
 	};
 	return (
 		<svg
@@ -383,7 +388,10 @@ export function BigGlyph({
 	const cols = Math.max(0, ...list.map((j) => depths.get(j.id) ?? 0)) + 1;
 	const maxRows = Math.max(
 		1,
-		...Array.from({ length: cols }, (_, c) => list.filter((j) => (depths.get(j.id) ?? 0) === c).length),
+		...Array.from(
+			{ length: cols },
+			(_, c) => list.filter((j) => (depths.get(j.id) ?? 0) === c).length,
+		),
 	);
 	const H = Math.max(152, Math.min(220, 68 + maxRows * 46));
 	const gap = cols <= 2 ? 128 : cols === 3 ? 112 : 96;

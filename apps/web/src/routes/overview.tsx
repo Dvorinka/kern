@@ -113,13 +113,19 @@ export function OverviewPage() {
 		() =>
 			groupRunsByPush(
 				runs,
-				jobsByRun as Map<string, NonNullable<ReturnType<typeof useRunDetails>[number]["data"]["jobs"]>>,
+				jobsByRun as Map<
+					string,
+					NonNullable<ReturnType<typeof useRunDetails>[number]["data"]["jobs"]>
+				>,
 			),
 		[runs, jobsByRun],
 	);
 	const runners = useMemo(() => runnersData?.runners ?? [], [runnersData]);
 	const queued = useMemo(() => queueData?.jobs ?? [], [queueData]);
-	const finished = useMemo(() => pushes.filter((p) => !isFanActive(pushFanState(p))).slice(0, 7), [pushes]);
+	const finished = useMemo(
+		() => pushes.filter((p) => !isFanActive(pushFanState(p))).slice(0, 7),
+		[pushes],
+	);
 
 	const attention = useMemo<AttentionItem[]>(() => {
 		const out: AttentionItem[] = [];
@@ -311,7 +317,8 @@ export function CompactPushRow({
 	inProject?: boolean;
 }) {
 	const s = pushFanState(push);
-	const main = push.runs.find((r) => runFanState(r, push.jobsByRun.get(r.id)) === s) ?? push.runs[0]!;
+	const main =
+		push.runs.find((r) => runFanState(r, push.jobsByRun.get(r.id)) === s) ?? push.runs[0]!;
 	return (
 		<div
 			className={inProject ? "fan-push compact bare" : "fan-push compact"}
@@ -425,14 +432,23 @@ function FortnightChart({
 							["failed", "Failures"],
 						] as const
 					).map(([id, label]) => (
-						<button key={id} type="button" aria-pressed={measure === id} onClick={() => setMeasure(id)}>
+						<button
+							key={id}
+							type="button"
+							aria-pressed={measure === id}
+							onClick={() => setMeasure(id)}
+						>
 							{label}
 						</button>
 					))}
 				</div>
 			</div>
 			<p className="chartsay">
-				<b>{idx === points.length - 1 && hover == null && selected == null ? "Today" : fmtDay(cur.day)}</b>{" "}
+				<b>
+					{idx === points.length - 1 && hover == null && selected == null
+						? "Today"
+						: fmtDay(cur.day)}
+				</b>{" "}
 				{describe(cur)}
 				<Link to="/usage" className="chart-usage-link">
 					Full usage
@@ -441,7 +457,12 @@ function FortnightChart({
 			<div className="chart" onMouseLeave={() => setHover(null)}>
 				{points.map((d, i) => {
 					const val = valueOf(d);
-					const failH = measure === "runs" ? (d.failed / top) * 100 : measure === "failed" ? (d.failed / top) * 100 : 0;
+					const failH =
+						measure === "runs"
+							? (d.failed / top) * 100
+							: measure === "failed"
+								? (d.failed / top) * 100
+								: 0;
 					const mainH =
 						measure === "runs"
 							? ((d.total - d.failed) / top) * 100
@@ -452,7 +473,13 @@ function FortnightChart({
 						<button
 							key={d.day}
 							type="button"
-							className={idx === i && (hover != null || selected != null) ? "on" : hover == null && selected == null ? "" : "off"}
+							className={
+								idx === i && (hover != null || selected != null)
+									? "on"
+									: hover == null && selected == null
+										? ""
+										: "off"
+							}
 							aria-pressed={selected === i}
 							aria-label={`${fmtDay(d.day)}: ${describe(d)}`}
 							onMouseEnter={() => setHover(i)}

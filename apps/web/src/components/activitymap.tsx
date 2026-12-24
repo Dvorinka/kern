@@ -41,7 +41,11 @@ export function ActivityMap({ counts, weeks = 10 }: { counts: DayTotals[]; weeks
 			else if (count > 0) status = "cancelled";
 			out.push({
 				date: key,
-				label: d.toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric" }),
+				label: d.toLocaleDateString(undefined, {
+					weekday: "short",
+					month: "short",
+					day: "numeric",
+				}),
 				count,
 				status,
 				today: i === 0,
@@ -88,8 +92,7 @@ export function ActivityMap({ counts, weeks = 10 }: { counts: DayTotals[]; weeks
 									key={d.date}
 									className={`acell st-${d.status}${d.today ? " tdy" : ""}`}
 									style={{
-										opacity:
-											d.status === "none" ? 1 : 0.28 + (d.count / max) * 0.72,
+										opacity: d.status === "none" ? 1 : 0.28 + (d.count / max) * 0.72,
 									}}
 									title={`${d.label} — ${d.count} run${d.count === 1 ? "" : "s"}${d.status === "failure" ? " · failures" : ""} — open day`}
 									onClick={() => nav(`/runs?day=${d.date}`)}

@@ -43,7 +43,8 @@ export function SettingsPage() {
 	return (
 		<>
 			<WorkspaceNav />
-			<PageHeader mark="ok"
+			<PageHeader
+				mark="ok"
 				title="Settings"
 				sub="Access tokens, automation policy, and instance information"
 			/>
@@ -60,20 +61,48 @@ export function SettingsPage() {
 					</a>
 				))}
 			</div>
-			<div id="s-appearance"><AppearanceCard /></div>
-			<div id="s-github"><GitHubCard /></div>
-			<div id="s-public"><PublicCICard /></div>
-			<div id="s-heal"><SelfHealCard /></div>
-			<div id="s-fleet"><SchedulingCard /></div>
-			<div id="s-auto"><AutoUpdateCard /></div>
-			<div id="s-wake"><WakeOnDemandCard /></div>
-			<div id="s-members"><MembersCard /></div>
-			<div id="s-sessions"><SessionsCard /></div>
-			<div id="s-notify"><NotifyCard /></div>
-			<div id="s-tokens"><TokensCard /></div>
-			<div id="s-update"><UpdateCard /></div>
-			<div id="s-instance"><InstanceCard /></div>
-			<div id="s-audit"><AuditCard /></div>
+			<div id="s-appearance">
+				<AppearanceCard />
+			</div>
+			<div id="s-github">
+				<GitHubCard />
+			</div>
+			<div id="s-public">
+				<PublicCICard />
+			</div>
+			<div id="s-heal">
+				<SelfHealCard />
+			</div>
+			<div id="s-fleet">
+				<SchedulingCard />
+			</div>
+			<div id="s-auto">
+				<AutoUpdateCard />
+			</div>
+			<div id="s-wake">
+				<WakeOnDemandCard />
+			</div>
+			<div id="s-members">
+				<MembersCard />
+			</div>
+			<div id="s-sessions">
+				<SessionsCard />
+			</div>
+			<div id="s-notify">
+				<NotifyCard />
+			</div>
+			<div id="s-tokens">
+				<TokensCard />
+			</div>
+			<div id="s-update">
+				<UpdateCard />
+			</div>
+			<div id="s-instance">
+				<InstanceCard />
+			</div>
+			<div id="s-audit">
+				<AuditCard />
+			</div>
 		</>
 	);
 }
@@ -91,7 +120,10 @@ function AppearanceCard() {
 	} = useOutletContext<ShellContext>();
 	return (
 		<Card className="mb-4">
-			<CardHeader title="Appearance" sub="Theme, density, refresh cadence, and motion preferences" />
+			<CardHeader
+				title="Appearance"
+				sub="Theme, density, refresh cadence, and motion preferences"
+			/>
 			<div className="appearance-body">
 				<div className="appearance-row">
 					<div>
@@ -189,9 +221,7 @@ function SettingsStatus() {
 	const gh = useQuery({
 		queryKey: ["github-app"],
 		queryFn: () =>
-			api.get<{ env_app: { app_id: string } | null; apps: { id: string }[] }>(
-				"/github-app/status",
-			),
+			api.get<{ env_app: { app_id: string } | null; apps: { id: string }[] }>("/github-app/status"),
 	});
 	const members = useQuery({
 		queryKey: ["members"],
@@ -228,7 +258,7 @@ function SettingsStatus() {
 		},
 		{
 			k: "update",
-			v: update.data ? (update.data.available ? update.data.latest ?? "new" : "current") : "…",
+			v: update.data ? (update.data.available ? (update.data.latest ?? "new") : "current") : "…",
 			c: update.data?.available ? "new version available" : "instance is current",
 			bad: Boolean(update.data?.available),
 			to: "s-update",
@@ -584,8 +614,7 @@ function WakeOnDemandCard() {
 	const qc = useQueryClient();
 	const { data } = useQuery({
 		queryKey: ["settings"],
-		queryFn: () =>
-			api.get<{ runner_autostart: string }>("/settings"),
+		queryFn: () => api.get<{ runner_autostart: string }>("/settings"),
 	});
 	const setWake = useMutation({
 		mutationFn: (v: string) => api.put("/settings", { runner_autostart: v }),
@@ -599,8 +628,8 @@ function WakeOnDemandCard() {
 			/>
 			<Row>
 				<span className="min-w-0 flex-1 text-xs text-[var(--dim)]">
-					When on, a host-side scaler may power runner hosts up for queued work and back
-					down when idle. When off, no host is ever started. Per-runner{" "}
+					When on, a host-side scaler may power runner hosts up for queued work and back down when
+					idle. When off, no host is ever started. Per-runner{" "}
 					<span className="font-mono">wake_on_demand</span> toggles on the runners page opt
 					individual hosts out — see deployments/vm-scaler.sh for scaler-backed hosts.
 				</span>
@@ -968,7 +997,11 @@ function SessionsCard() {
 							variant="ghost"
 							disabled={revoke.isPending}
 							onClick={() => {
-								if (s.current ? confirm("Revoke this session? You will be signed out.") : confirm("Revoke this session?"))
+								if (
+									s.current
+										? confirm("Revoke this session? You will be signed out.")
+										: confirm("Revoke this session?")
+								)
 									revoke.mutate(s.id);
 							}}
 						>
@@ -1074,8 +1107,14 @@ function TokensCard() {
 	// The plaintext token is returned exactly once — hold it until dismissed.
 	const [minted, setMinted] = useState<string | null>(null);
 	const create = useMutation({
-		mutationFn: (body: { name: string; scopes: string[]; days: number; projects: string[]; labels: string[]; max_concurrent: number }) =>
-			api.post<{ token: string; record: APIToken }>("/auth/tokens", body),
+		mutationFn: (body: {
+			name: string;
+			scopes: string[];
+			days: number;
+			projects: string[];
+			labels: string[];
+			max_concurrent: number;
+		}) => api.post<{ token: string; record: APIToken }>("/auth/tokens", body),
 		onSuccess: (res) => {
 			setMinted(res.token);
 			setCreating(false);

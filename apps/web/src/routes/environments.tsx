@@ -48,7 +48,8 @@ export function EnvironmentsPage() {
 	return (
 		<>
 			<WorkspaceNav />
-			<PageHeader mark="live"
+			<PageHeader
+				mark="live"
 				title="Environments"
 				sub="A protected environment can require reviewers, a wait, and a branch pattern"
 				actions={
@@ -114,7 +115,8 @@ export function EnvironmentsPage() {
 							)}
 							<Card>
 								{!envs.data || envs.data.environments.length === 0 ? (
-									<EmptyState icon={<Globe size={19} />}
+									<EmptyState
+										icon={<Globe size={19} />}
 										title="No environments"
 										hint="A job's environment: key creates one on first use. Protect it here before that run."
 									/>

@@ -24,16 +24,21 @@ export function ArtifactsPage() {
 
 	// artifacts belong to runs — shelf them that way, newest run first
 	const groups = useMemo(() => {
-		const m = new Map<string, { runId: string; runNumber: number; project: string; items: Artifact[] }>();
+		const m = new Map<
+			string,
+			{ runId: string; runNumber: number; project: string; items: Artifact[] }
+		>();
 		for (const a of artifacts) {
 			const g =
 				m.get(a.run_id) ??
-				m.set(a.run_id, {
-					runId: a.run_id,
-					runNumber: a.run_number,
-					project: a.project_slug,
-					items: [],
-				}).get(a.run_id)!;
+				m
+					.set(a.run_id, {
+						runId: a.run_id,
+						runNumber: a.run_number,
+						project: a.project_slug,
+						items: [],
+					})
+					.get(a.run_id)!;
 			g.items.push(a);
 		}
 		return [...m.values()];
@@ -42,7 +47,8 @@ export function ArtifactsPage() {
 	return (
 		<>
 			<WorkspaceNav />
-			<PageHeader mark="web"
+			<PageHeader
+				mark="web"
 				title="Artifacts"
 				sub="Files uploaded by actions/upload-artifact, stored as compressed archives"
 			/>
@@ -50,7 +56,8 @@ export function ArtifactsPage() {
 				<Spinner />
 			) : artifacts.length === 0 ? (
 				<div className="panel">
-					<EmptyState icon={<Package size={19} />}
+					<EmptyState
+						icon={<Package size={19} />}
 						title="No artifacts"
 						hint="Artifacts appear here when a run uploads files with actions/upload-artifact."
 					/>
@@ -101,9 +108,7 @@ export function ArtifactsPage() {
 								</div>
 								{g.items.map((a) => (
 									<div key={a.id} className="vrow">
-										<span className="font-mono min-w-0 flex-1 truncate text-[13px]">
-											{a.name}
-										</span>
+										<span className="font-mono min-w-0 flex-1 truncate text-[13px]">{a.name}</span>
 										<div className="hidden w-28 sm:block">
 											<div className="meter">
 												<i style={{ width: `${Math.max(2, (a.size_bytes / largest) * 100)}%` }} />

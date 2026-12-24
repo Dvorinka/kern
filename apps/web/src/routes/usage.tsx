@@ -96,7 +96,8 @@ export function UsagePage() {
 	return (
 		<>
 			<WorkspaceNav />
-			<PageHeader mark="web"
+			<PageHeader
+				mark="web"
 				title="Usage"
 				sub="What the fleet consumed — and what GitHub-hosted runners would have billed for the same work. Billable minutes round each job up to the whole minute, exactly as GitHub meters."
 				actions={
@@ -259,7 +260,13 @@ export function UsagePage() {
 	);
 }
 
-function MinutesChart({ daysList, days }: { daysList: UsageResponse["usage"]["days"]; days: number }) {
+function MinutesChart({
+	daysList,
+	days,
+}: {
+	daysList: UsageResponse["usage"]["days"];
+	days: number;
+}) {
 	const nav = useNavigate();
 	// Backfill days the fleet was idle so the axis reads as a real calendar.
 	const buckets = useMemo(() => {
@@ -292,7 +299,9 @@ function MinutesChart({ daysList, days }: { daysList: UsageResponse["usage"]["da
 				<span className="pt">Billable minutes per day</span>
 				<span className="r">
 					per-job ceiling — the meter GitHub would read
-					<span className="g3" style={{ marginLeft: 10 }}>0–{yMax}m</span>
+					<span className="g3" style={{ marginLeft: 10 }}>
+						0–{yMax}m
+					</span>
 				</span>
 			</div>
 			{!any && <div className="emptynote">No completed jobs in this window.</div>}
@@ -324,7 +333,10 @@ function MinutesChart({ daysList, days }: { daysList: UsageResponse["usage"]["da
 					</div>
 					<div className="bax">
 						{buckets.map((b, i) => (
-							<span key={i} style={{ visibility: b.today || i % skip === 0 ? undefined : "hidden" }}>
+							<span
+								key={i}
+								style={{ visibility: b.today || i % skip === 0 ? undefined : "hidden" }}
+							>
 								{b.today ? "today" : b.label}
 							</span>
 						))}

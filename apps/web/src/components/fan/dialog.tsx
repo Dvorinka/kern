@@ -29,7 +29,12 @@ export function Dialog({
 				{!bare && (
 					<header className="fan-dialog-head">
 						<h2>{title}</h2>
-						<button type="button" className="icon-btn" aria-label="Close" onClick={() => ref.current?.close()}>
+						<button
+							type="button"
+							className="icon-btn"
+							aria-label="Close"
+							onClick={() => ref.current?.close()}
+						>
 							<X size={18} />
 						</button>
 					</header>
@@ -66,7 +71,11 @@ export function CopyButton({ text, label = "Copy" }: { text: string; label?: str
 				timeout.current = setTimeout(() => setResult(null), 2000);
 			}}
 		>
-			{result === "copied" ? <Check size={14} aria-hidden="true" /> : <Copy size={14} aria-hidden="true" />}
+			{result === "copied" ? (
+				<Check size={14} aria-hidden="true" />
+			) : (
+				<Copy size={14} aria-hidden="true" />
+			)}
 			<span aria-live="polite">
 				{result === "copied" ? "Copied" : result === "failed" ? "Copy unavailable" : label}
 			</span>

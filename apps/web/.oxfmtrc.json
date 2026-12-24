@@ -1,0 +1,9 @@
+{
+	"useTabs": true,
+	"tabWidth": 2,
+	"printWidth": 100,
+	"semi": true,
+	"singleQuote": false,
+	"trailingComma": "all",
+	"ignorePatterns": ["src/lib/api.gen.ts", "src/lib/world-land.ts"]
+}

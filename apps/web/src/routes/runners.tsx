@@ -174,10 +174,7 @@ export function RunnersPage() {
 			return n;
 		});
 
-	const sites = useMemo<Site[]>(
-		() => (mapData ? fleetSites(mapData.runners) : []),
-		[mapData],
-	);
+	const sites = useMemo<Site[]>(() => (mapData ? fleetSites(mapData.runners) : []), [mapData]);
 	const siteRunnerIds = useMemo(() => {
 		if (!siteFilter) return null;
 		const s = sites.find((x) => x.key === siteFilter);
@@ -253,9 +250,12 @@ export function RunnersPage() {
 			return true;
 		});
 		return [...list].sort((a, b) => {
-			if (sort === "active") return (b.active_jobs ?? 0) - (a.active_jobs ?? 0) || a.name.localeCompare(b.name);
-			if (sort === "cpu") return (b.cpu_percent ?? -1) - (a.cpu_percent ?? -1) || a.name.localeCompare(b.name);
-			if (sort === "disk") return runnerDiskPct(b) - runnerDiskPct(a) || a.name.localeCompare(b.name);
+			if (sort === "active")
+				return (b.active_jobs ?? 0) - (a.active_jobs ?? 0) || a.name.localeCompare(b.name);
+			if (sort === "cpu")
+				return (b.cpu_percent ?? -1) - (a.cpu_percent ?? -1) || a.name.localeCompare(b.name);
+			if (sort === "disk")
+				return runnerDiskPct(b) - runnerDiskPct(a) || a.name.localeCompare(b.name);
 			if (sort === "seen") {
 				const at = a.last_heartbeat_at ? Date.parse(a.last_heartbeat_at) : 0;
 				const bt = b.last_heartbeat_at ? Date.parse(b.last_heartbeat_at) : 0;
@@ -309,7 +309,11 @@ export function RunnersPage() {
 							onClick={togglePlayback}
 						>
 							<i aria-hidden="true" />
-							{paused ? <Play size={13} aria-hidden="true" /> : <Pause size={13} aria-hidden="true" />}
+							{paused ? (
+								<Play size={13} aria-hidden="true" />
+							) : (
+								<Pause size={13} aria-hidden="true" />
+							)}
 							{paused ? "Resume" : "Pause"}
 						</button>
 						<label className="fleet-heal">
@@ -325,11 +329,7 @@ export function RunnersPage() {
 								<option value="approve">approve</option>
 							</select>
 						</label>
-						<button
-							type="button"
-							className="btn solid"
-							onClick={() => setEnrolling((e) => !e)}
-						>
+						<button type="button" className="btn solid" onClick={() => setEnrolling((e) => !e)}>
 							<Plus size={14} aria-hidden="true" />
 							Enroll runner
 						</button>
@@ -398,7 +398,9 @@ export function RunnersPage() {
 						<div className="mapstage">
 							<div className="fleet-pane-head">
 								<b>World topology</b>
-								<span>{activeSite ? `Filtered: ${activeSite.city}` : "Click a site pin to filter"}</span>
+								<span>
+									{activeSite ? `Filtered: ${activeSite.city}` : "Click a site pin to filter"}
+								</span>
 							</div>
 							{mapData ? (
 								<FleetMap
@@ -468,21 +470,27 @@ export function RunnersPage() {
 							<button
 								type="button"
 								className="btn"
-								onClick={() => setEnvEdit((g) => (g === selectedRunner.id ? null : selectedRunner.id))}
+								onClick={() =>
+									setEnvEdit((g) => (g === selectedRunner.id ? null : selectedRunner.id))
+								}
 							>
 								Env
 							</button>
 							<button
 								type="button"
 								className="btn"
-								onClick={() => setGeoEdit((g) => (g === selectedRunner.id ? null : selectedRunner.id))}
+								onClick={() =>
+									setGeoEdit((g) => (g === selectedRunner.id ? null : selectedRunner.id))
+								}
 							>
 								Location
 							</button>
 							<button
 								type="button"
 								className="btn"
-								onClick={() => setIconEdit((g) => (g === selectedRunner.id ? null : selectedRunner.id))}
+								onClick={() =>
+									setIconEdit((g) => (g === selectedRunner.id ? null : selectedRunner.id))
+								}
 							>
 								Icon
 							</button>
@@ -534,8 +542,8 @@ export function RunnersPage() {
 			{stale.length > 0 && !staleDismissed && (
 				<section className="sheet stale-banner">
 					<span>
-						{stale.length} runner{stale.length === 1 ? "" : "s"} offline for over 7 days -
-						probably safe to remove:
+						{stale.length} runner{stale.length === 1 ? "" : "s"} offline for over 7 days - probably
+						safe to remove:
 					</span>
 					<div className="stale-chips">
 						{stale.map((r) => (
@@ -866,7 +874,11 @@ export function RunnersPage() {
 														to={`/runs/${job.run_id}?job=${encodeURIComponent(job.key)}`}
 														className="slot-card busy"
 													>
-														<Swatch kind={inferJobKind(job.job_key, job.name)} tone="live" size={13} />
+														<Swatch
+															kind={inferJobKind(job.job_key, job.name)}
+															tone="live"
+															size={13}
+														/>
 														<span className="slot-card-txt">
 															<b>{job.name}</b>
 															<small>{job.project_slug}</small>

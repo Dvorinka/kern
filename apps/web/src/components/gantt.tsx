@@ -12,9 +12,18 @@ const LH = 56;
 // niceTicks picks a readable axis: ~7 divisions at a round interval.
 function niceTicks(spanMs: number): { tickMs: number; count: number; totalMs: number } {
 	const cands = [
-		5_000, 10_000, 15_000, 30_000, 60_000,
-		2 * 60_000, 5 * 60_000, 10 * 60_000, 15 * 60_000, 30 * 60_000,
-		60 * 60_000, 2 * 60 * 60_000,
+		5_000,
+		10_000,
+		15_000,
+		30_000,
+		60_000,
+		2 * 60_000,
+		5 * 60_000,
+		10 * 60_000,
+		15 * 60_000,
+		30 * 60_000,
+		60 * 60_000,
+		2 * 60 * 60_000,
 	];
 	const tick = cands.find((c) => spanMs / c <= 7) ?? 4 * 60 * 60_000;
 	const count = Math.max(1, Math.ceil(spanMs / tick));
@@ -124,7 +133,8 @@ export function RunGantt({
 	const laneDur = ({ j, st, running, failed, skipped, waiting, cancelled }: Lane) => {
 		if (skipped) return <b className="mute">skipped</b>;
 		if (cancelled) return <b className="mute">cancelled</b>;
-		if (waiting) return <b className="mute">{j.status === "waiting_approval" ? "approval" : "waiting"}</b>;
+		if (waiting)
+			return <b className="mute">{j.status === "waiting_approval" ? "approval" : "waiting"}</b>;
 		if (running) return <b className="live">{mmss(now - st!)}</b>;
 		if (failed)
 			return (
@@ -140,7 +150,11 @@ export function RunGantt({
 		.map((l, i) => {
 			if (l.skipped) return null;
 			const best = (l.j.needs ?? [])
-				.map((k) => laneData.findIndex((x) => !x.skipped && (x.j.job_key === k || x.j.name === k || x.j.key === k)))
+				.map((k) =>
+					laneData.findIndex(
+						(x) => !x.skipped && (x.j.job_key === k || x.j.name === k || x.j.key === k),
+					),
+				)
 				.filter((x) => x >= 0)
 				.sort((a, b) => (laneData[b]!.en ?? now) - (laneData[a]!.en ?? now))[0];
 			if (best == null) return null;
@@ -194,7 +208,13 @@ export function RunGantt({
 								const t = i * tickMs;
 								const hide = live && Math.abs(t - elapsed) < flagHide && i !== 0;
 								return (
-									<i key={i} style={{ left: `${(t / totalMs) * 100}%`, visibility: hide ? "hidden" : undefined }}>
+									<i
+										key={i}
+										style={{
+											left: `${(t / totalMs) * 100}%`,
+											visibility: hide ? "hidden" : undefined,
+										}}
+									>
 										{tickLabel(t)}
 									</i>
 								);
@@ -247,7 +267,10 @@ export function RunGantt({
 									) : l.st == null ? (
 										<i
 											className="bar q"
-											style={{ left: `${pct(l.qs)}%`, width: `${Math.max(1.5, pct(now) - pct(l.qs))}%` }}
+											style={{
+												left: `${pct(l.qs)}%`,
+												width: `${Math.max(1.5, pct(now) - pct(l.qs))}%`,
+											}}
 										/>
 									) : (
 										<>
@@ -274,7 +297,9 @@ export function RunGantt({
 												title={`${l.j.name} · ${duration(l.j.started_at, l.j.completed_at)}`}
 											/>
 											{l.running && <i className="head" style={{ left: `${pct(now)}%` }} />}
-											{l.failed && l.en != null && <i className="stopx" style={{ left: `${pct(l.en)}%` }} />}
+											{l.failed && l.en != null && (
+												<i className="stopx" style={{ left: `${pct(l.en)}%` }} />
+											)}
 										</>
 									)}
 								</div>
