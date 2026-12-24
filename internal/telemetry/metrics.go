@@ -1,183 +1,183 @@
 // Package telemetry holds process-local metrics exported on /metrics
-// alongside the store-backed series. Counters and gauges are exact; the
-// HTTP latency histogram uses fixed buckets. All state is per-process —
+// alongside the store-backed series. Counters and gauges are exact, and the
+// registry is backed by prometheus/client_golang so exposition is guaranteed
+// to be valid Prometheus text format 0.0.4. All state is per-process —
 // multi-replica deployments should scrape each replica and aggregate in
 // Prometheus, which is the standard model anyway.
 package telemetry
 
 import (
-	"fmt"
-	"math"
+	"errors"
+	"net/http/httptest"
 	"sort"
-	"strings"
 	"sync"
+
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/promhttp"
 )
 
-type metricMeta struct {
-	help    string
-	kind    string // counter | gauge | histogram
-	buckets []float64
-}
-
-type histogram struct {
-	buckets []float64
-	counts  []uint64
-	sum     float64
-	count   uint64
-}
-
-// Registry is a tiny Prometheus-text metrics store.
+// Registry wraps a prometheus.Registry with a dynamic-metric API keyed by
+// metric name and arbitrary string labels. Label names are fixed on first
+// use so every series of a family shares the same descriptor.
 type Registry struct {
-	mu     sync.Mutex
-	meta   map[string]metricMeta
-	floats map[string]float64 // counters and gauges share the map; kind comes from meta
-	hists  map[string]*histogram
+	reg *prometheus.Registry
+
+	mu       sync.Mutex
+	counters map[string]*prometheus.CounterVec
+	gauges   map[string]*prometheus.GaugeVec
+	hists    map[string]*prometheus.HistogramVec
+}
+
+// NewRegistry creates an empty registry backed by client_golang.
+func NewRegistry() *Registry {
+	return &Registry{
+		reg:      prometheus.NewRegistry(),
+		counters: map[string]*prometheus.CounterVec{},
+		gauges:   map[string]*prometheus.GaugeVec{},
+		hists:    map[string]*prometheus.HistogramVec{},
+	}
 }
 
 // Default is the process-wide registry wired into /metrics.
-var Default = &Registry{
-	meta:   map[string]metricMeta{},
-	floats: map[string]float64{},
-	hists:  map[string]*histogram{},
+var Default = NewRegistry()
+
+// Gatherer exposes the underlying Prometheus gatherer for /metrics handlers.
+func (r *Registry) Gatherer() prometheus.Gatherer {
+	if r == nil || r.reg == nil {
+		return prometheus.NewRegistry()
+	}
+	return r.reg
 }
 
-func labelKey(labels map[string]string) string {
+func sortedLabelNames(labels map[string]string) []string {
 	if len(labels) == 0 {
-		return ""
+		return nil
 	}
-	keys := make([]string, 0, len(labels))
+	names := make([]string, 0, len(labels))
 	for k := range labels {
-		keys = append(keys, k)
+		names = append(names, k)
 	}
-	sort.Strings(keys)
-	var b strings.Builder
-	b.WriteByte('{')
-	for i, k := range keys {
-		if i > 0 {
-			b.WriteByte(',')
-		}
-		fmt.Fprintf(&b, `%s="%s"`, k, escLabel(labels[k]))
-	}
-	b.WriteByte('}')
-	return b.String()
+	sort.Strings(names)
+	return names
 }
 
-func (r *Registry) floatMetric(name, help, kind string, labels map[string]string) string {
-	key := name + labelKey(labels)
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if _, ok := r.meta[name]; !ok {
-		r.meta[name] = metricMeta{help: help, kind: kind}
+func sortedLabelValues(labels map[string]string, names []string) []string {
+	if len(names) == 0 {
+		return nil
 	}
-	return key
+	values := make([]string, len(names))
+	for i, n := range names {
+		values[i] = labels[n]
+	}
+	return values
+}
+
+func (r *Registry) counter(name, help string, labels map[string]string) prometheus.Counter {
+	names := sortedLabelNames(labels)
+	values := sortedLabelValues(labels, names)
+	r.mu.Lock()
+	vec, ok := r.counters[name]
+	if !ok {
+		vec = prometheus.NewCounterVec(prometheus.CounterOpts{Name: name, Help: help}, names)
+		if err := r.reg.Register(vec); err != nil {
+			var already prometheus.AlreadyRegisteredError
+			if errors.As(err, &already) {
+				if existing, ok := already.ExistingCollector.(*prometheus.CounterVec); ok {
+					vec = existing
+				}
+			}
+		}
+		r.counters[name] = vec
+	}
+	r.mu.Unlock()
+	c, err := vec.GetMetricWithLabelValues(values...)
+	if err != nil {
+		// Label cardinality mismatch: a counter with an invalid label set is
+		// dropped rather than corrupting the scrape. Production call sites use
+		// a fixed label set per metric name.
+		return prometheus.NewCounter(prometheus.CounterOpts{Name: name + "_invalid", Help: help})
+	}
+	return c
+}
+
+func (r *Registry) gauge(name, help string, labels map[string]string) prometheus.Gauge {
+	names := sortedLabelNames(labels)
+	values := sortedLabelValues(labels, names)
+	r.mu.Lock()
+	vec, ok := r.gauges[name]
+	if !ok {
+		vec = prometheus.NewGaugeVec(prometheus.GaugeOpts{Name: name, Help: help}, names)
+		if err := r.reg.Register(vec); err != nil {
+			var already prometheus.AlreadyRegisteredError
+			if errors.As(err, &already) {
+				if existing, ok := already.ExistingCollector.(*prometheus.GaugeVec); ok {
+					vec = existing
+				}
+			}
+		}
+		r.gauges[name] = vec
+	}
+	r.mu.Unlock()
+	g, err := vec.GetMetricWithLabelValues(values...)
+	if err != nil {
+		return prometheus.NewGauge(prometheus.GaugeOpts{Name: name + "_invalid", Help: help})
+	}
+	return g
 }
 
 // IncCounter adds 1 to a counter series.
 func (r *Registry) IncCounter(name, help string, labels map[string]string) {
-	key := r.floatMetric(name, help, "counter", labels)
-	r.mu.Lock()
-	r.floats[key]++
-	r.mu.Unlock()
+	r.counter(name, help, labels).Inc()
 }
 
 // AddCounter adds v to a counter series.
 func (r *Registry) AddCounter(name, help string, labels map[string]string, v float64) {
-	key := r.floatMetric(name, help, "counter", labels)
-	r.mu.Lock()
-	r.floats[key] += v
-	r.mu.Unlock()
+	r.counter(name, help, labels).Add(v)
 }
 
 // SetGauge assigns a gauge series.
 func (r *Registry) SetGauge(name, help string, labels map[string]string, v float64) {
-	key := r.floatMetric(name, help, "gauge", labels)
-	r.mu.Lock()
-	r.floats[key] = v
-	r.mu.Unlock()
+	r.gauge(name, help, labels).Set(v)
 }
 
 // Observe records one histogram sample into fixed buckets.
 func (r *Registry) Observe(name, help string, buckets []float64, labels map[string]string, v float64) {
-	key := name + labelKey(labels)
+	names := sortedLabelNames(labels)
+	values := sortedLabelValues(labels, names)
 	r.mu.Lock()
-	defer r.mu.Unlock()
-	m, ok := r.meta[name]
+	vec, ok := r.hists[name]
 	if !ok {
-		m = metricMeta{help: help, kind: "histogram", buckets: buckets}
-		r.meta[name] = m
-	}
-	h := r.hists[key]
-	if h == nil {
-		h = &histogram{buckets: m.buckets, counts: make([]uint64, len(m.buckets)+1)}
-		r.hists[key] = h
-	}
-	h.count++
-	h.sum += v
-	// counts[i] is cumulative: observations <= buckets[i]; the last slot is +Inf.
-	for i, b := range h.buckets {
-		if v <= b {
-			for j := i; j < len(h.counts); j++ {
-				h.counts[j]++
+		vec = prometheus.NewHistogramVec(prometheus.HistogramOpts{
+			Name: name, Help: help, Buckets: buckets,
+		}, names)
+		if err := r.reg.Register(vec); err != nil {
+			var already prometheus.AlreadyRegisteredError
+			if errors.As(err, &already) {
+				if existing, ok := already.ExistingCollector.(*prometheus.HistogramVec); ok {
+					vec = existing
+				}
 			}
-			return
 		}
+		r.hists[name] = vec
 	}
-	h.counts[len(h.counts)-1]++
+	r.mu.Unlock()
+	obs, err := vec.GetMetricWithLabelValues(values...)
+	if err != nil {
+		return
+	}
+	obs.Observe(v)
 }
 
-// Exposition renders every series in Prometheus text format 0.0.4.
+// Exposition renders every series in Prometheus text format 0.0.4 using the
+// client_golang handler. Used by tests and internal diagnostics.
 func (r *Registry) Exposition() string {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	var b strings.Builder
-	emitted := map[string]bool{}
-	for key, v := range r.floats {
-		name := metricName(key)
-		m := r.meta[name]
-		if !emitted[name] {
-			emitted[name] = true
-			fmt.Fprintf(&b, "# HELP %s %s\n# TYPE %s %s\n", name, m.help, name, m.kind)
-		}
-		fmt.Fprintf(&b, "%s %g\n", key, v)
+	if r == nil || r.reg == nil {
+		return ""
 	}
-	for key, h := range r.hists {
-		name := metricName(key)
-		m := r.meta[name]
-		if !emitted[name] {
-			emitted[name] = true
-			fmt.Fprintf(&b, "# HELP %s %s\n# TYPE %s histogram\n", name, m.help, name)
-		}
-		suffix := key[len(name):] // "" or "{labels}"
-		for i, bound := range h.buckets {
-			fmt.Fprintf(&b, "%s_bucket%s %d\n", name, withLE(suffix, bound), h.counts[i])
-		}
-		fmt.Fprintf(&b, "%s_bucket%s %d\n", name, withLE(suffix, math.Inf(1)), h.counts[len(h.counts)-1])
-		fmt.Fprintf(&b, "%s_sum%s %g\n%s_count%s %d\n", name, suffix, h.sum, name, suffix, h.count)
-	}
-	return b.String()
-}
-
-// escLabel escapes a label value for the 0.0.4 text format. %q is wrong here:
-// it emits Go escapes like \x0b that Prometheus cannot parse.
-func escLabel(s string) string {
-	r := strings.NewReplacer(`\`, `\\`, `"`, `\"`, "\n", `\n`)
-	return r.Replace(s)
-}
-
-func metricName(key string) string {
-	if i := strings.IndexByte(key, '{'); i >= 0 {
-		return key[:i]
-	}
-	return key
-}
-
-// withLE returns the label suffix with an le="bound" label merged in.
-func withLE(suffix string, bound float64) string {
-	le := fmt.Sprintf(`,le=%q`, fmt.Sprintf("%g", bound))
-	if suffix == "" {
-		return "{" + strings.TrimPrefix(le, ",") + "}"
-	}
-	return strings.TrimSuffix(suffix, "}") + le + "}"
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest("GET", "/metrics", nil)
+	promhttp.HandlerFor(r.reg, promhttp.HandlerOpts{}).ServeHTTP(rec, req)
+	return rec.Body.String()
 }
 
 // ---- named instruments ----

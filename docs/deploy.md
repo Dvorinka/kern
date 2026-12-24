@@ -55,9 +55,18 @@ Copy `.env.example` to `/opt/kern/.env` and fill in:
   workers), `KERN_JOB_MEMORY`, `KERN_LOG_RETENTION`, `KERN_SOURCE_RETENTION`,
   `KERN_CACHE_MAX_AGE`, `SENTRY_DSN`/`SENTRY_ENVIRONMENT` (Rustrak/Sentry error
   reporting), and `OTEL_EXPORTER_OTLP_ENDPOINT`/`OTEL_EXPORTER_OTLP_PROTOCOL`/
-  `OTEL_EXPORTER_OTLP_HEADERS` (OTLP/HTTP tracing). A job opts into several
-  runners with `strategy.split` (a count, or `auto` for the sum of free slots
-  matching `runs-on`). Each shard is a full checkout.
+  `OTEL_EXPORTER_OTLP_HEADERS` (OTLP/HTTP tracing; `kern-api` and
+  `kern-runner` both export to it when configured, protocol must be
+  `http/protobuf` or unset). Semantic conventions are pinned to
+  OpenTelemetry semantic conventions v1.45.0, `OTEL_RESOURCE_ATTRIBUTES` extends the resource, and
+  `OTEL_BSP_SCHEDULE_DELAY`/`OTEL_BSP_EXPORT_TIMEOUT`/
+  `OTEL_BSP_MAX_EXPORT_BATCH_SIZE`/`OTEL_BSP_MAX_QUEUE_SIZE` tune batching.
+  Runs persist the creating request's W3C `traceparent` and runners continue
+  it as child job/step spans. `/api/v1/metrics` is rendered with
+  `prometheus/client_golang` and a 15s background DB collector so scrapes do
+  not run aggregate queries. A job opts into several runners with
+  `strategy.split` (a count, or `auto` for the sum of free slots matching
+  `runs-on`). Each shard is a full checkout.
 - `KERN_GEOIP_URL` — egress-IP lookup for the dashboard fleet map (default
   `https://ipwho.is/{ip}`; ipapi.co-shaped endpoints also parse). The API
   resolves each runner's connecting

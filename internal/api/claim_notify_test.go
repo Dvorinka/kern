@@ -311,9 +311,16 @@ func TestClaimJobIdleWaitQueries(t *testing.T) {
 	if c.Writer.Status() != http.StatusNoContent {
 		t.Fatalf("idle claim status = %d body=%s", c.Writer.Status(), w.Body.String())
 	}
-	s.metrics.mu.Lock()
-	queries := s.metrics.claimQuery.count
-	s.metrics.mu.Unlock()
+	mfs, err := s.metrics.registry.Gather()
+	if err != nil {
+		t.Fatalf("gather metrics: %v", err)
+	}
+	var queries uint64
+	for _, mf := range mfs {
+		if mf.GetName() == "kern_claim_query_seconds" && len(mf.GetMetric()) > 0 {
+			queries = mf.GetMetric()[0].GetHistogram().GetSampleCount()
+		}
+	}
 	if queries < 2 || queries > 3 {
 		t.Fatalf("idle claim during 25s wait ran %d ClaimJob queries; want 2-3", queries)
 	}

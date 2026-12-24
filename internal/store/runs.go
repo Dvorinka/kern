@@ -11,6 +11,8 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+
+	"github.com/dvorinka/kern/internal/telemetry"
 )
 
 // JobSeed is a compiled job ready to be persisted.
@@ -124,6 +126,9 @@ type CreateRunParams struct {
 	// MaxRunsPerHour, when > 0, rejects the insert while the project's org
 	// already created that many runs in the last hour (KERN_ORG_MAX_RUNS_PER_HOUR).
 	MaxRunsPerHour int
+	// Traceparent is the W3C trace context of the request/event that started
+	// the run. Empty falls back to the active span in the caller's context.
+	Traceparent string
 }
 
 // releaseClassRun reports whether a run is release-class: a tag push or a
@@ -165,6 +170,9 @@ func (s *Store) createRunOnce(ctx context.Context, p CreateRunParams, jobs []Job
 	if p.TrustLevel == "" {
 		p.TrustLevel = "trusted"
 	}
+	if p.Traceparent == "" {
+		p.Traceparent = telemetry.TraceparentFromContext(ctx)
+	}
 	if p.MaxRunsPerHour > 0 {
 		var orgID uuid.UUID
 		if err := tx.QueryRow(ctx, `SELECT org_id FROM projects WHERE id = $1`, p.ProjectID).Scan(&orgID); err != nil {
@@ -205,15 +213,15 @@ func (s *Store) createRunOnce(ctx context.Context, p CreateRunParams, jobs []Job
 		INSERT INTO workflow_runs
 			(project_id, workflow_id, workflow_version_id, run_number, event, ref, sha,
 			 commit_message, actor, trust_level, source, concurrency_group, cancel_in_progress, status,
-			 dispatch_token_id)
+			 dispatch_token_id, traceparent)
 		VALUES ($1, $2, $3,
 		        (SELECT COALESCE(MAX(run_number), 0) + 1 FROM workflow_runs WHERE workflow_id = $2),
 		        $4, $5, $6, $7, $8, $9, $10, $11, $12, $13,
-		        NULLIF($14, '00000000-0000-0000-0000-000000000000'::uuid))
+		        NULLIF($14, '00000000-0000-0000-0000-000000000000'::uuid), $15)
 		RETURNING id`,
 		p.ProjectID, p.WorkflowID, p.WorkflowVersionID, p.Event, p.Ref, p.SHA,
 		p.CommitMessage, p.Actor, p.TrustLevel, source, p.ConcurrencyGroup, p.CancelInProgress,
-		status, p.DispatchTokenID).Scan(&id)
+		status, p.DispatchTokenID, p.Traceparent).Scan(&id)
 	if err != nil {
 		return Run{}, err
 	}

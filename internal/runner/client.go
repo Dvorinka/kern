@@ -82,6 +82,8 @@ type Claim struct {
 	LeaseEnds      time.Time           `json:"lease_expires_at"`
 	Remediations   map[string][]string `json:"remediations"`
 	SelfHeal       string              `json:"self_heal"`
+	// Traceparent continues the control plane's W3C trace as child spans.
+	Traceparent string `json:"traceparent,omitempty"`
 }
 
 // ClaimRun carries run identity and checkout source. CloneToken is minted by

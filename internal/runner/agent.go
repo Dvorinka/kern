@@ -18,8 +18,10 @@ import (
 	"sync/atomic"
 	"time"
 
+	"go.opentelemetry.io/otel/attribute"
 	"go.uber.org/zap"
 
+	"github.com/dvorinka/kern/internal/telemetry"
 	"github.com/dvorinka/kern/internal/version"
 )
 
@@ -974,6 +976,14 @@ func (a *Agent) executeJob(ctx context.Context, claim *Claim) {
 		jobCtx, cancel = context.WithCancel(ctx)
 	}
 	defer cancel()
+	// Continue the control plane's trace as a child span when the claim
+	// carried a traceparent and a tracer provider is configured (R7.4).
+	jobCtx = telemetry.ExtractTraceparent(jobCtx, claim.Traceparent)
+	jobCtx, jobSpan := telemetry.StartSpan(jobCtx, "kern.job",
+		attribute.String("kern.job.id", claim.Job.ID),
+		attribute.String("kern.job.name", claim.Job.Name),
+		attribute.String("kern.run.id", claim.Run.ID))
+	defer jobSpan.End()
 
 	conclusion := "failure"
 	errMsg := ""
@@ -1122,7 +1132,11 @@ func (a *Agent) runSteps(ctx context.Context, log *zap.Logger, claim *Claim) (st
 			_ = a.c.finishStep(context.Background(), claim.Job.ID, step.Number, "cancelled", 0, nil, nil)
 			return "cancelled", nil, nil, ctx.Err()
 		}
-		conclusion, stepErr := exec.runStep(ctx, step)
+		stepCtx, stepSpan := telemetry.StartSpan(ctx, "kern.step",
+			attribute.String("kern.step.name", step.Name),
+			attribute.Int("kern.step.number", step.Number))
+		conclusion, stepErr := exec.runStep(stepCtx, step)
+		stepSpan.End()
 		if stepErr != nil {
 			exec.phases.stop("exec")
 			return "", nil, nil, stepErr

@@ -484,6 +484,8 @@ func New(cfg *config.Config, st *store.Store, orch *orchestrator.Orchestrator, b
 	go s.sweepStaleWebhooks()
 	go s.listenStepLog()
 	go s.listenJobsReady()
+
+	go s.startMetricsCollector()
 	go func() {
 		// Running only at startup leaked handles and /tmp dirs for every
 		// abandoned upload in long-lived processes (#369).

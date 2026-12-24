@@ -467,6 +467,16 @@ func run(o options) int {
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
 
+	if shutdown, err := telemetry.InitTracing(ctx, "kern-runner"); err != nil {
+		log.Error("otel init failed", zap.Error(err))
+	} else if shutdown != nil {
+		defer func() {
+			shCtx, shCancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer shCancel()
+			_ = shutdown(shCtx)
+		}()
+	}
+
 	agent := runner.New(agentConfig(o), log)
 	if o.token != "" {
 		agent.SetToken(o.token)

@@ -24,9 +24,9 @@ below in order, verifying each task before marking it `[x]`.
 | Phase 4 | P1 | Performance, parallelism & distributed storage (M6 completion) | 5 (`R4.1`..`R4.5`) | 5/5 | Done |
 | Phase 5 | P1 | Auto-healing, rolling fleet updates & flaky test intelligence | 4 (`R5.1`..`R5.4`) | 4/4 | Done |
 | Phase 6 | P2 | Publishing, releases & deployment engine (M7 completion) | 3 (`R6.1`..`R6.3`) | 3/3 | Done |
-| Phase 7 | P2 | Enterprise auth, multi-org, HA & observability (M8 completion) | 4 (`R7.1`..`R7.4`) | 3/4 | In progress |
+| Phase 7 | P2 | Enterprise auth, multi-org, HA & observability (M8 completion) | 4 (`R7.1`..`R7.4`) | 4/4 | Done |
 | Phase 8 | P2 | Agentic CI superpowers & `v1.0.0` release gate | 4 (`R8.1`..`R8.4`) | 0/4 | Not started |
-| **Total** | - | - | **36 tasks** | **31/36** | **86%** |
+| **Total** | - | - | **36 tasks** | **32/36** | **89%** |
 
 ## Execution Rules
 
@@ -753,7 +753,7 @@ Closes every remaining tracked gap in [docs/compatibility.md](docs/compatibility
 - **Guardrails / Non-Goals:** Keep single-replica `deployments/docker-compose.yml` unchanged as the default lightweight deploy.
 - **Verified:** `go test ./migrations -count=1`; `KERN_TEST_MIGRATIONS_URL="postgres://kern:kern@localhost:5432/kern_test?sslmode=disable" go test ./migrations -count=1`; `KERN_TEST_DATABASE_URL="postgres://kern:kern@localhost:5432/kern_test?sslmode=disable" go test -race ./internal/api ./internal/store -count=1`; `go build ./... && go vet ./...`; `KERN_TEST_DATABASE_URL="postgres://kern:kern@localhost:5432/kern_test?sslmode=disable" go test ./... -count=1`; `docsync check --baseline .docsync-baseline.txt`.
 
-### [ ] R7.4 - Observability hardening: OTLP compatibility, traceparent propagation, Prometheus client, backup script (Priority: P2)
+### [x] R7.4 - Observability hardening: OTLP compatibility, traceparent propagation, Prometheus client, backup script (Priority: P2)
 - **Depends on:** `R4.5`
 - **Why / Problem:** Production currently keeps `OTEL_EXPORTER_OTLP_ENDPOINT` disabled due to OTLP schema incompatibility with its collector; spans do not propagate `traceparent` from API runs/jobs to `kern-runner`; custom `internal/api/metrics.go` should use `prometheus/client_golang` with an async background collector to guarantee valid Prometheus 0.0.4 exposition; and `deployments/backup.sh` is referenced in docs without existing in-repo.
 - **Files & Symbols:**
@@ -771,6 +771,7 @@ Closes every remaining tracked gap in [docs/compatibility.md](docs/compatibility
   - OTLP httptest test confirms valid protobuf export and `traceparent` propagation; `shellcheck deployments/backup.sh` exits `0`.
   - Run `go test -race ./internal/telemetry ./internal/api ./internal/runner -count=1`.
 - **Guardrails / Non-Goals:** Keep `/api/v1/metrics` behind `requireAuth` (`read` scope).
+- **Verified:** `go test ./migrations -count=1`; `KERN_TEST_MIGRATIONS_URL="postgres://kern:kern@localhost:5432/kern_test?sslmode=disable" go test ./migrations -count=1`; `go test -race ./internal/telemetry ./internal/api ./internal/runner -count=1`; `go build ./... && go vet ./...`; `shellcheck deployments/backup.sh`; `docsync check --baseline .docsync-baseline.txt`.
 
 ---
 

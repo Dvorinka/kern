@@ -73,6 +73,9 @@ type ClaimedJob struct {
 	Source          map[string]any `json:"-"`
 	TimeoutSeconds  int            `json:"timeout_seconds"`
 	WorkflowContent string         `json:"-"`
+	// Traceparent carries the persisted W3C trace context of the run so the
+	// runner can continue the trace as child spans (R7.4).
+	Traceparent string `json:"traceparent,omitempty"`
 }
 
 // ClaimJob atomically takes one queued job that the runner is compatible with.
@@ -470,7 +473,7 @@ func (s *Store) ClaimJob(ctx context.Context, runnerID uuid.UUID, lease time.Dur
 		       r.id, r.project_id, r.workflow_id, r.workflow_version_id, r.run_number, r.event,
 		       r.ref, r.sha, r.commit_message, r.actor, r.status, r.conclusion, r.trust_level,
 		       r.source, r.concurrency_group, r.started_at, r.completed_at, r.created_at,
-		       w.name, w.path, p.slug, p.name, p.org_id,
+		       w.name, w.path, p.slug, p.name, p.org_id, r.traceparent,
 		       CASE WHEN v.content_sha256 <> '' THEN vb.content ELSE v.content END
 		FROM jobs j
 		JOIN workflow_runs r ON r.id = j.run_id
@@ -495,7 +498,7 @@ func (s *Store) ClaimJob(ctx context.Context, runnerID uuid.UUID, lease time.Dur
 			&out.Run.Conclusion, &out.Run.TrustLevel, &out.Run.Source, &out.Run.ConcurrencyGroup,
 			&out.Run.StartedAt, &out.Run.CompletedAt, &out.Run.CreatedAt,
 			&out.Run.WorkflowName, &out.Run.WorkflowPath, &out.Run.ProjectSlug, &out.Run.ProjectName,
-			&out.Run.OrgID, &out.WorkflowContent)
+			&out.Run.OrgID, &out.Traceparent, &out.WorkflowContent)
 	if err != nil {
 		return nil, fmt.Errorf("load claimed job: %w", err)
 	}

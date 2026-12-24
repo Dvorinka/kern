@@ -24,7 +24,6 @@ import (
 
 	"github.com/dvorinka/kern/internal/blobs"
 	"github.com/dvorinka/kern/internal/store"
-	"github.com/dvorinka/kern/internal/telemetry"
 	"github.com/dvorinka/kern/internal/update"
 )
 
@@ -157,102 +156,11 @@ func (s *Server) blobDisk() (free, total uint64, ok bool) {
 	return free, total, err == nil && total > 0
 }
 
-// prometheus exposes a minimal text exposition format for scraping.
+// prometheus renders Prometheus text 0.0.4 via client_golang, combining
+// process-local metrics, telemetry.Default and the org's cached DB snapshot.
 func (s *Server) prometheus(c *gin.Context) {
 	user, _ := currentUser(c)
-	ctx, cancel := contextWithTimeout(c, 3*time.Second)
-	defer cancel()
-	o, err := s.Store.Overview(ctx, user.OrgID)
-	if err != nil {
-		fail(c, http.StatusServiceUnavailable, "metrics_unavailable", "could not read metrics")
-		return
-	}
-	var b strings.Builder
-	writeMetric := func(name, help, kind string, value float64) {
-		fmt.Fprintf(&b, "# HELP %s %s\n# TYPE %s %s\n%s %g\n", name, help, name, kind, name, value)
-	}
-	writeMetric("kern_runs_total", "Total workflow runs", "counter", float64(o.RunsTotal))
-	writeMetric("kern_runs_success_total", "Successful workflow runs", "counter", float64(o.RunsSuccess))
-	writeMetric("kern_runs_failure_total", "Failed workflow runs", "counter", float64(o.RunsFailure))
-	writeMetric("kern_runs_active", "Runs currently queued or running", "gauge", float64(o.RunsActive))
-	writeMetric("kern_jobs_queued", "Jobs waiting for a runner", "gauge", float64(o.JobsQueued))
-	writeMetric("kern_jobs_running", "Jobs currently executing", "gauge", float64(o.JobsRunning))
-	writeMetric("kern_runners_online", "Runners with a recent heartbeat", "gauge", float64(o.RunnersOnline))
-	writeMetric("kern_job_queue_seconds_avg", "Average queue wait over 24h", "gauge", o.AvgQueueSeconds)
-	writeMetric("kern_job_queue_seconds_p95", "p95 queue wait over 24h", "gauge", o.P95QueueSeconds)
-	writeMetric("kern_run_seconds_avg", "Average run duration", "gauge", o.AvgRunSeconds)
-	if unmatched, err := s.Store.UnmatchedQueuedJobs(ctx, user.OrgID); err == nil {
-		writeMetric("kern_jobs_unmatched", "Queued jobs no online runner can claim", "gauge", float64(len(unmatched)))
-	}
-	if free, total, ok := s.blobDisk(); ok {
-		writeMetric("kern_blob_disk_free_bytes", "Free bytes on the blob filesystem", "gauge", float64(free))
-		writeMetric("kern_blob_disk_total_bytes", "Size of the blob filesystem", "gauge", float64(total))
-	}
-
-	// Store-backed series. A failure on an optional query degrades to the
-	// series being absent rather than failing the whole scrape.
-	if h, err := s.Store.QueueWaitHistogram(ctx, user.OrgID); err != nil {
-		s.Log.Warn("metrics: queue wait histogram", zap.Error(err))
-	} else {
-		writeDurationHistogram(&b, "kern_job_queue_wait_seconds",
-			"Job queue wait (queued to claimed), last 24h", h)
-	}
-	if h, err := s.Store.StepDurationHistogram(ctx, user.OrgID); err != nil {
-		s.Log.Warn("metrics: step duration histogram", zap.Error(err))
-	} else {
-		writeDurationHistogram(&b, "kern_step_duration_seconds",
-			"Step execution duration, last 24h", h)
-	}
-	if runners, err := s.Store.RunnerUtilization(ctx, user.OrgID); err != nil {
-		s.Log.Warn("metrics: runner utilization", zap.Error(err))
-	} else {
-		b.WriteString("# HELP kern_runner_active_jobs Jobs in progress on the runner\n" +
-			"# TYPE kern_runner_active_jobs gauge\n" +
-			"# HELP kern_runner_cpu_percent Runner host CPU utilization\n" +
-			"# TYPE kern_runner_cpu_percent gauge\n" +
-			"# HELP kern_runner_mem_used_bytes Runner host memory in use\n" +
-			"# TYPE kern_runner_mem_used_bytes gauge\n" +
-			"# HELP kern_runner_disk_free_bytes Runner host free disk bytes\n" +
-			"# TYPE kern_runner_disk_free_bytes gauge\n")
-		for _, r := range runners {
-			org, name := labelValue(r.OrgSlug), labelValue(r.Name)
-			labels := fmt.Sprintf("{org=\"%s\",runner=\"%s\"}", org, name)
-			fmt.Fprintf(&b, "kern_runner_active_jobs%s %d\n", labels, r.ActiveJobs)
-			if r.CPUPercent != nil {
-				fmt.Fprintf(&b, "kern_runner_cpu_percent%s %g\n", labels, *r.CPUPercent)
-			}
-			if r.MemUsedBytes != nil {
-				fmt.Fprintf(&b, "kern_runner_mem_used_bytes%s %d\n", labels, *r.MemUsedBytes)
-			}
-			if r.DiskFree != nil {
-				fmt.Fprintf(&b, "kern_runner_disk_free_bytes%s %d\n", labels, *r.DiskFree)
-			}
-		}
-	}
-
-	// Process-local series.
-	if s.metrics != nil {
-		lookups, finishes, claim, webhook := s.metrics.snapshot()
-		b.WriteString("# HELP kern_cache_lookups_total Cache restore lookups by result\n" +
-			"# TYPE kern_cache_lookups_total counter\n")
-		for _, result := range []string{"exact", "prefix", "miss"} {
-			fmt.Fprintf(&b, "kern_cache_lookups_total{result=\"%s\"} %d\n", result, lookups[result])
-		}
-		if len(finishes) > 0 {
-			b.WriteString("# HELP kern_jobs_finished_total Finished jobs by conclusion and failure classification\n" +
-				"# TYPE kern_jobs_finished_total counter\n")
-			for k, n := range finishes {
-				concl, class, _ := strings.Cut(k, "|")
-				fmt.Fprintf(&b, "kern_jobs_finished_total{conclusion=\"%s\",classification=\"%s\"} %d\n",
-					labelValue(concl), labelValue(class), n)
-			}
-		}
-		claim.write(&b, "kern_claim_query_seconds", "Job claim query duration")
-		webhook.write(&b, "kern_webhook_process_seconds", "Webhook delivery processing time")
-	}
-	b.WriteString(telemetry.Default.Exposition())
-	c.Header("Content-Type", "text/plain; version=0.0.4")
-	c.String(http.StatusOK, b.String())
+	s.prometheusHandler(user.OrgID).ServeHTTP(c.Writer, c.Request)
 }
 
 // githubWebhook verifies the HMAC, persists the delivery and acknowledges duplicates.

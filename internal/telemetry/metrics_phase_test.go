@@ -7,11 +7,7 @@ import (
 
 func TestObserveJobPhase(t *testing.T) {
 	// Use a fresh registry to avoid cross-test contamination.
-	reg := &Registry{
-		meta:   map[string]metricMeta{},
-		floats: map[string]float64{},
-		hists:  map[string]*histogram{},
-	}
+	reg := NewRegistry()
 	reg.Observe("kern_job_phase_duration_seconds",
 		"Job phase wall-clock duration by phase", phaseBuckets,
 		map[string]string{"phase": "exec"}, 2.5)

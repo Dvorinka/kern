@@ -7,6 +7,21 @@ versions follow [SemVer](https://semver.org/) — minor bumps for features, patc
 
 ### Added
 
+- Hardened observability (`R7.4`): `/api/v1/metrics` now renders via
+  `prometheus/client_golang` (`prometheus.NewRegistry` + `promhttp.HandlerFor`)
+  with a background DB collector refreshing the org snapshot every 15s instead
+  of running aggregate queries on every scrape; `internal/telemetry` is backed
+  by the same client so exposition parses as Prometheus 0.0.4 text. OTLP/HTTP
+  tracing pins semantic conventions to v1.45.0, validates
+  `OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf`, honors `OTEL_BSP_*` batching
+  knobs, and `cmd/runner` exports spans when configured. Migration
+  `0066_traceparent.sql` persists the creating request's W3C `traceparent` on
+  `workflow_runs`; claims carry it to runners, which continue the trace as
+  child job/step spans. Added executable, `shellcheck`-clean
+  `deployments/backup.sh` (custom-format `pg_dump`, optional blob tar, `.env`
+  copy, configurable retention) and documented its env contract in
+  `docs/backups.md` and `docs/deploy.md`.
+
 - Added multi-replica HA completeness, native TLS, and org-wide quotas
   (`R7.3`): migration `0065_login_rate_limits.sql` adds `login_attempts`
   keyed by `(bucket_key, window_start)`; `loginLimiter` now persists failure

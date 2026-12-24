@@ -654,6 +654,7 @@ func (s *Server) respondWithClaim(c *gin.Context, claimed *store.ClaimedJob, run
 		"lease_expires_at": claimed.LeaseExpiresAt,
 		"remediations":     remediations,
 		"self_heal":        policy,
+		"traceparent":      claimed.Traceparent,
 	})
 }
 
