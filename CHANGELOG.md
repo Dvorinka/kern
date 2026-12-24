@@ -7,6 +7,13 @@ versions follow [SemVer](https://semver.org/) — minor bumps for features, patc
 
 ### Changed
 
+- Added per-job phase timing instrumentation (`queue_ms`, `image_pull_ms`,
+  `checkout_ms`, `services_ms`, `cache_restore_ms`, `exec_ms`, `total_ms`)
+  persisted additively inside `jobs.metrics.phases`, exported through the
+  `kern_job_phase_duration_seconds` Prometheus histogram, rendered as phase
+  boundary ticks with critical-path highlighting in `gantt.tsx`, and surfaced
+  in `kern optimize --profile` with Speedscope flamegraph export and
+  right-sizing recommendations.
 - Replaced S3 `Append` read-modify-write with immutable part objects under
   `<key>.parts/<seq>-<uuid>`. `ReadFrom`/`Open` merge the compacted base with
   sorted parts, FinishStep and part/size thresholds compact back into `<key>`

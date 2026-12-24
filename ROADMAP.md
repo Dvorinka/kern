@@ -21,12 +21,12 @@ below in order, verifying each task before marking it `[x]`.
 | Phase 1 | P0 | Production reliability, hot-path DB/scheduler bottlenecks, RBAC & tooling hygiene | 7 (`R1.1`..`R1.7`) | 7/7 | Done |
 | Phase 2 | P1 | OpenAPI frontend migration, missing UI surfaces & Playwright E2E | 3 (`R2.1`..`R2.3`) | 3/3 | Done |
 | Phase 3 | P1 | GitHub Actions compatibility completion | 6 (`R3.1`..`R3.6`) | 6/6 | Done |
-| Phase 4 | P1 | Performance, parallelism & distributed storage (M6 completion) | 5 (`R4.1`..`R4.5`) | 4/5 | In progress |
+| Phase 4 | P1 | Performance, parallelism & distributed storage (M6 completion) | 5 (`R4.1`..`R4.5`) | 5/5 | Done |
 | Phase 5 | P1 | Auto-healing, rolling fleet updates & flaky test intelligence | 4 (`R5.1`..`R5.4`) | 0/4 | Not started |
 | Phase 6 | P2 | Publishing, releases & deployment engine (M7 completion) | 3 (`R6.1`..`R6.3`) | 0/3 | Not started |
 | Phase 7 | P2 | Enterprise auth, multi-org, HA & observability (M8 completion) | 4 (`R7.1`..`R7.4`) | 0/4 | Not started |
 | Phase 8 | P2 | Agentic CI superpowers & `v1.0.0` release gate | 4 (`R8.1`..`R8.4`) | 0/4 | Not started |
-| **Total** | - | - | **36 tasks** | **20/36** | **56%** |
+| **Total** | - | - | **36 tasks** | **21/36** | **58%** |
 
 ## Execution Rules
 
@@ -518,7 +518,7 @@ Closes every remaining tracked gap in [docs/compatibility.md](docs/compatibility
 - **Guardrails / Non-Goals:** Keep filesystem `blobs.Store` driver behavior backward compatible and zero-overhead.
 - **Verified:** `go test -race ./internal/blobs ./internal/api -count=1`; `go build ./... && go vet ./...`; `KERN_TEST_DATABASE_URL="postgres://kern:kern@localhost:5432/kern_test?sslmode=disable" go test ./... -count=1`; `KERN_TEST_MIGRATIONS_URL="postgres://kern:kern@localhost:5432/kern_test?sslmode=disable" go test ./migrations -count=1`; `docsync check --baseline .docsync-baseline.txt`. Live `KERN_TEST_S3_*` tests skipped because no endpoint was configured; in-memory backend covers concurrent append, cross-boundary reads, compaction, delete, and striped-lock memory.
 
-### [ ] R4.5 - Per-job phase timing instrumentation and `kern optimize --profile` flamegraph (Priority: P1)
+### [x] R4.5 - Per-job phase timing instrumentation and `kern optimize --profile` flamegraph (Priority: P1)
 - **Depends on:** `R4.1`
 - **Why / Problem:** Operators need concrete phase breakdowns (`queue_ms`, `image_pull_ms`, `checkout_ms`, `services_ms`, `cache_restore_ms`, `exec_ms`) to prove and maintain CI speedups.
 - **Files & Symbols:**
@@ -536,6 +536,7 @@ Closes every remaining tracked gap in [docs/compatibility.md](docs/compatibility
   - Unit tests verify phase map serialization, Speedscope JSON schema validity, and Gantt component rendering.
   - Run `go test -race ./internal/runner ./internal/telemetry ./cmd/kern -count=1` and `cd apps/web && pnpm test && pnpm build`.
 - **Guardrails / Non-Goals:** Additive JSON keys inside `jobs.metrics`; do not break existing `egress_bytes` queries.
+- **Verified:** `go test -race ./internal/runner ./internal/telemetry ./cmd/kern -count=1`; `go build ./... && go vet ./...`; `cd apps/web && pnpm lint --threads=1 && pnpm format:check && pnpm test && pnpm build` (41 tests); `docsync check --baseline .docsync-baseline.txt`.
 
 ---
 
@@ -545,7 +546,7 @@ Closes every remaining tracked gap in [docs/compatibility.md](docs/compatibility
 - **Depends on:** `R1.5`
 - **Why / Problem:** The current in-memory 15-minute `runnerOffer` lock stalls fleet convergence when runners are busy, does not cleanly drain before swap, and cannot auto-rollback if a newly pulled container fails to heartbeat.
 - **Files & Symbols:**
-  - `migrations/0055_runner_rollout.sql` (new)
+  - `migrations/0057_runner_rollout.sql` (new)
   - `internal/api/handlers_update.go` (`offerRunnerUpdate`, `runnerUpdateStatusReport`)
   - `internal/store/runners.go`, `internal/store/jobs.go` (`ClaimJob` version quarantine)
   - `internal/runner/agent.go`, `internal/runner/selfupdate.go`
