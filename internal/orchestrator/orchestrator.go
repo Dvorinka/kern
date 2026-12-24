@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -84,25 +85,104 @@ type Orchestrator struct {
 	leaderMu sync.Mutex
 	leader   *store.LeaderSession // held while this replica leads ticks
 	runLocks sync.Map             // map[uuid.UUID]*sync.Mutex serializing AdvanceRun per run
+
+	// statusMu guards the bounded async status/check dispatcher. Hooks run
+	// outside Tick and AdvanceRun so slow DNS or GitHub calls never consume a
+	// scheduler phase deadline; queue is FIFO so terminal reports are not lost.
+	statusMu      sync.Mutex
+	statusQueue   []func()
+	statusWorkers int
+
+	maintenanceRunning atomic.Bool
+	notifyRunning      atomic.Bool
 }
+
+const (
+	schedulerCriticalTimeout    = 15 * time.Second
+	schedulerCronTimeout        = 15 * time.Second
+	schedulerMaintenanceTimeout = 60 * time.Second
+	schedulerNotifyTimeout      = 20 * time.Second
+	schedulerCronInterval       = 15 * time.Second
+	maxStatusWorkers            = 8
+	statusHookTimeout           = 60 * time.Second
+)
 
 // LeaderLockKey is the Postgres advisory-lock key serializing scheduler
 // ticks across api replicas. Distinct from the store test-suite key 8424242.
 const LeaderLockKey int64 = 0x4B45524E01 // "KERN" + version byte
 
-// reportStatus invokes PostStatus when configured; reporting failures are
-// logged by the callback's owner, not retried here.
+// reportStatus dispatches PostStatus to the bounded status worker pool. The
+// hook gets a detached per-call context so a stalled GitHub request cannot
+// hold Tick or AdvanceRun open or lose the report when the caller's context
+// ends. Reporting failures are logged by the callback's owner.
 func (o *Orchestrator) reportStatus(ctx context.Context, run store.Run, state string) {
-	if o.PostStatus != nil {
-		o.PostStatus(ctx, run, state)
+	hook := o.PostStatus
+	if hook == nil {
+		return
+	}
+	base := context.WithoutCancel(ctx)
+	o.enqueueStatus(func() {
+		callCtx, cancel := context.WithTimeout(base, statusHookTimeout)
+		defer cancel()
+		hook(callCtx, run, state)
+	})
+}
+
+// reportJobStatus dispatches PostJobStatus to the same bounded worker pool.
+func (o *Orchestrator) reportJobStatus(ctx context.Context, run store.Run, job store.Job, state string) {
+	hook := o.PostJobStatus
+	if hook == nil {
+		return
+	}
+	base := context.WithoutCancel(ctx)
+	o.enqueueStatus(func() {
+		callCtx, cancel := context.WithTimeout(base, statusHookTimeout)
+		defer cancel()
+		hook(callCtx, run, job, state)
+	})
+}
+
+func (o *Orchestrator) enqueueStatus(task func()) {
+	o.statusMu.Lock()
+	o.statusQueue = append(o.statusQueue, task)
+	if o.statusWorkers < maxStatusWorkers {
+		o.statusWorkers++
+		go o.statusWorker()
+	}
+	o.statusMu.Unlock()
+}
+
+func (o *Orchestrator) statusWorker() {
+	for {
+		o.statusMu.Lock()
+		if len(o.statusQueue) == 0 {
+			o.statusWorkers--
+			o.statusMu.Unlock()
+			return
+		}
+		task := o.statusQueue[0]
+		o.statusQueue[0] = nil
+		o.statusQueue = o.statusQueue[1:]
+		o.statusMu.Unlock()
+		task()
 	}
 }
 
-// reportJobStatus invokes PostJobStatus when configured; same error
-// semantics as reportStatus.
-func (o *Orchestrator) reportJobStatus(ctx context.Context, run store.Run, job store.Job, state string) {
-	if o.PostJobStatus != nil {
-		o.PostJobStatus(ctx, run, job, state)
+// waitStatuses waits until all queued status hook calls finished. Tests use
+// it to synchronize with the async dispatcher.
+func (o *Orchestrator) waitStatuses(ctx context.Context) bool {
+	for {
+		o.statusMu.Lock()
+		idle := len(o.statusQueue) == 0 && o.statusWorkers == 0
+		o.statusMu.Unlock()
+		if idle {
+			return true
+		}
+		select {
+		case <-ctx.Done():
+			return false
+		case <-time.After(5 * time.Millisecond):
+		}
 	}
 }
 
@@ -275,13 +355,29 @@ func (o *Orchestrator) StartRun(ctx context.Context, p store.CreateRunParams) (s
 // a dead leader's lock dies with its connection and the next contender takes
 // over on its next tick. Each tick pings the lock connection — a silently
 // dead connection would otherwise let two replicas tick at once.
+//
+// Phases get independent deadlines instead of sharing one tick context:
+// critical DB work, cron minting, async maintenance, and async outbound
+// notifications. A slow GitHub or DNS path cannot starve the other phases.
 func (o *Orchestrator) Tick(ctx context.Context) {
-	if o.currentLeader(ctx) == nil {
+	critCtx, critCancel := context.WithTimeout(ctx, schedulerCriticalTimeout)
+	if o.currentLeader(critCtx) == nil {
+		critCancel()
 		return
 	}
 	tickStart := time.Now()
 	defer func() { telemetry.ObserveSchedulerTick(time.Since(tickStart).Seconds()) }()
+	o.tickCritical(critCtx)
+	critCancel()
+	o.tickCron(ctx)
+	o.scheduleMaintenance(ctx)
+	o.scheduleNotify(ctx)
+}
 
+// tickCritical runs the leader-gated DB scheduler step with its own cap:
+// run promotion, deployment release, lease/runner/exec reaping, and run
+// advancement.
+func (o *Orchestrator) tickCritical(ctx context.Context) {
 	if _, cancelledIDs, err := o.Store.PromoteQueuedRunsDetail(ctx); err != nil {
 		o.Log.Error("promote queued runs", zap.Error(err))
 	} else {
@@ -334,6 +430,67 @@ func (o *Orchestrator) Tick(ctx context.Context) {
 			o.RunnerOffline(ctx, offline)
 		}
 	}
+	if err := o.Store.ExpireStaleExecs(ctx); err != nil {
+		o.Log.Error("expire stale execs", zap.Error(err))
+	}
+	ids, err := o.Store.ActiveRunIDs(ctx, 1000)
+	if err != nil {
+		o.Log.Error("list active runs", zap.Error(err))
+		return
+	}
+	for _, id := range ids {
+		if err := o.AdvanceRun(ctx, id); err != nil {
+			o.Log.Error("advance run", zap.String("run_id", id.String()), zap.Error(err))
+		}
+	}
+}
+
+// tickCron mints due scheduled runs at most every 15s under its own timeout.
+func (o *Orchestrator) tickCron(ctx context.Context) {
+	if !o.lastCronPoll.IsZero() && time.Since(o.lastCronPoll) < schedulerCronInterval {
+		return
+	}
+	now := time.Now()
+	o.lastCronPoll = now
+	cronCtx, cancel := context.WithTimeout(ctx, schedulerCronTimeout)
+	defer cancel()
+	if o.currentLeader(cronCtx) == nil {
+		return
+	}
+	o.MintScheduledRuns(cronCtx, now)
+}
+
+func (o *Orchestrator) hasMaintenanceWork() bool {
+	if o.Blobs != nil {
+		return true
+	}
+	return o.WebhookRetention > 0 || o.AuditRetention > 0 || o.NotifyRetention > 0
+}
+
+// scheduleMaintenance launches the artifact/cache/retention sweeps in a
+// single-flight goroutine with a 60s cap, re-checking leadership before any
+// store work so a lost leader stops maintaining.
+func (o *Orchestrator) scheduleMaintenance(ctx context.Context) {
+	if !o.hasMaintenanceWork() {
+		return
+	}
+	if !o.maintenanceRunning.CompareAndSwap(false, true) {
+		return
+	}
+	go func() {
+		defer o.maintenanceRunning.Store(false)
+		mctx, cancel := context.WithTimeout(ctx, schedulerMaintenanceTimeout)
+		defer cancel()
+		if o.currentLeader(mctx) == nil {
+			return
+		}
+		o.runMaintenance(mctx)
+	}()
+}
+
+// runMaintenance executes artifact/cache expiry sweeps, blob disk pressure
+// relief, and the hourly retention prunes.
+func (o *Orchestrator) runMaintenance(ctx context.Context) {
 	if o.Blobs != nil {
 		if refs, err := o.Store.DeleteExpiredArtifacts(ctx); err != nil {
 			o.Log.Error("sweep expired artifacts", zap.Error(err))
@@ -411,26 +568,27 @@ func (o *Orchestrator) Tick(ctx context.Context) {
 			}
 		}
 	}
-	if err := o.Store.ExpireStaleExecs(ctx); err != nil {
-		o.Log.Error("expire stale execs", zap.Error(err))
-	}
-	ids, err := o.Store.ActiveRunIDs(ctx, 1000)
-	if err != nil {
-		o.Log.Error("list active runs", zap.Error(err))
+}
+
+// scheduleNotify runs the leader-gated outbound notification sweep off the
+// tick goroutine with a 20s cap and single-flight guard.
+func (o *Orchestrator) scheduleNotify(ctx context.Context) {
+	sweep := o.NotifySweep
+	if sweep == nil {
 		return
 	}
-	for _, id := range ids {
-		if err := o.AdvanceRun(ctx, id); err != nil {
-			o.Log.Error("advance run", zap.String("run_id", id.String()), zap.Error(err))
+	if !o.notifyRunning.CompareAndSwap(false, true) {
+		return
+	}
+	go func() {
+		defer o.notifyRunning.Store(false)
+		nctx, cancel := context.WithTimeout(ctx, schedulerNotifyTimeout)
+		defer cancel()
+		if o.currentLeader(nctx) == nil {
+			return
 		}
-	}
-	if o.lastCronPoll.IsZero() || time.Since(o.lastCronPoll) >= 15*time.Second {
-		o.lastCronPoll = time.Now()
-		o.MintScheduledRuns(ctx, o.lastCronPoll)
-	}
-	if o.NotifySweep != nil {
-		o.NotifySweep(ctx)
-	}
+		sweep(nctx)
+	}()
 }
 
 // currentLeader returns the held leader session, contending for the lock on

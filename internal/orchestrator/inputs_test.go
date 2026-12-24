@@ -46,7 +46,7 @@ func dispatchFixture(t *testing.T, ctx context.Context, s *store.Store) store.Cr
 func TestDispatchInputsResolveRunsOn(t *testing.T) {
 	s, ctx := testStore(t)
 	var reported []string
-	o := newOrch(s, &reported)
+	o := newOrch(t, s, &reported)
 
 	p := dispatchFixture(t, ctx, s)
 	p.Inputs = map[string]any{"runner": "windows-runner"}
@@ -72,7 +72,7 @@ func TestDispatchInputsResolveRunsOn(t *testing.T) {
 func TestZeroLabelJobFailsSeed(t *testing.T) {
 	s, ctx := testStore(t)
 	var reported []string
-	o := newOrch(s, &reported)
+	o := newOrch(t, s, &reported)
 
 	org, err := s.FirstOrg(ctx)
 	if err != nil {
@@ -110,7 +110,7 @@ jobs:
 func TestDispatchInputsLeaveUnresolvedLiteral(t *testing.T) {
 	s, ctx := testStore(t)
 	var reported []string
-	o := newOrch(s, &reported)
+	o := newOrch(t, s, &reported)
 
 	p := dispatchFixture(t, ctx, s)
 	run, err := o.StartRun(ctx, p)

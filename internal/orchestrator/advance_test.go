@@ -9,6 +9,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -89,12 +90,23 @@ func fixture(t *testing.T, ctx context.Context, s *store.Store) (uuid.UUID, uuid
 	return p.ID, wf.ID, v.ID
 }
 
-func newOrch(s *store.Store, reported *[]string) *Orchestrator {
+func newOrch(t *testing.T, s *store.Store, reported *[]string) *Orchestrator {
+	t.Helper()
 	o := New(s, zap.NewNop(), workflows.Compiler{})
 	o.PostStatus = func(_ context.Context, run store.Run, state string) {
 		*reported = append(*reported, run.ID.String()+":"+state)
 	}
+	t.Cleanup(func() { waitStatusDone(t, o) })
 	return o
+}
+
+func waitStatusDone(t *testing.T, o *Orchestrator) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if !o.waitStatuses(ctx) {
+		t.Fatal("status hook workers did not drain")
+	}
 }
 
 func fillSeeds(seeds []store.JobSeed) []store.JobSeed {
@@ -171,7 +183,7 @@ func TestAdvanceRunSkipsDependentsAfterFailure(t *testing.T) {
 		{Key: "test", JobKey: "test", Needs: []string{"build"}, RunsOn: []string{"ubuntu-latest"}, Image: "ubuntu:24.04", Steps: stepSeed()},
 	})
 	var reported []string
-	o := newOrch(s, &reported)
+	o := newOrch(t, s, &reported)
 
 	if err := o.AdvanceRun(ctx, run.ID); err != nil {
 		t.Fatal(err)
@@ -202,12 +214,14 @@ func TestAdvanceRunSkipsDependentsAfterFailure(t *testing.T) {
 	if finished.Status != "completed" || finished.Conclusion != "failure" {
 		t.Fatalf("run = %s/%s, want completed/failure", finished.Status, finished.Conclusion)
 	}
+	waitStatusDone(t, o)
 	if len(reported) != 1 || reported[0] != run.ID.String()+":failure" {
 		t.Fatalf("status reports = %v", reported)
 	}
 	if err := o.AdvanceRun(ctx, run.ID); err != nil {
 		t.Fatal(err)
 	}
+	waitStatusDone(t, o)
 	if len(reported) != 1 {
 		t.Fatalf("terminal run reported again: %v", reported)
 	}
@@ -222,7 +236,7 @@ func TestAdvanceRunContinueOnErrorReleasesDependents(t *testing.T) {
 	})
 	completeJob(t, ctx, s, jobByKey(t, ctx, s, run.ID, "build").ID, "failure")
 	var reported []string
-	if err := newOrch(s, &reported).AdvanceRun(ctx, run.ID); err != nil {
+	if err := newOrch(t, s, &reported).AdvanceRun(ctx, run.ID); err != nil {
 		t.Fatal(err)
 	}
 	if got := jobByKey(t, ctx, s, run.ID, "test"); got.Status != "queued" {
@@ -242,13 +256,15 @@ func TestAdvanceRunContinueOnErrorDoesNotFailTheRun(t *testing.T) {
 	})
 	completeJob(t, ctx, s, jobByKey(t, ctx, s, run.ID, "build").ID, "failure")
 	var reported []string
-	if err := newOrch(s, &reported).AdvanceRun(ctx, run.ID); err != nil {
+	o := newOrch(t, s, &reported)
+	if err := o.AdvanceRun(ctx, run.ID); err != nil {
 		t.Fatal(err)
 	}
 	finished, _ := s.Run(ctx, run.ID)
 	if finished.Conclusion != "success" {
 		t.Fatalf("run conclusion = %s, want success", finished.Conclusion)
 	}
+	waitStatusDone(t, o)
 	if len(reported) != 1 || !strings.HasSuffix(reported[0], ":success") {
 		t.Fatalf("status reports = %v", reported)
 	}
@@ -264,7 +280,7 @@ func TestAdvanceRunAlwaysAndFailureConditions(t *testing.T) {
 	})
 	completeJob(t, ctx, s, jobByKey(t, ctx, s, run.ID, "build").ID, "failure")
 	var reported []string
-	if err := newOrch(s, &reported).AdvanceRun(ctx, run.ID); err != nil {
+	if err := newOrch(t, s, &reported).AdvanceRun(ctx, run.ID); err != nil {
 		t.Fatal(err)
 	}
 	if got := jobByKey(t, ctx, s, run.ID, "notify"); got.Status != "queued" {
@@ -283,7 +299,8 @@ func TestAdvanceRunMissingNeedAndBadIfSkip(t *testing.T) {
 		{Key: "bad", JobKey: "bad", IfCondition: "nosuchfn(1)", RunsOn: []string{"ubuntu-latest"}, Image: "ubuntu:24.04"},
 	})
 	var reported []string
-	if err := newOrch(s, &reported).AdvanceRun(ctx, run.ID); err != nil {
+	o := newOrch(t, s, &reported)
+	if err := o.AdvanceRun(ctx, run.ID); err != nil {
 		t.Fatal(err)
 	}
 	ghosted := jobByKey(t, ctx, s, run.ID, "ghosted")
@@ -298,6 +315,7 @@ func TestAdvanceRunMissingNeedAndBadIfSkip(t *testing.T) {
 	if finished.Conclusion != "skipped" {
 		t.Fatalf("run conclusion = %s, want skipped", finished.Conclusion)
 	}
+	waitStatusDone(t, o)
 	if len(reported) != 1 || !strings.HasSuffix(reported[0], ":success") {
 		t.Fatalf("skipped run should report a success status, got %v", reported)
 	}
@@ -312,7 +330,7 @@ func TestAdvanceRunFailFastCancelsSiblings(t *testing.T) {
 	})
 	completeJob(t, ctx, s, jobByKey(t, ctx, s, run.ID, "build-1").ID, "failure")
 	var reported []string
-	if err := newOrch(s, &reported).AdvanceRun(ctx, run.ID); err != nil {
+	if err := newOrch(t, s, &reported).AdvanceRun(ctx, run.ID); err != nil {
 		t.Fatal(err)
 	}
 	sib := jobByKey(t, ctx, s, run.ID, "build-2")
@@ -339,7 +357,8 @@ func TestAdvanceRunCancelledNeedCancelsTheRun(t *testing.T) {
 		t.Fatal(err)
 	}
 	var reported []string
-	if err := newOrch(s, &reported).AdvanceRun(ctx, run.ID); err != nil {
+	o := newOrch(t, s, &reported)
+	if err := o.AdvanceRun(ctx, run.ID); err != nil {
 		t.Fatal(err)
 	}
 	if got := jobByKey(t, ctx, s, run.ID, "test"); got.Status != "skipped" {
@@ -349,6 +368,7 @@ func TestAdvanceRunCancelledNeedCancelsTheRun(t *testing.T) {
 	if finished.Conclusion != "cancelled" {
 		t.Fatalf("run conclusion = %s, want cancelled", finished.Conclusion)
 	}
+	waitStatusDone(t, o)
 	if len(reported) != 1 || !strings.HasSuffix(reported[0], ":error") {
 		t.Fatalf("cancelled run should report error, got %v", reported)
 	}
@@ -364,12 +384,14 @@ func TestAdvanceRunIgnoresQueuedRuns(t *testing.T) {
 		t.Fatal(err)
 	}
 	var reported []string
-	if err := newOrch(s, &reported).AdvanceRun(ctx, run.ID); err != nil {
+	o := newOrch(t, s, &reported)
+	if err := o.AdvanceRun(ctx, run.ID); err != nil {
 		t.Fatal(err)
 	}
 	if got := jobByKey(t, ctx, s, run.ID, "build"); got.Status != "waiting" {
 		t.Fatalf("job = %s, want waiting until the run is in progress", got.Status)
 	}
+	waitStatusDone(t, o)
 	if len(reported) != 0 {
 		t.Fatalf("queued run reported %v", reported)
 	}
@@ -384,7 +406,7 @@ func TestAdvanceRunEnvironmentGates(t *testing.T) {
 		t.Fatal(err)
 	}
 	var reported []string
-	o := newOrch(s, &reported)
+	o := newOrch(t, s, &reported)
 
 	openRun := startRun(t, ctx, s, params(pid, wid, vid, "refs/heads/main"), []store.JobSeed{
 		{Key: "stage", JobKey: "stage", Environment: "staging", RunsOn: []string{"ubuntu-latest"}, Image: "ubuntu:24.04"},

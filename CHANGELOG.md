@@ -15,6 +15,12 @@ versions follow [SemVer](https://semver.org/) — minor bumps for features, patc
   jitter. Idle 25s claim waits now issue 2-3 `ClaimJob` queries instead of
   about 50, and `Orchestrator.Tick` wakes due `not_before` retries through
   `DueRetryOrgs`.
+- Split `Orchestrator.Tick` into independent deadline phases (critical DB
+  work 15s, cron minting 15s, async single-flight maintenance 60s, async
+  single-flight notifications 20s) and moved GitHub commit-status/check-run
+  posting onto a bounded async worker pool outside `Tick` and `AdvanceRun`
+  with 15s per-call contexts, bounded transient retry/backoff, and throttled
+  failure warnings so DNS/GitHub outages cannot starve scheduling.
 
 ## [0.30.0] - 2026-12-22
 

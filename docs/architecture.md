@@ -141,6 +141,14 @@ count stays in the jobs table — the payload field only corroborates it.
   0-50ms wake jitter; enqueue, finish, requeue, drain-resume, heartbeat gate
   clear, and run promotion paths notify on commit, and `Orchestrator.Tick`
   wakes due `not_before` retries via `DueRetryOrgs`.
+- Tick phases: leader-gated critical DB work (15s cap), cron minting (15s cap
+  every 15s), async single-flight maintenance/retention sweeps (60s cap),
+  and async single-flight outbound notifications (20s cap), each under its own
+  context instead of one shared tick deadline. GitHub status/check posting
+  runs on a bounded async worker pool (8 concurrent workers) outside `Tick`
+  and `AdvanceRun`, with a 15s per-call HTTP context, bounded retry/backoff on
+  transient network/5xx/429 failures, and failure warnings throttled to once
+  per minute per repo and error message.
 - Reaper: expired lease -> requeue, or `completed/failure` at max attempts.
 - Concurrency groups: `PromoteQueuedRunsDetail` serialises runs sharing a
   group, honours `cancel-in-progress`, and applies platform auto-concurrency

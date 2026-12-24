@@ -6,9 +6,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"path"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -98,6 +100,125 @@ type Server struct {
 	// GitHub's 1000-status cap) so repeat ticks/steps stop spamming warnings.
 	ghSkipMu  sync.Mutex
 	ghSkipSHA map[string]time.Time
+
+	// ghFailMu throttles repeated GitHub failure warnings to once per minute
+	// per repo+error so an outage does not log once per job or tick.
+	ghFailMu  sync.Mutex
+	ghFailLog map[string]time.Time
+}
+
+const (
+	githubCallTimeout  = 15 * time.Second
+	githubFailCooldown = time.Minute
+	githubFailMaxKeys  = 512
+)
+
+// githubRetryDelays bounds transient failure retries (3 attempts total,
+// 250ms then 1s backoff). A var so tests can shorten the delays.
+var githubRetryDelays = []time.Duration{250 * time.Millisecond, time.Second}
+
+// githubCall runs one GitHub API call under a per-call 15s context and
+// retries transient network/5xx/429 failures with bounded backoff.
+func (s *Server) githubCall(ctx context.Context, fn func(context.Context) error) error {
+	var err error
+	for attempt := 0; attempt <= len(githubRetryDelays); attempt++ {
+		if attempt > 0 {
+			timer := time.NewTimer(githubRetryDelays[attempt-1])
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return ctx.Err()
+			case <-timer.C:
+			}
+		}
+		callCtx, cancel := context.WithTimeout(ctx, githubCallTimeout)
+		err = fn(callCtx)
+		cancel()
+		if err == nil || !transientGitHubError(err) {
+			return err
+		}
+	}
+	return err
+}
+
+func transientGitHubError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return true
+	}
+	if errors.Is(err, context.Canceled) {
+		return false
+	}
+	var ne net.Error
+	if errors.As(err, &ne) && (ne.Timeout() || ne.Temporary()) {
+		return true
+	}
+	if code := githubErrorStatus(err); code == http.StatusTooManyRequests || code >= 500 {
+		return true
+	}
+	msg := strings.ToLower(err.Error())
+	for _, sig := range []string{
+		"connection reset", "connection refused", "broken pipe",
+		"no such host", "i/o timeout", "server misbehaving",
+		"unexpected eof", "connection closed",
+	} {
+		if strings.Contains(msg, sig) {
+			return true
+		}
+	}
+	return false
+}
+
+func githubErrorStatus(err error) int {
+	msg := err.Error()
+	if !strings.HasPrefix(msg, "github ") {
+		return 0
+	}
+	i := strings.Index(msg, ": ")
+	if i < 0 {
+		return 0
+	}
+	code := msg[i+2:]
+	if j := strings.IndexByte(code, ' '); j >= 0 {
+		code = code[:j]
+	}
+	n, _ := strconv.Atoi(code)
+	return n
+}
+
+// noteGHFailure reports whether a warning should be logged for this repo and
+// error. Repeats within the cooldown window are suppressed.
+func (s *Server) noteGHFailure(kind, repo string, err error) bool {
+	if err == nil {
+		return false
+	}
+	now := time.Now()
+	key := kind + "|" + repo + "|" + err.Error()
+	s.ghFailMu.Lock()
+	defer s.ghFailMu.Unlock()
+	if s.ghFailLog == nil {
+		s.ghFailLog = map[string]time.Time{}
+	}
+	if until, ok := s.ghFailLog[key]; ok && now.Before(until) {
+		return false
+	}
+	if len(s.ghFailLog) >= githubFailMaxKeys {
+		for k, until := range s.ghFailLog {
+			if now.After(until) {
+				delete(s.ghFailLog, k)
+			}
+		}
+		if len(s.ghFailLog) >= githubFailMaxKeys {
+			for k := range s.ghFailLog {
+				delete(s.ghFailLog, k)
+				break
+			}
+		}
+	}
+	s.ghFailLog[key] = now.Add(githubFailCooldown)
+	return true
 }
 
 type jobCheckLock struct {
@@ -307,7 +428,9 @@ func (s *Server) wireCommitStatus() {
 		}
 		cl, err := s.githubClientForOrg(ctx, run.OrgID, repo)
 		if err != nil {
-			s.Log.Warn("github client", zap.String("repo", repo), zap.Error(err))
+			if s.noteGHFailure("github-client", repo, err) {
+				s.Log.Warn("github client", zap.String("repo", repo), zap.Error(err))
+			}
 			return
 		}
 		jobs, jerr := s.Store.JobsForRun(ctx, run.ID)
@@ -325,11 +448,15 @@ func (s *Server) wireCommitStatus() {
 			if ghState == "cancelled" {
 				ghState = "error"
 			}
-			if err := cl.PostCommitStatus(ctx, repo, run.SHA, ghState,
-				"kern/"+run.WorkflowName, target, statusDescription(run, state, jobs)); err != nil {
+			desc := statusDescription(run, state, jobs)
+			err := s.githubCall(ctx, func(callCtx context.Context) error {
+				return cl.PostCommitStatus(callCtx, repo, run.SHA, ghState,
+					"kern/"+run.WorkflowName, target, desc)
+			})
+			if err != nil {
 				if s.noteGHError("status", repo, run.SHA, err) {
 					s.Log.Info("commit status suppressed for 15m after GitHub 422", zap.String("repo", repo), zap.String("sha", run.SHA), zap.Error(err))
-				} else {
+				} else if s.noteGHFailure("commit-status", repo, err) {
 					s.Log.Warn("commit status failed", zap.String("repo", repo), zap.Error(err))
 				}
 			}
@@ -353,15 +480,19 @@ func (s *Server) wireCommitStatus() {
 			text = s.checkLogExcerpt(ctx, jobs)
 		}
 		if !s.isGHSkipped("check", repo, run.SHA) {
-			if err := cl.UpsertCheckRun(ctx, repo, github.CheckRun{
+			check := github.CheckRun{
 				Name: "kern/" + run.WorkflowName, HeadSHA: run.SHA,
 				Status: status, Conclusion: conclusion, DetailsURL: target,
 				ExternalID: run.ID.String(), Title: checkTitle(run, state),
 				Summary: checkSummary(run, jobs), Text: text, Annotations: anns,
-			}); err != nil {
+			}
+			err := s.githubCall(ctx, func(callCtx context.Context) error {
+				return cl.UpsertCheckRun(callCtx, repo, check)
+			})
+			if err != nil {
 				if s.noteGHError("check", repo, run.SHA, err) {
 					s.Log.Info("check run suppressed for 15m after GitHub 422", zap.String("repo", repo), zap.String("sha", run.SHA), zap.Error(err))
-				} else {
+				} else if s.noteGHFailure("run-check", repo, err) {
 					s.Log.Warn("check run failed", zap.String("repo", repo), zap.Error(err))
 				}
 			}

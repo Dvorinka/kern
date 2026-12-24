@@ -18,7 +18,7 @@ below in order, verifying each task before marking it `[x]`.
 
 | Phase | Priority | Scope | Tasks | Done | Status |
 | --- | --- | --- | --- | --- | --- |
-| Phase 1 | P0 | Production reliability, hot-path DB/scheduler bottlenecks, RBAC & tooling hygiene | 7 (`R1.1`..`R1.7`) | 1/7 | In progress |
+| Phase 1 | P0 | Production reliability, hot-path DB/scheduler bottlenecks, RBAC & tooling hygiene | 7 (`R1.1`..`R1.7`) | 2/7 | In progress |
 | Phase 2 | P1 | OpenAPI frontend migration, missing UI surfaces & Playwright E2E | 3 (`R2.1`..`R2.3`) | 0/3 | Not started |
 | Phase 3 | P1 | GitHub Actions compatibility completion | 6 (`R3.1`..`R3.6`) | 0/6 | Not started |
 | Phase 4 | P1 | Performance, parallelism & distributed storage (M6 completion) | 5 (`R4.1`..`R4.5`) | 0/5 | Not started |
@@ -26,7 +26,7 @@ below in order, verifying each task before marking it `[x]`.
 | Phase 6 | P2 | Publishing, releases & deployment engine (M7 completion) | 3 (`R6.1`..`R6.3`) | 0/3 | Not started |
 | Phase 7 | P2 | Enterprise auth, multi-org, HA & observability (M8 completion) | 4 (`R7.1`..`R7.4`) | 0/4 | Not started |
 | Phase 8 | P2 | Agentic CI superpowers & `v1.0.0` release gate | 4 (`R8.1`..`R8.4`) | 0/4 | Not started |
-| **Total** | - | - | **36 tasks** | **1/36** | **3%** |
+| **Total** | - | - | **36 tasks** | **2/36** | **6%** |
 
 ## Execution Rules
 
@@ -74,7 +74,7 @@ Addresses bottlenecks observed under sustained multi-project production traffic 
 - **Guardrails / Non-Goals:** Do not move the queue out of Postgres. Do not weaken any `ClaimJob` filter or lock.
 - **Verified:** `go build ./... && go vet ./...`; `go test -race ./internal/api ./internal/store -count=1`; `KERN_TEST_DATABASE_URL="postgres://kern:kern@localhost:5432/kern_test?sslmode=disable" go test ./internal/store ./internal/api -count=1`; `go test ./... -count=1`.
 
-### [ ] R1.2 - Decouple external GitHub and notify HTTP calls from `Orchestrator.Tick` (Priority: P0)
+### [x] R1.2 - Decouple external GitHub and notify HTTP calls from `Orchestrator.Tick` (Priority: P0)
 - **Depends on:** None
 - **Why / Problem:** `schedulerLoop` runs `orch.Tick(tctx)` with a single shared `30s` context (`cmd/api/main.go`). During transient DNS or GitHub API outages, synchronous `PostStatus` / `githubClientForOrg` calls inside `PromoteQueuedRunsDetail` cancellation and `AdvanceRun` exhaust the 30s budget, aborting `MintScheduledRuns`, `ExpireStaleExecs`, `MarkStaleRunnersOffline`, and `NotifySweep`.
 - **Files & Symbols:**
@@ -96,6 +96,7 @@ Addresses bottlenecks observed under sustained multi-project production traffic 
     - `go build ./... && go vet ./...`
     - `go test -race ./internal/orchestrator ./internal/api -count=1`
 - **Guardrails / Non-Goals:** Preserve `LeaderLockKey` advisory lock gating on all DB scheduler/maintenance/cron/notify loops. Do not drop terminal GitHub status updates silently; retry transient network failures with bounded backoff.
+- **Verified:** `go build ./... && go vet ./...`; `KERN_TEST_DATABASE_URL="postgres://kern:kern@localhost:5432/kern_test?sslmode=disable" go test -race ./internal/orchestrator ./internal/api -count=1`; `go test ./... -count=1`.
 
 ### [ ] R1.3 - Deduplicate `workflow_versions` and add retention pruning (Priority: P0)
 - **Depends on:** None

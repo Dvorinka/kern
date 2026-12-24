@@ -151,6 +151,9 @@ func (s *Server) DeliverNotifyBatch(ctx context.Context) {
 		return
 	}
 	for _, d := range due {
+		if ctx.Err() != nil {
+			return
+		}
 		s.deliverNotify(ctx, d)
 	}
 }

@@ -223,7 +223,9 @@ func (s *Server) githubAppForOrg(ctx context.Context, orgID uuid.UUID, repo stri
 	}
 	app, err := s.dbAppForRepo(ctx, orgID, repo)
 	if err != nil {
-		s.Log.Warn("github app lookup failed", zap.String("repo", repo), zap.Error(err))
+		if s.noteGHFailure("github-app", repo, err) {
+			s.Log.Warn("github app lookup failed", zap.String("repo", repo), zap.Error(err))
+		}
 		return nil
 	}
 	return app

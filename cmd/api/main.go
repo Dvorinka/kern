@@ -159,9 +159,9 @@ func schedulerLoop(ctx context.Context, cfg *config.Config, orch *orchestrator.O
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			tctx, cancel := context.WithTimeout(ctx, 30*time.Second)
-			orch.Tick(tctx)
-			cancel()
+			// Tick creates independent per-phase deadlines (critical, cron,
+			// maintenance, notifications) derived from the loop's root ctx.
+			orch.Tick(ctx)
 		}
 	}
 }
