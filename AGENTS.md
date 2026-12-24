@@ -14,10 +14,10 @@ Settled architecture (authoritative - supersedes earlier notes in `project.md`):
 | Layer | Actual Implementation |
 | --- | --- |
 | Backend | Go 1.27, modular monolith, Gin, `zap`, CGO-free binaries |
-| Database | PostgreSQL 16+, `pgx/v5` hand-written store (`MaxConns=32`), versioned `goose` SQL migrations (`0001`..`0062`) |
+| Database | PostgreSQL 16+, `pgx/v5` hand-written store (`MaxConns=32`), versioned `goose` SQL migrations (`0001`..`0063`) |
 | Queue | PostgreSQL only (`FOR UPDATE SKIP LOCKED`, leases, heartbeats, `not_before` retry backoff). No Redis/NATS |
 | Blob storage | `internal/blobs`: filesystem driver (`KERN_BLOB_DIR`) and S3/MinIO driver (`internal/blobs/s3.go`, streaming multipart `Put`, presigned transfers) |
-| Auth | Local argon2id passwords, HMAC-signed HttpOnly cookie sessions (`kern_session`), hashed API tokens (`kern_...`), hashed runner tokens (`kernr_...`). No Better Auth. Generic OIDC is planned in `ROADMAP.md` (`R7.1`) |
+| Auth | Local argon2id passwords, HMAC-signed HttpOnly cookie sessions (`kern_session`), hashed API tokens (`kern_...`), hashed runner tokens (`kernr_...`). No Better Auth. Generic OIDC SSO (`internal/oidc/client.go`, `R7.1`) with discovery/JWKS rotation validation, org-bound `auth_identities`, optional JIT (`auth_source=oidc`), and local break-glass login |
 | Frontend | `apps/web`: React 19.3.1, Vite 8.4.4, TypeScript ~7.1.2, Tailwind v4, TanStack Query v5, Lucide, `openapi-fetch` (`apps/web/src/lib/api.gen.ts`), Fan console design across 15 routes. **NOT SolidJS** |
 | API contract | `openapi.yaml` (OpenAPI 3.1), enforced by `TestOpenAPIRouteParity`, generated client in `apps/web/src/lib/api.gen.ts` |
 | AI / MCP | Streamable HTTP `/api/v1/mcp` (`2025-06-18` / `2025-03-26`), `POST`/`GET`/`DELETE`, sessions, resources, prompts, tool annotations, **28 tools** |
@@ -42,16 +42,17 @@ Settled architecture (authoritative - supersedes earlier notes in `project.md`):
 | `internal/geoip` | Coarse runner/control-plane GeoIP lookup |
 | `internal/github` | GitHub App RS256 JWT, installation token cache, checks/statuses/contents API, device flow |
 | `internal/offload` | Shared ad-hoc `kern exec` workflow generator |
+| `internal/oidc` | Job OIDC issuer (`id-token: write`) and generic OIDC SSO client (discovery, JWKS kid rotation, PKCE S256, ID token verification) |
 | `internal/orchestrator` | Run seeding, `strategy.split`, `each_runner`, `Tick`, leader advisory lock, `AdvanceRun`, cron, retention sweeps |
 | `internal/runner` | Agent loop, Docker + host executors, services, composite/JS/Docker actions, egress proxy, cache/artifact transfer, test report ingestion (JUnit/go test/Playwright), live exec, preview tunnel, watchdog, diagnosis, disk GC, toolset self-heal, self-update |
 | `internal/secrets` | AES-256-GCM cipher with AAD + chunked log masker |
-| `internal/store` | PostgreSQL queries, `ClaimJob` CTE, `workflow_versions`, runs/jobs/steps, test_results/flakes, runners, leases, cache, artifacts/provenance, releases, environments, invites, previews, exec requests, audit |
+| `internal/store` | PostgreSQL queries, `ClaimJob` CTE, `workflow_versions`, runs/jobs/steps, test_results/flakes, runners, leases, cache, artifacts/provenance, releases, environments, invites, previews, exec requests, audit, OIDC flows/auth identities |
 | `internal/telemetry` | `zap` logger, Prometheus metrics helpers, Sentry init, OTLP tracing init |
 | `internal/update` | Ed25519 manifest verify, compiled-in public key, rollout lease helpers |
 | `internal/version` | Build-time version string (`-ldflags -X ...`) |
 | `internal/workflows` | YAML model, validator, matrix expansion, reusable workflows, services, cron parser, event matching, compiler |
 | `apps/web/src` | React 19 Fan console SPA (`apps/web/src/components`, `apps/web/src/routes`, `apps/web/src/lib`, `apps/web/src/styles`) |
-| `migrations/` | 62 versioned goose SQL files (`migrations/0001_init.sql`..`migrations/0062_releases_provenance.sql`) |
+| `migrations/` | 63 versioned goose SQL files (`migrations/0001_init.sql`..`migrations/0063_oidc_sso.sql`) |
 | `deployments/` | `deployments/docker-compose.yml`, Dockerfiles, `deployments/kern-updater.sh`, `deployments/vm-scaler.sh`, `deployments/macos-vm-scaler.sh`, `deployments/install-runners.sh`, Grafana dashboard/alerts |
 | `docs/` | Operator, architecture, compatibility, security, backup, and audit documentation |
 | `skills/` | Bundled `kern-ops` and `kern-offload` agent skills |
@@ -68,7 +69,7 @@ Settled architecture (authoritative - supersedes earlier notes in `project.md`):
 3. **Secret safety:** Encrypt secrets with AES-256-GCM bound with AAD. Mask secrets server-side and runner-side (plus claim-time tokens and `::add-mask::`). Never return secret values in API responses, MCP outputs, logs, diagnoses, or audit entries.
 4. **No code execution in control plane:** `cmd/api` NEVER runs repository code or arbitrary commands. Workflows compile into a static `Plan`; runners only see a `ClaimedJob`.
 5. **Honest diagnostics:** Never silently ignore an unsupported GitHub Actions feature. Emit an explicit compile diagnostic (warning or error) and keep [docs/compatibility.md](docs/compatibility.md) honest. Never fake tests, stubs, or dead buttons.
-6. **Migrations (goose):** Schema changes happen ONLY via a new sequential numbered goose SQL file under `migrations/` (next free number is `0063`). Migrations are forward-only in production. Any plpgsql `$$` function body MUST be wrapped in `-- +goose StatementBegin` and `-- +goose StatementEnd` (`TestDollarQuotedBodiesUseStatementBlocks` enforces this).
+6. **Migrations (goose):** Schema changes happen ONLY via a new sequential numbered goose SQL file under `migrations/` (next free number is `0064`). Migrations are forward-only in production. Any plpgsql `$$` function body MUST be wrapped in `-- +goose StatementBegin` and `-- +goose StatementEnd` (`TestDollarQuotedBodiesUseStatementBlocks` enforces this).
 7. **OpenAPI contract:** Every route added or modified in `internal/api/api.go` MUST be updated in `openapi.yaml` (`TestOpenAPIRouteParity` fails CI otherwise). Regenerate `apps/web/src/lib/api.gen.ts` whenever `openapi.yaml` changes:
    ```sh
    cd apps/web && npx -y -p openapi-typescript@7.13.0 -p typescript@5.9.3 openapi-typescript ../../openapi.yaml -o src/lib/api.gen.ts
@@ -164,5 +165,5 @@ Circuit breaker: If a verification check fails twice on the same root cause, sto
 - [docs/compatibility.md](docs/compatibility.md) - Honest GitHub Actions feature matrix.
 - [docs/security-isolation.md](docs/security-isolation.md) - Trust tiers, egress policy, masking, sandboxing.
 - [docs/production.md](docs/production.md) - Production/enterprise gap summary.
-- [docs/sso-oidc.md](docs/sso-oidc.md) - Scoped OIDC design for `R7.1`.
+- [docs/sso-oidc.md](docs/sso-oidc.md) - Generic OIDC SSO design and behavior (`R7.1`, implemented).
 - [docs/audits/2026-11-21-platform-audit.md](docs/audits/2026-11-21-platform-audit.md) - Audit findings and 2026-12-24 resolution ledger.

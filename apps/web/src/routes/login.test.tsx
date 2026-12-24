@@ -179,4 +179,44 @@ describe("LoginPage", () => {
 		expect(screen.getByText("Your machines")).toBeInTheDocument();
 		expect(screen.getByText("One binary + Postgres")).toBeInTheDocument();
 	});
+
+	it("shows the SSO link when OIDC is enabled and preserves next", async () => {
+		stubFetch({
+			name: "kern",
+			version: "v0.30.0",
+			env: "production",
+			source_max_bytes: 1024,
+			previews: false,
+			oidc_enabled: true,
+			oidc_issuer: "https://idp.example.com",
+			oidc_default_role: "member",
+			oidc_jit: false,
+		});
+		render(<LoginPage />, { wrapper });
+		const sso = await screen.findByRole("link", { name: "Sign in with SSO" });
+		expect(sso).toHaveAttribute("href", "/api/v1/auth/oidc/login?next=%2F");
+		expect(screen.getByText("or use a local account")).toBeInTheDocument();
+		// Local password login remains available as break-glass.
+		expect(screen.getByLabelText("Email")).toBeInTheDocument();
+		expect(screen.getByRole("button", { name: "Sign in" })).toBeInTheDocument();
+	});
+
+	it("hides the SSO link when OIDC is disabled", async () => {
+		stubFetch({
+			name: "kern",
+			version: "v0.30.0",
+			env: "production",
+			source_max_bytes: 1024,
+			previews: false,
+			oidc_enabled: false,
+			oidc_issuer: "",
+			oidc_default_role: "",
+			oidc_jit: false,
+		});
+		render(<LoginPage />, { wrapper });
+		await waitFor(() => {
+			expect(screen.getAllByText("v0.30.0").length).toBeGreaterThan(0);
+		});
+		expect(screen.queryByRole("link", { name: "Sign in with SSO" })).not.toBeInTheDocument();
+	});
 });

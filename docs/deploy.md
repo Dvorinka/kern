@@ -54,6 +54,41 @@ Copy `.env.example` to `/opt/kern/.env` and fill in:
   can override on the runners page. Set to `off` to disable — lookups are the
   only traffic that sends runner IPs to a third party.
 
+### Generic OIDC SSO (optional)
+
+`KERN_OIDC_ISSUER` empty leaves SSO off. Local password login stays enabled
+as break-glass in every configuration. To enable SSO against Dex, Keycloak,
+Authentik, or any generic OIDC provider, fill in:
+
+```sh
+KERN_OIDC_ISSUER=https://idp.example.com/realms/kern
+KERN_OIDC_CLIENT_ID=kern
+KERN_OIDC_CLIENT_SECRET=...
+KERN_OIDC_REDIRECT_URL=https://ci.example.com/api/v1/auth/oidc/callback
+KERN_OIDC_SCOPES="openid profile email groups"
+KERN_OIDC_ROLE_CLAIM=groups
+KERN_OIDC_ROLE_MAP="ci-admins:admin,ci-owners:owner"
+KERN_OIDC_DEFAULT_ROLE=member
+KERN_OIDC_JIT=false
+```
+
+- Discovery is read from `{KERN_OIDC_ISSUER}/.well-known/openid-configuration`;
+  the redirect URL must match the IdP client registration exactly and normally
+  equals `${KERN_PUBLIC_URL}/api/v1/auth/oidc/callback`.
+- Login uses PKCE S256, state (bound to an HttpOnly `kern_oidc_state` cookie),
+  nonce, single-use `oidc_flows` rows (10 minute TTL), ID token signature via
+  JWKS with kid-rotation refresh, and an asymmetric `alg` allowlist (never
+  `none` or `HS*`).
+- The IdP must assert `email_verified=true` before an email can link to an
+  existing local account. Group claims map to `owner`, `admin`, or `member`
+  with owner winning; roles sync on each SSO login. Unmapped users get
+  `KERN_OIDC_DEFAULT_ROLE`.
+- Set `KERN_OIDC_JIT=true` to provision unknown verified emails as
+  `auth_source=oidc` users with no password hash; with the default `false` they
+  receive a clear 403. Logout clears only the KERN session cookie; revoke
+  sessions in Settings -> Sessions or via `DELETE /api/v1/auth/sessions/{id}`.
+  See [sso-oidc.md](sso-oidc.md) for the full design and non-goals.
+
 ## 2. Bring the stack up
 
 ```sh

@@ -79,6 +79,7 @@ const SECTIONS: { id: string; label: string }[] = [
 	{ id: "s-wake", label: "Wake on demand" },
 	{ id: "s-members", label: "Members" },
 	{ id: "s-sessions", label: "Sessions" },
+	{ id: "s-sso", label: "SSO" },
 	{ id: "s-notify", label: "Notifications" },
 	{ id: "s-tokens", label: "Tokens" },
 	{ id: "s-update", label: "Update" },
@@ -146,6 +147,9 @@ export function SettingsPage() {
 			</div>
 			<div id="s-sessions">
 				<SessionsCard />
+			</div>
+			<div id="s-sso">
+				<SSOCard />
 			</div>
 			<div id="s-notify">
 				<NotifyCard />
@@ -1353,6 +1357,33 @@ function TokensCard() {
 					</Row>
 				))
 			)}
+		</Card>
+	);
+}
+
+export function SSOCard() {
+	const { data } = useQuery({
+		queryKey: ["meta"],
+		queryFn: async () => unwrap(await client.GET("/meta")),
+	});
+	const enabled = Boolean(data?.oidc_enabled);
+	return (
+		<Card className="mb-4">
+			<CardHeader
+				title="SSO"
+				sub="Generic OpenID Connect sign-in (read-only; configured on the API host)"
+			/>
+			<div className="grid grid-cols-2 gap-x-8 px-4 pb-3 md:grid-cols-4">
+				<KV k="Status" v={enabled ? "Enabled" : "Disabled"} />
+				<KV k="Issuer" v={enabled ? data?.oidc_issuer || "-" : "-"} mono />
+				<KV k="Default role" v={enabled ? data?.oidc_default_role || "member" : "-"} />
+				<KV k="JIT provisioning" v={enabled ? (data?.oidc_jit ? "On" : "Off") : "-"} />
+			</div>
+			<p className="px-4 pb-4 text-xs text-[var(--dim)]" role="note">
+				{enabled
+					? "Roles sync from the IdP group map at each SSO login. Local password login remains available as break-glass."
+					: "SSO is off. Set KERN_OIDC_ISSUER and the KERN_OIDC_* client settings on the API host to enable it."}
+			</p>
 		</Card>
 	);
 }

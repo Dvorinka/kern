@@ -178,6 +178,19 @@ export function LoginPage() {
 					<h1>Sign in</h1>
 					<p>Your workflows, on your machines.</p>
 				</div>
+				{meta?.oidc_enabled && (
+					<>
+						<a
+							className="btn solid fan-signin-submit fan-signin-sso"
+							href={`/api/v1/auth/oidc/login?next=${encodeURIComponent(nextPath)}`}
+						>
+							Sign in with SSO
+						</a>
+						<div className="fan-signin-divider" role="separator">
+							<span>or use a local account</span>
+						</div>
+					</>
+				)}
 				<label className="field" htmlFor="em">
 					Email
 					<input

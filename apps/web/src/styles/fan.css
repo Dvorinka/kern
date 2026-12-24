@@ -4391,6 +4391,24 @@
 	width: 100%;
 	min-height: 42px;
 }
+.fan-signin-sso {
+	box-sizing: border-box;
+}
+.fan-signin-divider {
+	display: flex;
+	align-items: center;
+	gap: 12px;
+	color: var(--faint);
+	font-size: 11px;
+	letter-spacing: 0.04em;
+}
+.fan-signin-divider::before,
+.fan-signin-divider::after {
+	content: "";
+	flex: 1;
+	height: 1px;
+	background: var(--edge);
+}
 .fan-signin-foot {
 	display: flex;
 	align-items: center;

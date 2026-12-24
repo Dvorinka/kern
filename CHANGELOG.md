@@ -5,6 +5,35 @@ versions follow [SemVer](https://semver.org/) — minor bumps for features, patc
 
 ## [Unreleased]
 
+### Added
+
+- Added generic OIDC / SSO authentication (`R7.1`): migration
+  `0063_oidc_sso.sql` adds `oidc_flows` (server-side single-use PKCE/state/nonce
+  rows, 10m TTL), `auth_identities` (provider+subject unique, org-bound), and
+  `users.auth_source` (`local` default, `oidc` for JIT users). `internal/oidc`
+  gains a stdlib OIDC client (discovery, JWKS cache with `kid` rotation refresh,
+  PKCE S256, code exchange, strict ID token verification: issuer, audience/azp,
+  exp/nbf/nonce, asymmetric alg allowlist never `none`/`HS*`).
+  `GET /api/v1/auth/oidc/login` persists state/nonce/verifier and redirects;
+  `GET /api/v1/auth/oidc/callback` enforces the browser-bound state cookie and
+  single-use flow, requires `email_verified=true`, links an existing local
+  account or JIT-provisions when `KERN_OIDC_JIT=true`, maps IdP groups to
+  `owner > admin > member` (`KERN_OIDC_ROLE_MAP`/`KERN_OIDC_DEFAULT_ROLE`),
+  syncs roles for linked users, and sets a normal revocable `kern_session`
+  cookie with a safe `next` redirect. Empty `KERN_OIDC_ISSUER` keeps SSO off
+  and local password login as break-glass. New env vars documented in
+  `.env.example`: `KERN_OIDC_ISSUER`, `KERN_OIDC_CLIENT_ID`,
+  `KERN_OIDC_CLIENT_SECRET`, `KERN_OIDC_REDIRECT_URL`, `KERN_OIDC_SCOPES`,
+  `KERN_OIDC_ROLE_CLAIM`, `KERN_OIDC_ROLE_MAP`, `KERN_OIDC_DEFAULT_ROLE`,
+  `KERN_OIDC_JIT`. `/api/v1/meta` reports `oidc_enabled`, `oidc_issuer`,
+  `oidc_default_role`, and `oidc_jit`; the login page shows "Sign in with SSO"
+  when enabled and Settings adds a read-only SSO status card. Updated
+  `openapi.yaml`, `apps/web/src/lib/api.gen.ts`, `docs/sso-oidc.md`,
+  `docs/deploy.md`, `docs/compatibility.md`, `docs/production.md`,
+  `AGENTS.md`, and `ROADMAP.md`; added mock-IdP tests for PKCE happy path,
+  state/nonce mismatch, JWKS kid rotation, unverified-email link refusal, role
+  precedence, JIT on/off, break-glass local login, and org isolation.
+
 ### Changed
 
 - Polished Secrets, Deliveries, and Cache pages with descriptive aria labels on

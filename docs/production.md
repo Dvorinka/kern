@@ -39,7 +39,7 @@ diffs with a large security delta.
 
 | Gap | State | What it takes |
 | --- | --- | --- |
-| No SSO/OIDC | Local argon2id only (ADR-002). The biggest real enterprise blocker | Scoped in `docs/sso-oidc.md` (generic OIDC, Dex/Keycloak/Authentik, group→role onto `org_members`, local break-glass, JIT with `email_verified` link guard). Implementation waits on an IdP choice — do not build against a hypothetical provider |
+| ~~No SSO/OIDC~~ | **DONE** - generic OIDC SSO (`R7.1`, `docs/sso-oidc.md`): PKCE S256, server-side single-use `oidc_flows` with cookie-bound state, strict ID token validation via discovery/JWKS with `kid` rotation and asymmetric `alg` allowlist, `email_verified=true` link guard, group-to-role mapping onto `org_members` (`owner > admin > member`), optional JIT with `auth_source='oidc'`, local break-glass login retained; Login "Sign in with SSO" button + read-only Settings SSO card | Remaining: SAML/SCIM/v1 non-goals |
 | Multi-org switching & UI | Store/API tenant isolation enforced (`#368`); `orgs`/`org_members` exist; no org switching or creation UI yet | Multi-org API + UI switcher + exhaustive two-org isolation test tracked in `ROADMAP.md` `R7.2` |
 | OpenAPI contract | **DONE** - `openapi.yaml` (OpenAPI 3.1) enforced by `TestOpenAPIRouteParity`; `apps/web/src/lib/api.gen.ts` generated via `openapi-typescript` + `openapi-fetch` (`apps/web/src/lib/client.ts`); all web routes and components consume the generated client (`R2.1`) with a CI freshness check | - |
 | ~~Audit log has no export or retention knob~~ | **DONE** — `GET /audit/export?from=&to=` streams JSONL (admin, RFC3339/YYYY-MM-DD bounds, oldest-first); `KERN_AUDIT_RETENTION` (default 365d) sweeps `audit_events` in the hourly retention pass | — |
@@ -91,4 +91,4 @@ See [ROADMAP.md](../ROADMAP.md) for the full 36-task ordered backlog (`R1.1`..`R
 2. ~~User management (create/invite/list/role)~~ - **DONE**.
 3. ~~Backup runbook + S3 blob driver~~ - **DONE** (`docs/backups.md`, `internal/blobs/s3.go`).
 4. ~~OpenAPI spec + parity test~~ - **DONE** (`openapi.yaml`, `TestOpenAPIRouteParity`).
-5. **Next:** Execute `ROADMAP.md` starting at `R1.1`, then OIDC (`R7.1`) when ready for enterprise IdP integration.
+5. **Next:** Execute `ROADMAP.md` starting at `R7.2`, then remaining Phase 7/8 tasks.

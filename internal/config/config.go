@@ -30,6 +30,18 @@ type Config struct {
 	// PublicBaseURL.
 	OIDCIssuerURL string
 
+	// Generic OIDC SSO sign-in (R7.1). OIDCSSOIssuer empty disables SSO;
+	// local password login stays enabled as break-glass.
+	OIDCSSOIssuer       string
+	OIDCSSOClientID     string
+	OIDCSSOClientSecret string
+	OIDCSSORedirectURL  string
+	OIDCSSOScopes       []string
+	OIDCSSORoleClaim    string
+	OIDCSSORoleMap      map[string]string
+	OIDCSSODefaultRole  string
+	OIDCSSOJIT          bool
+
 	GitHub          GitHubConfig
 	RunnerJoinToken string
 	RunnerTokenTTL  time.Duration
@@ -75,7 +87,7 @@ type Config struct {
 	// Default false keeps the notify_url-style SSRF guard active.
 	DeployAllowPrivate bool
 	AllowedOrigins     []string
-	DefaultImage         string
+	DefaultImage       string
 	// Arm64Image substitutes DefaultImage for jobs claimed by arm64 runners
 	// (KERN_ARM64_IMAGE). Empty disables substitution.
 	Arm64Image string
@@ -118,19 +130,27 @@ type GitHubConfig struct {
 // Load reads configuration and validates the required values.
 func Load() (*Config, error) {
 	cfg := &Config{
-		Env:               env("KERN_ENV", "development"),
-		HTTPAddr:          env("KERN_HTTP_ADDR", ":8080"),
-		DatabaseURL:       env("KERN_DATABASE_URL", "postgres://kern:kern@localhost:5432/kern?sslmode=disable"),
-		BlobDir:           env("KERN_BLOB_DIR", "/var/lib/kern/blobs"),
-		SessionSecret:     env("KERN_SESSION_SECRET", ""),
-		SecretKey:         []byte(env("KERN_SECRET_KEY", "")),
-		BootstrapEmail:    env("KERN_BOOTSTRAP_EMAIL", ""),
-		BootstrapPass:     env("KERN_BOOTSTRAP_PASSWORD", ""),
-		BootstrapOrg:      env("KERN_BOOTSTRAP_ORG", "kern"),
-		PublicBaseURL:     strings.TrimRight(env("KERN_PUBLIC_URL", "http://localhost:8080"), "/"),
-		PreviewBaseURL:    strings.TrimRight(env("KERN_PREVIEW_URL", ""), "/"),
-		OIDCIssuerKeyFile: env("KERN_OIDC_ISSUER_KEY_FILE", ""),
-		OIDCIssuerURL:     strings.TrimRight(env("KERN_OIDC_ISSUER_URL", ""), "/"),
+		Env:                 env("KERN_ENV", "development"),
+		HTTPAddr:            env("KERN_HTTP_ADDR", ":8080"),
+		DatabaseURL:         env("KERN_DATABASE_URL", "postgres://kern:kern@localhost:5432/kern?sslmode=disable"),
+		BlobDir:             env("KERN_BLOB_DIR", "/var/lib/kern/blobs"),
+		SessionSecret:       env("KERN_SESSION_SECRET", ""),
+		SecretKey:           []byte(env("KERN_SECRET_KEY", "")),
+		BootstrapEmail:      env("KERN_BOOTSTRAP_EMAIL", ""),
+		BootstrapPass:       env("KERN_BOOTSTRAP_PASSWORD", ""),
+		BootstrapOrg:        env("KERN_BOOTSTRAP_ORG", "kern"),
+		PublicBaseURL:       strings.TrimRight(env("KERN_PUBLIC_URL", "http://localhost:8080"), "/"),
+		PreviewBaseURL:      strings.TrimRight(env("KERN_PREVIEW_URL", ""), "/"),
+		OIDCIssuerKeyFile:   env("KERN_OIDC_ISSUER_KEY_FILE", ""),
+		OIDCIssuerURL:       strings.TrimRight(env("KERN_OIDC_ISSUER_URL", ""), "/"),
+		OIDCSSOIssuer:       strings.TrimRight(env("KERN_OIDC_ISSUER", ""), "/"),
+		OIDCSSOClientID:     env("KERN_OIDC_CLIENT_ID", ""),
+		OIDCSSOClientSecret: env("KERN_OIDC_CLIENT_SECRET", ""),
+		OIDCSSORedirectURL:  env("KERN_OIDC_REDIRECT_URL", ""),
+		OIDCSSOScopes:       splitScopes(env("KERN_OIDC_SCOPES", "openid profile email")),
+		OIDCSSORoleClaim:    env("KERN_OIDC_ROLE_CLAIM", "groups"),
+		OIDCSSODefaultRole:  strings.ToLower(env("KERN_OIDC_DEFAULT_ROLE", "member")),
+		OIDCSSOJIT:          boolEnv("KERN_OIDC_JIT", false),
 		GitHub: GitHubConfig{
 			AppID:         env("KERN_GITHUB_APP_ID", ""),
 			PrivateKeyPEM: strings.ReplaceAll(env("KERN_GITHUB_APP_PRIVATE_KEY", ""), `\n`, "\n"),
@@ -206,7 +226,69 @@ func Load() (*Config, error) {
 	if cfg.BootstrapPass == "" {
 		cfg.BootstrapPass = "kern-admin-password"
 	}
+	if err := validateOIDCSSO(cfg); err != nil {
+		return nil, err
+	}
 	return cfg, nil
+}
+
+func validRole(role string) bool {
+	switch role {
+	case "owner", "admin", "member":
+		return true
+	}
+	return false
+}
+
+// validateOIDCSSO validates generic OIDC SSO settings. An empty issuer keeps
+// the feature off and skips validation; a configured issuer requires the
+// client, redirect URL, a valid default role and a valid group:role map.
+func validateOIDCSSO(cfg *Config) error {
+	if strings.TrimSpace(cfg.OIDCSSOIssuer) == "" {
+		return nil
+	}
+	if strings.TrimSpace(cfg.OIDCSSOClientID) == "" {
+		return fmt.Errorf("KERN_OIDC_CLIENT_ID is required when KERN_OIDC_ISSUER is set")
+	}
+	if strings.TrimSpace(cfg.OIDCSSORedirectURL) == "" {
+		return fmt.Errorf("KERN_OIDC_REDIRECT_URL is required when KERN_OIDC_ISSUER is set")
+	}
+	if !validRole(cfg.OIDCSSODefaultRole) {
+		return fmt.Errorf("KERN_OIDC_DEFAULT_ROLE must be owner, admin or member")
+	}
+	roleMap, err := parseRoleMap(os.Getenv("KERN_OIDC_ROLE_MAP"))
+	if err != nil {
+		return fmt.Errorf("KERN_OIDC_ROLE_MAP: %w", err)
+	}
+	cfg.OIDCSSORoleMap = roleMap
+	if strings.TrimSpace(cfg.OIDCSSORoleClaim) == "" {
+		cfg.OIDCSSORoleClaim = "groups"
+	}
+	return nil
+}
+
+func parseRoleMap(raw string) (map[string]string, error) {
+	out := map[string]string{}
+	for _, entry := range strings.Split(raw, ",") {
+		entry = strings.TrimSpace(entry)
+		if entry == "" {
+			continue
+		}
+		i := strings.LastIndex(entry, ":")
+		if i <= 0 || i == len(entry)-1 {
+			return nil, fmt.Errorf("entry %q must be group:role", entry)
+		}
+		group := strings.TrimSpace(entry[:i])
+		role := strings.ToLower(strings.TrimSpace(entry[i+1:]))
+		if group == "" {
+			return nil, fmt.Errorf("entry %q has an empty group", entry)
+		}
+		if !validRole(role) {
+			return nil, fmt.Errorf("entry %q has invalid role %q (want owner, admin or member)", entry, role)
+		}
+		out[group] = role
+	}
+	return out, nil
 }
 
 func env(key, def string) string {
@@ -267,6 +349,24 @@ func splitList(v string) []string {
 		if p = strings.TrimSpace(p); p != "" {
 			out = append(out, p)
 		}
+	}
+	return out
+}
+
+// splitScopes accepts OIDC scope strings in the standard space-separated
+// form (also tolerating commas) and deduplicates entries in order.
+func splitScopes(v string) []string {
+	fields := strings.FieldsFunc(v, func(r rune) bool {
+		return r == ' ' || r == '\t' || r == '\n' || r == '\r' || r == ','
+	})
+	seen := map[string]bool{}
+	out := make([]string, 0, len(fields))
+	for _, f := range fields {
+		if f == "" || seen[f] {
+			continue
+		}
+		seen[f] = true
+		out = append(out, f)
 	}
 	return out
 }

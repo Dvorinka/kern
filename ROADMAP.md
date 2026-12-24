@@ -24,9 +24,9 @@ below in order, verifying each task before marking it `[x]`.
 | Phase 4 | P1 | Performance, parallelism & distributed storage (M6 completion) | 5 (`R4.1`..`R4.5`) | 5/5 | Done |
 | Phase 5 | P1 | Auto-healing, rolling fleet updates & flaky test intelligence | 4 (`R5.1`..`R5.4`) | 4/4 | Done |
 | Phase 6 | P2 | Publishing, releases & deployment engine (M7 completion) | 3 (`R6.1`..`R6.3`) | 3/3 | Done |
-| Phase 7 | P2 | Enterprise auth, multi-org, HA & observability (M8 completion) | 4 (`R7.1`..`R7.4`) | 0/4 | Not started |
+| Phase 7 | P2 | Enterprise auth, multi-org, HA & observability (M8 completion) | 4 (`R7.1`..`R7.4`) | 1/4 | In progress |
 | Phase 8 | P2 | Agentic CI superpowers & `v1.0.0` release gate | 4 (`R8.1`..`R8.4`) | 0/4 | Not started |
-| **Total** | - | - | **36 tasks** | **28/36** | **78%** |
+| **Total** | - | - | **36 tasks** | **29/36** | **81%** |
 
 ## Execution Rules
 
@@ -692,7 +692,7 @@ Closes every remaining tracked gap in [docs/compatibility.md](docs/compatibility
 
 ## Phase 7 (P2) - Enterprise Auth, Multi-Org, HA & Observability (M8 Completion)
 
-### [ ] R7.1 - Generic OIDC / SSO authentication (Priority: P2)
+### [x] R7.1 - Generic OIDC / SSO authentication (Priority: P2)
 - **Depends on:** `R2.1`
 - **Why / Problem:** Local argon2id accounts only (ADR-002) block enterprise adoption. Full design is already scoped in [docs/sso-oidc.md](docs/sso-oidc.md).
 - **Files & Symbols:**
@@ -711,6 +711,7 @@ Closes every remaining tracked gap in [docs/compatibility.md](docs/compatibility
   - Tests against a mock OIDC/JWKS httptest server cover: happy-path PKCE login, state/nonce mismatch rejection, JWKS `kid` rotation, unverified-email link refusal, role precedence, JIT on vs off, and break-glass local login.
   - Run `go test ./migrations -count=1`, `KERN_TEST_DATABASE_URL=... go test -race ./internal/oidc ./internal/store ./internal/api -count=1`, `TestOpenAPIRouteParity`, and `cd apps/web && pnpm test && pnpm build`.
 - **Guardrails / Non-Goals:** SAML, SCIM, and IdP back-channel logout are out of scope for v1.0.0.
+- **Verified:** `go test ./migrations -count=1`; `KERN_TEST_MIGRATIONS_URL="postgres://kern:kern@localhost:5432/kern_test?sslmode=disable" go test ./migrations -count=1`; `KERN_TEST_DATABASE_URL="postgres://kern:kern@localhost:5432/kern_test?sslmode=disable" go test -race ./internal/oidc ./internal/store ./internal/api -count=1`; `go test ./internal/api -run TestOpenAPIRouteParity -count=1`; `go build ./... && go vet ./...`; `KERN_TEST_DATABASE_URL="postgres://kern:kern@localhost:5432/kern_test?sslmode=disable" go test ./... -count=1`; `cd apps/web && pnpm lint --threads=1 && pnpm format:check && pnpm test && pnpm build`; `docsync check --baseline .docsync-baseline.txt`.
 
 ### [ ] R7.2 - Multi-org management API, UI org switcher, and exhaustive isolation test suite (Priority: P2)
 - **Depends on:** `R2.1`, `R1.7`

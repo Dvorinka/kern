@@ -48,7 +48,10 @@ type Server struct {
 	// OIDCIssuer signs job id-token JWTs; nil when KERN_OIDC_ISSUER_KEY_FILE
 	// is unset or invalid, in which case the feature is off.
 	OIDCIssuer *oidc.Issuer
-	limiter    *loginLimiter
+	// OIDCSSO is the generic OIDC SSO client; nil when KERN_OIDC_ISSUER is
+	// empty (SSO off, local password login unaffected).
+	OIDCSSO *oidc.Client
+	limiter *loginLimiter
 	// inviteFlow overrides the GitHub device flow in tests.
 	inviteFlow *github.DeviceFlow
 
@@ -456,16 +459,16 @@ func New(cfg *config.Config, st *store.Store, orch *orchestrator.Orchestrator, b
 		GH:     &github.Resolver{App: app, PAT: github.New(cfg.GitHub.APIBaseURL, cfg.GitHub.StatusToken)},
 		Geo:    geoip.New(cfg.GeoIPURL),
 		ghApps: make(map[uuid.UUID]*github.App), ghRepoApp: make(map[string]uuid.UUID),
-		ghAppStates:   make(map[uuid.UUID]ghAppState),
-		metrics:       newKernMetrics(),
-		webhookQueue:  make(chan webhookTask, 128),
-		stepLogBus:    newLogBus(),
-		jobWakeBus:    newLogBus(),
-		cliAuth:       newCLIAuthStore(),
-		previews:      newPreviewHub(),
-		jobCheckSem:   make(chan struct{}, 8),
-		jobCheckLocks: make(map[uuid.UUID]*jobCheckLock),
-		ghSkipSHA:     make(map[string]time.Time),
+		ghAppStates:     make(map[uuid.UUID]ghAppState),
+		metrics:         newKernMetrics(),
+		webhookQueue:    make(chan webhookTask, 128),
+		stepLogBus:      newLogBus(),
+		jobWakeBus:      newLogBus(),
+		cliAuth:         newCLIAuthStore(),
+		previews:        newPreviewHub(),
+		jobCheckSem:     make(chan struct{}, 8),
+		jobCheckLocks:   make(map[uuid.UUID]*jobCheckLock),
+		ghSkipSHA:       make(map[string]time.Time),
 		deployHealthSem: make(chan struct{}, 4),
 	}
 	s.wireCommitStatus()
@@ -620,6 +623,7 @@ func (s *Server) httpMetrics() gin.HandlerFunc {
 
 func (s *Server) buildRouter() *gin.Engine {
 	s.initOIDCIssuer()
+	s.initOIDCSSO()
 	if s.Cfg.Env == "production" {
 		gin.SetMode(gin.ReleaseMode)
 	}
@@ -635,6 +639,8 @@ func (s *Server) buildRouter() *gin.Engine {
 	r.GET("/.well-known/jwks.json", s.oidcJWKS)
 	r.GET("/api/v1/meta", s.meta)
 	r.POST("/api/v1/auth/login", s.login)
+	r.GET("/api/v1/auth/oidc/login", s.oidcLogin)
+	r.GET("/api/v1/auth/oidc/callback", s.oidcCallback)
 	r.POST("/api/v1/auth/token", s.cliToken)
 	r.POST("/api/v1/auth/cli/start", s.cliAuthStart)
 	r.POST("/api/v1/auth/cli/poll", s.cliAuthPoll)
@@ -1017,12 +1023,24 @@ func (s *Server) ready(c *gin.Context) {
 }
 
 func (s *Server) meta(c *gin.Context) {
+	ssoEnabled := s.OIDCSSO != nil && s.Cfg != nil && strings.TrimSpace(s.Cfg.OIDCSSOIssuer) != ""
+	oidcIssuer, oidcDefaultRole := "", ""
+	oidcJIT := false
+	if ssoEnabled {
+		oidcIssuer = s.Cfg.OIDCSSOIssuer
+		oidcDefaultRole = s.Cfg.OIDCSSODefaultRole
+		oidcJIT = s.Cfg.OIDCSSOJIT
+	}
 	c.JSON(http.StatusOK, gin.H{
 		"name":             "KERN",
 		"version":          version.Version,
 		"env":              s.Cfg.Env,
 		"source_max_bytes": s.Cfg.SourceMaxBytes,
 		// previews=false tells exec clients to fall back to quick tunnels.
-		"previews": s.Cfg.PreviewBaseURL != "",
+		"previews":          s.Cfg.PreviewBaseURL != "",
+		"oidc_enabled":      ssoEnabled,
+		"oidc_issuer":       oidcIssuer,
+		"oidc_default_role": oidcDefaultRole,
+		"oidc_jit":          oidcJIT,
 	})
 }
