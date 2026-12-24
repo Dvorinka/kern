@@ -51,10 +51,13 @@ jobs:
       - name: install pnpm
         run: |
           mkdir -p "$PNPM_HOME" "$pnpm_config_store_dir"
-          if ! command -v pnpm >/dev/null 2>&1; then
-            npm i -g pnpm@12.24.0 --prefix "$PNPM_HOME"
-            echo "$PNPM_HOME/bin" >> "$GITHUB_PATH"
-          fi
+          # Always install the pinned pnpm into PNPM_HOME: the runner image's
+          # node toolset ships an older corepack shim on PATH whose key
+          # verification can fail against the npm registry.
+          npm i -g pnpm@12.24.0 --prefix "$PNPM_HOME"
+          echo "$PNPM_HOME/bin" >> "$GITHUB_PATH"
+          export PATH="$PNPM_HOME/bin:$PATH"
+          command -v pnpm && pnpm --version
       - name: install dependencies
         working-directory: apps/web
         run: pnpm install --frozen-lockfile
