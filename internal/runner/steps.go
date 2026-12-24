@@ -162,6 +162,21 @@ func (e *executor) recordStep(step StepSpec, conclusion, outcome string, outputs
 
 func (e *executor) cmdDir() string { return filepath.Join(e.workRoot(), "cmd") }
 
+// resetCmdFiles clears the file-command targets for a new step directly on
+// the host, then re-creates them writable for the container uid. PATH_LINES
+// is repopulated with the accumulated additions rather than emptied, since
+// it is the only channel the wrapper script has for prepending them.
+func (e *executor) resetCmdFiles() {
+	for _, f := range []string{"GITHUB_ENV", "GITHUB_OUTPUT", "STEP_SUMMARY", "GITHUB_STATE"} {
+		p := filepath.Join(e.cmdDir(), f)
+		_ = os.Remove(p)
+		_ = os.WriteFile(p, nil, 0o666)
+		_ = os.Chmod(p, 0o666)
+	}
+	_ = os.WriteFile(filepath.Join(e.cmdDir(), "PATH_LINES"), []byte(e.enc.pathLines()), 0o666)
+	_ = os.Chmod(filepath.Join(e.cmdDir(), "PATH_LINES"), 0o666)
+}
+
 // runStepUnit runs a whole step unit: the script body (empty for uses steps,
 // which also clears the file-command targets) then the action dispatch.
 func (e *executor) runStepUnit(ctx context.Context, step StepSpec) (string, int, error) {
@@ -185,6 +200,9 @@ func (e *executor) runStepUnit(ctx context.Context, step StepSpec) (string, int,
 		return "cancelled", code, nil
 	}
 	if step.Uses != "" {
+		// File-command targets are reset from Go; a uses step has no script
+		// body, so skip the otherwise-empty docker exec wrapper entirely.
+		e.resetCmdFiles()
 		e.logStep(step, usesStepHeader(step))
 		outcome, code = e.runUsesStep(ctx, step)
 	}
@@ -212,20 +230,8 @@ func (e *executor) runStepBody(ctx context.Context, step StepSpec) (string, int,
 		defer stepCancel()
 	}
 
-	// Clear the file-command targets; the step appends fresh content. They are
-	// then re-created and writable: @actions/core refuses to write a file
-	// command that does not already exist, and job containers run as a
-	// different uid than the runner host. PATH_LINES is repopulated with the
-	// accumulated additions rather than emptied, since it is the only channel
-	// the wrapper script has for prepending them.
-	for _, f := range []string{"GITHUB_ENV", "GITHUB_OUTPUT", "STEP_SUMMARY", "GITHUB_STATE"} {
-		p := filepath.Join(e.cmdDir(), f)
-		_ = os.Remove(p)
-		_ = os.WriteFile(p, nil, 0o666)
-		_ = os.Chmod(p, 0o666)
-	}
-	_ = os.WriteFile(filepath.Join(e.cmdDir(), "PATH_LINES"), []byte(e.enc.pathLines()), 0o666)
-	_ = os.Chmod(filepath.Join(e.cmdDir(), "PATH_LINES"), 0o666)
+	// Clear the file-command targets; the step appends fresh content.
+	e.resetCmdFiles()
 
 	if stepEnv := e.writeStepEnv(step); stepEnv == "" {
 		return "failure", 1, fmt.Errorf("write step env file")

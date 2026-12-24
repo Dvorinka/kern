@@ -103,3 +103,24 @@ uid 1000, `--cap-drop ALL`, `no-new-privileges`, `--read-only`, `/tmp` and
 `/run` as small noexec tmpfs. No docker socket — `runs.image: Dockerfile`
 builds and sock mounts are trusted-tier features. Steps run under
 `bash -eo pipefail`.
+
+## Image pulls and metadata cache
+
+`KERN_RUNNER_PULL_POLICY` controls job and service image pulls:
+
+| Policy | Behaviour |
+| --- | --- |
+| `always` | Always run `docker pull` before use. |
+| `if-not-present` | Pull only when no local copy exists. |
+| `smart` (default) | Digest-pinned (`@sha256:`) refs and semver tags (`v1.2.3`, `1.2.3-alpine`) are treated as immutable and pulled only when missing; mutable tags pull when missing or when the runner's last pull is at least 15 minutes old. |
+
+Image metadata is resolved by image ID (`docker image inspect`), so a
+repushed tag invalidates it automatically. PATH, the uid-1000 home and bash
+presence are memoized in memory and in a bounded JSON cache file under the
+runner work root; only one throwaway `docker run --rm` probe runs
+per new image ID instead of one per unprivileged job. Services still log in
+with throwaway `--config` credential directories and pull/start/health-wait
+in bounded parallel phases, reporting failures in service declaration order.
+Remote action refs are cached for 10 minutes before `git ls-remote` is
+re-run, and job-setup pre-hook fetches run with bounded concurrency 4 before
+pre hooks fire in declaration order.

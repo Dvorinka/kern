@@ -71,6 +71,11 @@ type Config struct {
 	// (KERN_RUNNER_PREPULL, comma-separated) so job pulls hit the local
 	// daemon instead of the registry.
 	Prepull []string
+	// PullPolicy controls when job and service images are pulled
+	// (KERN_RUNNER_PULL_POLICY): always, if-not-present, or smart (default:
+	// if-not-present for digest-pinned and semver refs, 15m TTL for mutable
+	// tags).
+	PullPolicy string
 	// ActionsPreseed lists owner/repo@ref remote actions warmed into the
 	// persistent _actions cache at startup and hourly
 	// (KERN_ACTIONS_PRESEED, comma-separated). Nil means the built-in

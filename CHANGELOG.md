@@ -87,6 +87,16 @@ versions follow [SemVer](https://semver.org/) — minor bumps for features, patc
 
 ### Added
 
+- Added runner image pull control and parallel boot: `KERN_RUNNER_PULL_POLICY`
+  (`always`, `if-not-present`, `smart` default) treats digest/semver refs as
+  immutable and gives mutable tags a 15-minute TTL; image metadata (PATH,
+  uid-1000 home, bash presence) is memoized by content ID in memory and in a
+  bounded JSON cache file so unprivileged jobs skip throwaway
+  `docker run --rm` probes; `uses:` steps reset `/github/cmd/*` directly on
+  the host instead of firing an empty `docker exec`; service pulls/starts/
+  health waits and pre-hook remote action fetches run with bounded errgroup
+  concurrency while failures remain declaration-ordered and service
+  credentials stay isolated in throwaway `--config` dirs.
 - Added GitHub-compatible job OIDC token issuance (`id-token: write`).
   `internal/oidc` loads an explicit RSA (RS256) or P-256 EC (ES256) PEM key
   from `KERN_OIDC_ISSUER_KEY_FILE` (empty disables cleanly with a clear log,

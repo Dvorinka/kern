@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"go.uber.org/zap"
+	"golang.org/x/sync/errgroup"
 )
 
 // serviceBridgeJob reports whether a privileged job rides the per-job
@@ -113,54 +114,99 @@ func (e *executor) startServices(ctx context.Context) error {
 		e.serviceLogPump(streamCtx)
 	}()
 	net := e.serviceNet()
-	// Pull service images concurrently (#372) — each pull carries its own
-	// throwaway --config credential dir, so registry logins never touch the
-	// daemon's config.json and stay safe in parallel. Starts keep their
-	// order because the port-lock retry path sweeps shared state.
-	var pullWG sync.WaitGroup
-	pullErrs := make(chan error, len(e.claim.Job.Services))
-	for _, svc := range e.claim.Job.Services {
-		pullWG.Add(1)
-		go func(svc ClaimService) {
-			defer pullWG.Done()
+	const bootConcurrency = 4
+	// Pull, start and health-wait each run in bounded parallel phases.
+	// Failures are collected per service and reported in declaration order
+	// so concurrent startup stays deterministic. Each service pull keeps its
+	// own throwaway --config credential dir, so registry logins never touch
+	// the daemon's config.json.
+	services := e.claim.Job.Services
+	pullErrs := make([]error, len(services))
+	var pullGroup errgroup.Group
+	pullGroup.SetLimit(bootConcurrency)
+	for i, svc := range services {
+		i, svc := i, svc
+		pullGroup.Go(func() error {
 			if err := e.pullService(ctx, svc); err != nil {
-				pullErrs <- fmt.Errorf("service %s: %w", svc.Name, err)
+				pullErrs[i] = fmt.Errorf("service %s: %w", svc.Name, err)
 			}
-		}(svc)
+			return nil
+		})
 	}
-	pullWG.Wait()
-	close(pullErrs)
-	for err := range pullErrs {
+	_ = pullGroup.Wait()
+	if err := firstServiceError(pullErrs); err != nil {
 		return err
 	}
-	for _, svc := range e.claim.Job.Services {
-		if err := e.startService(ctx, net, svc); err != nil {
-			if isPortBindErr(err) && e.sweepOrphans != nil {
+
+	startErrs := make([]error, len(services))
+	var startGroup errgroup.Group
+	startGroup.SetLimit(bootConcurrency)
+	for i, svc := range services {
+		i, svc := i, svc
+		startGroup.Go(func() error {
+			err := e.startService(ctx, net, svc)
+			if err != nil && isPortBindErr(err) && e.sweepOrphans != nil {
 				// The port lock only serializes kern jobs on this runner;
 				// a foreign process or a sweep-missed orphan can still hold
 				// the bind. Clear our partial containers, sweep once more
 				// and retry the service before failing the job.
+				e.svcSweepMu.Lock()
 				e.sweepOrphans(ctx)
+				e.svcSweepMu.Unlock()
 				e.removeServiceContainers(ctx, svc)
 				if err2 := e.startService(ctx, net, svc); err2 != nil {
-					return fmt.Errorf("service %s: %w", svc.Name, err2)
+					startErrs[i] = fmt.Errorf("service %s: %w", svc.Name, err2)
+					return nil
 				}
-				e.streamServiceLogs(streamCtx, svc)
-				continue
+			} else if err != nil {
+				startErrs[i] = fmt.Errorf("service %s: %w", svc.Name, err)
+				return nil
 			}
-			return fmt.Errorf("service %s: %w", svc.Name, err)
-		}
-		e.streamServiceLogs(streamCtx, svc)
+			e.streamServiceLogs(streamCtx, svc)
+			return nil
+		})
 	}
-	for _, svc := range e.claim.Job.Services {
-		if err := e.waitServiceHealthy(ctx, svc); err != nil {
-			return fmt.Errorf("service %s: %w", svc.Name, err)
+	_ = startGroup.Wait()
+	if err := firstServiceError(startErrs); err != nil {
+		return err
+	}
+
+	healthErrs := make([]error, len(services))
+	var healthGroup errgroup.Group
+	healthGroup.SetLimit(bootConcurrency)
+	for i, svc := range services {
+		i, svc := i, svc
+		healthGroup.Go(func() error {
+			if err := e.waitServiceHealthy(ctx, svc); err != nil {
+				healthErrs[i] = fmt.Errorf("service %s: %w", svc.Name, err)
+			}
+			return nil
+		})
+	}
+	_ = healthGroup.Wait()
+	return firstServiceError(healthErrs)
+}
+
+// firstServiceError returns the first failure in service declaration order.
+func firstServiceError(errs []error) error {
+	for _, err := range errs {
+		if err != nil {
+			return err
 		}
 	}
 	return nil
 }
 
 func (e *executor) pullService(ctx context.Context, svc ClaimService) error {
+	policy := NormalizePullPolicy(e.cfg.PullPolicy)
+	exists := false
+	if policy != PullPolicyAlways {
+		exists = e.imageExists(ctx, svc.Image)
+	}
+	if !imagePullNeeded(policy, svc.Image, exists, lastImagePull(svc.Image), time.Now()) {
+		recordImageUse(e.cfg.WorkRoot, svc.Image)
+		return nil
+	}
 	var pullArgs []string
 	if svc.Credentials != nil && svc.Credentials.Username != "" {
 		cfgDir, cleanup, err := e.registryLogin(ctx, svc.Image, svc.Credentials.Username, svc.Credentials.Password)
@@ -170,16 +216,11 @@ func (e *executor) pullService(ctx context.Context, svc ClaimService) error {
 		defer cleanup()
 		pullArgs = append(pullArgs, "--config", cfgDir)
 	}
-	// Digest-pinned service images are immutable — skip the pull when a
-	// local copy exists (#372), same policy as the job image.
-	if strings.Contains(svc.Image, "@sha256:") && e.imageExists(ctx, svc.Image) {
-		recordImageUse(e.cfg.WorkRoot, svc.Image)
-		return nil
-	}
 	pullArgs = append(pullArgs, "pull", "-q", svc.Image)
 	if err := e.docker(ctx, pullArgs...); err != nil {
 		return err
 	}
+	markImagePulled(svc.Image, time.Now())
 	recordImageUse(e.cfg.WorkRoot, svc.Image)
 	return nil
 }
@@ -389,7 +430,9 @@ func (e *executor) startPortForwards(ctx context.Context, svc ClaimService) erro
 		if err != nil {
 			return fmt.Errorf("port forward %s→%s: %s", m[0], m[1], tailStr(string(out), 300))
 		}
+		e.svcForwardMu.Lock()
 		e.svcForwarders = append(e.svcForwarders, name)
+		e.svcForwardMu.Unlock()
 	}
 	return nil
 }

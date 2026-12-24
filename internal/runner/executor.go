@@ -184,7 +184,11 @@ type executor struct {
 	// create. The jobEnv PATH override must preserve it — toolchain images
 	// like golang: add /usr/local/go/bin on top of the base list.
 	imagePath string
-	enc       *envBuilder
+	// imageInspectFn / imageProbeFn stub Docker metadata lookup and the
+	// one-time throwaway metadata probe in tests.
+	imageInspectFn func(context.Context, string) (string, string, error)
+	imageProbeFn   func(context.Context, string) (imageProbeResult, error)
+	enc            *envBuilder
 	// stepEnvExtra holds the multi-line vars docker's env-file cannot carry;
 	// set per step by writeStepEnv and passed as -e args.
 	stepEnvExtra map[string]string
@@ -221,9 +225,11 @@ type executor struct {
 	scriptSeq         int               // unique script filenames across composite sub-steps
 	sumBuf            bytes.Buffer      // composite sub-step summaries, folded into the parent step
 	actionDirs        map[string]string // remote actions fetched this job, keyed by owner__repo__ref
-	actionCachePruned bool              // persistent action cache swept once per job
-	builtActionImages []string          // Dockerfile action images built during this job, removed in cleanup
-	exprCtx           map[string]any    // composite sub-step interpolation context; nil = runnerContext()
+	actionMu          sync.Mutex
+	actionKeyLocks    map[string]*sync.Mutex
+	actionCachePruned atomic.Bool    // persistent action cache swept once per job
+	builtActionImages []string       // Dockerfile action images built during this job, removed in cleanup
+	exprCtx           map[string]any // composite sub-step interpolation context; nil = runnerContext()
 
 	postHooks []*actionHook          // post stack: armed lazily, popped LIFO
 	postByKey map[string]*actionHook // dedup between pre-time and main-time arms
@@ -252,6 +258,9 @@ type executor struct {
 	// host:container service remaps on bridge jobs; stopServices removes
 	// them alongside the service containers.
 	svcForwarders []string
+	svcForwardMu  sync.Mutex
+	// svcSweepMu serializes orphan sweeps during parallel service starts.
+	svcSweepMu sync.Mutex
 
 	// sweepOrphans removes kern-svc-*/kern-job-* containers leaked by dead
 	// jobs before this job binds host ports; wired by the agent so the
@@ -460,7 +469,7 @@ func (e *executor) prepare(ctx context.Context) error {
 	// Steps run as jobUID but checkout ran as the runner user; hand the
 	// workspace over so steps can write inside it (node_modules, dist).
 	chownTree(filepath.Join(e.workRoot(), "workspace"), jobUID)
-	if err := e.pull(ctx); err != nil {
+	if err := e.pullImage(ctx); err != nil {
 		e.goStop()
 		return fmt.Errorf("pull image: %w", err)
 	}
@@ -628,82 +637,41 @@ func (e *executor) docker(ctx context.Context, args ...string) error {
 }
 
 func (e *executor) pull(ctx context.Context) error {
+	return e.pullImage(ctx)
+}
+
+func (e *executor) pullImage(ctx context.Context) error {
 	if _, err := exec.LookPath("docker"); err != nil {
 		return fmt.Errorf("docker binary not found on runner host")
 	}
-	// Digest-pinned refs are immutable — a local copy is definitionally
-	// fresh, so skip the registry round-trip entirely (#372). Mutable
-	// tags still pull to pick up repushed images.
-	if strings.Contains(e.claim.Job.Image, "@sha256:") && e.imageExists(ctx, e.claim.Job.Image) {
+	image := e.claim.Job.Image
+	policy := NormalizePullPolicy(e.cfg.PullPolicy)
+	exists := false
+	if policy != PullPolicyAlways {
+		exists = e.imageExists(ctx, image)
+	}
+	if !imagePullNeeded(policy, image, exists, lastImagePull(image), time.Now()) {
+		recordImageUse(e.cfg.WorkRoot, image)
 		return nil
 	}
-	if err := e.docker(ctx, "pull", "-q", e.claim.Job.Image); err != nil {
+	if err := e.docker(ctx, "pull", "-q", image); err != nil {
 		// A registry hiccup or an unauthenticated private ref must not kill a
 		// job whose image is already on the host; the daemon resolves the local
 		// tag when create runs. Only a genuinely absent image fails the job.
-		if !e.imageExists(ctx, e.claim.Job.Image) {
+		if !exists && !e.imageExists(ctx, image) {
 			return err
 		}
 		e.log.Warn("image pull failed; using the locally cached image",
-			zap.String("image", e.claim.Job.Image), zap.Error(err))
+			zap.String("image", image), zap.Error(err))
+	} else {
+		markImagePulled(image, time.Now())
 	}
-	recordImageUse(e.cfg.WorkRoot, e.claim.Job.Image)
+	recordImageUse(e.cfg.WorkRoot, image)
 	return nil
 }
 
 func (e *executor) imageExists(ctx context.Context, image string) bool {
 	return exec.CommandContext(ctx, "docker", "image", "inspect", image).Run() == nil
-}
-
-// imageEnvPath reads the PATH baked into the job image's config env.
-// "" when the image declares none or the probe fails — callers fall back
-// to the standard list.
-func (e *executor) imageEnvPath(ctx context.Context) string {
-	out, err := exec.CommandContext(ctx, "docker", "image", "inspect",
-		"--format", "{{range .Config.Env}}{{println .}}{{end}}",
-		e.claim.Job.Image).Output()
-	if err != nil {
-		return ""
-	}
-	for _, kv := range strings.Split(string(out), "\n") {
-		if v, ok := strings.CutPrefix(kv, "PATH="); ok {
-			return v
-		}
-	}
-	return ""
-}
-
-// imageHomeCache memoizes imageUserHome across jobs on this runner —
-// an image's uid-1000 home is fixed per tag fetch, and the throwaway
-// `docker run --rm` probe cost a container lifecycle on every job (#372).
-// Keyed by image ref; a repushed tag re-probes on runner restart, an
-// acceptable staleness bound.
-var imageHomeCache sync.Map // image ref -> uid-1000 home ("" = none)
-
-// imageUserHome reports the home directory of uid 1000 in the job image's
-// /etc/passwd — what getpwuid(3) returns inside the container. JVM tools
-// (Gradle, Maven, Java itself) resolve user.home this way and ignore $HOME.
-// Returns "" when the image has no uid-1000 entry or the probe fails; the
-// caller then skips the extra home mount.
-func (e *executor) imageUserHome(ctx context.Context) string {
-	if home, ok := imageHomeCache.Load(e.claim.Job.Image); ok {
-		return home.(string)
-	}
-	out, err := exec.CommandContext(ctx, "docker", "run", "--rm", "--network", "none",
-		"--entrypoint", "sh", e.claim.Job.Image, "-c",
-		`awk -F: '$3==1000 {print $6; exit}' /etc/passwd 2>/dev/null || true`).Output()
-	if err != nil {
-		return ""
-	}
-	home := strings.TrimSpace(string(out))
-	// Only /home/<name> paths are mount targets — anything else (/, /etc,
-	// a missing entry) skips the extra mount rather than shadowing system
-	// directories in the job container.
-	if !strings.HasPrefix(home, "/home/") || strings.ContainsAny(home, " \t\n\r") {
-		home = ""
-	}
-	imageHomeCache.Store(e.claim.Job.Image, home)
-	return home
 }
 
 // startContainer creates and starts the idle job container.
@@ -714,6 +682,7 @@ func (e *executor) startContainer(ctx context.Context) error {
 	if e.privileged() {
 		e.ensureBuildxBuilder(ctx)
 	}
+	meta := e.imageMetadata(ctx)
 	workRoot := e.workRoot()
 	// GITHUB_EVENT_PATH: third-party actions read github.event.* from this
 	// file. A write failure degrades to today's behaviour (no payload), so
@@ -807,8 +776,8 @@ func (e *executor) startContainer(ctx context.Context) error {
 		// via getpwuid — not $HOME — so they would write into the image's
 		// own home (e.g. ~/.gradle) and fail. Give uid 1000's passwd home
 		// the same writable per-job home volume.
-		if home := e.imageUserHome(ctx); home != "" && home != containerActionHome {
-			args = append(args, "-v", filepath.Join(workRoot, "home")+":"+home)
+		if meta.Home != "" && meta.Home != containerActionHome {
+			args = append(args, "-v", filepath.Join(workRoot, "home")+":"+meta.Home)
 		}
 	}
 	// Pre-provisioned Android SDK (ops-installed under WorkRoot/_android-sdk
@@ -826,7 +795,7 @@ func (e *executor) startContainer(ctx context.Context) error {
 	if eventPath != "" {
 		args = append(args, "-v", eventPath+":"+containerEventPath+":ro")
 	}
-	e.imagePath = e.imageEnvPath(ctx)
+	e.imagePath = meta.Path
 	args = append(args, e.dockerEnvArgs()...)
 	if e.egressRestricted() {
 		for k, v := range e.egressEnv() {
@@ -869,10 +838,9 @@ func (e *executor) startContainer(ctx context.Context) error {
 		e.enc.persistKV("KERN_JOB_CONTAINER_ID", id)
 		e.enc.persistKV("KERN_JOB_CONTAINER", e.container)
 	}
-	e.shell = "/bin/bash"
-	if exec.CommandContext(ctx, "docker", "exec", e.container,
-		"sh", "-c", "command -v bash >/dev/null").Run() != nil {
-		e.shell = "/bin/sh"
+	e.shell = "/bin/sh"
+	if meta.HasBash {
+		e.shell = "/bin/bash"
 	}
 	if e.privileged() {
 		// Steps run as root; `sudo` only needs to pass the command through.

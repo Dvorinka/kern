@@ -873,6 +873,7 @@ func (a *Agent) prepull(ctx context.Context) {
 			a.log.Warn("prepull failed", zap.String("image", image), zap.String("docker", tailStr(string(out), 200)))
 			continue
 		}
+		markImagePulled(image, time.Now())
 		recordImageUse(a.cfg.WorkRoot, image)
 		a.log.Info("prepull: image ready", zap.String("image", image))
 	}
