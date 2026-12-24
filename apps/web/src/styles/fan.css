@@ -2270,6 +2270,41 @@
 .recorder-title .legend {
 	color: var(--stage-dim);
 }
+.recorder-view-toggle {
+	display: inline-flex;
+	align-items: center;
+	gap: 2px;
+	padding: 2px;
+	border: 1px solid var(--stage-line);
+	border-radius: 999px;
+	background: var(--stage);
+}
+.recorder-view-toggle button {
+	appearance: none;
+	border: 0;
+	border-radius: 999px;
+	padding: 3px 10px;
+	background: transparent;
+	color: var(--stage-dim);
+	font: inherit;
+	font-size: 11px;
+	font-weight: 600;
+	cursor: pointer;
+	transition:
+		background 140ms var(--ease-out),
+		color 140ms var(--ease-out);
+}
+.recorder-view-toggle button:hover {
+	color: var(--stage-text);
+}
+.recorder-view-toggle button.on {
+	background: var(--stage-line);
+	color: var(--stage-text);
+}
+.recorder-view-toggle button:focus-visible {
+	outline: 2px solid var(--live);
+	outline-offset: 1px;
+}
 .recorder-head-acts {
 	display: flex;
 	align-items: center;
@@ -4509,6 +4544,9 @@
 	.fan-skip-link {
 		transition: none;
 	}
+	.recorder-view-toggle button {
+		transition: none;
+	}
 }
 
 /* ---------- Responsive breakpoints ---------- */
@@ -4636,6 +4674,13 @@
 }
 
 @media (max-width: 560px) {
+	.recorder-title {
+		gap: 6px 8px;
+	}
+	.recorder-view-toggle button {
+		padding: 3px 8px;
+		font-size: 10.5px;
+	}
 	.dispatch-marks {
 		gap: 3px;
 		height: 92px;

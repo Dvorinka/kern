@@ -29,6 +29,7 @@ import type { Annotation, Deployment, Job, Step } from "../lib/types";
 import { useAuth } from "../lib/auth";
 import { LogView } from "../components/log-view";
 import { FanTrace } from "../components/fan/trace";
+import { RunGantt } from "../components/gantt";
 import { KindLegend, ProjectTile, RunGlyph, StateNode, Swatch } from "../components/fan/marks";
 import { CopyButton } from "../components/fan/dialog";
 import { TestsPanel } from "../components/tests-panel";
@@ -45,6 +46,7 @@ export function RunDetailPage() {
 	const [params, setParams] = useSearchParams();
 	const logRef = useRef<HTMLHeadingElement>(null);
 	const [consoleTab, setConsoleTab] = useState<ConsoleTab>("logs");
+	const [traceView, setTraceView] = useState<"trace" | "gantt">("trace");
 	const [share, setShare] = useState<number | null>(null);
 	const [focusErrorSeq, setFocusErrorSeq] = useState(0);
 	const [diagCopied, setDiagCopied] = useState(false);
@@ -458,20 +460,57 @@ export function RunDetailPage() {
 						<div className="recorder-trace">
 							<div className="recorder-title">
 								<h2>Timeline</h2>
+								<div className="recorder-view-toggle" role="group" aria-label="Timeline view">
+									<button
+										type="button"
+										className={traceView === "trace" ? "on" : ""}
+										aria-pressed={traceView === "trace"}
+										onClick={() => setTraceView("trace")}
+									>
+										Trace
+									</button>
+									<button
+										type="button"
+										className={traceView === "gantt" ? "on" : ""}
+										aria-pressed={traceView === "gantt"}
+										onClick={() => setTraceView("gantt")}
+										title="Phase timing and critical path view"
+									>
+										Gantt
+									</button>
+								</div>
 								<KindLegend tone="stage" />
 							</div>
-							<FanTrace
-								key={run.id}
-								run={run}
-								jobs={jobs}
-								selectedJob={selectedJob}
-								runners={runnerNames}
-								pickTime={share}
-								onPick={(j, s, stepNum) => {
-									pick(j, s, stepNum);
-									setConsoleTab("logs");
-								}}
-							/>
+							{traceView === "trace" ? (
+								<FanTrace
+									key={run.id}
+									run={run}
+									jobs={jobs}
+									selectedJob={selectedJob}
+									runners={runnerNames}
+									pickTime={share}
+									onPick={(j, s, stepNum) => {
+										pick(j, s, stepNum);
+										setConsoleTab("logs");
+									}}
+								/>
+							) : (
+								<RunGantt
+									key={run.id}
+									run={run}
+									jobs={jobs}
+									runners={runnerNames}
+									onPickJob={(jobID) => {
+										const j = jobs.find(
+											(x) => x.id === jobID || x.job_key === jobID || x.key === jobID,
+										);
+										if (j) {
+											pick(j, null, null);
+											setConsoleTab("logs");
+										}
+									}}
+								/>
+							)}
 							<button type="button" className="recorder-jump" onClick={focusLog}>
 								Open {selectedJob.name} log <ArrowDown size={14} aria-hidden="true" />
 							</button>

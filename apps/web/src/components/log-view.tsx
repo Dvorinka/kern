@@ -398,33 +398,47 @@ export function LogView({
 					className="r"
 					style={{ display: "flex", gap: 6, alignItems: "center", flexWrap: "wrap" }}
 				>
-					<button className={cn("lchip", lvl === "" && "on")} onClick={() => setLvl("")}>
+					<button
+						type="button"
+						className={cn("lchip", lvl === "" && "on")}
+						aria-pressed={lvl === ""}
+						onClick={() => setLvl("")}
+					>
 						All
 					</button>
 					{counts.err > 0 && (
 						<button
+							type="button"
 							className={cn("lchip", lvl === "err" && "on")}
+							aria-pressed={lvl === "err"}
+							aria-label={`Filter errors (${counts.err})`}
 							onClick={() => setLvl(lvl === "err" ? "" : "err")}
 						>
-							<i className="e-dot" />
+							<i className="e-dot" aria-hidden="true" />
 							Errors <span className="c">{counts.err}</span>
 						</button>
 					)}
 					{counts.warn > 0 && (
 						<button
+							type="button"
 							className={cn("lchip", lvl === "warn" && "on")}
+							aria-pressed={lvl === "warn"}
+							aria-label={`Filter warnings (${counts.warn})`}
 							onClick={() => setLvl(lvl === "warn" ? "" : "warn")}
 						>
-							<i className="w-dot" />
+							<i className="w-dot" aria-hidden="true" />
 							Warn <span className="c">{counts.warn}</span>
 						</button>
 					)}
 					{counts.cmd > 0 && (
 						<button
+							type="button"
 							className={cn("lchip", lvl === "cmd" && "on")}
+							aria-pressed={lvl === "cmd"}
+							aria-label={`Filter commands (${counts.cmd})`}
 							onClick={() => setLvl(lvl === "cmd" ? "" : "cmd")}
 						>
-							<i className="c-dot" />
+							<i className="c-dot" aria-hidden="true" />
 							Cmds <span className="c">{counts.cmd}</span>
 						</button>
 					)}
@@ -436,6 +450,7 @@ export function LogView({
 							stroke="currentColor"
 							strokeWidth="2"
 							viewBox="0 0 24 24"
+							aria-hidden="true"
 						>
 							<circle cx="11" cy="11" r="7" />
 							<path d="M21 21l-4-4" />
@@ -443,33 +458,88 @@ export function LogView({
 						<input
 							value={q}
 							onChange={(e) => setQ(e.target.value)}
-							placeholder="filter…"
+							placeholder="filter..."
 							aria-label="Filter log lines"
+							type="search"
 						/>
-						{q && <span className="n">{shown.length}</span>}
+						{q && (
+							<span className="n" aria-label={`${shown.length} matching lines`}>
+								{shown.length}
+							</span>
+						)}
 					</label>
-					<button onClick={copyAll}>{copied ? "Copied" : "Copy"}</button>
-					<button onClick={download}>Save</button>
-					<button className={cn(wrap && "on")} onClick={() => setWrap((w) => !w)}>
+					<button
+						type="button"
+						onClick={copyAll}
+						aria-label={copied ? "Log copied to clipboard" : "Copy entire log"}
+					>
+						{copied ? "Copied" : "Copy"}
+					</button>
+					<button type="button" onClick={download} aria-label="Download log as file">
+						Save
+					</button>
+					<button
+						type="button"
+						className={cn(wrap && "on")}
+						aria-pressed={wrap}
+						aria-label="Toggle line wrapping"
+						onClick={() => setWrap((w) => !w)}
+					>
 						Wrap
 					</button>
-					<button className={cn(follow && !filtering && "on")} onClick={() => setFollow((f) => !f)}>
+					<button
+						type="button"
+						className={cn(follow && !filtering && "on")}
+						aria-pressed={follow && !filtering}
+						aria-label="Toggle auto-scroll to latest"
+						onClick={() => setFollow((f) => !f)}
+					>
 						Follow
 					</button>
 				</span>
 			</div>
 			{trunc && (
 				<div className="ltrunc" style={{ padding: "4px 10px", color: "#a80", fontSize: 12 }}>
-					log truncated — showing {trunc.next.toLocaleString()} of {trunc.size.toLocaleString()}{" "}
+					log truncated - showing {trunc.next.toLocaleString()} of {trunc.size.toLocaleString()}{" "}
 					bytes{" "}
-					<button onClick={loadMore} style={{ marginLeft: 8 }}>
+					<button
+						type="button"
+						onClick={loadMore}
+						style={{ marginLeft: 8 }}
+						aria-label="Load next page of log output"
+					>
 						load more
 					</button>
 				</div>
 			)}
+			<p className="sr-only" aria-live="polite">
+				{copied
+					? "Log copied to clipboard"
+					: filtering
+						? `${shown.length} of ${parsed.length} lines shown`
+						: `Log loaded: ${parsed.length} lines${counts.err ? `, ${counts.err} errors` : ""}`}
+			</p>
 			<div
 				className={cn("log", !wrap && "raw")}
 				ref={logRef}
+				role="log"
+				aria-label={`Log output for ${header ?? "step"}`}
+				tabIndex={0}
+				onKeyDown={(e) => {
+					if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+						e.preventDefault();
+						const dir = e.key === "ArrowDown" ? 1 : -1;
+						const cur = selLine ?? (dir > 0 ? 0 : parsed.length + 1);
+						const next = Math.max(1, Math.min(parsed.length, cur + dir));
+						setSelLine(next);
+						setFollow(false);
+						requestAnimationFrame(() => {
+							logRef.current
+								?.querySelector(`#L${CSS.escape(String(next))}`)
+								?.scrollIntoView({ block: "center" });
+						});
+					}
+				}}
 				onScroll={(e) => {
 					const el = e.currentTarget;
 					const d = el.scrollHeight - el.scrollTop - el.clientHeight;
@@ -571,7 +641,9 @@ export function LogView({
 				)}
 				{away && !filtering && (
 					<button
+						type="button"
 						className="jump"
+						aria-label="Scroll to latest log output"
 						onClick={() => {
 							setFollow(true);
 							const el = logRef.current;

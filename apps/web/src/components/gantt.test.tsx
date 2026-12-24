@@ -1,5 +1,5 @@
-import { render, screen } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
+import { render, screen, fireEvent } from "@testing-library/react";
+import { describe, expect, it, vi } from "vitest";
 import { RunGantt } from "./gantt";
 import type { Job, Run } from "../lib/types";
 
@@ -132,5 +132,35 @@ describe("RunGantt phase rendering", () => {
 		// The critical path chain covers both jobs (build -> test).
 		const critBars = document.querySelectorAll(".bar.crit");
 		expect(critBars.length).toBeGreaterThan(0);
+	});
+
+	it("calls onPickJob when a lane label is clicked", () => {
+		const job = makeJob();
+		const run = makeRun();
+		const onPickJob = vi.fn();
+		render(<RunGantt run={run} jobs={[job]} runners={runners} onPickJob={onPickJob} />);
+
+		const lane = screen.getByRole("button", { name: /build/ });
+		fireEvent.click(lane);
+		expect(onPickJob).toHaveBeenCalledWith("job-1");
+	});
+
+	it("calls onPickJob on Enter keypress for keyboard users", () => {
+		const job = makeJob();
+		const run = makeRun();
+		const onPickJob = vi.fn();
+		render(<RunGantt run={run} jobs={[job]} runners={runners} onPickJob={onPickJob} />);
+
+		const lane = screen.getByRole("button", { name: /build/ });
+		fireEvent.keyDown(lane, { key: "Enter" });
+		expect(onPickJob).toHaveBeenCalledWith("job-1");
+	});
+
+	it("lanes are not interactive when onPickJob is absent", () => {
+		const job = makeJob();
+		const run = makeRun();
+		render(<RunGantt run={run} jobs={[job]} runners={runners} />);
+
+		expect(screen.queryByRole("button", { name: /build/ })).not.toBeInTheDocument();
 	});
 });

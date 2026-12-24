@@ -129,6 +129,18 @@
 	letter-spacing: -0.02em;
 }
 
+.sr-only {
+	position: absolute;
+	width: 1px;
+	height: 1px;
+	padding: 0;
+	margin: -1px;
+	overflow: hidden;
+	clip: rect(0, 0, 0, 0);
+	white-space: nowrap;
+	border: 0;
+}
+
 html,
 body,
 #root {
@@ -749,6 +761,10 @@ select.fsel {
 	overflow: auto;
 	flex: 1;
 	max-height: 460px;
+}
+.log:focus-visible {
+	outline: 2px solid var(--live);
+	outline-offset: -2px;
 }
 .log .l {
 	display: flex;
