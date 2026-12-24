@@ -79,7 +79,12 @@ func (s *Store) ClaimJob(ctx context.Context, runnerID uuid.UUID, lease time.Dur
 	}
 	err = tx.QueryRow(ctx, `
 		WITH me AS (
-			SELECT * FROM runners WHERE id = $1
+			SELECT r.*,
+				btrim(COALESCE(s.settings->>'min_runner_version', '')) AS min_runner_version,
+				COALESCE(s.settings->>'quarantine_dev_runners', 'off') = 'on' AS quarantine_dev
+			FROM runners r
+			LEFT JOIN orgs s ON s.id = r.org_id
+			WHERE r.id = $1
 		), fleet AS MATERIALIZED (
 			-- Per-runner in-progress counts, computed once per claim instead of
 			-- once per (candidate job × peer runner) pair in the yield check.
@@ -94,7 +99,24 @@ func (s *Store) ClaimJob(ctx context.Context, runnerID uuid.UUID, lease time.Dur
 				     THEN GREATEST(0, LEAST(100, (r.mem_used_bytes::float8 / r.memory_bytes::float8) * 100.0))
 				     ELSE NULL END AS mem_pct,
 				(SELECT count(*) FROM jobs a
-				 WHERE a.runner_id = r.id AND a.status = 'in_progress') AS load
+				 WHERE a.runner_id = r.id AND a.status = 'in_progress') AS load,
+				-- Version policy (R5.1): compliant means at least
+				-- min_runner_version when configured and not a
+				-- quarantined dev stamp.
+				(CASE
+					WHEN me.min_runner_version !~ '^v?[0-9]+\.[0-9]+\.[0-9]+' THEN true
+					WHEN r.version !~ '^v?[0-9]+\.[0-9]+\.[0-9]+' THEN false
+					ELSE (
+						(regexp_match(r.version, '^v?([0-9]+)\.([0-9]+)\.([0-9]+)'))[1]::bigint * 1000000
+					  + (regexp_match(r.version, '^v?([0-9]+)\.([0-9]+)\.([0-9]+)'))[2]::bigint * 1000
+					  + (regexp_match(r.version, '^v?([0-9]+)\.([0-9]+)\.([0-9]+)'))[3]::bigint
+					) >= (
+						(regexp_match(me.min_runner_version, '^v?([0-9]+)\.([0-9]+)\.([0-9]+)'))[1]::bigint * 1000000
+					  + (regexp_match(me.min_runner_version, '^v?([0-9]+)\.([0-9]+)\.([0-9]+)'))[2]::bigint * 1000
+					  + (regexp_match(me.min_runner_version, '^v?([0-9]+)\.([0-9]+)\.([0-9]+)'))[3]::bigint
+					)
+				END
+				AND (NOT me.quarantine_dev OR lower(btrim(r.version)) <> 'dev')) AS compliant
 			FROM runners r, me
 			WHERE r.org_id = me.org_id
 			  AND r.status = 'online'
@@ -243,6 +265,21 @@ func (s *Store) ClaimJob(ctx context.Context, runnerID uuid.UUID, lease time.Dur
 					WHERE h.claims_paused = ''
 					  AND 'kern-docker' = ANY(h.labels)
 					  AND j.runs_on <@ h.eff_labels
+				)
+			  )
+			  -- Version quarantine (R5.1): a non-compliant or dev runner may
+			  -- claim only when no compliant peer covers the job's labels.
+			  -- If every eligible runner is non-compliant the job still runs
+			  -- (fallback only when zero compliant peers exist).
+			  AND (
+				me_f.compliant
+				OR NOT EXISTS (
+					SELECT 1 FROM fleet o
+					WHERE o.id <> me_f.id
+					  AND o.compliant
+					  AND o.claims_paused = ''
+					  AND j.runs_on <@ o.eff_labels
+					  AND (o.executor <> 'host' OR r.trust_level NOT IN ('fork', 'pull_request'))
 				)
 			  )
 			  -- Retry anti-affinity (#332): a job whose last attempt ran on
@@ -488,42 +525,64 @@ func (s *Store) Heartbeat(ctx context.Context, runnerID uuid.UUID, m HostMetrics
 	if m.MissingTools != nil {
 		missingTools = *m.MissingTools
 	}
+	// A runner that finished a rolling update releases its pool lock and
+	// resumes claiming as soon as its healthy heartbeat reports the target
+	// version (R5.1).
+	var clearedUpdate bool
 	var orgID uuid.UUID
 	var oldPaused, newPaused string
 	err := s.pool.QueryRow(ctx, `
 		WITH prev AS (
-			SELECT id, org_id, claims_paused FROM runners WHERE id = $1
+			SELECT id, org_id, claims_paused, version AS old_version,
+			       update_state AS old_update_state, update_target_version
+			FROM runners WHERE id = $1
+		), incoming AS (
+			SELECT prev.*,
+			       COALESCE(NULLIF($5, ''), prev.old_version) AS new_version,
+			       (prev.old_update_state <> ''
+			        AND COALESCE(NULLIF($5, ''), prev.old_version) <> ''
+			        AND regexp_replace(COALESCE(NULLIF($5, ''), prev.old_version), '^v', '')
+			            = regexp_replace(prev.update_target_version, '^v', '')) AS matched
+			FROM prev
 		), updated AS (
 			UPDATE runners r SET last_heartbeat_at = now(),
-				status = CASE WHEN draining THEN 'draining' ELSE 'online' END,
+				version = incoming.new_version,
+				draining = CASE WHEN incoming.matched THEN false ELSE r.draining END,
+				status = CASE WHEN incoming.matched THEN 'online'
+				              WHEN r.draining THEN 'draining' ELSE 'online' END,
+				update_state = CASE WHEN incoming.matched THEN '' ELSE r.update_state END,
+				update_target_version = CASE WHEN incoming.matched THEN '' ELSE r.update_target_version END,
+				update_started_at = CASE WHEN incoming.matched THEN NULL ELSE r.update_started_at END,
+				update_error = CASE WHEN incoming.matched THEN '' ELSE r.update_error END,
 				cpu_percent = COALESCE($2, cpu_percent),
 				mem_used_bytes = COALESCE($3, mem_used_bytes),
 				disk_free_bytes = COALESCE($4, disk_free_bytes),
 				metrics_at = CASE WHEN $2 IS NOT NULL OR $3 IS NOT NULL OR $4 IS NOT NULL
 					THEN now() ELSE metrics_at END,
-				version = COALESCE(NULLIF($5, ''), version),
 				disk_bytes = COALESCE($6, disk_bytes),
 				claims_paused = $7,
 				labels = COALESCE(NULLIF($8, '{}'::text[]), labels),
 				missing_tools = COALESCE($9, missing_tools),
 				concurrency = GREATEST(COALESCE($10, concurrency), 1)
-			FROM prev
-			WHERE r.id = prev.id
-			RETURNING r.id, r.org_id, r.claims_paused
+			FROM incoming
+			WHERE r.id = incoming.id
+			RETURNING r.id, r.org_id, r.claims_paused, incoming.old_update_state, r.update_state
 		)
-		SELECT u.org_id, prev.claims_paused, u.claims_paused
+		SELECT u.org_id, incoming.claims_paused, u.claims_paused,
+		       incoming.old_update_state <> '' AND u.update_state = ''
 		FROM updated u
-		JOIN prev ON prev.id = u.id`, runnerID, m.CPUPercent, m.MemUsedBytes, m.DiskFreeBytes,
+		JOIN incoming ON true`, runnerID, m.CPUPercent, m.MemUsedBytes, m.DiskFreeBytes,
 		m.Version, m.DiskBytes, m.ClaimsPaused, m.Labels, missingTools, m.Concurrency).
-		Scan(&orgID, &oldPaused, &newPaused)
+		Scan(&orgID, &oldPaused, &newPaused, &clearedUpdate)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
 	}
 	if err != nil {
 		return err
 	}
-	// Claims resumed after a gate (disk, memory, overload, retire) cleared.
-	if oldPaused != "" && newPaused == "" {
+	// Claims resumed after a gate (disk, memory, overload, retire) cleared,
+	// or after a rolling self-update reached the target version.
+	if (oldPaused != "" && newPaused == "") || clearedUpdate {
 		notifyJobsReady(ctx, s.pool, orgID)
 	}
 	return nil

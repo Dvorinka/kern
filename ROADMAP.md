@@ -22,11 +22,11 @@ below in order, verifying each task before marking it `[x]`.
 | Phase 2 | P1 | OpenAPI frontend migration, missing UI surfaces & Playwright E2E | 3 (`R2.1`..`R2.3`) | 3/3 | Done |
 | Phase 3 | P1 | GitHub Actions compatibility completion | 6 (`R3.1`..`R3.6`) | 6/6 | Done |
 | Phase 4 | P1 | Performance, parallelism & distributed storage (M6 completion) | 5 (`R4.1`..`R4.5`) | 5/5 | Done |
-| Phase 5 | P1 | Auto-healing, rolling fleet updates & flaky test intelligence | 4 (`R5.1`..`R5.4`) | 0/4 | Not started |
+| Phase 5 | P1 | Auto-healing, rolling fleet updates & flaky test intelligence | 4 (`R5.1`..`R5.4`) | 1/4 | In progress |
 | Phase 6 | P2 | Publishing, releases & deployment engine (M7 completion) | 3 (`R6.1`..`R6.3`) | 0/3 | Not started |
 | Phase 7 | P2 | Enterprise auth, multi-org, HA & observability (M8 completion) | 4 (`R7.1`..`R7.4`) | 0/4 | Not started |
 | Phase 8 | P2 | Agentic CI superpowers & `v1.0.0` release gate | 4 (`R8.1`..`R8.4`) | 0/4 | Not started |
-| **Total** | - | - | **36 tasks** | **21/36** | **58%** |
+| **Total** | - | - | **36 tasks** | **22/36** | **61%** |
 
 ## Execution Rules
 
@@ -542,7 +542,7 @@ Closes every remaining tracked gap in [docs/compatibility.md](docs/compatibility
 
 ## Phase 5 (P1) - Auto-Healing, Rolling Fleet Updates & Flaky Test Intelligence
 
-### [ ] R5.1 - Postgres-backed rolling runner update state machine & version quarantine (Priority: P1)
+### [x] R5.1 - Postgres-backed rolling runner update state machine & version quarantine (Priority: P1)
 - **Depends on:** `R1.5`
 - **Why / Problem:** The current in-memory 15-minute `runnerOffer` lock stalls fleet convergence when runners are busy, does not cleanly drain before swap, and cannot auto-rollback if a newly pulled container fails to heartbeat.
 - **Files & Symbols:**
@@ -560,6 +560,7 @@ Closes every remaining tracked gap in [docs/compatibility.md](docs/compatibility
   - Store/API tests verify 1-at-a-time rollout per pool, immediate release on matching-version heartbeat, timeout rollback state, and `min_runner_version` claim exclusion (with fallback only when zero compliant peers exist).
   - Run `go test ./migrations -count=1` and `KERN_TEST_DATABASE_URL=... go test -race ./internal/api ./internal/store ./internal/runner -count=1`.
 - **Guardrails / Non-Goals:** Never leave all runners in a label pool draining simultaneously.
+- **Verified:** `go test ./migrations -count=1`; `KERN_TEST_DATABASE_URL=... go test -race ./internal/api ./internal/store ./internal/runner -count=1`; `go build ./... && go vet ./...`; `go test ./... -count=1`; `docsync check --baseline .docsync-baseline.txt`.
 
 ### [ ] R5.2 - Service container TCP readiness probes, health logs, and transient recreate (Priority: P1)
 - **Depends on:** `R4.1`

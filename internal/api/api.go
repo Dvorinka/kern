@@ -117,6 +117,11 @@ type Server struct {
 	// invalidate the org's entry.
 	orgSettingsMu    sync.Mutex
 	orgSettingsCache map[uuid.UUID]orgSettingsCacheEntry
+
+	// quarantineAudit throttles the runner.quarantined_excluded audit event
+	// to once per runner per hour while a version policy excludes its claims.
+	quarantineAuditMu sync.Mutex
+	quarantineAudit   map[uuid.UUID]time.Time
 }
 
 type orgSettingsCacheEntry struct {

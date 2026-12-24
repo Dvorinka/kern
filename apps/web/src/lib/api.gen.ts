@@ -3883,6 +3883,10 @@ export interface paths {
                         disk_alert_pct?: string;
                         /** @description Auto-retry cap for transient failures (0-10) */
                         max_transient_retries?: string;
+                        /** @description Minimum runner version for claims when a compliant peer covers the job's labels; empty disables */
+                        min_runner_version?: string;
+                        /** @enum {string} */
+                        quarantine_dev_runners?: "on" | "off";
                         notify_url?: string;
                         notify_secret?: string;
                         /** @description CSV of success,failure,cancelled,skipped; empty = all */
@@ -6386,6 +6390,12 @@ export interface components {
             active_job_list: components["schemas"]["ActiveJobSummary"][];
             /** Format: int64 */
             egress_24h_bytes: number;
+            /** @enum {string} */
+            update_state: "" | "pending" | "draining" | "swapping" | "verifying" | "rollback" | "failed";
+            update_target_version: string;
+            /** Format: date-time */
+            update_started_at: string | null;
+            update_error: string;
         };
         FleetMapLiveJob: {
             /** Format: uuid */
@@ -6960,6 +6970,8 @@ export interface components {
             notify_format: string;
             disk_alert_pct: string;
             max_transient_retries: string;
+            min_runner_version: string;
+            quarantine_dev_runners: string;
         };
         ProjectSettingsResponse: {
             settings: {

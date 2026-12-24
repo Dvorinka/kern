@@ -342,6 +342,13 @@ type Runner struct {
 	// the org's disk_alert_pct threshold — one audit event per episode.
 	DiskAlerted bool      `json:"disk_alerted"`
 	CreatedAt   time.Time `json:"created_at"`
+	// Rollout state for DB-backed rolling self-updates (R5.1): '' idle,
+	// pending/draining/swapping/verifying in flight, rollback/failed terminal
+	// until the runner reports the target version or an operator resets it.
+	UpdateState         string     `json:"update_state"`
+	UpdateTargetVersion string     `json:"update_target_version"`
+	UpdateStartedAt     *time.Time `json:"update_started_at"`
+	UpdateError         string     `json:"update_error"`
 }
 
 // HostMetrics is the live utilization snapshot a runner sends with each

@@ -473,6 +473,17 @@ func (o *Orchestrator) tickCritical(ctx context.Context) {
 			o.RunnerOffline(ctx, offline)
 		}
 	}
+	if expired, err := o.Store.ExpireRunnerUpdateTimeouts(ctx, store.RunnerUpdateTimeout); err != nil {
+		o.Log.Error("expire runner updates", zap.Error(err))
+	} else {
+		for _, ev := range expired {
+			o.Store.AuditMeta(ctx, ev.OrgID, nil, "runner.update_rollback", ev.Name, map[string]any{
+				"runner_id": ev.ID.String(), "version": ev.TargetVersion, "error": ev.Error,
+			})
+			o.Log.Warn("runner update timed out; flagged rollback",
+				zap.String("runner", ev.Name), zap.String("version", ev.TargetVersion))
+		}
+	}
 	if err := o.Store.ExpireStaleExecs(ctx); err != nil {
 		o.Log.Error("expire stale execs", zap.Error(err))
 	}

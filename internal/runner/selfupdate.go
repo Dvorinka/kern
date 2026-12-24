@@ -278,12 +278,129 @@ func applySelfUpdate(ctx context.Context, image string, busy func() bool) error 
 		_ = dockerCombined(ctx, "start", name)
 		return err
 	}
+	// While the old container still runs this process, verify the new one
+	// stays up (and passes its HEALTHCHECK when declared). A crash or failed
+	// startup probe restores <name>-prev instead of stopping it.
+	if ok, reason := awaitReplacementReady(ctx, name, replacementProbeTimeout,
+		replacementProbeInterval, inspectContainerHealth); !ok {
+		_ = dockerCombined(ctx, "rm", "-f", name)
+		if back := dockerCombined(ctx, "rename", prev, name); back != nil {
+			return fmt.Errorf("new container failed startup probe (%s) and restoring the previous container failed: %w", reason, back)
+		}
+		_ = dockerCombined(ctx, "start", name)
+		return fmt.Errorf("new container failed startup probe: %s", reason)
+	}
 	_ = dockerCombined(ctx, "update", "--restart=no", prev)
 	// Stopping prev stops this process. A failure here leaves both running.
 	if err := dockerCombined(ctx, "stop", prev); err != nil {
 		return err
 	}
 	return nil
+}
+
+// replacementHealth is the subset of docker inspect .State needed to decide
+// whether a freshly started update container is healthy enough to replace the
+// running process.
+type replacementHealth struct {
+	Running  bool
+	Status   string
+	ExitCode int
+	Error    string
+	Health   string
+}
+
+var (
+	replacementProbeTimeout  = 30 * time.Second
+	replacementProbeInterval = 500 * time.Millisecond
+)
+
+func inspectContainerHealth(ctx context.Context, name string) (replacementHealth, error) {
+	out, err := dockerOutput(ctx, "inspect", "--format", "{{json .State}}", name)
+	if err != nil {
+		return replacementHealth{}, err
+	}
+	var st struct {
+		Running  bool   `json:"Running"`
+		Status   string `json:"Status"`
+		ExitCode int    `json:"ExitCode"`
+		Error    string `json:"Error"`
+		Health   *struct {
+			Status string `json:"Status"`
+		} `json:"Health"`
+	}
+	if err := json.Unmarshal(out, &st); err != nil {
+		return replacementHealth{}, fmt.Errorf("parse container state: %w", err)
+	}
+	h := replacementHealth{Running: st.Running, Status: st.Status, ExitCode: st.ExitCode, Error: st.Error}
+	if st.Health != nil {
+		h.Health = st.Health.Status
+	}
+	return h, nil
+}
+
+// awaitReplacementReady polls the new container until it is running and, when
+// a HEALTHCHECK exists, healthy. Without a healthcheck it must survive a short
+// grace window; an exit/unhealthy result returns false with a concise reason
+// so applySelfUpdate can restore <name>-prev.
+func awaitReplacementReady(ctx context.Context, name string, timeout, interval time.Duration,
+	inspect func(context.Context, string) (replacementHealth, error)) (bool, string) {
+	if timeout <= 0 {
+		return true, ""
+	}
+	if interval <= 0 {
+		interval = 100 * time.Millisecond
+	}
+	deadline := time.Now().Add(timeout)
+	grace := 2 * time.Second
+	if timeout < grace {
+		grace = timeout
+	}
+	var noHealthSince time.Time
+	for {
+		h, err := inspect(ctx, name)
+		if err != nil {
+			return false, err.Error()
+		}
+		if !h.Running || h.Status == "exited" || h.Status == "dead" {
+			msg := h.Error
+			if msg == "" {
+				msg = fmt.Sprintf("container exited with code %d", h.ExitCode)
+			}
+			return false, msg
+		}
+		if h.Health == "unhealthy" {
+			return false, "healthcheck failed"
+		}
+		if h.Health == "healthy" {
+			return true, ""
+		}
+		if h.Health == "" {
+			if noHealthSince.IsZero() {
+				noHealthSince = time.Now()
+			}
+			if time.Since(noHealthSince) >= grace {
+				return true, ""
+			}
+		}
+		remaining := time.Until(deadline)
+		if remaining <= 0 {
+			if h.Health == "" {
+				return true, ""
+			}
+			return false, fmt.Sprintf("startup health probe timed out (health %s)", h.Health)
+		}
+		wait := interval
+		if remaining < wait {
+			wait = remaining
+		}
+		timer := time.NewTimer(wait)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return false, "startup probe cancelled"
+		case <-timer.C:
+		}
+	}
 }
 
 // pullImageWithRetry retries transient container-image pull errors (such as

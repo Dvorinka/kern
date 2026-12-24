@@ -1576,6 +1576,8 @@ paths:
                 runner_autostart: { type: string, enum: [on, off] }
                 disk_alert_pct: { type: string, description: "Free disk percent threshold (0-100); 0 disables" }
                 max_transient_retries: { type: string, description: "Auto-retry cap for transient failures (0-10)" }
+                min_runner_version: { type: string, description: "Minimum runner version for claims when a compliant peer covers the job's labels; empty disables" }
+                quarantine_dev_runners: { type: string, enum: [on, off] }
                 notify_url: { type: string }
                 notify_secret: { type: string }
                 notify_events: { type: string, description: "CSV of success,failure,cancelled,skipped; empty = all" }
@@ -2481,7 +2483,7 @@ components:
         environment: { type: string }
     Runner:
       type: object
-      required: [id, org_id, name, hostname, os, arch, cpus, memory_bytes, disk_bytes, labels, version, status, draining, auto_update, wake_on_demand, claims_paused, concurrency, ephemeral, last_heartbeat_at, cpu_percent, mem_used_bytes, disk_free_bytes, metrics_at, geo_lat, geo_lng, geo_city, geo_country, geo_source, geo_ip, geo_updated_at, executor, missing_tools, icon, env, disk_alerted, created_at, active_jobs, active_job_list, egress_24h_bytes]
+      required: [id, org_id, name, hostname, os, arch, cpus, memory_bytes, disk_bytes, labels, version, status, draining, auto_update, wake_on_demand, claims_paused, concurrency, ephemeral, last_heartbeat_at, cpu_percent, mem_used_bytes, disk_free_bytes, metrics_at, geo_lat, geo_lng, geo_city, geo_country, geo_source, geo_ip, geo_updated_at, executor, missing_tools, icon, env, disk_alerted, created_at, active_jobs, active_job_list, egress_24h_bytes, update_state, update_target_version, update_started_at, update_error]
       properties:
         id: { type: string, format: uuid }
         org_id: { type: string, format: uuid }
@@ -2522,6 +2524,10 @@ components:
         active_jobs: { type: integer }
         active_job_list: { type: array, items: { $ref: "#/components/schemas/ActiveJobSummary" } }
         egress_24h_bytes: { type: integer, format: int64 }
+        update_state: { type: string, enum: ["", pending, draining, swapping, verifying, rollback, failed] }
+        update_target_version: { type: string }
+        update_started_at: { type: string, format: date-time, nullable: true }
+        update_error: { type: string }
     FleetMapLiveJob:
       type: object
       required: [runner_id, key, name]
@@ -3100,7 +3106,7 @@ components:
         expires_hint: { type: string }
     OrgSettingsResponse:
       type: object
-      required: [settings, self_heal, public_ci, auto_update, auto_concurrency, runner_autostart, notify_url, notify_secret_set, notify_events, toolset, notify_format, disk_alert_pct, max_transient_retries]
+      required: [settings, self_heal, public_ci, auto_update, auto_concurrency, runner_autostart, notify_url, notify_secret_set, notify_events, toolset, notify_format, disk_alert_pct, max_transient_retries, min_runner_version, quarantine_dev_runners]
       properties:
         settings: { type: object, additionalProperties: { type: string } }
         self_heal: { type: string }
@@ -3115,6 +3121,8 @@ components:
         notify_format: { type: string }
         disk_alert_pct: { type: string }
         max_transient_retries: { type: string }
+        min_runner_version: { type: string }
+        quarantine_dev_runners: { type: string }
     ProjectSettingsResponse:
       type: object
       required: [settings, self_heal, fork_gate, pr_trust, auto_concurrency, icon_path, notify_url, artifact_quota_mb, artifact_bytes, max_concurrent_jobs, max_transient_retries, prime_workflow, prime_auto]

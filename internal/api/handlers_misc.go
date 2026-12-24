@@ -25,6 +25,7 @@ import (
 	"github.com/dvorinka/kern/internal/blobs"
 	"github.com/dvorinka/kern/internal/store"
 	"github.com/dvorinka/kern/internal/telemetry"
+	"github.com/dvorinka/kern/internal/update"
 )
 
 // notificationDeliveryView is the operator-facing dead-letter log row. The
@@ -456,19 +457,21 @@ func (s *Server) getOrgSettings(c *gin.Context) {
 	_ = json.Unmarshal(raw, &settingsMap)
 	delete(settingsMap, "notify_secret")
 	c.JSON(http.StatusOK, gin.H{
-		"settings":              settingsMap,
-		"self_heal":             settingsValue(raw, "self_heal", "off"),
-		"public_ci":             settingsValue(raw, "public_ci", "off"),
-		"auto_update":           settingsValue(raw, "auto_update", "off"),
-		"auto_concurrency":      settingsValue(raw, "auto_concurrency", "on"),
-		"runner_autostart":      settingsValue(raw, "runner_autostart", "on"),
-		"notify_url":            settingsValue(raw, "notify_url", ""),
-		"notify_secret_set":     settingsValue(raw, "notify_secret", "") != "",
-		"notify_events":         settingsValue(raw, "notify_events", ""),
-		"toolset":               settingsValue(raw, "toolset", ""),
-		"notify_format":         settingsValue(raw, "notify_format", "kern"),
-		"disk_alert_pct":        settingsValue(raw, "disk_alert_pct", "10"),
-		"max_transient_retries": settingsValue(raw, "max_transient_retries", "1"),
+		"settings":               settingsMap,
+		"self_heal":              settingsValue(raw, "self_heal", "off"),
+		"public_ci":              settingsValue(raw, "public_ci", "off"),
+		"auto_update":            settingsValue(raw, "auto_update", "off"),
+		"auto_concurrency":       settingsValue(raw, "auto_concurrency", "on"),
+		"runner_autostart":       settingsValue(raw, "runner_autostart", "on"),
+		"notify_url":             settingsValue(raw, "notify_url", ""),
+		"notify_secret_set":      settingsValue(raw, "notify_secret", "") != "",
+		"notify_events":          settingsValue(raw, "notify_events", ""),
+		"toolset":                settingsValue(raw, "toolset", ""),
+		"notify_format":          settingsValue(raw, "notify_format", "kern"),
+		"disk_alert_pct":         settingsValue(raw, "disk_alert_pct", "10"),
+		"max_transient_retries":  settingsValue(raw, "max_transient_retries", "1"),
+		"min_runner_version":     settingsValue(raw, "min_runner_version", ""),
+		"quarantine_dev_runners": settingsValue(raw, "quarantine_dev_runners", "off"),
 	})
 }
 
@@ -489,18 +492,20 @@ type settingsRequest struct {
 // orgSettingsRequest accepts either key. A self_heal-only body, which the
 // runners page sends, must keep working.
 type orgSettingsRequest struct {
-	SelfHeal            *string `json:"self_heal"`
-	PublicCI            *string `json:"public_ci"`
-	AutoUpdate          *string `json:"auto_update"`
-	AutoConcurrency     *string `json:"auto_concurrency"`
-	RunnerAutostart     *string `json:"runner_autostart"`
-	NotifyURL           *string `json:"notify_url"`
-	NotifySecret        *string `json:"notify_secret"`
-	NotifyEvents        *string `json:"notify_events"`
-	NotifyFormat        *string `json:"notify_format"`
-	DiskAlertPct        *string `json:"disk_alert_pct"`
-	MaxTransientRetries *string `json:"max_transient_retries"`
-	Toolset             *string `json:"toolset"`
+	SelfHeal             *string `json:"self_heal"`
+	PublicCI             *string `json:"public_ci"`
+	AutoUpdate           *string `json:"auto_update"`
+	AutoConcurrency      *string `json:"auto_concurrency"`
+	RunnerAutostart      *string `json:"runner_autostart"`
+	NotifyURL            *string `json:"notify_url"`
+	NotifySecret         *string `json:"notify_secret"`
+	NotifyEvents         *string `json:"notify_events"`
+	NotifyFormat         *string `json:"notify_format"`
+	DiskAlertPct         *string `json:"disk_alert_pct"`
+	MaxTransientRetries  *string `json:"max_transient_retries"`
+	Toolset              *string `json:"toolset"`
+	MinRunnerVersion     *string `json:"min_runner_version"`
+	QuarantineDevRunners *string `json:"quarantine_dev_runners"`
 }
 
 var notifyConclusions = map[string]bool{
@@ -523,9 +528,9 @@ func validMaxTransientRetries(v string) bool {
 	return err == nil && n >= 0 && n <= 10
 }
 
-func orgSettingWrites(selfHeal, publicCI, autoUpdate, autoConcurrency, runnerAutostart, notifyURL, notifySecret, notifyEvents, notifyFormat, diskAlertPct, maxTransientRetries, toolset *string) (map[string]string, string) {
-	if selfHeal == nil && publicCI == nil && autoUpdate == nil && autoConcurrency == nil && runnerAutostart == nil && notifyURL == nil && notifySecret == nil && notifyEvents == nil && notifyFormat == nil && diskAlertPct == nil && maxTransientRetries == nil && toolset == nil {
-		return nil, "self_heal, public_ci, auto_update, auto_concurrency, runner_autostart, notify_url, notify_secret, notify_events, notify_format, disk_alert_pct, max_transient_retries or toolset is required"
+func orgSettingWrites(selfHeal, publicCI, autoUpdate, autoConcurrency, runnerAutostart, notifyURL, notifySecret, notifyEvents, notifyFormat, diskAlertPct, maxTransientRetries, toolset, minRunnerVersion, quarantineDevRunners *string) (map[string]string, string) {
+	if selfHeal == nil && publicCI == nil && autoUpdate == nil && autoConcurrency == nil && runnerAutostart == nil && notifyURL == nil && notifySecret == nil && notifyEvents == nil && notifyFormat == nil && diskAlertPct == nil && maxTransientRetries == nil && toolset == nil && minRunnerVersion == nil && quarantineDevRunners == nil {
+		return nil, "self_heal, public_ci, auto_update, auto_concurrency, runner_autostart, notify_url, notify_secret, notify_events, notify_format, disk_alert_pct, max_transient_retries, toolset, min_runner_version or quarantine_dev_runners is required"
 	}
 	out := map[string]string{}
 	if selfHeal != nil {
@@ -604,6 +609,19 @@ func orgSettingWrites(selfHeal, publicCI, autoUpdate, autoConcurrency, runnerAut
 		}
 		out["toolset"] = v
 	}
+	if minRunnerVersion != nil {
+		v := strings.TrimSpace(*minRunnerVersion)
+		if v != "" && !update.Comparable(v) {
+			return nil, "min_runner_version must be a dotted triple (e.g. v0.40.0) or empty to disable"
+		}
+		out["min_runner_version"] = v
+	}
+	if quarantineDevRunners != nil {
+		if *quarantineDevRunners != "on" && *quarantineDevRunners != "off" {
+			return nil, "quarantine_dev_runners must be on or off"
+		}
+		out["quarantine_dev_runners"] = *quarantineDevRunners
+	}
 	return out, ""
 }
 
@@ -644,7 +662,7 @@ func (s *Server) putOrgSettings(c *gin.Context) {
 		fail(c, http.StatusBadRequest, "invalid_body", "at least one org setting field is required")
 		return
 	}
-	writes, msg := orgSettingWrites(req.SelfHeal, req.PublicCI, req.AutoUpdate, req.AutoConcurrency, req.RunnerAutostart, req.NotifyURL, req.NotifySecret, req.NotifyEvents, req.NotifyFormat, req.DiskAlertPct, req.MaxTransientRetries, req.Toolset)
+	writes, msg := orgSettingWrites(req.SelfHeal, req.PublicCI, req.AutoUpdate, req.AutoConcurrency, req.RunnerAutostart, req.NotifyURL, req.NotifySecret, req.NotifyEvents, req.NotifyFormat, req.DiskAlertPct, req.MaxTransientRetries, req.Toolset, req.MinRunnerVersion, req.QuarantineDevRunners)
 	if msg != "" {
 		fail(c, http.StatusBadRequest, "invalid_body", msg)
 		return

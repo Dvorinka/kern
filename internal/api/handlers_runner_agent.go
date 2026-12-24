@@ -351,9 +351,56 @@ func (s *Server) claimJob(c *gin.Context) {
 		s.respondWithClaim(c, claimed, runner)
 		return
 	}
+	s.noteQuarantinedClaimExclusion(c.Request.Context(), runner)
 	if timedOut {
 		c.Status(http.StatusNoContent)
 	}
+}
+
+// noteQuarantinedClaimExclusion records one throttled audit event when a
+// runner under min_runner_version / quarantine_dev_runners is left without
+// a claim because compliant peers own the matching work (R5.1).
+func (s *Server) noteQuarantinedClaimExclusion(ctx context.Context, runner store.Runner) {
+	raw, err := s.cachedOrgSettings(ctx, runner.OrgID)
+	if err != nil {
+		return
+	}
+	minVersion := settingsValue(raw, "min_runner_version", "")
+	quarantineDev := settingsValue(raw, "quarantine_dev_runners", "off") == "on"
+	if minVersion == "" && !quarantineDev {
+		return
+	}
+	if store.RunnerVersionCompliant(runner.Version, minVersion, quarantineDev) {
+		return
+	}
+	now := time.Now()
+	s.quarantineAuditMu.Lock()
+	if s.quarantineAudit == nil {
+		s.quarantineAudit = map[uuid.UUID]time.Time{}
+	}
+	if until, ok := s.quarantineAudit[runner.ID]; ok && now.Before(until) {
+		s.quarantineAuditMu.Unlock()
+		return
+	}
+	if len(s.quarantineAudit) >= 1024 {
+		for id, until := range s.quarantineAudit {
+			if now.After(until) {
+				delete(s.quarantineAudit, id)
+			}
+		}
+		if len(s.quarantineAudit) >= 1024 {
+			for id := range s.quarantineAudit {
+				delete(s.quarantineAudit, id)
+				break
+			}
+		}
+	}
+	s.quarantineAudit[runner.ID] = now.Add(time.Hour)
+	s.quarantineAuditMu.Unlock()
+	s.Store.AuditMeta(ctx, runner.OrgID, nil, "runner.quarantined_excluded", runner.Name, map[string]any{
+		"runner_id": runner.ID.String(), "version": runner.Version,
+		"min_runner_version": minVersion, "quarantine_dev_runners": quarantineDev,
+	})
 }
 
 // longPollClaim makes one immediate claim attempt, then parks on the org wake

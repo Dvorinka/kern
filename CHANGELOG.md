@@ -7,6 +7,22 @@ versions follow [SemVer](https://semver.org/) — minor bumps for features, patc
 
 ### Changed
 
+- Added Postgres-backed rolling runner self-update coordination and version
+  quarantine (`R5.1`): migration `0057_runner_rollout.sql` adds
+  `runners.update_state` (`''`/`pending`/`draining`/`swapping`/`verifying`/
+  `rollback`/`failed`), `update_target_version`, `update_started_at`, and
+  `update_error`. The in-memory `runnerOffer` lease is replaced by one
+  rollout per `self-hosted` OS/arch pool: drain new claims, wait for active
+  jobs, swap preserving full container config, verify on the first healthy
+  matching-version heartbeat, and release immediately; 90s without a
+  heartbeat flags `rollback`. `selfupdate.go` now probes the new container's
+  startup health and restores `<name>-prev` on crash/failed probe. Org
+  settings `min_runner_version` and `quarantine_dev_runners` (default `off`)
+  exclude non-compliant/dev runners in `ClaimJob` only when a compliant peer
+  covers the job's labels, with fallback when zero compliant peers exist and
+  throttled `runner.quarantined_excluded` audit events. Updated
+  `docs/deploy.md`, `docs/runbook.md`, `docs/compatibility.md`, `openapi.yaml`,
+  and `apps/web/src/lib/api.gen.ts`.
 - Added per-job phase timing instrumentation (`queue_ms`, `image_pull_ms`,
   `checkout_ms`, `services_ms`, `cache_restore_ms`, `exec_ms`, `total_ms`)
   persisted additively inside `jobs.metrics.phases`, exported through the

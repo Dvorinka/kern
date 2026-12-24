@@ -145,3 +145,29 @@ func TestReleaseWebhookExpiresReleaseCache(t *testing.T) {
 		}
 	}
 }
+
+func TestRunnerPolicySettingWrites(t *testing.T) {
+	min := "v0.40.0"
+	badMin := "latest"
+	q := "on"
+	badQ := "maybe"
+	off := "off"
+	writes, msg := orgSettingWrites(nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, &min, nil)
+	if msg != "" || writes["min_runner_version"] != min || len(writes) != 1 {
+		t.Fatalf("min_runner_version: %v %q", writes, msg)
+	}
+	if _, msg = orgSettingWrites(nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, &badMin, nil); msg == "" {
+		t.Fatal("non dotted-triple min_runner_version must fail")
+	}
+	writes, msg = orgSettingWrites(nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, &q)
+	if msg != "" || writes["quarantine_dev_runners"] != "on" {
+		t.Fatalf("quarantine_dev_runners: %v %q", writes, msg)
+	}
+	if _, msg = orgSettingWrites(nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, &badQ); msg == "" {
+		t.Fatal("bad quarantine_dev_runners must fail")
+	}
+	writes, msg = orgSettingWrites(nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, &off)
+	if msg != "" || writes["quarantine_dev_runners"] != "off" {
+		t.Fatalf("quarantine_dev_runners off: %v %q", writes, msg)
+	}
+}

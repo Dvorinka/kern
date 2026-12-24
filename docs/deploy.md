@@ -97,16 +97,32 @@ The API container cannot replace itself. Apply is a second process.
    from `deployments/` with `KERN_VERSION` set to the release tag. A dirty
    checkout or a non-fast-forward is reported and not forced.
 3. External runners (not the compose service) opt in with
-   `KERN_RUNNER_UPDATE=1`. The heartbeat then offers
-   `ghcr.io/dvorinka/kern-runner@sha256:…` to one idle runner at a time.
-   That runner pulls the digest and replaces its own container. The compose
-   runner leaves the variable unset; the sidecar rebuilds it.
+   `KERN_RUNNER_UPDATE=1`. The heartbeat drives a Postgres-backed rolling
+   rollout state machine (`runners.update_state`): at most one runner per
+   `self-hosted` OS/arch label pool may be `pending`/`draining`/`swapping`/
+   `verifying` at a time. The chosen runner drains new claims, waits for its
+   in-flight jobs to finish, receives the pinned
+   `ghcr.io/dvorinka/kern-runner@sha256:…` offer, replaces its container while
+   preserving bind mounts, memory/cgroup settings and `--cgroupns`, and clears
+   back to idle on its first healthy heartbeat reporting the target version
+   (immediately releasing the pool lock for the next runner). If the new
+   container crashes or fails its startup health probe within 30s the runner
+   restores `<name>-prev`; if the control plane sees no healthy heartbeat
+   within 90s of `swapping` it marks the runner `rollback` and releases the
+   pool. The compose runner leaves `KERN_RUNNER_UPDATE` unset; the sidecar
+   rebuilds it.
    Bare-binary runners (`kern-runner` launched directly, e.g. the Windows
    scheduled-task deployment) take the same opt-in: instead of a container
    digest the heartbeat carries the release's `kern-runner-<os>-<arch>`
    archive URL and its sha256, the runner downloads, verifies, stages the
    new binary beside the old one, and relaunches. Windows Git Bash is the
    supported shell there — plans that assume `/usr/local/bin` will not.
+   Org settings `min_runner_version` (empty = off) and
+   `quarantine_dev_runners` (`off` default) exclude non-compliant or `dev`
+   runners from `ClaimJob` whenever at least one compliant online peer covers
+   the job's `runs-on` labels; they still claim when zero compliant peers exist
+   so a fleet is never stranded. Exclusions are audited as
+   `runner.quarantined_excluded` (throttled per runner per hour).
 
 The signature is ed25519. The public key is compiled into the API. The
 private key is the GitHub secret `KERN_UPDATE_SIGNING_KEY`, used by
