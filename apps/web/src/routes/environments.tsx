@@ -158,7 +158,14 @@ export function EnvironmentsPage() {
 									hint="They appear when a job names an environment."
 								/>
 							) : (
-								deps.data.deployments.map((d) => <DeploymentRow key={d.id} d={d} slug={slug} />)
+								deps.data.deployments.map((d) => (
+									<DeploymentRow
+										key={d.id}
+										d={d}
+										slug={slug}
+										envs={envs.data?.environments ?? []}
+									/>
+								))
 							)}
 						</Card>
 					)}
@@ -426,7 +433,7 @@ function waitLeft(until: string | null) {
 	return `wait ${Math.max(1, Math.round(ms / 60000))}m`;
 }
 
-function DeploymentRow({ d, slug }: { d: Deployment; slug: string }) {
+function DeploymentRow({ d, slug, envs }: { d: Deployment; slug: string; envs: Environment[] }) {
 	const { user, canWrite } = useAuth();
 	const qc = useQueryClient();
 	const approvals = d.approvals ?? [];
@@ -435,6 +442,8 @@ function DeploymentRow({ d, slug }: { d: Deployment; slug: string }) {
 	const waiting = d.status === "queued" && (waitingOnPeople || timer !== "");
 	const allowed = reviewerCanAct(d.reviewer_emails, user?.email ?? "", user?.role ?? "");
 	const canAct = allowed && canWrite;
+	const [targetEnv, setTargetEnv] = useState("");
+	const otherEnvs = envs.filter((e) => e.name !== d.environment_name);
 	const act = useMutation({
 		mutationFn: async (op: "approve" | "reject") => {
 			if (op === "approve") {
@@ -455,8 +464,54 @@ function DeploymentRow({ d, slug }: { d: Deployment; slug: string }) {
 			qc.invalidateQueries({ queryKey: ["run", d.run_id] });
 		},
 	});
+	const rollback = useMutation({
+		mutationFn: async () =>
+			unwrap(
+				await client.POST("/deployments/{id}/rollback", {
+					params: { path: { id: d.id } },
+					body: {},
+				}),
+			),
+		onSuccess: () => {
+			qc.invalidateQueries({ queryKey: ["deployments", slug] });
+			qc.invalidateQueries({ queryKey: ["run", d.run_id] });
+		},
+	});
+	const promote = useMutation({
+		mutationFn: async (to: string) =>
+			unwrap(
+				await client.POST("/projects/{project}/environments/{name}/promote", {
+					params: { path: { project: slug, name: to } },
+					body: { from_env: d.environment_name, run_id: d.run_id, sha: d.sha },
+				}),
+			),
+		onSuccess: () => {
+			setTargetEnv("");
+			qc.invalidateQueries({ queryKey: ["deployments", slug] });
+			qc.invalidateQueries({ queryKey: ["run", d.run_id] });
+		},
+	});
+	const lineage = d.rollback_of
+		? `rollback of ${shortSha(d.rollback_of)}`
+		: d.promoted_from_env
+			? `from ${d.promoted_from_env}`
+			: "";
+	const canRollback = d.status === "success" || d.status === "failure";
+	const canPromote = d.status === "success" && otherEnvs.length > 0;
+	const healthColor =
+		d.health_status === "healthy"
+			? "var(--ok-accent)"
+			: d.health_status === "unhealthy"
+				? "var(--err)"
+				: "var(--dim)";
+	const err = act.error ?? rollback.error ?? promote.error;
 	return (
 		<Row className="flex-wrap">
+			<span className="flex flex-col items-center self-stretch py-0.5" aria-hidden="true">
+				<span className="w-px flex-1 bg-[var(--line)]" />
+				<span className="my-0.5 h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--stage-rail)]" />
+				<span className="w-px flex-1 bg-[var(--line)]" />
+			</span>
 			<StatusSq status={d.status} />
 			<span
 				className="font-mono w-28 truncate text-[13px]"
@@ -471,6 +526,20 @@ function DeploymentRow({ d, slug }: { d: Deployment; slug: string }) {
 					· {refName(d.ref)} {shortSha(d.sha)} · {relTime(d.created_at)}
 				</span>
 			</span>
+			{lineage && (
+				<span className="rounded-full border border-[var(--line2)] px-2 py-0.5 text-[11px] text-[var(--dim)]">
+					{lineage}
+				</span>
+			)}
+			{d.health_status && (
+				<span
+					className="text-[11px]"
+					style={{ color: healthColor }}
+					title={d.health_detail || d.health_url || undefined}
+				>
+					health:{d.health_status}
+				</span>
+			)}
 			<Link to={`/runs/${d.run_id}`} className="lnk font-mono text-xs">
 				#{d.run_number}
 			</Link>
@@ -503,7 +572,46 @@ function DeploymentRow({ d, slug }: { d: Deployment; slug: string }) {
 				</>
 			)}
 			{waiting && !allowed && <span className="text-xs text-[var(--faint)]">reviewers only</span>}
-			{act.error && <span className="text-xs text-[var(--err)]">{act.error.message}</span>}
+			{canRollback && (
+				<Button
+					size="sm"
+					variant="ghost"
+					disabled={rollback.isPending || !canWrite}
+					title={!canWrite ? WRITE_ONLY_TITLE : "Roll back to the last successful deployment"}
+					onClick={() => rollback.mutate()}
+				>
+					Rollback
+				</Button>
+			)}
+			{canPromote && (
+				<span className="flex flex-wrap items-center gap-1.5">
+					<select
+						className="h-7 rounded-lg border border-[var(--ctl)] bg-transparent px-1.5 text-xs"
+						value={targetEnv}
+						disabled={!canWrite || promote.isPending}
+						title={!canWrite ? WRITE_ONLY_TITLE : undefined}
+						aria-label={`Promote ${d.environment_name} deployment to`}
+						onChange={(e) => setTargetEnv(e.target.value)}
+					>
+						<option value="">promote to...</option>
+						{otherEnvs.map((e) => (
+							<option key={e.id} value={e.name}>
+								{e.name}
+							</option>
+						))}
+					</select>
+					<Button
+						size="sm"
+						variant="ghost"
+						disabled={!targetEnv || promote.isPending || !canWrite}
+						title={!canWrite ? WRITE_ONLY_TITLE : "Promote deployment to target environment"}
+						onClick={() => targetEnv && promote.mutate(targetEnv)}
+					>
+						Promote
+					</Button>
+				</span>
+			)}
+			{err && <span className="basis-full text-xs text-[var(--err)]">{err.message}</span>}
 		</Row>
 	);
 }

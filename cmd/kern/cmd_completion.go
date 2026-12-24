@@ -36,7 +36,7 @@ var subCommands = map[string][]string{
 	"artifacts":    {"list", "download", "delete"},
 	"cache":        {"list", "delete"},
 	"environments": {"list", "set", "delete"},
-	"deployments":  {"list", "approve", "reject"},
+	"deployments":  {"list", "history", "approve", "reject", "promote", "rollback"},
 	"tests":        {"flakes"},
 	"settings":     {"get", "set"},
 	"runners":      {"list", "drain", "undrain", "self-update", "wake", "rollout", "delete", "install", "enroll", "env", "jit"},

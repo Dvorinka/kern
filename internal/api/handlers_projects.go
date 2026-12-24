@@ -289,6 +289,11 @@ type triggerRequest struct {
 	WorkflowPath string `json:"workflow_path"`
 	WorkflowYAML string `json:"workflow_yaml"`
 	WorkflowName string `json:"workflow_name"`
+	// Optional post-deploy HTTP health check attached to environment
+	// deployments created by this run (R6.2).
+	HealthURL            string `json:"health_url"`
+	HealthTimeoutSeconds int    `json:"health_timeout_seconds"`
+	HealthExpectedStatus int    `json:"health_expected_status"`
 }
 
 func (s *Server) triggerRun(c *gin.Context) {
@@ -331,6 +336,16 @@ func (s *Server) triggerRun(c *gin.Context) {
 		fail(c, http.StatusBadRequest, "invalid_trust", "unknown trust level")
 		return
 	}
+	if req.HealthURL == "" && (req.HealthTimeoutSeconds != 0 || req.HealthExpectedStatus != 0) {
+		fail(c, http.StatusBadRequest, "invalid_health_url", "health_url is required when health check options are set")
+		return
+	}
+	healthURL, healthTimeout, healthExpected, herr := normalizeDeploymentHealth(
+		req.HealthURL, req.HealthTimeoutSeconds, req.HealthExpectedStatus, s.Cfg != nil && s.Cfg.DeployAllowPrivate)
+	if herr != nil {
+		fail(c, http.StatusBadRequest, "invalid_health_url", herr.Error())
+		return
+	}
 
 	_, version, err := s.Store.LatestWorkflowVersion(c.Request.Context(), p.ID, wf.Path)
 	if err != nil {
@@ -357,6 +372,11 @@ func (s *Server) triggerRun(c *gin.Context) {
 			return
 		}
 		source["bundle_ref"] = req.BundleRef
+	}
+	if healthURL != "" {
+		source["health_url"] = healthURL
+		source["health_timeout_seconds"] = healthTimeout
+		source["health_expected_status"] = healthExpected
 	}
 	// Resolve the ref to its current head and compile the workflow as it
 	// exists there — the stored version is sync-time state and goes stale
@@ -522,6 +542,14 @@ func (s *Server) startRunByPath(ctx context.Context, user store.User, p store.Pr
 	default:
 		return store.Run{}, &statusError{http.StatusBadRequest, "invalid_trust", "unknown trust level"}
 	}
+	if req.HealthURL == "" && (req.HealthTimeoutSeconds != 0 || req.HealthExpectedStatus != 0) {
+		return store.Run{}, &statusError{http.StatusBadRequest, "invalid_health_url", "health_url is required when health check options are set"}
+	}
+	healthURL, healthTimeout, healthExpected, herr := normalizeDeploymentHealth(
+		req.HealthURL, req.HealthTimeoutSeconds, req.HealthExpectedStatus, s.Cfg != nil && s.Cfg.DeployAllowPrivate)
+	if herr != nil {
+		return store.Run{}, &statusError{http.StatusBadRequest, "invalid_health_url", herr.Error()}
+	}
 
 	sha := s.resolveTriggerSHA(ctx, p, req.Ref, req.SHA)
 	content := req.WorkflowYAML
@@ -613,6 +641,11 @@ func (s *Server) startRunByPath(ctx context.Context, user store.User, p store.Pr
 				"bundle_ref does not reference an uploaded source bundle for this project"}
 		}
 		source["bundle_ref"] = req.BundleRef
+	}
+	if healthURL != "" {
+		source["health_url"] = healthURL
+		source["health_timeout_seconds"] = healthTimeout
+		source["health_expected_status"] = healthExpected
 	}
 	return s.Orch.StartRun(ctx, store.CreateRunParams{
 		ProjectID:         p.ID,

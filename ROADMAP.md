@@ -23,10 +23,10 @@ below in order, verifying each task before marking it `[x]`.
 | Phase 3 | P1 | GitHub Actions compatibility completion | 6 (`R3.1`..`R3.6`) | 6/6 | Done |
 | Phase 4 | P1 | Performance, parallelism & distributed storage (M6 completion) | 5 (`R4.1`..`R4.5`) | 5/5 | Done |
 | Phase 5 | P1 | Auto-healing, rolling fleet updates & flaky test intelligence | 4 (`R5.1`..`R5.4`) | 4/4 | Done |
-| Phase 6 | P2 | Publishing, releases & deployment engine (M7 completion) | 3 (`R6.1`..`R6.3`) | 1/3 | In progress |
+| Phase 6 | P2 | Publishing, releases & deployment engine (M7 completion) | 3 (`R6.1`..`R6.3`) | 2/3 | In progress |
 | Phase 7 | P2 | Enterprise auth, multi-org, HA & observability (M8 completion) | 4 (`R7.1`..`R7.4`) | 0/4 | Not started |
 | Phase 8 | P2 | Agentic CI superpowers & `v1.0.0` release gate | 4 (`R8.1`..`R8.4`) | 0/4 | Not started |
-| **Total** | - | - | **36 tasks** | **26/36** | **72%** |
+| **Total** | - | - | **36 tasks** | **27/36** | **75%** |
 
 ## Execution Rules
 
@@ -644,7 +644,7 @@ Closes every remaining tracked gap in [docs/compatibility.md](docs/compatibility
 - **Guardrails / Non-Goals:** Never block scheduler ticks on GitHub Deployment API calls (use async worker from `R1.2`).
 - **Verified:** `go test ./migrations -count=1`; `KERN_TEST_MIGRATIONS_URL="postgres://kern:kern@localhost:5432/kern_test?sslmode=disable" go test ./migrations -count=1`; `KERN_TEST_DATABASE_URL="postgres://kern:kern@localhost:5432/kern_test?sslmode=disable" go test -race ./internal/github ./internal/api ./internal/orchestrator -count=1`; `go build ./... && go vet ./...`; `KERN_TEST_DATABASE_URL="postgres://kern:kern@localhost:5432/kern_test?sslmode=disable" go test ./... -count=1`; `docsync check --baseline .docsync-baseline.txt`; `cd apps/web && pnpm lint --threads=1 && pnpm format:check && pnpm test && pnpm build`.
 
-### [ ] R6.2 - Deployment promotion, rollback, health-check hooks, and deploy helpers (Priority: P2)
+### [x] R6.2 - Deployment promotion, rollback, health-check hooks, and deploy helpers (Priority: P2)
 - **Depends on:** `R6.1`
 - **Why / Problem:** M7 calls for safe promotion, rollback to the last known good artifact/SHA, health verification, and repeatable deployment integrations (Docker Compose, SSH, HTTP webhook, Kubernetes apply).
 - **Files & Symbols:**
@@ -666,12 +666,13 @@ Closes every remaining tracked gap in [docs/compatibility.md](docs/compatibility
   - DB + API tests verify rollback targets the last green deployment, respects environment approval rules and org isolation, and audits every promotion/rollback.
   - Run `go test ./migrations -count=1`, `KERN_TEST_DATABASE_URL=... go test -race ./internal/store ./internal/api ./cmd/kern -count=1`, `TestOpenAPIRouteParity`, and `cd apps/web && pnpm test && pnpm build`.
 - **Guardrails / Non-Goals:** Never execute SSH or `kubectl` from `cmd/api`; deployments always run on runners.
+- **Verified:** `go test ./migrations -count=1` and with `KERN_TEST_MIGRATIONS_URL`; `KERN_TEST_DATABASE_URL=... go test -race ./internal/store ./internal/api ./cmd/kern -count=1`; `go test ./internal/api -run TestOpenAPIRouteParity -count=1`; `go build ./... && go vet ./... && go test ./... -count=1`; `cd apps/web && pnpm lint --threads=1 && pnpm format:check && pnpm test && pnpm build`
 
 ### [ ] R6.3 - Releases ledger and artifact SHA-256 / provenance attestations (Priority: P2)
 - **Depends on:** `R2.1`
 - **Why / Problem:** The `releases` table exists in schema design (`plan.md`), but operators lack a unified Releases ledger and machine-verifiable artifact provenance attestations inside KERN.
 - **Files & Symbols:**
-  - `migrations/0059_releases_provenance.sql` (new)
+  - `migrations/0062_releases_provenance.sql` (new)
   - `internal/store/artifacts.go`, `internal/store/releases.go` (new)
   - `internal/api/handlers_artifacts.go`, `internal/api/handlers_releases.go` (new), `internal/api/api.go`
   - `cmd/kern/cmd_releases.go` (new)

@@ -1,0 +1,41 @@
+name: Deploy via HTTP Webhook
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Version or image tag to announce
+        required: true
+        default: latest
+permissions:
+  contents: read
+  id-token: write
+jobs:
+  deploy:
+    runs-on: [self-hosted, linux, x64]
+    environment:
+      name: production
+      url: https://app.example.com
+    steps:
+      - uses: actions/checkout@v7
+      - name: request deployment webhook with OIDC proof
+        env:
+          WEBHOOK_URL: ${{ secrets.DEPLOY_WEBHOOK_URL }}
+          WEBHOOK_TOKEN: ${{ secrets.DEPLOY_WEBHOOK_TOKEN }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          set -eu
+          oidc=""
+          if [ -n "${ACTIONS_ID_TOKEN_REQUEST_URL:-}" ] && [ -n "${ACTIONS_ID_TOKEN_REQUEST_TOKEN:-}" ]; then
+            oidc=$(curl -fsSL -H "Authorization: Bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+              "${ACTIONS_ID_TOKEN_REQUEST_URL}&audience=kern-deploy" | sed -n 's/.*"value":"\([^"]*\)".*/\1/p')
+          fi
+          if [ -n "${WEBHOOK_TOKEN:-}" ]; then
+            auth="Bearer $WEBHOOK_TOKEN"
+          else
+            auth="Bearer ${oidc:-none}"
+          fi
+          curl -fsS -X POST \
+            -H "Content-Type: application/json" \
+            -H "Authorization: $auth" \
+            -d "{\"version\":\"$VERSION\",\"sha\":\"$GITHUB_SHA\",\"ref\":\"$GITHUB_REF\",\"actor\":\"$GITHUB_ACTOR\"}" \
+            "$WEBHOOK_URL"

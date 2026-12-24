@@ -1,0 +1,34 @@
+name: Deploy Docker Compose
+on:
+  workflow_dispatch:
+    inputs:
+      image_tag:
+        description: Image tag to deploy
+        required: true
+        default: latest
+permissions:
+  contents: read
+jobs:
+  deploy:
+    runs-on: [self-hosted, linux, x64]
+    environment:
+      name: production
+      url: https://app.example.com
+    steps:
+      - uses: actions/checkout@v7
+      - name: login to private registry
+        if: ${{ secrets.REGISTRY_PASSWORD != '' }}
+        env:
+          registry: ghcr.io
+          registry_user: ${{ secrets.REGISTRY_USER }}
+          registry_password: ${{ secrets.REGISTRY_PASSWORD }}
+        run: |
+          printf '%s' "$registry_password" | docker login "$registry" -u "$registry_user" --password-stdin
+      - name: pull images and recreate the stack
+        env:
+          image_tag: ${{ inputs.image_tag }}
+        run: |
+          echo "deploying image tag $image_tag"
+          docker compose -f deployments/docker-compose.yml pull
+          docker compose -f deployments/docker-compose.yml up -d --remove-orphans
+          docker compose -f deployments/docker-compose.yml ps

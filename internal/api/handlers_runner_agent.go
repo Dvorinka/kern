@@ -1080,6 +1080,9 @@ func (s *Server) finishJob(c *gin.Context) {
 	// asynchronously so slow GitHub calls never stall /finish or trip runner timeouts.
 	postCtx, postCancel := context.WithTimeout(context.WithoutCancel(c.Request.Context()), 60*time.Second)
 	s.reportDeployment(postCtx, job.ID)
+	if req.Conclusion == "success" && job.Environment != "" {
+		s.scheduleDeploymentHealthCheck(postCtx, job.ID)
+	}
 	job.Conclusion = req.Conclusion
 	if s.metrics != nil {
 		s.metrics.observeJobFinish(req.Conclusion, classification)

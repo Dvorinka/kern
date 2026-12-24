@@ -90,7 +90,7 @@ Artifacts / cache / secrets:
 
 Environments:
   environments list|set|delete [--project S]
-  deployments list|approve|reject [--project S]
+  deployments list|history|approve|reject|promote|rollback [--project S]
 
 Advisory:
   tests flakes [--project P]   flaky tests ranked by same-SHA flips and flip rate
@@ -253,8 +253,10 @@ Project keys: self_heal (inherit|off|auto|approve), auto_concurrency (inherit|on
 	case "deployments":
 		return `kern deployments — gated job approvals
 
-  deployments list [--project S]
+  deployments list|history [--project S] [--env E]   timeline with health/lineage
   deployments approve|reject <job-id>
+  deployments promote <from-env> <to-env> [--sha S] [--run ID] [--health-url URL] [--project S]
+  deployments rollback <deployment-id> [--health-url URL]
 `
 	case "exec":
 		return `kern exec — run a workflow or one shell command on the fleet from a local tree

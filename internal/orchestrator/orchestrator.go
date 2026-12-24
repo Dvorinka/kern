@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -758,6 +759,7 @@ func (o *Orchestrator) AdvanceRun(ctx context.Context, runID uuid.UUID) error {
 	for _, v := range varRows {
 		vars[v.Name] = v.Value
 	}
+	deployMeta := parseDeploymentRunMeta(run.Source)
 
 	// Advance to fixpoint (#372): a skipped or failed job can terminal-gate
 	// its dependents in this same call, and evaluating a stale snapshot
@@ -901,9 +903,17 @@ func (o *Orchestrator) AdvanceRun(ctx context.Context, runID uuid.UUID) error {
 					waitUntil = &t
 				}
 				if _, derr := o.Store.DeploymentForJob(ctx, job.ID); errors.Is(derr, store.ErrNotFound) {
-					if _, err := o.Store.CreateDeployment(ctx, run.ProjectID, env.ID, run.ID, job.ID,
-						run.Ref, run.SHA, job.EnvironmentURL, waitUntil); err != nil {
-						return err
+					depOpts, ok := deployMeta.forEnvironment(job.Environment)
+					var cerr error
+					if ok {
+						_, cerr = o.Store.CreateDeploymentWithMeta(ctx, run.ProjectID, env.ID, run.ID, job.ID,
+							run.Ref, run.SHA, job.EnvironmentURL, waitUntil, depOpts)
+					} else {
+						_, cerr = o.Store.CreateDeployment(ctx, run.ProjectID, env.ID, run.ID, job.ID,
+							run.Ref, run.SHA, job.EnvironmentURL, waitUntil)
+					}
+					if cerr != nil {
+						return cerr
 					}
 				} else if derr != nil {
 					return derr
@@ -1492,4 +1502,76 @@ func (o *Orchestrator) sweepSourceBundles(ctx context.Context) {
 	if dropped > 0 {
 		o.Log.Info("source retention reclaimed bundles", zap.Int("blobs", dropped))
 	}
+}
+
+// deploymentRunMeta carries promotion/rollback/health-check metadata encoded
+// inside workflow_runs.source by the deployment API endpoints. It is only
+// applied to the matching target environment job so a multi-environment
+// workflow does not tag unrelated deployments.
+type deploymentRunMeta struct {
+	has       bool
+	targetEnv string
+	opts      store.DeploymentOptions
+}
+
+func parseDeploymentRunMeta(raw json.RawMessage) deploymentRunMeta {
+	var m deploymentRunMeta
+	if len(raw) == 0 {
+		return m
+	}
+	var src map[string]any
+	if json.Unmarshal(raw, &src) != nil {
+		return m
+	}
+	str := func(k string) string {
+		if v, ok := src[k].(string); ok {
+			return strings.TrimSpace(v)
+		}
+		return ""
+	}
+	m.targetEnv = str("deployment_target_env")
+	m.opts.PromotedFromEnv = str("promoted_from_env")
+	m.opts.HealthURL = str("health_url")
+	if id := str("rollback_of"); id != "" {
+		if u, err := uuid.Parse(id); err == nil {
+			m.opts.RollbackOf = &u
+			m.has = true
+		}
+	}
+	if v, ok := src["health_timeout_seconds"]; ok {
+		m.opts.HealthTimeoutSeconds = metaInt(v)
+	}
+	if v, ok := src["health_expected_status"]; ok {
+		m.opts.HealthExpectedStatus = metaInt(v)
+	}
+	if m.targetEnv != "" || m.opts.PromotedFromEnv != "" || m.opts.HealthURL != "" || m.opts.RollbackOf != nil {
+		m.has = true
+	}
+	return m
+}
+
+func metaInt(v any) int {
+	switch n := v.(type) {
+	case float64:
+		return int(n)
+	case json.Number:
+		i, _ := n.Int64()
+		return int(i)
+	case int:
+		return n
+	case string:
+		i, _ := strconv.Atoi(strings.TrimSpace(n))
+		return i
+	}
+	return 0
+}
+
+func (m deploymentRunMeta) forEnvironment(env string) (store.DeploymentOptions, bool) {
+	if !m.has {
+		return store.DeploymentOptions{}, false
+	}
+	if m.targetEnv != "" && m.targetEnv != env {
+		return store.DeploymentOptions{}, false
+	}
+	return m.opts, true
 }

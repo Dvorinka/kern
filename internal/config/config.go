@@ -70,7 +70,11 @@ type Config struct {
 	// TestResultsRetention prunes test_results rows older than this
 	// (KERN_TEST_RESULTS_RETENTION). 0 disables pruning.
 	TestResultsRetention time.Duration
-	AllowedOrigins       []string
+	// DeployAllowPrivate allows post-deploy health-check URLs to target
+	// private, loopback or metadata addresses (KERN_DEPLOY_ALLOW_PRIVATE).
+	// Default false keeps the notify_url-style SSRF guard active.
+	DeployAllowPrivate bool
+	AllowedOrigins     []string
 	DefaultImage         string
 	// Arm64Image substitutes DefaultImage for jobs claimed by arm64 runners
 	// (KERN_ARM64_IMAGE). Empty disables substitution.
@@ -154,6 +158,7 @@ func Load() (*Config, error) {
 		NotifyRetention:          duration("KERN_NOTIFY_RETENTION", 30*24*time.Hour),
 		WorkflowVersionRetention: duration("KERN_WORKFLOW_VERSION_RETENTION", 90*24*time.Hour),
 		TestResultsRetention:     duration("KERN_TEST_RESULTS_RETENTION", 30*24*time.Hour),
+		DeployAllowPrivate:       boolEnv("KERN_DEPLOY_ALLOW_PRIVATE", false),
 		AllowedOrigins:           splitList(env("KERN_ALLOWED_ORIGINS", "http://localhost:5173,http://localhost:8081")),
 		DefaultImage:             env("KERN_DEFAULT_IMAGE", "ubuntu:24.04"),
 		Arm64Image:               env("KERN_ARM64_IMAGE", ""),
@@ -224,6 +229,20 @@ func int64Env(key string, def int64) int64 {
 	if v, ok := os.LookupEnv(key); ok && v != "" {
 		if n, err := strconv.ParseInt(v, 10, 64); err == nil {
 			return n
+		}
+	}
+	return def
+}
+
+func boolEnv(key string, def bool) bool {
+	if v, ok := os.LookupEnv(key); !ok || v == "" {
+		return def
+	} else {
+		switch strings.ToLower(strings.TrimSpace(v)) {
+		case "1", "true", "yes", "on":
+			return true
+		case "0", "false", "no", "off":
+			return false
 		}
 	}
 	return def

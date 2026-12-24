@@ -168,6 +168,50 @@ or an active preview URL and `log_url` back to the KERN run. On a
 PR deployments, and dispatches the project setting `on_pr_close` (a synced
 workflow path or name) from the default branch head when configured.
 
+## 3a. Deployments, promotion, rollback and health checks
+
+Jobs that declare `environment:` leave a `deployments` row (migration
+`migrations/0061_deployment_history.sql`) with lineage (`previous_deployment_id`),
+`rollback_of`, `promoted_from_env`, and optional health-check fields
+(`health_url`, `health_status` = `""`/`pending`/`healthy`/`unhealthy`,
+`health_timeout_seconds`, `health_expected_status`, `health_checked_at`,
+`health_detail`). Environment rules still apply to every dispatched run.
+
+- **Promote** (`POST /api/v1/projects/{project}/environments/{name}/promote`,
+  write scope; `kern deployments promote <from-env> <to-env> --project P`):
+  body carries `from_env` and optional `sha` or `run_id` (default = newest
+  successful deployment in the source environment). The target environment's
+  branch policy is checked before dispatch; a protected target still gates the
+  job behind its approvals/wait/reviewers. The new run is pinned to the source
+  ref/SHA and tagged `promoted_from_env`, and the action is audited as
+  `deployment.promote`.
+- **Rollback** (`POST /api/v1/deployments/{id}/rollback`, write scope;
+  `kern deployments rollback <deployment-id>`): picks the newest successful
+  deployment before the given one in the same environment, rejects when none
+  exists, enforces the environment branch policy, and dispatches a new trusted
+  run pinned to that ref/SHA tagged `rollback_of`. A successful deployment
+  being replaced is retired to `rolled_back`; the replacement still obeys the
+  environment's approval/wait rules. Audited as `deployment.rollback`.
+- **Post-deploy HTTP health check**: pass `health_url` (and optional
+  `health_timeout_seconds`, `health_expected_status`) when triggering a run,
+  promoting, or rolling back. On a successful environment job finish the API
+  performs an asynchronous HTTP GET in a bounded worker pool and persists
+  `healthy`/`unhealthy` with HTTP detail; failed deployments are never
+  checked. URLs must be `http(s)` with no embedded credentials, and literal
+  loopback/private/link-local/metadata targets are rejected; hostnames are
+  dial-checked after DNS resolution so redirection cannot reach a private
+  address. Set `KERN_DEPLOY_ALLOW_PRIVATE=true` only when you intentionally
+  probe internal/loopback targets.
+- **CLI / UI**: `kern deployments list|history [--env E]` prints the timeline
+  with health and lineage, and the Environments page shows the same history
+  with Promote/Rollback controls gated by write access. `GET /api/v1/deployments`
+  returns the new fields for every deployment.
+- **Reusable workflows**: copy the templates under `deployments/examples/`
+  for Docker Compose, SSH/rsync, HTTP webhook (with job OIDC `id-token: write`
+  when `KERN_OIDC_ISSUER_KEY_FILE` is configured), and Kubernetes
+  `kubectl apply`. Every step runs on a runner; the API never opens SSH,
+  executes `kubectl`, or runs Docker itself.
+
 ## 4. Ingress for webhooks
 
 A cloudflared named tunnel works without opening ports:

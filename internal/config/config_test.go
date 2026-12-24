@@ -17,3 +17,23 @@ func TestLoadOIDCIssuerConfig(t *testing.T) {
 		t.Fatalf("OIDCIssuerURL = %q, want trimmed URL", cfg.OIDCIssuerURL)
 	}
 }
+
+func TestLoadDeployAllowPrivate(t *testing.T) {
+	t.Setenv("KERN_ENV", "development")
+	t.Setenv("KERN_DEPLOY_ALLOW_PRIVATE", "1")
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if !cfg.DeployAllowPrivate {
+		t.Fatal("KERN_DEPLOY_ALLOW_PRIVATE=1 did not enable private health targets")
+	}
+	t.Setenv("KERN_DEPLOY_ALLOW_PRIVATE", "off")
+	cfg, err = Load()
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.DeployAllowPrivate {
+		t.Fatal("KERN_DEPLOY_ALLOW_PRIVATE=off enabled private health targets")
+	}
+}

@@ -1585,6 +1585,10 @@ export interface paths {
                         split?: number;
                         /** @description Dynamically size shards to available fleet slots */
                         split_auto?: boolean;
+                        /** @description Optional post-deploy health-check URL for environment deployments created by this run */
+                        health_url?: string;
+                        health_timeout_seconds?: number;
+                        health_expected_status?: number;
                     };
                 };
             };
@@ -1643,6 +1647,10 @@ export interface paths {
                         inputs?: {
                             [key: string]: unknown;
                         };
+                        /** @description Optional post-deploy health-check URL for environment deployments created by this run */
+                        health_url?: string;
+                        health_timeout_seconds?: number;
+                        health_expected_status?: number;
                     };
                 };
             };
@@ -1825,6 +1833,58 @@ export interface paths {
                 };
             };
         };
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/projects/{project}/environments/{name}/promote": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Promote a deployment into this environment (write) */
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    /** @description Project slug or id */
+                    project: components["parameters"]["Project"];
+                    name: string;
+                };
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": {
+                        from_env: string;
+                        sha?: string;
+                        /** Format: uuid */
+                        run_id?: string;
+                        health_url?: string;
+                        health_timeout_seconds?: number;
+                        health_expected_status?: number;
+                    };
+                };
+            };
+            responses: {
+                /** @description Promotion run dispatched */
+                201: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["DeploymentPromoteResponse"];
+                    };
+                };
+            };
+        };
+        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
@@ -3530,6 +3590,52 @@ export interface paths {
         };
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/deployments/{id}/rollback": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Roll back to the last successful deployment (write) */
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    id: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: {
+                content: {
+                    "application/json": {
+                        health_url?: string;
+                        health_timeout_seconds?: number;
+                        health_expected_status?: number;
+                    };
+                };
+            };
+            responses: {
+                /** @description Rollback run dispatched */
+                201: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["DeploymentRollbackResponse"];
+                    };
+                };
+            };
+        };
         delete?: never;
         options?: never;
         head?: never;
@@ -6971,12 +7077,35 @@ export interface components {
             completed_at: string | null;
             /** Format: int64 */
             github_deployment_id?: number | null;
+            /** Format: uuid */
+            previous_deployment_id?: string | null;
+            /** Format: uuid */
+            rollback_of?: string | null;
+            promoted_from_env?: string;
+            health_url?: string;
+            /** @enum {string} */
+            health_status?: "" | "pending" | "healthy" | "unhealthy";
+            health_timeout_seconds?: number;
+            health_expected_status?: number;
+            /** Format: date-time */
+            health_checked_at?: string | null;
+            health_detail?: string;
         };
         DeploymentsResponse: {
             deployments: components["schemas"]["Deployment"][];
         };
         DeploymentResponse: {
             deployment: components["schemas"]["Deployment"];
+        };
+        DeploymentRollbackResponse: {
+            run: components["schemas"]["Run"];
+            target_deployment?: components["schemas"]["Deployment"];
+            /** Format: uuid */
+            rolled_back?: string;
+        };
+        DeploymentPromoteResponse: {
+            run: components["schemas"]["Run"];
+            source_deployment: components["schemas"]["Deployment"];
         };
         DeploymentApprovalResponse: {
             deployment: components["schemas"]["Deployment"];

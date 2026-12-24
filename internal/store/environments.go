@@ -219,6 +219,32 @@ type Deployment struct {
 	// PreviewURL is internal state stored in deployment metadata (never
 	// returned in JSON): the active preview capability URL, if any.
 	PreviewURL string `json:"-"`
+	// PreviousDeploymentID links to the deployment that preceded this one in
+	// the same environment, forming the history timeline.
+	PreviousDeploymentID *uuid.UUID `json:"previous_deployment_id"`
+	// RollbackOf identifies the deployment this rollback run reverts.
+	RollbackOf *uuid.UUID `json:"rollback_of"`
+	// PromotedFromEnv names the source environment when a deployment was
+	// promoted into this one.
+	PromotedFromEnv      string     `json:"promoted_from_env"`
+	HealthURL            string     `json:"health_url"`
+	HealthStatus         string     `json:"health_status"`
+	HealthTimeoutSeconds int        `json:"health_timeout_seconds"`
+	HealthExpectedStatus int        `json:"health_expected_status"`
+	HealthCheckedAt      *time.Time `json:"health_checked_at"`
+	HealthDetail         string     `json:"health_detail"`
+}
+
+// DeploymentOptions carries lineage, promotion and health-check metadata for a
+// new deployment. Zero values keep the previous behavior (no lineage apart
+// from the automatic previous_deployment_id, no health check).
+type DeploymentOptions struct {
+	PreviousDeploymentID *uuid.UUID
+	RollbackOf           *uuid.UUID
+	PromotedFromEnv      string
+	HealthURL            string
+	HealthTimeoutSeconds int
+	HealthExpectedStatus int
 }
 
 const deploymentSelect = `
@@ -227,7 +253,10 @@ const deploymentSelect = `
 	       COALESCE((SELECT array_agg(u.email ORDER BY u.email) FROM users u WHERE u.id::text = ANY(e.reviewers)), '{}'),
 	       d.wait_until,
 	       r.run_number, p.slug, j.name, d.created_at, d.completed_at,
-	       d.github_deployment_id, COALESCE(d.metadata->>'preview_url', '')
+	       d.github_deployment_id, COALESCE(d.metadata->>'preview_url', ''),
+	       d.previous_deployment_id, d.rollback_of, d.promoted_from_env,
+	       d.health_url, d.health_status, d.health_timeout_seconds,
+	       d.health_expected_status, d.health_checked_at, d.health_detail
 	FROM deployments d
 	JOIN environments e ON e.id = d.environment_id
 	JOIN workflow_runs r ON r.id = d.run_id
@@ -239,7 +268,10 @@ func scanDeployment(row pgx.Row) (Deployment, error) {
 	err := row.Scan(&d.ID, &d.ProjectID, &d.EnvironmentID, &d.EnvironmentName, &d.RunID, &d.JobID,
 		&d.Ref, &d.SHA, &d.Status, &d.URL, &d.Approvals, &d.Required, &d.ReviewerEmails, &d.WaitUntil,
 		&d.RunNumber, &d.ProjectSlug, &d.JobName, &d.CreatedAt, &d.CompletedAt,
-		&d.GitHubDeploymentID, &d.PreviewURL)
+		&d.GitHubDeploymentID, &d.PreviewURL,
+		&d.PreviousDeploymentID, &d.RollbackOf, &d.PromotedFromEnv,
+		&d.HealthURL, &d.HealthStatus, &d.HealthTimeoutSeconds,
+		&d.HealthExpectedStatus, &d.HealthCheckedAt, &d.HealthDetail)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Deployment{}, ErrNotFound
 	}
@@ -249,6 +281,12 @@ func scanDeployment(row pgx.Row) (Deployment, error) {
 	if d.ReviewerEmails == nil {
 		d.ReviewerEmails = []string{}
 	}
+	if d.HealthTimeoutSeconds <= 0 {
+		d.HealthTimeoutSeconds = 10
+	}
+	if d.HealthExpectedStatus <= 0 {
+		d.HealthExpectedStatus = 200
+	}
 	return d, nil
 }
 
@@ -256,11 +294,38 @@ func scanDeployment(row pgx.Row) (Deployment, error) {
 // environment. waitUntil is the absolute time the wait rule expires; nil
 // means there is no wait. Called once, before the job parks or queues.
 func (s *Store) CreateDeployment(ctx context.Context, projectID, envID, runID, jobID uuid.UUID, ref, sha, url string, waitUntil *time.Time) (Deployment, error) {
+	return s.CreateDeploymentWithMeta(ctx, projectID, envID, runID, jobID, ref, sha, url, waitUntil, DeploymentOptions{})
+}
+
+// CreateDeploymentWithMeta is CreateDeployment plus lineage, promotion and
+// health-check metadata. previous_deployment_id defaults to the newest
+// deployment already recorded for the same environment.
+func (s *Store) CreateDeploymentWithMeta(ctx context.Context, projectID, envID, runID, jobID uuid.UUID, ref, sha, url string, waitUntil *time.Time, opts DeploymentOptions) (Deployment, error) {
+	if opts.HealthTimeoutSeconds <= 0 {
+		opts.HealthTimeoutSeconds = 10
+	}
+	if opts.HealthTimeoutSeconds > 120 {
+		opts.HealthTimeoutSeconds = 120
+	}
+	if opts.HealthExpectedStatus <= 0 {
+		opts.HealthExpectedStatus = 200
+	}
+	if opts.HealthExpectedStatus < 100 || opts.HealthExpectedStatus > 599 {
+		return Deployment{}, fmt.Errorf("health_expected_status must be between 100 and 599")
+	}
 	var id uuid.UUID
 	err := s.pool.QueryRow(ctx, `
-		INSERT INTO deployments (project_id, environment_id, run_id, job_id, ref, sha, status, url, wait_until)
-		VALUES ($1, $2, $3, $4, $5, $6, 'queued', $7, $8)
-		RETURNING id`, projectID, envID, runID, jobID, ref, sha, url, waitUntil).Scan(&id)
+		INSERT INTO deployments (
+			project_id, environment_id, run_id, job_id, ref, sha, status, url, wait_until,
+			previous_deployment_id, rollback_of, promoted_from_env,
+			health_url, health_timeout_seconds, health_expected_status)
+		VALUES ($1, $2, $3, $4, $5, $6, 'queued', $7, $8,
+			COALESCE($9::uuid, (SELECT id FROM deployments WHERE environment_id = $2 ORDER BY created_at DESC, id DESC LIMIT 1)),
+			$10, $11, $12, $13, $14)
+		RETURNING id`,
+		projectID, envID, runID, jobID, ref, sha, url, waitUntil,
+		opts.PreviousDeploymentID, opts.RollbackOf, opts.PromotedFromEnv,
+		opts.HealthURL, opts.HealthTimeoutSeconds, opts.HealthExpectedStatus).Scan(&id)
 	if err != nil {
 		return Deployment{}, err
 	}
@@ -290,6 +355,121 @@ func (s *Store) ListDeployments(ctx context.Context, orgID uuid.UUID, projectID 
 	return s.scanDeployments(s.pool.Query(ctx, deploymentSelect+`
 		WHERE p.org_id = $1 AND ($2::uuid IS NULL OR d.project_id = $2)
 		ORDER BY d.created_at DESC LIMIT $3`, orgID, projectID, limit))
+}
+
+// DeploymentInOrg resolves one deployment scoped to the caller's org.
+// Foreign or unknown ids both return ErrNotFound.
+func (s *Store) DeploymentInOrg(ctx context.Context, orgID, id uuid.UUID) (Deployment, error) {
+	return scanDeployment(s.pool.QueryRow(ctx, deploymentSelect+`
+		WHERE d.id = $1 AND p.org_id = $2`, id, orgID))
+}
+
+// LastGreenDeploymentBefore returns the most recent successful deployment in
+// the same environment recorded at or before the reference deployment, never
+// the reference itself. Used as the rollback target.
+func (s *Store) LastGreenDeploymentBefore(ctx context.Context, orgID, envID, excludeID uuid.UUID, before time.Time) (Deployment, error) {
+	return scanDeployment(s.pool.QueryRow(ctx, deploymentSelect+`
+		WHERE p.org_id = $1 AND d.environment_id = $2 AND d.status = 'success'
+		  AND d.id <> $3 AND d.created_at <= $4
+		ORDER BY d.created_at DESC, d.id DESC LIMIT 1`,
+		orgID, envID, excludeID, before))
+}
+
+// LatestGreenDeploymentInEnvironment returns the newest successful deployment
+// in one environment, optionally restricted to a commit SHA. Promotion uses
+// it to pick the source deployment when no run id is supplied.
+func (s *Store) LatestGreenDeploymentInEnvironment(ctx context.Context, orgID, envID uuid.UUID, sha string) (Deployment, error) {
+	return scanDeployment(s.pool.QueryRow(ctx, deploymentSelect+`
+		WHERE p.org_id = $1 AND d.environment_id = $2 AND d.status = 'success'
+		  AND ($3 = '' OR d.sha = $3)
+		ORDER BY d.created_at DESC, d.id DESC LIMIT 1`,
+		orgID, envID, sha))
+}
+
+// DeploymentForRunEnv resolves one run's deployment in a specific environment
+// inside the caller's org, newest first. Foreign or unknown rows return
+// ErrNotFound.
+func (s *Store) DeploymentForRunEnv(ctx context.Context, orgID, runID, envID uuid.UUID) (Deployment, error) {
+	return scanDeployment(s.pool.QueryRow(ctx, deploymentSelect+`
+		WHERE p.org_id = $1 AND d.run_id = $2 AND d.environment_id = $3
+		ORDER BY d.created_at DESC, d.id DESC LIMIT 1`,
+		orgID, runID, envID))
+}
+
+// MarkDeploymentRolledBack retires a successful deployment that a rollback
+// replaced. Other statuses are left untouched.
+func (s *Store) MarkDeploymentRolledBack(ctx context.Context, orgID, id uuid.UUID) error {
+	_, err := s.pool.Exec(ctx, `
+		UPDATE deployments d SET status = 'rolled_back', completed_at = COALESCE(d.completed_at, now())
+		FROM projects p
+		WHERE d.id = $1 AND d.project_id = p.id AND p.org_id = $2
+		  AND d.status = 'success'`, id, orgID)
+	return err
+}
+
+// BeginDeploymentHealthCheck claims a successful deployment's health check by
+// moving it from unset to pending. Returns false when no check is due (no
+// health_url, not successful, already checked, or another worker claimed it).
+func (s *Store) BeginDeploymentHealthCheck(ctx context.Context, id uuid.UUID) (bool, error) {
+	tag, err := s.pool.Exec(ctx, `
+		UPDATE deployments
+		SET health_status = 'pending', health_checked_at = now(), health_detail = ''
+		WHERE id = $1 AND status = 'success' AND health_url <> '' AND health_status = ''`, id)
+	if err != nil {
+		return false, err
+	}
+	return tag.RowsAffected() > 0, nil
+}
+
+// SetDeploymentHealth records the terminal health-check result.
+func (s *Store) SetDeploymentHealth(ctx context.Context, id uuid.UUID, status, detail string) error {
+	if status != "healthy" && status != "unhealthy" {
+		return fmt.Errorf("invalid deployment health status %q", status)
+	}
+	if len(detail) > 1024 {
+		detail = detail[:1024]
+	}
+	_, err := s.pool.Exec(ctx, `
+		UPDATE deployments
+		SET health_status = $2, health_checked_at = now(), health_detail = $3
+		WHERE id = $1`, id, status, detail)
+	return err
+}
+
+// WorkflowVersionForEnvironment resolves the newest trusted, valid, enabled
+// workflow version in the project whose compiled plan contains a job that
+// deploys to envName. Promotion and rollback use it when the source run's own
+// workflow does not contain a target-environment job.
+func (s *Store) WorkflowVersionForEnvironment(ctx context.Context, projectID uuid.UUID, envName string) (Workflow, WorkflowVersion, error) {
+	var w Workflow
+	var v WorkflowVersion
+	err := s.pool.QueryRow(ctx, `
+		SELECT w.id, w.project_id, w.path, w.name, w.created_at, w.updated_at, w.disabled,
+		       v.id, v.workflow_id, v.commit_sha,
+		       CASE WHEN v.content_sha256 <> '' THEN b.content ELSE v.content END,
+		       CASE WHEN v.content_sha256 <> '' THEN b.parsed ELSE v.parsed END,
+		       v.valid, v.diagnostics, v.trusted, v.created_at
+		FROM workflows w
+		JOIN LATERAL (
+			SELECT * FROM workflow_versions vv
+			WHERE vv.workflow_id = w.id AND vv.trusted AND vv.valid
+			ORDER BY vv.created_at DESC LIMIT 1
+		) v ON true
+		LEFT JOIN workflow_version_bodies b ON b.content_sha256 = v.content_sha256 AND v.content_sha256 <> ''
+		WHERE w.project_id = $1 AND NOT w.disabled
+		  AND EXISTS (
+			SELECT 1 FROM jsonb_array_elements(
+				COALESCE(CASE WHEN v.content_sha256 <> '' THEN b.parsed ELSE v.parsed END, '{}'::jsonb) -> 'jobs'
+			) j WHERE j->>'environment' = $2
+		  )
+		ORDER BY v.created_at DESC LIMIT 1`, projectID, envName).
+		Scan(&w.ID, &w.ProjectID, &w.Path, &w.Name, &w.CreatedAt, &w.UpdatedAt, &w.Disabled,
+			&v.ID, &v.WorkflowID, &v.CommitSHA, &v.Content, &v.Parsed, &v.Valid,
+			&v.Diagnostics, &v.Trusted, &v.CreatedAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Workflow{}, WorkflowVersion{}, ErrNotFound
+	}
+	return w, v, err
 }
 
 func (s *Store) scanDeployments(rows pgx.Rows, err error) ([]Deployment, error) {

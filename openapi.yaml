@@ -670,6 +670,9 @@ paths:
                 runners: { type: array, items: { type: string }, description: "Fan out onto specific named runners" }
                 split: { type: integer, minimum: 2, maximum: 64, description: "Runtime shard override for jobs without declared split" }
                 split_auto: { type: boolean, description: "Dynamically size shards to available fleet slots" }
+                health_url: { type: string, description: "Optional post-deploy health-check URL for environment deployments created by this run" }
+                health_timeout_seconds: { type: integer, minimum: 1, maximum: 120 }
+                health_expected_status: { type: integer, minimum: 100, maximum: 599 }
       responses:
         "201":
           description: Run created
@@ -706,6 +709,9 @@ paths:
                 trust_level: { type: string }
                 bundle_ref: { type: string }
                 inputs: { type: object, additionalProperties: true }
+                health_url: { type: string, description: "Optional post-deploy health-check URL for environment deployments created by this run" }
+                health_timeout_seconds: { type: integer, minimum: 1, maximum: 120 }
+                health_expected_status: { type: integer, minimum: 100, maximum: 599 }
       responses:
         "201":
           description: Run created
@@ -783,6 +789,34 @@ paths:
         - { name: name, in: path, required: true, schema: { type: string } }
       responses:
         "204": { description: Deleted }
+  /projects/{project}/environments/{name}/promote:
+    post:
+      tags: [deployments]
+      summary: Promote a deployment into this environment (write)
+      parameters:
+        - { $ref: "#/components/parameters/Project" }
+        - { name: name, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [from_env]
+              properties:
+                from_env: { type: string }
+                sha: { type: string }
+                run_id: { type: string, format: uuid }
+                health_url: { type: string }
+                health_timeout_seconds: { type: integer, minimum: 1, maximum: 120 }
+                health_expected_status: { type: integer, minimum: 100, maximum: 599 }
+      responses:
+        "201":
+          description: Promotion run dispatched
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DeploymentPromoteResponse"
   /projects/{project}/settings:
     get:
       tags: [settings]
@@ -1428,6 +1462,28 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/DeploymentsResponse"
+  /deployments/{id}/rollback:
+    post:
+      tags: [deployments]
+      summary: Roll back to the last successful deployment (write)
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                health_url: { type: string }
+                health_timeout_seconds: { type: integer, minimum: 1, maximum: 120 }
+                health_expected_status: { type: integer, minimum: 100, maximum: 599 }
+      responses:
+        "201":
+          description: Rollback run dispatched
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DeploymentRollbackResponse"
   /jobs/{id}/approve:
     post:
       tags: [deployments]
@@ -3024,6 +3080,15 @@ components:
         created_at: { type: string, format: date-time }
         completed_at: { type: string, format: date-time, nullable: true }
         github_deployment_id: { type: integer, format: int64, nullable: true }
+        previous_deployment_id: { type: string, format: uuid, nullable: true }
+        rollback_of: { type: string, format: uuid, nullable: true }
+        promoted_from_env: { type: string }
+        health_url: { type: string }
+        health_status: { type: string, enum: ["", pending, healthy, unhealthy] }
+        health_timeout_seconds: { type: integer }
+        health_expected_status: { type: integer }
+        health_checked_at: { type: string, format: date-time, nullable: true }
+        health_detail: { type: string }
     DeploymentsResponse:
       type: object
       required: [deployments]
@@ -3034,6 +3099,19 @@ components:
       required: [deployment]
       properties:
         deployment: { $ref: "#/components/schemas/Deployment" }
+    DeploymentRollbackResponse:
+      type: object
+      required: [run]
+      properties:
+        run: { $ref: "#/components/schemas/Run" }
+        target_deployment: { $ref: "#/components/schemas/Deployment" }
+        rolled_back: { type: string, format: uuid }
+    DeploymentPromoteResponse:
+      type: object
+      required: [run, source_deployment]
+      properties:
+        run: { $ref: "#/components/schemas/Run" }
+        source_deployment: { $ref: "#/components/schemas/Deployment" }
     DeploymentApprovalResponse:
       type: object
       required: [deployment, released]

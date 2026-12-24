@@ -122,6 +122,12 @@ type Server struct {
 	// to once per runner per hour while a version policy excludes its claims.
 	quarantineAuditMu sync.Mutex
 	quarantineAudit   map[uuid.UUID]time.Time
+
+	// deployHealthSem bounds post-deploy HTTP health checks outside scheduler
+	// ticks and job-finish requests. deployHealthOnce initializes it for test
+	// servers built as struct literals as well as New.
+	deployHealthSem  chan struct{}
+	deployHealthOnce sync.Once
 }
 
 type orgSettingsCacheEntry struct {
@@ -460,6 +466,7 @@ func New(cfg *config.Config, st *store.Store, orch *orchestrator.Orchestrator, b
 		jobCheckSem:   make(chan struct{}, 8),
 		jobCheckLocks: make(map[uuid.UUID]*jobCheckLock),
 		ghSkipSHA:     make(map[string]time.Time),
+		deployHealthSem: make(chan struct{}, 4),
 	}
 	s.wireCommitStatus()
 	s.wireDeployments()
@@ -720,6 +727,8 @@ func (s *Server) buildRouter() *gin.Engine {
 		auth.GET("/deployments", s.listDeployments)
 		write.POST("/jobs/:id/approve", s.approveDeployment)
 		write.POST("/jobs/:id/reject", s.rejectDeployment)
+		write.POST("/deployments/:id/rollback", s.rollbackDeployment)
+		write.POST("/projects/:project/environments/:name/promote", s.promoteDeployment)
 
 		admin.GET("/members", s.listMembers)
 		admin.POST("/members", s.createMember)

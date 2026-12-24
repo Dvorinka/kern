@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
 	"net/http"
 	"path"
 	"strings"
@@ -238,6 +240,354 @@ func (s *Server) rejectDeployment(c *gin.Context) {
 		dep.EnvironmentName+" job "+jobID.String())
 	s.reportDeployment(c.Request.Context(), jobID)
 	c.JSON(http.StatusOK, gin.H{"deployment": dep})
+}
+
+type promoteRequest struct {
+	FromEnv              string `json:"from_env"`
+	SHA                  string `json:"sha"`
+	RunID                string `json:"run_id"`
+	HealthURL            string `json:"health_url"`
+	HealthTimeoutSeconds int    `json:"health_timeout_seconds"`
+	HealthExpectedStatus int    `json:"health_expected_status"`
+}
+
+type rollbackRequest struct {
+	HealthURL            string `json:"health_url"`
+	HealthTimeoutSeconds int    `json:"health_timeout_seconds"`
+	HealthExpectedStatus int    `json:"health_expected_status"`
+}
+
+// workflowPlanHasEnvironment reports whether a stored compiled plan contains
+// a job deploying to envName.
+func workflowPlanHasEnvironment(parsed json.RawMessage, envName string) bool {
+	if len(parsed) == 0 || envName == "" {
+		return false
+	}
+	var plan struct {
+		Jobs []struct {
+			Environment string `json:"environment"`
+		} `json:"jobs"`
+	}
+	if json.Unmarshal(parsed, &plan) != nil {
+		return false
+	}
+	for _, j := range plan.Jobs {
+		if j.Environment == envName {
+			return true
+		}
+	}
+	return false
+}
+
+// deploymentWorkflowForEnv picks the trusted workflow version to dispatch for
+// envName. It prefers the source run's version when that plan actually targets
+// the environment, then falls back to the newest trusted workflow version in
+// the project that declares an envName job.
+func (s *Server) deploymentWorkflowForEnv(ctx context.Context, projectID uuid.UUID, envName string, preferredRunID *uuid.UUID) (store.Workflow, store.WorkflowVersion, error) {
+	if preferredRunID != nil && *preferredRunID != uuid.Nil {
+		if run, err := s.Store.Run(ctx, *preferredRunID); err == nil && run.ProjectID == projectID {
+			wf, werr := s.Store.WorkflowByID(ctx, run.WorkflowID)
+			ver, verr := s.Store.WorkflowVersion(ctx, run.WorkflowVersionID)
+			if werr == nil && verr == nil && wf.ProjectID == projectID && !wf.Disabled &&
+				ver.Valid && ver.Trusted && workflowPlanHasEnvironment(ver.Parsed, envName) {
+				return wf, ver, nil
+			}
+		}
+	}
+	return s.Store.WorkflowVersionForEnvironment(ctx, projectID, envName)
+}
+
+// promoteDeployment dispatches a run into the target environment from the
+// latest successful (or explicitly run/sha-selected) deployment in from_env.
+// The target environment's branch policy is enforced before dispatch and its
+// approval/wait rules still gate the job in the orchestrator.
+func (s *Server) promoteDeployment(c *gin.Context) {
+	user, _ := currentUser(c)
+	p, ok := s.projectFromParam(c)
+	if !ok {
+		return
+	}
+	ctx := c.Request.Context()
+	targetName := strings.TrimSpace(c.Param("name"))
+	if targetName == "" || strings.ContainsAny(targetName, " =") {
+		fail(c, http.StatusBadRequest, "invalid_name", "environment name must not contain spaces or '='")
+		return
+	}
+	var req promoteRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		fail(c, http.StatusBadRequest, "invalid_body", "expected from_env and optional sha or run_id")
+		return
+	}
+	fromName := strings.TrimSpace(req.FromEnv)
+	if fromName == "" {
+		fail(c, http.StatusBadRequest, "invalid_from_env", "from_env is required")
+		return
+	}
+	if fromName == targetName {
+		fail(c, http.StatusBadRequest, "same_environment", "from_env and target environment must differ")
+		return
+	}
+	targetEnv, err := s.Store.Environment(ctx, p.ID, targetName)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			fail(c, http.StatusNotFound, "not_found", "target environment not found")
+			return
+		}
+		s.internalError(c, err)
+		return
+	}
+	fromEnv, err := s.Store.Environment(ctx, p.ID, fromName)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			fail(c, http.StatusNotFound, "not_found", "source environment not found")
+			return
+		}
+		s.internalError(c, err)
+		return
+	}
+	if req.HealthURL == "" && (req.HealthTimeoutSeconds != 0 || req.HealthExpectedStatus != 0) {
+		fail(c, http.StatusBadRequest, "invalid_health_url", "health_url is required when health check options are set")
+		return
+	}
+	healthURL, healthTimeout, healthExpected, herr := normalizeDeploymentHealth(
+		req.HealthURL, req.HealthTimeoutSeconds, req.HealthExpectedStatus, s.Cfg != nil && s.Cfg.DeployAllowPrivate)
+	if herr != nil {
+		fail(c, http.StatusBadRequest, "invalid_health_url", herr.Error())
+		return
+	}
+
+	sha := strings.TrimSpace(req.SHA)
+	var dep store.Deployment
+	var sourceRunID *uuid.UUID
+	if raw := strings.TrimSpace(req.RunID); raw != "" {
+		runID, perr := uuid.Parse(raw)
+		if perr != nil {
+			fail(c, http.StatusBadRequest, "invalid_id", "run_id must be a uuid")
+			return
+		}
+		run, rerr := s.Store.Run(ctx, runID)
+		if rerr != nil || run.OrgID != user.OrgID || run.ProjectID != p.ID {
+			fail(c, http.StatusNotFound, "not_found", "run not found in this project")
+			return
+		}
+		dep, err = s.Store.DeploymentForRunEnv(ctx, user.OrgID, runID, fromEnv.ID)
+		if err != nil {
+			if errors.Is(err, store.ErrNotFound) {
+				fail(c, http.StatusNotFound, "not_found", "run has no deployment in "+fromName)
+				return
+			}
+			s.internalError(c, err)
+			return
+		}
+		if dep.Status != "success" {
+			fail(c, http.StatusConflict, "source_not_green", "source deployment is not successful")
+			return
+		}
+		if sha != "" && dep.SHA != sha {
+			fail(c, http.StatusConflict, "source_sha_mismatch", "source deployment sha does not match the requested sha")
+			return
+		}
+		sourceRunID = &runID
+	} else {
+		dep, err = s.Store.LatestGreenDeploymentInEnvironment(ctx, user.OrgID, fromEnv.ID, sha)
+		if err != nil {
+			if errors.Is(err, store.ErrNotFound) {
+				fail(c, http.StatusConflict, "no_green_deployment", "no successful deployment in "+fromName)
+				return
+			}
+			s.internalError(c, err)
+			return
+		}
+		id := dep.RunID
+		sourceRunID = &id
+	}
+	ref := dep.Ref
+	if ref == "" {
+		ref = "refs/heads/" + p.DefaultBranch
+	}
+	if targetEnv.Protected && !store.BranchAllowed(targetEnv.BranchPolicy, targetEnv.BranchPatterns, ref) {
+		fail(c, http.StatusUnprocessableEntity, "branch_not_allowed",
+			fmt.Sprintf("branch %s is not allowed to deploy to %s", store.RefBranch(ref), targetEnv.Name))
+		return
+	}
+	wf, ver, err := s.deploymentWorkflowForEnv(ctx, p.ID, targetEnv.Name, sourceRunID)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			fail(c, http.StatusUnprocessableEntity, "no_workflow",
+				"no trusted workflow deploys to environment "+targetEnv.Name)
+			return
+		}
+		s.internalError(c, err)
+		return
+	}
+	source := map[string]any{
+		"repo_url":                     p.RepoURL,
+		"repo_full_name":               p.RepoFullName,
+		"local_path":                   p.LocalPath,
+		"default_branch":               p.DefaultBranch,
+		"deployment_target_env":        targetEnv.Name,
+		"promoted_from_env":            fromEnv.Name,
+		"promote_source_deployment_id": dep.ID.String(),
+	}
+	if healthURL != "" {
+		source["health_url"] = healthURL
+		source["health_timeout_seconds"] = healthTimeout
+		source["health_expected_status"] = healthExpected
+	}
+	run, err := s.Orch.StartRun(ctx, store.CreateRunParams{
+		ProjectID:         p.ID,
+		WorkflowID:        wf.ID,
+		WorkflowVersionID: ver.ID,
+		Event:             "workflow_dispatch",
+		Ref:               ref,
+		SHA:               firstNonEmpty(dep.SHA, ver.CommitSHA),
+		Actor:             user.Email,
+		TrustLevel:        "trusted",
+		Source:            source,
+		DispatchTokenID:   dispatchTokenID(c),
+	})
+	if err != nil {
+		s.writeErr(c, err)
+		return
+	}
+	s.Store.AuditMeta(ctx, user.OrgID, &user.ID, "deployment.promote", p.Slug+"/"+targetEnv.Name, map[string]any{
+		"project":              p.Slug,
+		"from_env":             fromEnv.Name,
+		"environment":          targetEnv.Name,
+		"source_deployment_id": dep.ID.String(),
+		"sha":                  dep.SHA,
+		"ref":                  ref,
+		"run_id":               run.ID.String(),
+	})
+	c.JSON(http.StatusCreated, gin.H{"run": run, "source_deployment": dep})
+}
+
+// rollbackDeployment dispatches a new run into the deployment's environment
+// pinned to the last successful deployment before it. A successful current
+// deployment is retired to rolled_back once the replacement run is created.
+func (s *Server) rollbackDeployment(c *gin.Context) {
+	user, _ := currentUser(c)
+	ctx := c.Request.Context()
+	id, perr := uuid.Parse(c.Param("id"))
+	if perr != nil {
+		fail(c, http.StatusBadRequest, "invalid_id", "deployment id must be a uuid")
+		return
+	}
+	dep, err := s.Store.DeploymentInOrg(ctx, user.OrgID, id)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			fail(c, http.StatusNotFound, "not_found", "deployment not found")
+			return
+		}
+		s.internalError(c, err)
+		return
+	}
+	var req rollbackRequest
+	if err := c.ShouldBindJSON(&req); err != nil && !errors.Is(err, io.EOF) {
+		fail(c, http.StatusBadRequest, "invalid_body", "invalid rollback body")
+		return
+	}
+	if req.HealthURL == "" && (req.HealthTimeoutSeconds != 0 || req.HealthExpectedStatus != 0) {
+		fail(c, http.StatusBadRequest, "invalid_health_url", "health_url is required when health check options are set")
+		return
+	}
+	healthURL, healthTimeout, healthExpected, herr := normalizeDeploymentHealth(
+		req.HealthURL, req.HealthTimeoutSeconds, req.HealthExpectedStatus, s.Cfg != nil && s.Cfg.DeployAllowPrivate)
+	if herr != nil {
+		fail(c, http.StatusBadRequest, "invalid_health_url", herr.Error())
+		return
+	}
+	p, err := s.Store.ProjectByID(ctx, dep.ProjectID)
+	if err != nil || p.OrgID != user.OrgID {
+		fail(c, http.StatusNotFound, "not_found", "deployment not found")
+		return
+	}
+	env, err := s.Store.Environment(ctx, p.ID, dep.EnvironmentName)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			fail(c, http.StatusNotFound, "not_found", "environment not found")
+			return
+		}
+		s.internalError(c, err)
+		return
+	}
+	target, err := s.Store.LastGreenDeploymentBefore(ctx, user.OrgID, dep.EnvironmentID, dep.ID, dep.CreatedAt)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			fail(c, http.StatusConflict, "no_green_deployment", "no successful deployment to roll back to")
+			return
+		}
+		s.internalError(c, err)
+		return
+	}
+	ref := target.Ref
+	if ref == "" {
+		ref = "refs/heads/" + p.DefaultBranch
+	}
+	if env.Protected && !store.BranchAllowed(env.BranchPolicy, env.BranchPatterns, ref) {
+		fail(c, http.StatusUnprocessableEntity, "branch_not_allowed",
+			fmt.Sprintf("branch %s is not allowed to deploy to %s", store.RefBranch(ref), env.Name))
+		return
+	}
+	wf, ver, err := s.deploymentWorkflowForEnv(ctx, p.ID, env.Name, &target.RunID)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			fail(c, http.StatusUnprocessableEntity, "no_workflow",
+				"no trusted workflow deploys to environment "+env.Name)
+			return
+		}
+		s.internalError(c, err)
+		return
+	}
+	source := map[string]any{
+		"repo_url":                      p.RepoURL,
+		"repo_full_name":                p.RepoFullName,
+		"local_path":                    p.LocalPath,
+		"default_branch":                p.DefaultBranch,
+		"deployment_target_env":         env.Name,
+		"rollback_of":                   dep.ID.String(),
+		"rollback_target_deployment_id": target.ID.String(),
+	}
+	if healthURL != "" {
+		source["health_url"] = healthURL
+		source["health_timeout_seconds"] = healthTimeout
+		source["health_expected_status"] = healthExpected
+	}
+	run, err := s.Orch.StartRun(ctx, store.CreateRunParams{
+		ProjectID:         p.ID,
+		WorkflowID:        wf.ID,
+		WorkflowVersionID: ver.ID,
+		Event:             "workflow_dispatch",
+		Ref:               ref,
+		SHA:               firstNonEmpty(target.SHA, ver.CommitSHA),
+		Actor:             user.Email,
+		TrustLevel:        "trusted",
+		Source:            source,
+		DispatchTokenID:   dispatchTokenID(c),
+	})
+	if err != nil {
+		s.writeErr(c, err)
+		return
+	}
+	if dep.Status == "success" {
+		if merr := s.Store.MarkDeploymentRolledBack(ctx, user.OrgID, dep.ID); merr != nil && s.Log != nil {
+			s.Log.Warn("mark deployment rolled back", zap.String("deployment", dep.ID.String()), zap.Error(merr))
+		}
+	}
+	s.Store.AuditMeta(ctx, user.OrgID, &user.ID, "deployment.rollback", p.Slug+"/"+env.Name, map[string]any{
+		"project":              p.Slug,
+		"environment":          env.Name,
+		"deployment_id":        dep.ID.String(),
+		"target_deployment_id": target.ID.String(),
+		"target_sha":           target.SHA,
+		"ref":                  ref,
+		"run_id":               run.ID.String(),
+	})
+	c.JSON(http.StatusCreated, gin.H{
+		"run":               run,
+		"target_deployment": target,
+		"rolled_back":       dep.ID,
+	})
 }
 
 // wireDeployments hooks the orchestrator's async worker pool to the GitHub

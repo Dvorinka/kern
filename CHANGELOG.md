@@ -7,6 +7,29 @@ versions follow [SemVer](https://semver.org/) — minor bumps for features, patc
 
 ### Changed
 
+- Added deployment promotion, rollback, lineage, and post-deploy health checks
+  (`R6.2`): migration `0061_deployment_history.sql` adds
+  `previous_deployment_id`, `rollback_of`, `promoted_from_env`, and
+  `health_url`/`health_status`/`health_timeout_seconds`/
+  `health_expected_status`/`health_checked_at`/`health_detail` to
+  `deployments`. Added `POST /deployments/{id}/rollback` (last successful
+  deployment before the target, branch-policy checked, protects existing
+  approval/wait rules, retires the replaced green deployment to
+  `rolled_back`, audited `deployment.rollback`) and
+  `POST /projects/{project}/environments/{name}/promote` (`from_env` plus
+  optional `sha`/`run_id`, branch/approval gated, audited
+  `deployment.promote`). Post-deploy HTTP health checks run asynchronously on
+  successful environment job completion, persist `healthy`/`unhealthy` results,
+  skip failed deployments, and reject private/loopback/metadata targets unless
+  `KERN_DEPLOY_ALLOW_PRIVATE=true` (config bool parsing, `.env.example`).
+  `kern deployments` gains `history`/`list` timeline output with health and
+  lineage plus `promote`/`rollback` actions; the Environments page shows
+  lineage/health and Promote/Rollback controls with Vitest coverage. Added
+  reusable workflow templates under `deployments/examples/` (Docker Compose,
+  SSH, HTTP webhook with OIDC, Kubernetes `kubectl apply`) documented in
+  `docs/deploy.md` and compiled by a test. Updated `openapi.yaml`,
+  `apps/web/src/lib/api.gen.ts`, `docs/deploy.md`, `docs/compatibility.md`,
+  and `ROADMAP.md`.
 - Added bidirectional GitHub Deployments sync and PR-close environment
   teardown (`R6.1`): migration `0060_github_deployment_id.sql` adds nullable
   `deployments.github_deployment_id`. Environment-scoped deployment
