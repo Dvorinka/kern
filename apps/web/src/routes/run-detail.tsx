@@ -31,10 +31,11 @@ import { LogView } from "../components/log-view";
 import { FanTrace } from "../components/fan/trace";
 import { KindLegend, ProjectTile, RunGlyph, StateNode, Swatch } from "../components/fan/marks";
 import { CopyButton } from "../components/fan/dialog";
+import { TestsPanel } from "../components/tests-panel";
 import { Button, Spinner, cn } from "../components/ui";
 import { bytes, duration, refName, relTime, shortSha } from "../lib/format";
 
-type ConsoleTab = "logs" | "summary" | "annotations" | "artifacts" | "details";
+type ConsoleTab = "logs" | "summary" | "annotations" | "tests" | "artifacts" | "details";
 
 export function RunDetailPage() {
 	const { id } = useParams<{ id: string }>();
@@ -549,6 +550,7 @@ export function RunDetailPage() {
 										["logs", "Logs"],
 										["summary", "Summary"],
 										["annotations", `Annotations (${allAnnotations.length})`],
+										["tests", "Tests"],
 										["artifacts", "Artifacts & Previews"],
 										["details", "Details"],
 									] as const
@@ -606,6 +608,7 @@ export function RunDetailPage() {
 									) : (
 										<p className="recorder-empty">No annotations emitted by this step.</p>
 									))}
+								{consoleTab === "tests" && <TestsPanel runId={run.id} />}
 								{consoleTab === "artifacts" && (
 									<div className="recorder-stack">
 										<RunArtifacts runId={run.id} />

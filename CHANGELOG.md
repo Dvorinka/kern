@@ -7,6 +7,22 @@ versions follow [SemVer](https://semver.org/) — minor bumps for features, patc
 
 ### Changed
 
+- Added flaky test ingestion, quarantine tracking, CLI/MCP surfaces, and a Run
+  detail `Tests` tab (`R5.4`): migration `0059_test_results.sql` adds
+  `test_results` (project/workflow/run/job ids, SHA, job key, test name,
+  pass/fail/skip, duration, failure message, timestamp) pruned by
+  `KERN_TEST_RESULTS_RETENTION` (30d default). Runners auto-detect JUnit XML,
+  `go test -json`, and Playwright JSON reports in the workspace on job
+  completion (bounded size/count, best-effort) and post them to
+  `POST /runners/jobs/{jobID}/tests` with runner lease/org binding. Flake
+  scores flag same-SHA fail-to-pass flips or a >20% flip rate over 14 days via
+  `GET /projects/{project}/flakes`, `kern tests flakes`, and MCP
+  `kern_list_flakes`; `GET /runs/{id}/tests` powers the compact Tests tab with
+  passed/failed/skipped/flaky counts and failure messages. Project setting
+  `flaky_quarantine` (`off` default) exports the comma-separated flaky names
+  as `KERN_QUARANTINED_TESTS` only to trusted/CI jobs. Updated `openapi.yaml`,
+  `apps/web/src/lib/api.gen.ts`, `.env.example`, `docs/retention.md`, and
+  `docs/compatibility.md`.
 - Added authoritative OOM inspection, memory-tier retry boost, and sharper
   `network` diagnoses (`R5.3`): migration `0058_job_mem_boost.sql` adds
   `jobs.mem_boost_factor` (default 1). After a non-zero Docker step exit the

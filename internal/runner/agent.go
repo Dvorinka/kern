@@ -1157,6 +1157,13 @@ func (a *Agent) runSteps(ctx context.Context, log *zap.Logger, claim *Claim) (st
 	if len(claim.Job.OutputsSpec) > 0 {
 		outputs = exec.evaluateOutputs(jobStatus)
 	}
+	// Ingest recognized workspace test reports before the job leaves the
+	// leased state; this is best-effort and never changes the conclusion.
+	if jobStatus != "cancelled" {
+		if ierr := exec.ingestTestReports(ctx); ierr != nil {
+			log.Warn("ingest test reports", zap.Error(ierr))
+		}
+	}
 	// Stop lease/cancel watchers before executeJob posts finishJob so no
 	// cancel-check races a completed job into a 404.
 	exec.goStop()

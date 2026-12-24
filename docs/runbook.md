@@ -172,6 +172,7 @@ either `toolset heal failed` or `toolset tool has no windows install plan`.
 | `audit_events` rows | `KERN_AUDIT_RETENTION` | 365d |
 | `notify_deliveries` rows | `KERN_NOTIFY_RETENTION` | 30d |
 | Unreferenced `workflow_versions` rows | `KERN_WORKFLOW_VERSION_RETENTION` | 90d |
+| `test_results` rows | `KERN_TEST_RESULTS_RETENTION` | 30d |
 | Artifacts | fixed expiry | 90d |
 | Action cache entries | `KERN_CACHE_MAX_AGE` / `KERN_CACHE_PROJECT_MAX_BYTES` / `KERN_CACHE_MAX_BYTES` | 7d / 10 GiB per project / 10 GiB per archive |
 | Blob disk free space | `KERN_BLOB_MIN_FREE_PERCENT` | 15% floor; least-recently-used cache is evicted fleet-wide below it |

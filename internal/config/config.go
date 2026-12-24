@@ -67,8 +67,11 @@ type Config struct {
 	// WorkflowVersionRetention prunes unreferenced old workflow_versions rows
 	// (KERN_WORKFLOW_VERSION_RETENTION). 0 disables pruning.
 	WorkflowVersionRetention time.Duration
-	AllowedOrigins           []string
-	DefaultImage             string
+	// TestResultsRetention prunes test_results rows older than this
+	// (KERN_TEST_RESULTS_RETENTION). 0 disables pruning.
+	TestResultsRetention time.Duration
+	AllowedOrigins       []string
+	DefaultImage         string
 	// Arm64Image substitutes DefaultImage for jobs claimed by arm64 runners
 	// (KERN_ARM64_IMAGE). Empty disables substitution.
 	Arm64Image string
@@ -150,6 +153,7 @@ func Load() (*Config, error) {
 		AuditRetention:           duration("KERN_AUDIT_RETENTION", 365*24*time.Hour),
 		NotifyRetention:          duration("KERN_NOTIFY_RETENTION", 30*24*time.Hour),
 		WorkflowVersionRetention: duration("KERN_WORKFLOW_VERSION_RETENTION", 90*24*time.Hour),
+		TestResultsRetention:     duration("KERN_TEST_RESULTS_RETENTION", 30*24*time.Hour),
 		AllowedOrigins:           splitList(env("KERN_ALLOWED_ORIGINS", "http://localhost:5173,http://localhost:8081")),
 		DefaultImage:             env("KERN_DEFAULT_IMAGE", "ubuntu:24.04"),
 		Arm64Image:               env("KERN_ARM64_IMAGE", ""),

@@ -485,6 +485,8 @@ func (s *Server) respondWithClaim(c *gin.Context, claimed *store.ClaimedJob, run
 	secretNames := []string{}
 	definedSecrets := map[string]bool{}
 	definedVars := map[string]bool{}
+	flakyQuarantine := false
+	quarantinedTests := []string{}
 	if project, err := s.Store.ProjectByID(c.Request.Context(), claimed.Run.ProjectID); err == nil {
 		if secretRows, err := s.Store.SecretsForProject(c.Request.Context(), project.OrgID, project.ID); err == nil {
 			for _, sec := range secretRows {
@@ -503,6 +505,17 @@ func (s *Server) respondWithClaim(c *gin.Context, claimed *store.ClaimedJob, run
 		if varRows, err := s.Store.VarsForProject(c.Request.Context(), project.ID); err == nil {
 			for _, v := range varRows {
 				definedVars[v.Name] = true
+			}
+		}
+		if secretsEligibleTrust(claimed.Run.TrustLevel) {
+			if raw, serr := s.Store.ProjectSettings(c.Request.Context(), project.ID); serr == nil &&
+				settingsValue(raw, "flaky_quarantine", "off") == "on" {
+				flakyQuarantine = true
+				if names, nerr := s.Store.QuarantinedTestNames(c.Request.Context(), project.OrgID, project.ID); nerr == nil {
+					quarantinedTests = names
+				} else if s.Log != nil {
+					s.Log.Warn("quarantine flakes lookup", zap.Error(nerr))
+				}
 			}
 		}
 	}
@@ -611,10 +624,12 @@ func (s *Server) respondWithClaim(c *gin.Context, claimed *store.ClaimedJob, run
 			"mem_boost_factor": claimMemBoostFactor(claimed),
 			"env":              claimed.Job.Env, "matrix": claimed.Job.Matrix, "runs_on": claimed.Job.RunsOn,
 			"timeout_seconds": claimed.Job.TimeoutSeconds, "continue_on_error": claimed.Job.ContinueOnError,
-			"outputs_spec": claimed.Job.OutputsSpec,
-			"inputs":       claimed.Job.Inputs,
-			"services":     claimed.Job.Services,
-			"needs":        needsCtx,
+			"outputs_spec":      claimed.Job.OutputsSpec,
+			"inputs":            claimed.Job.Inputs,
+			"services":          claimed.Job.Services,
+			"needs":             needsCtx,
+			"flaky_quarantine":  flakyQuarantine,
+			"quarantined_tests": quarantinedTests,
 		},
 		"run": gin.H{
 			"id": claimed.Run.ID, "number": claimed.Run.RunNumber, "event": claimed.Run.Event,

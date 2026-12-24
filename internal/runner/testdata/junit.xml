@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites>
+  <testsuite name="unit" tests="3">
+    <testcase classname="pkg/a" name="TestPass" time="0.125"/>
+    <testcase classname="pkg/a" name="TestFail" time="1.5">
+      <failure message="expected 1, got 2">assertion failed</failure>
+    </testcase>
+    <testcase classname="pkg/a" name="TestSkip" time="0">
+      <skipped/>
+    </testcase>
+  </testsuite>
+</testsuites>

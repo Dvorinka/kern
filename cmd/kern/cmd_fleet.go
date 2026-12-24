@@ -665,6 +665,7 @@ func (c *cli) cmdSettings(ctx context.Context, args []string) error {
 			DiskAlertPct        string `json:"disk_alert_pct"`
 			ForkGate            string `json:"fork_gate"`
 			PrTrust             string `json:"pr_trust"`
+			FlakyQuarantine     string `json:"flaky_quarantine"`
 			MaxConcurrentJobs   string `json:"max_concurrent_jobs"`
 			MaxTransientRetries string `json:"max_transient_retries"`
 			PrimeWorkflow       string `json:"prime_workflow"`
@@ -719,6 +720,11 @@ func (c *cli) cmdSettings(ctx context.Context, args []string) error {
 					v = "off"
 				}
 				fmt.Println("pr_trust:", v)
+				v = out.FlakyQuarantine
+				if v == "" {
+					v = "off"
+				}
+				fmt.Println("flaky_quarantine:", v)
 				v = out.MaxConcurrentJobs
 				if v == "" {
 					v = "0"
@@ -820,6 +826,14 @@ func (c *cli) cmdSettings(ctx context.Context, args []string) error {
 				return fmt.Errorf("usage: kern settings set pr_trust off|trusted --project S")
 			}
 			body["pr_trust"] = pos[1]
+		case "flaky_quarantine":
+			if path == "/settings" {
+				return fmt.Errorf("flaky_quarantine is a project setting — pass --project S")
+			}
+			if pos[1] != "off" && pos[1] != "on" {
+				return fmt.Errorf("usage: kern settings set flaky_quarantine off|on --project S")
+			}
+			body["flaky_quarantine"] = pos[1]
 		case "max_concurrent_jobs":
 			if path == "/settings" {
 				return fmt.Errorf("max_concurrent_jobs is a project setting — pass --project S")

@@ -67,6 +67,11 @@ type Claim struct {
 		// Permissions is the job's workflow permissions ceiling, checked
 		// together with the OIDC token before exporting the request env.
 		Permissions map[string]string `json:"permissions,omitempty"`
+		// FlakyQuarantine is true when the project opted into
+		// flaky_quarantine=on; QuarantinedTests is exported as
+		// KERN_QUARANTINED_TESTS for trusted/CI jobs only.
+		FlakyQuarantine  bool     `json:"flaky_quarantine"`
+		QuarantinedTests []string `json:"quarantined_tests"`
 	} `json:"job"`
 	Run     ClaimRun   `json:"run"`
 	Steps   []StepSpec `json:"steps"`
@@ -377,6 +382,11 @@ func (c *client) finishJob(ctx context.Context, jobID, conclusion string, output
 	return c.do(ctx, http.MethodPost, path, map[string]any{
 		"conclusion": conclusion, "outputs": outputs, "error": errMsg, "metrics": metrics,
 	}, nil)
+}
+
+func (c *client) postTests(ctx context.Context, jobID string, tests []TestResult) error {
+	path := "/api/v1/runners/jobs/" + url.PathEscape(jobID) + "/tests"
+	return c.do(ctx, http.MethodPost, path, map[string]any{"tests": tests}, nil)
 }
 
 func (c *client) execStart(ctx context.Context, execID string) error {

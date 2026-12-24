@@ -93,6 +93,7 @@ Environments:
   deployments list|approve|reject [--project S]
 
 Advisory:
+  tests flakes [--project P]   flaky tests ranked by same-SHA flips and flip rate
   split --pattern GLOB --shards N [--root DIR]   suggest strategy.split and file buckets
   optimize [dir|file]          audit workflows for speed, caching, and runner fit
   lint [dir ...]               offline compile of .github/workflows — will KERN run it?
@@ -177,8 +178,8 @@ Org keys:     self_heal (off|auto|approve), auto_concurrency (on|off),
               runner_autostart (on|off), disk_alert_pct (0-100), toolset (csv)
 Project keys: self_heal (inherit|off|auto|approve), auto_concurrency (inherit|on|off),
               max_transient_retries (inherit|0-10), fork_gate (off|all|first-time),
-              pr_trust (off|trusted), max_concurrent_jobs (N),
-              prime_workflow (path), prime_auto (on|off)
+              pr_trust (off|trusted), flaky_quarantine (off|on),
+              max_concurrent_jobs (N), prime_workflow (path), prime_auto (on|off)
 `
 	case "projects":
 		return `kern projects — repositories and workflows
@@ -336,6 +337,12 @@ conclusion. Examples:
 `
 	case "lint":
 		return `kern lint [dir ...] — offline compile of .github/workflows
+`
+	case "tests":
+		return `kern tests — flaky test intelligence
+
+  tests flakes [--project S] [--days N] [--threshold 0.2]
+                        rank flaky tests over the last 14 days
 `
 	case "split":
 		return `kern split --pattern GLOB --shards N [--root DIR]
@@ -591,6 +598,8 @@ func dispatch(c *cli, args []string) int {
 		tctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 		defer stop()
 		err = c.cmdTestbox(tctx, rest)
+	case "tests":
+		err = c.cmdTests(ctx, rest)
 	case "split":
 		err = c.cmdSplit(rest)
 	case "optimize":

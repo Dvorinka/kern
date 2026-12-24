@@ -2154,6 +2154,73 @@ paths:
       parameters: [{ name: token, in: path, required: true, schema: { type: string } }]
       responses:
         "200": { description: Archive }
+  /runners/jobs/{jobID}/tests:
+    post:
+      tags: [runner-protocol]
+      summary: Ingest parsed test results for the leased job (runner token)
+      parameters: [{ name: jobID, in: path, required: true, schema: { type: string, format: uuid } }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [tests]
+              properties:
+                tests:
+                  type: array
+                  maxItems: 2000
+                  items:
+                    type: object
+                    required: [name, status]
+                    properties:
+                      name: { type: string, maxLength: 512 }
+                      status: { type: string, enum: [pass, fail, skip] }
+                      duration_ms: { type: integer, format: int64, minimum: 0 }
+                      message: { type: string }
+      responses:
+        "200":
+          description: Ingested count
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, inserted]
+                properties:
+                  ok: { type: boolean }
+                  inserted: { type: integer }
+        "400": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "413": { $ref: "#/components/responses/Error" }
+  /projects/{project}/flakes:
+    get:
+      tags: [projects]
+      summary: Flaky tests ranked by same-SHA flips and flip rate over the rolling window
+      parameters:
+        - { $ref: "#/components/parameters/Project" }
+        - { name: days, in: query, schema: { type: integer, minimum: 1, maximum: 90, default: 14 } }
+        - { name: threshold, in: query, schema: { type: number, minimum: 0.01, maximum: 1, default: 0.2 } }
+      responses:
+        "200":
+          description: Flaky tests
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FlakesResponse"
+        "404": { $ref: "#/components/responses/Error" }
+  /runs/{id}/tests:
+    get:
+      tags: [runs]
+      summary: Test results for a run with flaky markers and summary counts
+      parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
+      responses:
+        "200":
+          description: Run test results
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RunTestsResponse"
+        "404": { $ref: "#/components/responses/Error" }
 
 components:
   securitySchemes:
@@ -2281,6 +2348,7 @@ components:
         self_heal: { type: string, enum: [off, auto, approve, inherit] }
         fork_gate: { type: string, enum: [off, all, first-time] }
         pr_trust: { type: string, enum: [off, trusted] }
+        flaky_quarantine: { type: string, enum: [off, on], description: "Opt-in export of KERN_QUARANTINED_TESTS for trusted/CI jobs" }
         auto_concurrency: { type: string, enum: [inherit, on, off] }
         icon_path: { type: string, nullable: true }
         notify_url: { type: string, description: "http(s) URL, 'off' to disable, '' to inherit org" }
@@ -3125,12 +3193,13 @@ components:
         quarantine_dev_runners: { type: string }
     ProjectSettingsResponse:
       type: object
-      required: [settings, self_heal, fork_gate, pr_trust, auto_concurrency, icon_path, notify_url, artifact_quota_mb, artifact_bytes, max_concurrent_jobs, max_transient_retries, prime_workflow, prime_auto]
+      required: [settings, self_heal, fork_gate, pr_trust, flaky_quarantine, auto_concurrency, icon_path, notify_url, artifact_quota_mb, artifact_bytes, max_concurrent_jobs, max_transient_retries, prime_workflow, prime_auto]
       properties:
         settings: { type: object, additionalProperties: { type: string } }
         self_heal: { type: string }
         fork_gate: { type: string }
         pr_trust: { type: string }
+        flaky_quarantine: { type: string, enum: [off, on] }
         auto_concurrency: { type: string }
         icon_path: { type: string }
         notify_url: { type: string }
@@ -3143,6 +3212,59 @@ components:
     WriteMapResponse:
       type: object
       additionalProperties: { type: string }
+    TestResult:
+      type: object
+      required: [id, project_id, workflow_id, run_id, job_id, sha, job_key, test_name, status, duration_ms, message, created_at, flaky]
+      properties:
+        id: { type: string, format: uuid }
+        project_id: { type: string, format: uuid }
+        workflow_id: { type: string, format: uuid }
+        run_id: { type: string, format: uuid }
+        job_id: { type: string, format: uuid }
+        sha: { type: string }
+        job_key: { type: string }
+        test_name: { type: string }
+        status: { type: string, enum: [pass, fail, skip] }
+        duration_ms: { type: integer, format: int64 }
+        message: { type: string }
+        created_at: { type: string, format: date-time }
+        flaky: { type: boolean }
+    RunTestsSummary:
+      type: object
+      required: [total, passed, failed, skipped, flaky]
+      properties:
+        total: { type: integer }
+        passed: { type: integer }
+        failed: { type: integer }
+        skipped: { type: integer }
+        flaky: { type: integer }
+    RunTestsResponse:
+      type: object
+      required: [tests, summary]
+      properties:
+        tests: { type: array, items: { $ref: "#/components/schemas/TestResult" } }
+        summary: { $ref: "#/components/schemas/RunTestsSummary" }
+    Flake:
+      type: object
+      required: [test_name, job_key, score, flip_rate, same_sha_flips, failures, passes, total, last_status, last_seen]
+      properties:
+        test_name: { type: string }
+        job_key: { type: string }
+        score: { type: number }
+        flip_rate: { type: number }
+        same_sha_flips: { type: integer }
+        failures: { type: integer }
+        passes: { type: integer }
+        total: { type: integer }
+        last_status: { type: string }
+        last_seen: { type: string, format: date-time }
+    FlakesResponse:
+      type: object
+      required: [flakes, window_days, threshold]
+      properties:
+        flakes: { type: array, items: { $ref: "#/components/schemas/Flake" } }
+        window_days: { type: integer }
+        threshold: { type: number }
     MembersResponse:
       type: object
       required: [members]

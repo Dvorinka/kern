@@ -458,6 +458,13 @@ func mcpTools() []mcpTool {
 				p["required"] = []string{"project"}
 				return p
 			}()},
+		{Name: "kern_list_flakes", Description: "Flaky tests for a project ranked by flip score over the last 14 days (same-SHA fail->pass flips or high flip rate).",
+			Annotations: mcpAnn(true, false, true),
+			InputSchema: func() map[string]any {
+				p := props(map[string]map[string]any{"project": str("project slug")})
+				p["required"] = []string{"project"}
+				return p
+			}()},
 		{Name: "kern_exec_job", Description: "Run a command inside a live job's container and return its output. Trusted, running docker jobs only.",
 			Annotations: mcpAnn(false, false, false),
 			InputSchema: func() map[string]any {
@@ -1326,6 +1333,8 @@ func (s *Server) mcpCall(c *gin.Context, req rpcRequest) *rpcResponse {
 			mcpArgStringOr(call.Arguments, "workflow"))
 	case "kern_optimize_project":
 		out, err = s.mcpOptimizeProject(ctx, user, mcpArgStringOr(call.Arguments, "project"))
+	case "kern_list_flakes":
+		out, err = s.mcpListFlakes(ctx, user, mcpArgStringOr(call.Arguments, "project"))
 	case "kern_exec_job":
 		// Mirror POST /jobs/:id/exec exactly: exec enters a trusted job's
 		// environment, so it stays behind admin role plus admin token scope.
@@ -1421,7 +1430,7 @@ func (s *Server) mcpToolAllowed(c *gin.Context, name string, args map[string]jso
 	case "kern_list_projects":
 		// Result rows are filtered to granted slugs in the handler.
 	case "kern_list_runs", "kern_get_project", "kern_trigger_run", "kern_exec_command", "kern_sync_project",
-		"kern_predict_run", "kern_optimize_project":
+		"kern_predict_run", "kern_optimize_project", "kern_list_flakes":
 		if !grantHas(granted, mcpArgStringOr(args, "project")) {
 			return projectDenied
 		}
@@ -1904,6 +1913,28 @@ func (s *Server) mcpOptimizeProject(ctx context.Context, user store.User, projec
 		"project":     project,
 		"stats":       counts,
 		"suggestions": suggestions,
+	}, nil
+}
+
+// mcpListFlakes returns the project's flaky tests over the default window.
+func (s *Server) mcpListFlakes(ctx context.Context, user store.User, project string) (map[string]any, error) {
+	if project == "" {
+		return nil, fmt.Errorf("project is required")
+	}
+	p, err := s.Store.Project(ctx, user.OrgID, project)
+	if err != nil {
+		return nil, err
+	}
+	flakes, err := s.Store.ProjectFlakes(ctx, user.OrgID, p.ID,
+		store.FlakeWindowDays, store.FlakeFlipRateThreshold)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{
+		"project":     p.Slug,
+		"window_days": store.FlakeWindowDays,
+		"threshold":   store.FlakeFlipRateThreshold,
+		"flakes":      flakes,
 	}, nil
 }
 

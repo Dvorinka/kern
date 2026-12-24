@@ -1183,7 +1183,43 @@ func (e *executor) jobEnv() map[string]string {
 		env["ACTIONS_ID_TOKEN_REQUEST_URL"] = base + "/api/v1/runners/jobs/" + e.jobID + "/oidc-token?api-version=2.0"
 		env["ACTIONS_ID_TOKEN_REQUEST_TOKEN"] = tok
 	}
+	// Flaky-test quarantine is opt-in per project; only trusted/CI tiers get
+	// the comma-separated flaky test names.
+	if e.claim.Job.FlakyQuarantine && quarantineEnvAllowed(e.claim.Run.TrustLevel) {
+		env["KERN_QUARANTINED_TESTS"] = strings.Join(e.claim.Job.QuarantinedTests, ",")
+	}
 	return env
+}
+
+// quarantineEnvAllowed is the trusted/CI trust gate for test quarantine env.
+func quarantineEnvAllowed(level string) bool {
+	switch level {
+	case "trusted", "protected", "deployment":
+		return true
+	default:
+		return false
+	}
+}
+
+// ingestTestReports best-effort posts recognized workspace test reports for
+// the active job; failures never change the job conclusion.
+func (e *executor) ingestTestReports(ctx context.Context) error {
+	if e.c == nil || e.claim == nil || e.claim.Job.ID == "" {
+		return nil
+	}
+	tests := CollectTestResults(e.wsPath())
+	if len(tests) == 0 {
+		return nil
+	}
+	pctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+	defer cancel()
+	if err := e.c.postTests(pctx, e.claim.Job.ID, tests); err != nil {
+		return err
+	}
+	if e.log != nil {
+		e.log.Info("ingested test results", zap.Int("tests", len(tests)))
+	}
+	return nil
 }
 
 // oidcTrustAllowed mirrors the control plane's id-token trust gate: fork and

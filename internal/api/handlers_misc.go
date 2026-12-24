@@ -479,6 +479,7 @@ type settingsRequest struct {
 	SelfHeal            string  `json:"self_heal"`
 	ForkGate            string  `json:"fork_gate"`
 	PrTrust             string  `json:"pr_trust"`
+	FlakyQuarantine     string  `json:"flaky_quarantine"`
 	AutoConcurrency     string  `json:"auto_concurrency"`
 	IconPath            *string `json:"icon_path"`
 	NotifyURL           *string `json:"notify_url"`
@@ -718,6 +719,7 @@ func (s *Server) getProjectSettings(c *gin.Context) {
 		"self_heal":             settingsValue(raw, "self_heal", "inherit"),
 		"fork_gate":             settingsValue(raw, "fork_gate", "off"),
 		"pr_trust":              settingsValue(raw, "pr_trust", "off"),
+		"flaky_quarantine":      settingsValue(raw, "flaky_quarantine", "off"),
 		"auto_concurrency":      settingsValue(raw, "auto_concurrency", "inherit"),
 		"icon_path":             settingsValue(raw, "icon_path", ""),
 		"notify_url":            settingsValue(raw, "notify_url", ""),
@@ -793,8 +795,8 @@ func (s *Server) putProjectSettings(c *gin.Context) {
 		fail(c, http.StatusBadRequest, "invalid_body", "invalid JSON body")
 		return
 	}
-	if req.SelfHeal == "" && req.ForkGate == "" && req.PrTrust == "" && req.AutoConcurrency == "" && req.IconPath == nil && req.NotifyURL == nil && req.ArtifactQuotaMB == nil && req.MaxConcurrentJobs == nil && req.MaxTransientRetries == nil && req.PrimeWorkflow == nil && req.PrimeAuto == "" {
-		fail(c, http.StatusBadRequest, "invalid_body", "self_heal, fork_gate, pr_trust, auto_concurrency, icon_path, notify_url, artifact_quota_mb, max_concurrent_jobs, max_transient_retries, prime_workflow or prime_auto is required")
+	if req.SelfHeal == "" && req.ForkGate == "" && req.PrTrust == "" && req.FlakyQuarantine == "" && req.AutoConcurrency == "" && req.IconPath == nil && req.NotifyURL == nil && req.ArtifactQuotaMB == nil && req.MaxConcurrentJobs == nil && req.MaxTransientRetries == nil && req.PrimeWorkflow == nil && req.PrimeAuto == "" {
+		fail(c, http.StatusBadRequest, "invalid_body", "self_heal, fork_gate, pr_trust, flaky_quarantine, auto_concurrency, icon_path, notify_url, artifact_quota_mb, max_concurrent_jobs, max_transient_retries, prime_workflow or prime_auto is required")
 		return
 	}
 	writes := map[string]string{}
@@ -826,6 +828,17 @@ func (s *Server) putProjectSettings(c *gin.Context) {
 			return
 		}
 		writes["pr_trust"] = req.PrTrust // "off" restores the sandboxed default
+	}
+	if req.FlakyQuarantine != "" {
+		if req.FlakyQuarantine != "off" && req.FlakyQuarantine != "on" {
+			fail(c, http.StatusBadRequest, "invalid_body", "flaky_quarantine must be off or on")
+			return
+		}
+		if req.FlakyQuarantine == "off" {
+			writes["flaky_quarantine"] = "" // opt-in default is off; clear the key
+		} else {
+			writes["flaky_quarantine"] = "on"
+		}
 	}
 	if req.AutoConcurrency != "" {
 		if req.AutoConcurrency != "inherit" && req.AutoConcurrency != "on" && req.AutoConcurrency != "off" {
@@ -929,6 +942,9 @@ func (s *Server) putProjectSettings(c *gin.Context) {
 	}
 	if _, ok := writes["pr_trust"]; ok {
 		resp["pr_trust"] = req.PrTrust
+	}
+	if _, ok := writes["flaky_quarantine"]; ok {
+		resp["flaky_quarantine"] = req.FlakyQuarantine
 	}
 	if _, ok := writes["auto_concurrency"]; ok {
 		resp["auto_concurrency"] = req.AutoConcurrency

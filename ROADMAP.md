@@ -22,11 +22,11 @@ below in order, verifying each task before marking it `[x]`.
 | Phase 2 | P1 | OpenAPI frontend migration, missing UI surfaces & Playwright E2E | 3 (`R2.1`..`R2.3`) | 3/3 | Done |
 | Phase 3 | P1 | GitHub Actions compatibility completion | 6 (`R3.1`..`R3.6`) | 6/6 | Done |
 | Phase 4 | P1 | Performance, parallelism & distributed storage (M6 completion) | 5 (`R4.1`..`R4.5`) | 5/5 | Done |
-| Phase 5 | P1 | Auto-healing, rolling fleet updates & flaky test intelligence | 4 (`R5.1`..`R5.4`) | 3/4 | In progress |
+| Phase 5 | P1 | Auto-healing, rolling fleet updates & flaky test intelligence | 4 (`R5.1`..`R5.4`) | 4/4 | Done |
 | Phase 6 | P2 | Publishing, releases & deployment engine (M7 completion) | 3 (`R6.1`..`R6.3`) | 0/3 | Not started |
 | Phase 7 | P2 | Enterprise auth, multi-org, HA & observability (M8 completion) | 4 (`R7.1`..`R7.4`) | 0/4 | Not started |
 | Phase 8 | P2 | Agentic CI superpowers & `v1.0.0` release gate | 4 (`R8.1`..`R8.4`) | 0/4 | Not started |
-| **Total** | - | - | **36 tasks** | **24/36** | **67%** |
+| **Total** | - | - | **36 tasks** | **25/36** | **69%** |
 
 ## Execution Rules
 
@@ -597,7 +597,7 @@ Closes every remaining tracked gap in [docs/compatibility.md](docs/compatibility
 - **Guardrails / Non-Goals:** Never allow `mem_boost_factor` to bypass host memory caps or apply to untrusted `fork` jobs.
 - **Verified:** `go test -race ./internal/runner ./internal/store -count=1`; `go build ./... && go vet ./...`; `go test ./... -count=1`; `KERN_TEST_MIGRATIONS_URL=... go test ./migrations -count=1`; `docsync check --baseline .docsync-baseline.txt`.
 
-### [ ] R5.4 - Flaky test ingestion, quarantine tracking, CLI, MCP, and Run detail tab (Priority: P1)
+### [x] R5.4 - Flaky test ingestion, quarantine tracking, CLI, MCP, and Run detail tab (Priority: P1)
 - **Depends on:** `R1.6`
 - **Why / Problem:** Teams need automatic visibility into flaky tests (fail-then-pass on the same SHA or high flip rate across 14d) instead of blindly retrying entire jobs.
 - **Files & Symbols:**
@@ -618,6 +618,7 @@ Closes every remaining tracked gap in [docs/compatibility.md](docs/compatibility
   - Parser tests cover JUnit XML, `go test -json`, and Playwright JSON fixtures; store test verifies same-SHA flip detection and org isolation.
   - `go test ./migrations -count=1`, `KERN_TEST_DATABASE_URL=... go test -race ./internal/store ./internal/api ./internal/runner ./cmd/kern -count=1`, `TestOpenAPIRouteParity`, and `cd apps/web && pnpm test && pnpm build` pass.
 - **Guardrails / Non-Goals:** Quarantine MUST be opt-in per project (`off` by default) so failures are never silently masked.
+- **Verified:** `go test ./migrations -count=1`; `KERN_TEST_MIGRATIONS_URL="postgres://kern:kern@localhost:5432/kern_test?sslmode=disable" go test ./migrations -count=1`; `KERN_TEST_DATABASE_URL="postgres://kern:kern@localhost:5432/kern_test?sslmode=disable" go test -race ./internal/store ./internal/api ./internal/runner ./cmd/kern -count=1`; `go test ./internal/api -run TestOpenAPIRouteParity -count=1`; `go build ./... && go vet ./...`; `KERN_TEST_DATABASE_URL="postgres://kern:kern@localhost:5432/kern_test?sslmode=disable" go test ./... -count=1`; `cd apps/web && pnpm lint --threads=1 && pnpm format:check && pnpm test && pnpm build`; `docsync check --baseline .docsync-baseline.txt`.
 
 ---
 

@@ -5999,6 +5999,145 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/runners/jobs/{jobID}/tests": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Ingest parsed test results for the leased job (runner token) */
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    jobID: string;
+                };
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": {
+                        tests: {
+                            name: string;
+                            /** @enum {string} */
+                            status: "pass" | "fail" | "skip";
+                            /** Format: int64 */
+                            duration_ms?: number;
+                            message?: string;
+                        }[];
+                    };
+                };
+            };
+            responses: {
+                /** @description Ingested count */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            ok: boolean;
+                            inserted: number;
+                        };
+                    };
+                };
+                400: components["responses"]["Error"];
+                404: components["responses"]["Error"];
+                413: components["responses"]["Error"];
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/projects/{project}/flakes": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Flaky tests ranked by same-SHA flips and flip rate over the rolling window */
+        get: {
+            parameters: {
+                query?: {
+                    days?: number;
+                    threshold?: number;
+                };
+                header?: never;
+                path: {
+                    /** @description Project slug or id */
+                    project: components["parameters"]["Project"];
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Flaky tests */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["FlakesResponse"];
+                    };
+                };
+                404: components["responses"]["Error"];
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/runs/{id}/tests": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Test results for a run with flaky markers and summary counts */
+        get: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    id: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Run test results */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["RunTestsResponse"];
+                    };
+                };
+                404: components["responses"]["Error"];
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -6103,6 +6242,11 @@ export interface components {
             fork_gate?: "off" | "all" | "first-time";
             /** @enum {string} */
             pr_trust?: "off" | "trusted";
+            /**
+             * @description Opt-in export of KERN_QUARANTINED_TESTS for trusted/CI jobs
+             * @enum {string}
+             */
+            flaky_quarantine?: "off" | "on";
             /** @enum {string} */
             auto_concurrency?: "inherit" | "on" | "off";
             icon_path?: string | null;
@@ -6980,6 +7124,8 @@ export interface components {
             self_heal: string;
             fork_gate: string;
             pr_trust: string;
+            /** @enum {string} */
+            flaky_quarantine: "off" | "on";
             auto_concurrency: string;
             icon_path: string;
             notify_url: string;
@@ -6993,6 +7139,58 @@ export interface components {
         };
         WriteMapResponse: {
             [key: string]: string;
+        };
+        TestResult: {
+            /** Format: uuid */
+            id: string;
+            /** Format: uuid */
+            project_id: string;
+            /** Format: uuid */
+            workflow_id: string;
+            /** Format: uuid */
+            run_id: string;
+            /** Format: uuid */
+            job_id: string;
+            sha: string;
+            job_key: string;
+            test_name: string;
+            /** @enum {string} */
+            status: "pass" | "fail" | "skip";
+            /** Format: int64 */
+            duration_ms: number;
+            message: string;
+            /** Format: date-time */
+            created_at: string;
+            flaky: boolean;
+        };
+        RunTestsSummary: {
+            total: number;
+            passed: number;
+            failed: number;
+            skipped: number;
+            flaky: number;
+        };
+        RunTestsResponse: {
+            tests: components["schemas"]["TestResult"][];
+            summary: components["schemas"]["RunTestsSummary"];
+        };
+        Flake: {
+            test_name: string;
+            job_key: string;
+            score: number;
+            flip_rate: number;
+            same_sha_flips: number;
+            failures: number;
+            passes: number;
+            total: number;
+            last_status: string;
+            /** Format: date-time */
+            last_seen: string;
+        };
+        FlakesResponse: {
+            flakes: components["schemas"]["Flake"][];
+            window_days: number;
+            threshold: number;
         };
         MembersResponse: {
             members: components["schemas"]["Member"][];

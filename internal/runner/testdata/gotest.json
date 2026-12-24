@@ -1,0 +1,8 @@
+{"Time":"2026-01-01T00:00:00Z","Action":"start","Package":"example/pkg"}
+{"Time":"2026-01-01T00:00:00Z","Action":"run","Package":"example/pkg","Test":"TestOK"}
+{"Time":"2026-01-01T00:00:00Z","Action":"output","Package":"example/pkg","Test":"TestOK","Output":"=== RUN   TestOK\n"}
+{"Time":"2026-01-01T00:00:01Z","Action":"pass","Package":"example/pkg","Test":"TestOK","Elapsed":0.5}
+{"Time":"2026-01-01T00:00:01Z","Action":"run","Package":"example/pkg","Test":"TestBad"}
+{"Time":"2026-01-01T00:00:01Z","Action":"output","Package":"example/pkg","Test":"TestBad","Output":"    bad_test.go:10: boom\n"}
+{"Time":"2026-01-01T00:00:02Z","Action":"fail","Package":"example/pkg","Test":"TestBad","Elapsed":0.25}
+{"Time":"2026-01-01T00:00:02Z","Action":"skip","Package":"example/pkg","Test":"TestSkip","Elapsed":0}
