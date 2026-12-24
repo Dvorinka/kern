@@ -1497,6 +1497,11 @@
 .fan-push.compact:hover {
 	background: var(--well);
 }
+.fan-push.compact:focus-visible {
+	outline: 2px solid var(--live);
+	outline-offset: -2px;
+	background: var(--well);
+}
 .fan-push.compact .two {
 	flex: 1;
 }
@@ -1727,6 +1732,11 @@
 .dispatch-marks button[aria-pressed="true"] {
 	border-color: var(--stage-live-soft);
 	background: rgba(96, 165, 250, 0.12);
+}
+.dispatch-marks button:focus-visible {
+	outline: 2px solid var(--stage-live-soft);
+	outline-offset: 2px;
+	border-color: var(--stage-live-soft);
 }
 .dispatch-signal {
 	display: flex;

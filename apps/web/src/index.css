@@ -888,6 +888,12 @@ input:focus-visible {
 	.skel i {
 		animation: none;
 	}
+	.acell {
+		transition: none;
+	}
+	.acell:not(.gap):hover {
+		transform: none;
+	}
 }
 
 /* Run list. The fingerprint stays on the shared 8m axis. On a phone the
@@ -2670,27 +2676,36 @@ dl.rkv dd {
 	height: 84px;
 	margin-top: 12px;
 }
-.bars i {
+.bars button {
 	flex: 1;
 	min-width: 0;
+	border: 0;
+	padding: 0;
 	border-radius: 5px 5px 4px 4px;
 	background: var(--ink);
 	position: relative;
 	cursor: pointer;
 	overflow: hidden;
+	transition: opacity 120ms ease;
 }
-.bars i:hover {
+.bars button:hover {
 	opacity: 0.82;
 }
-.bars i.tdy {
+.bars button:focus-visible {
+	outline: 2px solid var(--live);
+	outline-offset: 2px;
+	opacity: 0.82;
+}
+.bars button.tdy {
 	background: var(--live);
 }
-.bars i em {
+.bars button em {
 	position: absolute;
 	left: 0;
 	right: 0;
 	top: 0;
 	background: var(--err);
+	pointer-events: none;
 }
 .bax {
 	display: flex;
@@ -4011,6 +4026,12 @@ html {
 .acell:not(.gap):hover {
 	transform: scale(1.25);
 	box-shadow: 0 0 0 1.5px var(--ink);
+	position: relative;
+	z-index: 2;
+}
+.acell:not(.gap):focus-visible {
+	outline: 2px solid var(--live);
+	outline-offset: 1px;
 	position: relative;
 	z-index: 2;
 }
