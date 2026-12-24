@@ -6,7 +6,11 @@ import { ADMIN_ONLY_TITLE } from "../lib/access";
 import { AuthProvider, useAuth } from "../lib/auth";
 import { SecretsPage } from "./secrets";
 
-function mockApi(role: "member" | "admin" | "owner", grant?: Record<string, unknown>) {
+function mockApi(
+	role: "member" | "admin" | "owner",
+	grant?: Record<string, unknown>,
+	secrets: unknown[] = [],
+) {
 	vi.stubGlobal(
 		"fetch",
 		vi.fn(async (input: Request) => {
@@ -28,7 +32,7 @@ function mockApi(role: "member" | "admin" | "owner", grant?: Record<string, unkn
 			} else if (path === "/api/v1/projects") {
 				payload = { projects: [] };
 			} else if (path === "/api/v1/secrets") {
-				payload = { secrets: [] };
+				payload = { secrets };
 			}
 			return new Response(JSON.stringify(payload), {
 				status: 200,
@@ -86,5 +90,48 @@ describe("SecretsPage role gating", () => {
 		const add = await screen.findByRole("button", { name: "Add secret" });
 		expect(add).toBeDisabled();
 		expect(add).toHaveAttribute("title", ADMIN_ONLY_TITLE);
+	});
+
+	it("icon action buttons expose aria-labels for screen readers", async () => {
+		mockApi("owner", undefined, [
+			{
+				id: "s-1",
+				name: "API_TOKEN",
+				project_id: null,
+				environment_id: null,
+				updated_at: "2026-01-01T00:00:00Z",
+			},
+		]);
+		renderSecrets();
+		await screen.findByText("owner:true");
+		// Wait for the secret row to render
+		await screen.findByText("API_TOKEN");
+
+		// Icon-only buttons must have accessible names via aria-label
+		expect(screen.getByRole("button", { name: "Copy name API_TOKEN" })).toBeInTheDocument();
+		expect(
+			screen.getByRole("button", { name: "Copy workflow snippet secrets.API_TOKEN" }),
+		).toBeInTheDocument();
+		expect(screen.getByRole("button", { name: "Rotate API_TOKEN" })).toBeInTheDocument();
+		expect(screen.getByRole("button", { name: "Delete API_TOKEN" })).toBeInTheDocument();
+	});
+
+	it("filter input exposes aria-label and type=search", async () => {
+		mockApi("owner", undefined, [
+			{
+				id: "s-1",
+				name: "API_TOKEN",
+				project_id: null,
+				environment_id: null,
+				updated_at: "2026-01-01T00:00:00Z",
+			},
+		]);
+		renderSecrets();
+		await screen.findByText("owner:true");
+		await screen.findByText("API_TOKEN");
+
+		const filter = screen.getByRole("searchbox", { name: "Filter secrets by name" });
+		expect(filter).toBeInTheDocument();
+		expect(filter).toHaveAttribute("type", "search");
 	});
 });

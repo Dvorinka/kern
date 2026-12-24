@@ -180,7 +180,7 @@ export function SecretsPage() {
 			<PageHeader
 				mark="ok"
 				title="Secrets"
-				sub={`Encrypted at rest; delivered only to trusted runs and masked in logs — showing ${scopeLabel}`}
+				sub={`Encrypted at rest; delivered only to trusted runs and masked in logs - showing ${scopeLabel}`}
 				actions={
 					<div className="flex items-center gap-2">
 						<select
@@ -251,7 +251,7 @@ export function SecretsPage() {
 						<div className="v" style={stale ? { color: "var(--err)" } : undefined}>
 							{stale}
 						</div>
-						<div className="c">older than 90d — rotate</div>
+						<div className="c">older than 90d - rotate</div>
 					</div>
 					<div className="kpi">
 						<div className="k">rotated 7d</div>
@@ -304,7 +304,9 @@ export function SecretsPage() {
 			{!isLoading && allSecrets.length > 0 && (
 				<input
 					className="fsel mb-3 w-64"
-					placeholder="Filter by name…"
+					placeholder="Filter by name..."
+					aria-label="Filter secrets by name"
+					type="search"
 					value={q}
 					onChange={(e) => setQ(e.target.value)}
 				/>
@@ -364,30 +366,38 @@ export function SecretsPage() {
 											</span>
 											<span className="vacts">
 												<button
+													type="button"
 													className="ract"
 													title={`Copy name ${s.name}`}
+													aria-label={`Copy name ${s.name}`}
 													onClick={() => navigator.clipboard.writeText(s.name)}
 												>
 													<Copy size={12} />
 												</button>
 												<button
+													type="button"
 													className="ract"
-													title={`Copy workflow snippet  secrets.${s.name}`}
+													title={`Copy workflow snippet secrets.${s.name}`}
+													aria-label={`Copy workflow snippet secrets.${s.name}`}
 													onClick={() => navigator.clipboard.writeText(`\${{ secrets.${s.name} }}`)}
 												>
 													<Code2 size={12} />
 												</button>
 												<button
+													type="button"
 													className="ract"
 													title={!canAdmin ? ADMIN_ONLY_TITLE : "Rotate value"}
+													aria-label={canAdmin ? `Rotate ${s.name}` : ADMIN_ONLY_TITLE}
 													disabled={!canAdmin}
 													onClick={() => setRotating(s)}
 												>
 													<Pencil size={12} />
 												</button>
 												<button
+													type="button"
 													className="ract err"
 													title={!canAdmin ? ADMIN_ONLY_TITLE : "Delete secret"}
+													aria-label={canAdmin ? `Delete ${s.name}` : ADMIN_ONLY_TITLE}
 													disabled={del.isPending || !canAdmin}
 													onClick={() => {
 														if (confirm(`Delete secret ${s.name}?`))
@@ -463,7 +473,7 @@ function VarsCard({ slug, canAdmin }: { slug: string; canAdmin: boolean }) {
 			<PageHeader
 				mark="ok"
 				title="Variables"
-				sub={`Project configuration for the vars context — plaintext, delivered to all runs — ${slug}`}
+				sub={`Project configuration for the vars context - plaintext, delivered to all runs - ${slug}`}
 				actions={
 					<Button
 						size="sm"
@@ -497,7 +507,9 @@ function VarsCard({ slug, canAdmin }: { slug: string; canAdmin: boolean }) {
 			{!isLoading && (data?.vars.length ?? 0) > 0 && (
 				<input
 					className="fsel mb-3 w-64"
-					placeholder="Filter by name…"
+					placeholder="Filter by name..."
+					aria-label="Filter variables by name"
+					type="search"
 					value={q}
 					onChange={(e) => setQ(e.target.value)}
 				/>
@@ -522,22 +534,28 @@ function VarsCard({ slug, canAdmin }: { slug: string; canAdmin: boolean }) {
 								</span>
 								<span className="vacts">
 									<button
+										type="button"
 										className="ract"
 										title={`Copy name ${v.name}`}
+										aria-label={`Copy name ${v.name}`}
 										onClick={() => navigator.clipboard.writeText(v.name)}
 									>
 										<Copy size={12} />
 									</button>
 									<button
+										type="button"
 										className="ract"
-										title={`Copy workflow snippet  vars.${v.name}`}
+										title={`Copy workflow snippet vars.${v.name}`}
+										aria-label={`Copy workflow snippet vars.${v.name}`}
 										onClick={() => navigator.clipboard.writeText(`\${{ vars.${v.name} }}`)}
 									>
 										<Code2 size={12} />
 									</button>
 									<button
+										type="button"
 										className="ract"
 										title={!canAdmin ? ADMIN_ONLY_TITLE : "Edit variable"}
+										aria-label={canAdmin ? `Edit ${v.name}` : ADMIN_ONLY_TITLE}
 										disabled={!canAdmin}
 										onClick={() => {
 											const value = prompt(`New value for ${v.name}`, v.value);
@@ -547,8 +565,10 @@ function VarsCard({ slug, canAdmin }: { slug: string; canAdmin: boolean }) {
 										<Pencil size={12} />
 									</button>
 									<button
+										type="button"
 										className="ract err"
 										title={!canAdmin ? ADMIN_ONLY_TITLE : "Delete variable"}
+										aria-label={canAdmin ? `Delete ${v.name}` : ADMIN_ONLY_TITLE}
 										disabled={del.isPending || !canAdmin}
 										onClick={() => {
 											if (confirm(`Delete variable ${v.name}?`)) del.mutate(v.name);

@@ -110,7 +110,9 @@ export function DeliveriesPage() {
 										return (
 											<button
 												key={s || "all"}
+												type="button"
 												className={cn("jpill", statusF === s && "on")}
+												aria-pressed={statusF === s}
 												onClick={() => setStatusF(s)}
 											>
 												{s || "all"} · {n}
@@ -120,6 +122,7 @@ export function DeliveriesPage() {
 									<select
 										className="fsel ml-auto"
 										value={eventF}
+										aria-label="Filter by event type"
 										onChange={(e) => setEventF(e.target.value)}
 									>
 										<option value="">All events</option>
@@ -258,7 +261,9 @@ function DeliveryRow({ d }: { d: WebhookDelivery }) {
 			className={cn("border-b border-[var(--line)] last:border-0", open && "bg-[var(--raise2)]/50")}
 		>
 			<button
+				type="button"
 				onClick={() => setOpen((o) => !o)}
+				aria-expanded={open}
 				className="flex w-full cursor-pointer items-center gap-3 px-4 py-2 text-left hover:bg-[var(--raise2)]"
 			>
 				{open ? (
@@ -308,7 +313,7 @@ function DeliveryRow({ d }: { d: WebhookDelivery }) {
 					<pre className="max-h-96 overflow-auto px-4 pb-3 font-mono text-[11px] leading-relaxed text-[var(--dim)]">
 						{detail?.delivery.payload
 							? JSON.stringify(detail.delivery.payload, null, 2)
-							: "Loading payload…"}
+							: "Loading payload..."}
 					</pre>
 				</div>
 			)}

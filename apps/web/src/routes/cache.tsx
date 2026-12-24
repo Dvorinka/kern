@@ -112,7 +112,14 @@ export function CachePage() {
 								</div>
 							</div>
 							<div className="hidden w-32 sm:block">
-								<div className="meter">
+								<div
+									className="meter"
+									role="meter"
+									aria-label={`Cache size for ${e.key}`}
+									aria-valuenow={Math.round((e.size_bytes / largest) * 100)}
+									aria-valuemin={0}
+									aria-valuemax={100}
+								>
 									<i style={{ width: `${Math.max(2, (e.size_bytes / largest) * 100)}%` }} />
 								</div>
 							</div>
@@ -121,7 +128,7 @@ export function CachePage() {
 							</span>
 							<span
 								className="w-24 shrink-0 text-right text-[11px] text-[var(--faint)]"
-								title={`Last used ${e.last_used_at} — evicts after 7 unused days`}
+								title={`Last used ${e.last_used_at} - evicts after 7 unused days`}
 							>
 								{relTime(e.last_used_at)}
 								<small
@@ -137,6 +144,7 @@ export function CachePage() {
 								size="sm"
 								variant="ghost"
 								title="Evict entry"
+								aria-label={`Evict cache entry ${e.key}`}
 								disabled={remove.isPending}
 								onClick={() => {
 									if (confirm(`Evict cache ${e.key}?`)) remove.mutate(e.id);
