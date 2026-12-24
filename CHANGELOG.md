@@ -7,6 +7,11 @@ versions follow [SemVer](https://semver.org/) — minor bumps for features, patc
 
 ### Changed
 
+- Polished Secrets, Deliveries, and Cache pages with descriptive aria labels on
+  icon actions and search inputs, pressed/expanded filter states, meter roles
+  for cache sizes, explicit button types, and ASCII punctuation cleanup. Added
+  7 Vitest cases (86 total); live landing/console E2E (14/14) and visual checks
+  at 390px/1440px in both themes passed.
 - Added the releases ledger and artifact provenance attestations (`R6.3`):
   migration `0062_releases_provenance.sql` enriches `releases` with `org_id`,
   `sha`, `run_id`, `notes`, `published_at`, and `updated_at` plus tenant/project
