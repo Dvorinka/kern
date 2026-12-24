@@ -65,8 +65,12 @@ jobs:
         working-directory: apps/web
         run: |
           # openapi-typescript's peer range is TypeScript 5.x; pin TS 5 for codegen.
-          npx -y -p openapi-typescript@7.13.0 -p typescript@5.9.3 openapi-typescript ../../openapi.yaml -o /tmp/kern-api.gen.ts
-          diff -u src/lib/api.gen.ts /tmp/kern-api.gen.ts
+          # Run from a clean temp dir so npx does not resolve the workspace's
+          # installed openapi-typescript@7.13.0 with the app's TypeScript 7.
+          root="$(cd ../.. && pwd)"
+          tmpdir="$(mktemp -d)"
+          (cd "$tmpdir" && npx -y -p openapi-typescript@7.13.0 -p typescript@5.9.3 openapi-typescript "$root/openapi.yaml" -o "$tmpdir/api.gen.ts")
+          diff -u src/lib/api.gen.ts "$tmpdir/api.gen.ts"
       - name: lint
         working-directory: apps/web
         run: pnpm lint --threads=1
