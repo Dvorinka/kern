@@ -124,8 +124,9 @@ capability URL and the runner opens outbound websocket tunnels back to it;
 no inbound firewall hole is needed on the runner. Each browser request is
 assigned one tunnel stream, then proxied to `127.0.0.1:<port>` inside the
 job's network namespace. Binding the app to loopback is enough even when a
-trusted docker job shares the runner host network — do not use `0.0.0.0`
-unless you intentionally want the runner LAN to reach the backend directly.
+legacy host-net (`KERN_RUNNER_HOST_NET=1`) trusted docker job shares the
+runner host network - do not use `0.0.0.0` unless you intentionally want the
+runner LAN to reach the backend directly.
 
 `--serve` uses KERN's provisioned Node runtime. If runner provisioning fails
 (for example because the runner work root is on a full tmpfs), the build can

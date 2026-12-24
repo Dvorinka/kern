@@ -52,6 +52,7 @@ Environment only:
                             it when PSI is unreadable, 0=off)
   KERN_RUNNER_IMAGE_MAX_AGE GC pulled job images unused this long (default 168h, 0=off)
   KERN_RUNNER_PULL_POLICY   always | if-not-present | smart (default: digest/semver cached, 15m TTL for mutable tags)
+  KERN_RUNNER_HOST_NET=1    run privileged docker jobs on --network host (default: per-job bridge with host.docker.internal)
   KERN_RUNNER_PREPULL       comma-separated images to keep pulled (job pulls hit local cache)
   KERN_RUNNER_DISK_MIN_FREE_PCT  prune docker + pause claims when work-root fs free drops below % (default 10, 0=off)
   KERN_RUNNER_DISK_CRITICAL_FREE_PCT  escalate reclaim under critical pressure (default 5, 0=off)
@@ -365,6 +366,7 @@ func agentConfig(o options) runner.Config {
 		}
 	}
 	cfg.PullPolicy = runner.NormalizePullPolicy(os.Getenv("KERN_RUNNER_PULL_POLICY"))
+	cfg.HostNet = os.Getenv("KERN_RUNNER_HOST_NET") == "1"
 	// Unset seeds the built-in fleet set; an explicit list replaces it;
 	// "off" disables warming entirely.
 	if v := os.Getenv("KERN_ACTIONS_PRESEED"); v == "" {

@@ -7,6 +7,15 @@ versions follow [SemVer](https://semver.org/) — minor bumps for features, patc
 
 ### Changed
 
+- Privileged docker jobs now default to a per-job bridge network with
+  `host.docker.internal:host-gateway` and the docker socket still mounted.
+  Port-declaring service containers share the job container netns
+  (`--network container:<job>`), so concurrent jobs declaring the same port
+  (for example `5432`) run in parallel instead of serializing behind
+  `hostPortLocks`; `KERN_RUNNER_HOST_NET=1` restores legacy `--network host`
+  with host-port locking. `fork`/`pull_request` jobs never receive host
+  networking or the host-gateway alias. Updated `docs/runner-contract.md`,
+  `docs/security-isolation.md`, `docs/compatibility.md`, and `.env.example`.
 - Polished the authenticated console shell: added a keyboard skip-to-content
   link, branded loading state with reduced-motion support, `aria-live` nav
   attention badges, removed the polling-driven brand letter-spacing that caused

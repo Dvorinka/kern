@@ -76,6 +76,10 @@ type Config struct {
 	// if-not-present for digest-pinned and semver refs, 15m TTL for mutable
 	// tags).
 	PullPolicy string
+	// HostNet restores legacy --network host for privileged docker jobs
+	// (KERN_RUNNER_HOST_NET=1). Default false runs each privileged job on its
+	// own per-job bridge so service-backed jobs do not serialize on host ports.
+	HostNet bool
 	// ActionsPreseed lists owner/repo@ref remote actions warmed into the
 	// persistent _actions cache at startup and hourly
 	// (KERN_ACTIONS_PRESEED, comma-separated). Nil means the built-in

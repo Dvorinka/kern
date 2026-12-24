@@ -489,9 +489,8 @@ func (e *executor) prepare(ctx context.Context) error {
 			return fmt.Errorf("egress policy: %w", err)
 		}
 	}
-	// Privileged jobs with services ride the per-job bridge too
-	// (serviceBridgeJob) — the network must exist before docker create
-	// references it, same as the unprivileged path (#410).
+	// Privileged jobs ride the per-job bridge too (#410) - the network must
+	// exist before docker create references it, same as the unprivileged path.
 	if err := e.ensureServiceNet(ctx); err != nil {
 		e.goStop()
 		return fmt.Errorf("service network: %w", err)
@@ -674,6 +673,33 @@ func (e *executor) imageExists(ctx context.Context, image string) bool {
 	return exec.CommandContext(ctx, "docker", "image", "inspect", image).Run() == nil
 }
 
+// containerNetworkArgs returns the docker create network flags for the job
+// container and whether it shares the host network namespace. Privileged
+// docker jobs default to a per-job bridge with the daemon host reachable as
+// host.docker.internal; KERN_RUNNER_HOST_NET=1 restores legacy --network
+// host. Sandboxed tiers never receive host networking or the host-gateway
+// alias.
+func (e *executor) containerNetworkArgs() ([]string, bool) {
+	if e.privilegedBridgeJob() {
+		// Per-job bridge so ported services share this container's netns
+		// instead of serializing on hostPortLocks (#372). host-gateway keeps
+		// step-level `docker run -p` (which binds the daemon's host netns)
+		// reachable as host.docker.internal:port.
+		return []string{"--network", e.serviceNet(),
+			"--add-host", "host.docker.internal:host-gateway"}, false
+	}
+	if e.privilegedHostNetJob() {
+		return []string{"--network", "host"}, true
+	}
+	if e.egressRestricted() {
+		return []string{"--network", e.egressNet()}, false
+	}
+	if len(e.networkedServices()) > 0 {
+		return []string{"--network", e.serviceNet()}, false
+	}
+	return nil, false
+}
+
 // startContainer creates and starts the idle job container.
 func (e *executor) startContainer(ctx context.Context) error {
 	if !e.cfg.Local && e.cfg.Concurrency <= 1 {
@@ -699,29 +725,15 @@ func (e *executor) startContainer(ctx context.Context) error {
 	args := []string{
 		"create", "--rm", "--name", e.container,
 	}
-	// Trusted jobs run with GitHub parity: the job container shares the host
-	// network namespace, so `docker run -p` inside steps publishes where the
-	// job's localhost can reach it — the VM-runner model GitHub-hosted jobs
-	// get for free. Untrusted jobs keep the isolated bridge.
-	hostNet := e.privileged()
-	if e.serviceBridgeJob() {
-		// Privileged + services: per-job bridge so ported services share
-		// the job netns instead of serializing on hostPortLocks (#372).
-		// host-gateway keeps step-level `docker run -p` (which binds the
-		// daemon's host netns) reachable as host.docker.internal:port.
-		hostNet = false
-		args = append(args, "--network", e.serviceNet(),
-			"--add-host", "host.docker.internal:host-gateway")
-	} else if hostNet {
-		args = append(args, "--network", "host")
-	} else if e.egressRestricted() {
-		args = append(args, "--network", e.egressNet())
-	} else if len(e.networkedServices()) > 0 {
-		args = append(args, "--network", e.serviceNet())
-	}
+	// Privileged docker jobs run on a per-job bridge by default (see
+	// containerNetworkArgs); KERN_RUNNER_HOST_NET=1 restores host networking
+	// for workflows that need true host-net compatibility. Sandboxed jobs
+	// keep the isolated bridge/egress network.
+	netArgs, hostNet := e.containerNetworkArgs()
+	args = append(args, netArgs...)
 	for _, svc := range e.claim.Job.Services {
 		// On host networking every service shares the job netns, so the name
-		// always maps to localhost; on the bridge only ported services do.
+		// always maps to localhost; on a bridge only ported services do.
 		if len(svc.Ports) > 0 || hostNet {
 			args = append(args, "--add-host", svc.Name+":127.0.0.1")
 		}

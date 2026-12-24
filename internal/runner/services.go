@@ -26,14 +26,28 @@ import (
 	"golang.org/x/sync/errgroup"
 )
 
-// serviceBridgeJob reports whether a privileged job rides the per-job
-// bridge instead of host networking — true whenever it declares services.
-// Port-declaring services then share the job's netns exactly like the
-// unprivileged path, so concurrent privileged jobs no longer serialize on
-// hostPortLocks (#372). Privileged jobs without services keep host
-// networking so step-level `docker run -p` reaches localhost verbatim.
-func (e *executor) serviceBridgeJob() bool {
-	return e.privileged() && !e.host && len(e.claim.Job.Services) > 0
+// privilegedBridgeJob reports whether a privileged docker job rides its own
+// per-job bridge instead of the host network. Every privileged docker job
+// defaults here so concurrent jobs can bind the same service port inside
+// separate netns without serializing on hostPortLocks (#372). Setting
+// KERN_RUNNER_HOST_NET=1 restores legacy --network host; host executors have
+// no job container and are handled separately.
+func (e *executor) privilegedBridgeJob() bool {
+	return e.privileged() && !e.host && !e.cfg.HostNet
+}
+
+// privilegedHostNetJob reports whether a privileged docker job uses the
+// legacy host network namespace (KERN_RUNNER_HOST_NET=1).
+func (e *executor) privilegedHostNetJob() bool {
+	return e.privileged() && !e.host && e.cfg.HostNet
+}
+
+// usesHostServicePorts reports whether this job's services publish on the
+// runner host's loopback rather than inside a per-job netns: host executors
+// always do, and privileged docker jobs only in legacy host-net mode. Only
+// these paths take hostPortLocks.
+func (e *executor) usesHostServicePorts() bool {
+	return e.host || e.privilegedHostNetJob()
 }
 
 // serviceNet names the per-job bridge network. Fork-trust jobs already sit
@@ -59,19 +73,19 @@ func (e *executor) networkedServices() []ClaimService {
 }
 
 // needsServiceNet reports whether this job requires a per-job bridge:
-// any port-less service, every host-executor service set (inter-service
-// DNS), and privileged docker jobs with services — those ride the bridge
-// via serviceBridgeJob and startContainer names the network at docker
-// create time, so it must exist first (#410).
+// every privileged bridge job (even without services), any port-less service
+// on an unprivileged docker job, and every host-executor service set
+// (inter-service DNS). Legacy host-net privileged jobs and port-only
+// unprivileged jobs publish/share the job or host netns and need no bridge.
 func (e *executor) needsServiceNet() bool {
-	return len(e.networkedServices()) > 0 ||
+	return e.privilegedBridgeJob() ||
 		(e.host && len(e.claim.Job.Services) > 0) ||
-		e.serviceBridgeJob()
+		(!e.privileged() && len(e.networkedServices()) > 0)
 }
 
-// ensureServiceNet creates the per-job bridge when any service needs it.
-// It runs before the job container so the container can join the net —
-// prepare() calls it for every executor, privileged included (#410).
+// ensureServiceNet creates the per-job bridge when the job's network layout
+// needs one. It runs before the job container so the container can join the
+// net - prepare() calls it for every executor, privileged included (#410).
 // Host executors need it for every service set — inter-service DNS is the
 // only name resolution available there, even for port-declaring services.
 func (e *executor) ensureServiceNet(ctx context.Context) error {
@@ -295,15 +309,18 @@ func (e *executor) serviceArgs(net string, svc ClaimService) []string {
 		for _, p := range svc.Ports {
 			args = append(args, "-p", "127.0.0.1:"+publishSpec(p))
 		}
-	case e.privileged() && !e.serviceBridgeJob() && len(svc.Ports) > 0:
-		// Host-net job: publish real port mappings on the host's localhost —
-		// the same netns the job sees, so host:container remaps work.
+	case e.privilegedHostNetJob() && len(svc.Ports) > 0:
+		// Legacy host-net job: publish real port mappings on the host's
+		// localhost - the same netns the job sees, so host:container remaps
+		// work.
 		for _, p := range svc.Ports {
 			args = append(args, "-p", "127.0.0.1:"+publishSpec(p))
 		}
-	case len(svc.Ports) > 0 || (e.privileged() && !e.serviceBridgeJob()):
-		// Localhost-mode service shares the job netns. On host networking
-		// that is the host netns; the job's /etc/hosts entry covers the name.
+	case len(svc.Ports) > 0 || e.privilegedHostNetJob():
+		// Localhost-mode service shares the job netns. On legacy host
+		// networking that is the host netns; on the default bridge it is
+		// the job container's per-job netns. The job's /etc/hosts entry
+		// covers the name.
 		args = append(args, "--network", "container:"+e.container)
 	default:
 		args = append(args, "--network", net, "--network-alias", svc.Name)
@@ -395,10 +412,12 @@ func portSpecParts(p string) (host, container, proto string) {
 // localhost; GitHub's contract is that the workflow's host port answers
 // instead, so for every host:container pair that differs a sibling
 // forwarder container joins the same netns and splices host→container.
-// Privileged jobs publish real -p mappings and never reach this.
+// Legacy host-net privileged jobs publish real -p mappings, and host
+// executors already publish remapped -p spec directly, so neither reaches
+// this.
 func (e *executor) startPortForwards(ctx context.Context, svc ClaimService) error {
-	if e.privileged() && !e.serviceBridgeJob() {
-		return nil // real 127.0.0.1 -p publishes already applied
+	if e.usesHostServicePorts() {
+		return nil
 	}
 	var remaps [][2]string
 	for _, p := range svc.Ports {
@@ -478,17 +497,17 @@ func publishLockKey(p string) string {
 }
 
 // acquireServicePorts takes a hold on every host port this job's services
-// will publish, before any service container starts. Only privileged jobs
-// publish on the host — unprivileged services share the per-job netns and
-// cannot collide. Keys are sorted so concurrent multi-port jobs cannot
-// deadlock on lock ordering. Privileged services without a ports: entry
-// share the host netns directly; their bind port is image-defined and
-// outside what the runner can lock — a residual collision GitHub's
-// VM-per-job model never sees.
+// will publish, before any service container starts. Only host executors and
+// legacy host-net privileged jobs publish on the host - default bridge jobs
+// keep services inside the per-job netns and never lock. Keys are sorted so
+// concurrent multi-port jobs cannot deadlock on lock ordering. Privileged
+// services without a ports: entry share the job/host netns directly; their
+// bind port is image-defined and outside what the runner can lock - a
+// residual collision GitHub's VM-per-job model never sees.
 func (e *executor) acquireServicePorts(ctx context.Context) error {
-	// Bridge-mode privileged jobs never publish on the host — their
+	// Default bridge-mode privileged jobs never publish on the host - their
 	// services share the per-job netns, so no lock is needed (#372).
-	if !e.privileged() || e.serviceBridgeJob() {
+	if !e.usesHostServicePorts() {
 		return nil
 	}
 	var keys []string
@@ -575,15 +594,15 @@ func (e *executor) waitServiceHealthy(ctx context.Context, svc ClaimService) err
 }
 
 // probeServicePorts TCP-dials every declared tcp port of a running service.
-// Host-net jobs answer on loopback; job-netns services share the job
-// container's bridge address. Unprobeable layouts return nil — "running"
-// remains the signal. nil when nothing is declared.
+// Host-executor and legacy host-net jobs answer on loopback; per-job bridge
+// services share the job container's bridge address. Unprobeable layouts
+// return nil - "running" remains the signal. nil when nothing is declared.
 func (e *executor) probeServicePorts(ctx context.Context, svc ClaimService) error {
 	if len(svc.Ports) == 0 {
 		return nil
 	}
 	target := "127.0.0.1"
-	loopback := e.host || e.privileged()
+	loopback := e.usesHostServicePorts()
 	if !loopback {
 		out, err := exec.CommandContext(ctx, "docker", "inspect",
 			"--format", "{{.NetworkSettings.IPAddress}}", e.container).CombinedOutput()
@@ -768,9 +787,7 @@ func (e *executor) stopServices(ctx context.Context) {
 	}
 	e.svcForwarders = nil
 	e.stopEgress(ctx)
-	netCreated := e.egressRestricted() || len(e.networkedServices()) > 0 ||
-		(e.host && len(e.claim.Job.Services) > 0)
-	if netCreated && (e.host || !e.privileged()) {
+	if e.egressRestricted() || e.needsServiceNet() {
 		_ = exec.CommandContext(ctx, "docker", "network", "rm", e.serviceNet()).Run()
 	}
 	e.releaseServicePorts()

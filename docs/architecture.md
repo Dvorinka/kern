@@ -99,8 +99,8 @@ with `--network container:<job>`. That works uniformly for bridge and
 host-network jobs even when the runner itself is containerized, and avoids any
 inbound runner firewall rule. Host executor jobs are direct loopback dials.
 Previewed servers can therefore bind `127.0.0.1`; they do not need `0.0.0.0`,
-which matters because trusted docker jobs may share the runner host network
-namespace.
+which matters because legacy host-net (`KERN_RUNNER_HOST_NET=1`) trusted
+docker jobs share the runner host network namespace.
 
 The proxy strips inbound cookies/authorization and outbound `Set-Cookie`, adds
 no-referrer/nosniff/noindex headers. Application websocket upgrades are

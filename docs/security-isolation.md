@@ -45,7 +45,7 @@ approved via `POST /runs/:id/approve`.
 | `/tmp`, `/run` | image defaults | tmpfs `noexec,nosuid`, 512m/64m |
 | CPU / memory | `KERN_JOB_CPUS`/`KERN_JOB_MEMORY` or host share | same limits, default 1 cpu / 1g |
 | `/var/run/docker.sock` | **mounted** — `docker`, `buildx`, `compose` work | **never mounted** |
-| Network | `--network host` (GitHub VM-runner parity: `docker run -p` publishes on localhost) | per-job bridge; `fork` additionally confined — see egress |
+| Network | per-job bridge `kern-svc-<job>` with `--add-host=host.docker.internal:host-gateway` by default; `--network host` only with `KERN_RUNNER_HOST_NET=1` | per-job bridge; `fork` additionally confined - see egress |
 | Workspace/actions/cache mounts | rw | actions dir mounted `:ro`; cache shared per scope |
 | Checkout | host-side `git clone` with a claim-time installation token (never enters the container) | same |
 
@@ -65,7 +65,13 @@ behavior.
 **Residual, by design:** the privileged tier mounts the host Docker socket.
 That is root-equivalent on the runner host — it is the documented price of
 `docker`/`compose` step parity and is why `fork`/`pull_request`/`deployment`
-can never reach it. Do not add trust tiers casually.
+can never reach it. Do not add trust tiers casually. Default bridge-mode
+privileged docker jobs still receive `host.docker.internal` (host-gateway) to
+reach the daemon host; `fork` and `pull_request` jobs never receive that alias
+or host networking. `KERN_RUNNER_HOST_NET=1` restores legacy `--network host`
+for privileged docker jobs only; service ports then publish on the host
+loopback and serialize through `hostPortLocks` (see
+[docs/runner-contract.md](runner-contract.md)).
 
 ## Job OIDC tokens (`id-token: write`)
 
@@ -120,7 +126,9 @@ provisioned per-platform (`linux`/`darwin` tarballs).
 
 Default (non-privileged, non-fork): the job container sits on the default
 Docker bridge or a per-job `kern-svc-<job>` bridge when portless services
-exist — ordinary NAT egress, same as a GitHub-hosted runner.
+exist - ordinary NAT egress, same as a GitHub-hosted runner. Privileged
+docker jobs sit on their own per-job bridge by default with ordinary NAT
+egress; `KERN_RUNNER_HOST_NET=1` puts them back on the host network.
 
 `fork` trust is stricter (`internal/runner/egress.go`):
 
@@ -199,9 +207,9 @@ Previews are an explicit outbound-access feature, not a silent port publish:
 
 The generated `kern exec --serve` static server binds `127.0.0.1`. This is
 sufficient because the tunnel target dial joins the job network namespace, and
-it avoids accidentally publishing on the runner LAN when trusted docker jobs
-share the host network namespace. The same guidance applies to custom
-`--expose` servers.
+it avoids accidentally publishing on the runner LAN when legacy host-net
+(`KERN_RUNNER_HOST_NET=1`) privileged jobs share the host network namespace.
+The same guidance applies to custom `--expose` servers.
 
 ## Credentials
 

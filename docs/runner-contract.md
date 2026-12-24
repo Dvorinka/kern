@@ -7,12 +7,52 @@ intention.
 
 | Trust tier | Job container network | Meaning |
 | --- | --- | --- |
-| trusted / protected (same-repo pushes, PRs, dispatches) | `--network host` | Shares the runner host's netns. `localhost` in a step is the host's loopback; `docker run -p` inside steps publishes where the job can reach it (GitHub VM-runner parity). The job container itself cannot be `docker network connect`ed into a user network — it has no bridge interface — so DinD-style fixtures must publish on loopback and be reached via `127.0.0.1:<port>`; the container ID is in `$KERN_JOB_CONTAINER_ID` (name in `$KERN_JOB_CONTAINER`) for `docker inspect`/`exec` calls. |
-| pull_request (untrusted, same-repo PRs) | default docker bridge | No daemon socket, no host loopback. Read-only `GITHUB_TOKEN`; secrets withheld. |
+| trusted / protected (same-repo pushes, PRs, dispatches) | per-job bridge `kern-svc-<job>` (default) or `--network host` with `KERN_RUNNER_HOST_NET=1` | Default bridge mode gives each privileged docker job its own bridge network with `--add-host=host.docker.internal:host-gateway` and `/var/run/docker.sock` still mounted. `localhost` in a step is the job container's loopback; port-declaring services share that netns (`--network container:<job>`), so `localhost:<port>` works and concurrent jobs on one runner can all declare `:5432` without colliding. The daemon host is reachable as `host.docker.internal`; a step's `docker run -p` publishes on the daemon host and is reached through that name. Legacy `KERN_RUNNER_HOST_NET=1` restores `--network host` (see below). |
+| pull_request (untrusted, same-repo PRs) | default docker bridge | No daemon socket, no host loopback, no `host.docker.internal`. Read-only `GITHUB_TOKEN`; secrets withheld. |
 | fork (untrusted fork PRs) | `--network kern-ego-<job>` | Internal-only bridge plus an allowlist egress proxy. No daemon socket, no inbound reach, read-only token, no secrets. |
 
 `pull_request` runs against a fork gate / `pull_request_target` semantics
 as documented in `docs/compatibility.md`.
+
+## Privileged job networking modes
+
+Both modes apply to docker-executor `trusted`/`protected` runs only. Fork
+and `pull_request` jobs never mount the docker socket, never get
+`host.docker.internal`, and never use host networking.
+
+### Bridge mode (default, `KERN_RUNNER_HOST_NET=0`)
+
+- Each privileged docker job runs on its own `kern-svc-<job>` bridge network
+  with `--add-host=host.docker.internal:host-gateway`; the docker socket stays
+  mounted for `docker`/`buildx`/`compose` steps.
+- `localhost:<port>` inside a step is the job container's own netns.
+  Services with `ports:` join that netns with `--network container:<job>`, so
+  every concurrent slot can declare the same host service port (for example
+  `5432:5432`) without touching the runner host loopback or serializing.
+- Services without `ports:` join the same per-job bridge with
+  `--network-alias <name>`, reachable as `<servicename>:<containerport>`.
+- Host-side `host:container` remaps run a loopback forwarder container inside
+  the job netns; no `docker run -p` mapping is created on the host.
+- `hostPortLocks` is not used: services never publish on the host loopback.
+
+### Legacy host-net mode (`KERN_RUNNER_HOST_NET=1`)
+
+- Privileged docker jobs run with `--network host`, sharing the runner host's
+  netns exactly like the old VM-runner model. `localhost` in a step is the
+  host's loopback; `docker run -p` inside steps publishes where the job can
+  reach it.
+- Port-declaring services publish real `-p 127.0.0.1:<host>:<container>`
+  mappings on the host loopback; host:container remaps are applied directly by
+  that publish. Services without `ports:` share the job/host netns.
+- `hostPortLocks` serializes jobs requesting the same host-published port on
+  the same runner: a second job waits instead of failing at bind time.
+- Use this opt-out only for legacy workflows that need true host networking.
+
+Host executors (`KERN_RUNNER_EXECUTOR=host`) have no job container; their
+services publish on host loopback and still take `hostPortLocks`. The job
+container itself cannot be `docker network connect`ed into a user network on
+legacy host-net jobs - the container ID is in `$KERN_JOB_CONTAINER_ID` (name in
+`$KERN_JOB_CONTAINER`) for `docker inspect`/`exec` calls.
 
 ## Services (`jobs.<id>.services`)
 
@@ -24,15 +64,22 @@ Two access models, same as GitHub's:
 - **With `ports:`** — the service shares the job container's netns, and
   its name also maps to `127.0.0.1` in the job's `/etc/hosts` (the
   VM-runner model). `localhost:<port>` works.
+  - On default bridge-mode privileged jobs and unprivileged docker jobs that
+    netns is the job container's per-job/bridge netns, so concurrent jobs do
+    not collide on host ports.
+  - On legacy host-net privileged jobs (`KERN_RUNNER_HOST_NET=1`) and host
+    executors the netns is the host loopback; the service publishes a real
+    `-p 127.0.0.1:<host>:<container>` mapping and `hostPortLocks` serialize
+    conflicting host ports.
   - `host:container` remaps are honoured. On bridge jobs a loopback
     forwarder container (`kern-svc-<job>-<svc>-fwd-<hostport>`, built
     from the kern-egress image) binds the host port inside the shared
-    netns and splices to the container port. On host-net jobs the
-    mapping is a real `docker run -p 127.0.0.1:host:container` publish.
+    netns and splices to the container port. On legacy host-net jobs and
+    host executors the mapping is applied directly as a real `-p` publish.
   - TCP only: `/udp` remaps warn and are skipped.
-  - On host-net jobs the published ports are serialized per runner via
-    an in-process lock — a second job wanting the same port waits, it
-    does not fail.
+  - On legacy host-net jobs and host executors the published ports are
+    serialized per runner via an in-process lock - a second job wanting the
+    same port waits, it does not fail.
 
 ### Health
 
@@ -59,9 +106,11 @@ publish these on hosts that also run jobs:
 | `55432` | control-plane postgres, operator access only (`psql -h 127.0.0.1 -p 55432`). The api reaches postgres internally; `:5432` is deliberately left free so job services can have it |
 
 Everything else on the host's loopback/interface space is fair game for
-`ports:` publishes on host-net jobs; orchestrated conflicts between
-kern-managed jobs are serialized by the runner's port lock, and
-non-kern containers squatting a port are an operator concern.
+`ports:` publishes on legacy host-net jobs (`KERN_RUNNER_HOST_NET=1`) and
+host-executor services; orchestrated conflicts between kern-managed jobs are
+serialized by the runner's port lock, and non-kern containers squatting a port
+are an operator concern. Default bridge-mode privileged jobs and unprivileged
+bridge jobs keep their services inside per-job netns and never publish there.
 
 ## Claim ordering
 

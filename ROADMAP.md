@@ -21,12 +21,12 @@ below in order, verifying each task before marking it `[x]`.
 | Phase 1 | P0 | Production reliability, hot-path DB/scheduler bottlenecks, RBAC & tooling hygiene | 7 (`R1.1`..`R1.7`) | 7/7 | Done |
 | Phase 2 | P1 | OpenAPI frontend migration, missing UI surfaces & Playwright E2E | 3 (`R2.1`..`R2.3`) | 3/3 | Done |
 | Phase 3 | P1 | GitHub Actions compatibility completion | 6 (`R3.1`..`R3.6`) | 6/6 | Done |
-| Phase 4 | P1 | Performance, parallelism & distributed storage (M6 completion) | 5 (`R4.1`..`R4.5`) | 1/5 | In progress |
+| Phase 4 | P1 | Performance, parallelism & distributed storage (M6 completion) | 5 (`R4.1`..`R4.5`) | 2/5 | In progress |
 | Phase 5 | P1 | Auto-healing, rolling fleet updates & flaky test intelligence | 4 (`R5.1`..`R5.4`) | 0/4 | Not started |
 | Phase 6 | P2 | Publishing, releases & deployment engine (M7 completion) | 3 (`R6.1`..`R6.3`) | 0/3 | Not started |
 | Phase 7 | P2 | Enterprise auth, multi-org, HA & observability (M8 completion) | 4 (`R7.1`..`R7.4`) | 0/4 | Not started |
 | Phase 8 | P2 | Agentic CI superpowers & `v1.0.0` release gate | 4 (`R8.1`..`R8.4`) | 0/4 | Not started |
-| **Total** | - | - | **36 tasks** | **17/36** | **47%** |
+| **Total** | - | - | **36 tasks** | **18/36** | **50%** |
 
 ## Execution Rules
 
@@ -458,7 +458,7 @@ Closes every remaining tracked gap in [docs/compatibility.md](docs/compatibility
 - **Guardrails / Non-Goals:** Preserve `services` credential isolation and deterministic failure reporting.
 - **Verified:** `go test -race ./internal/runner -count=1`; `go build ./... && go vet ./...`; `KERN_TEST_DATABASE_URL="postgres://kern:kern@localhost:5432/kern_test?sslmode=disable" go test ./... -count=1`; `go test ./migrations -count=1`; `docsync check --baseline .docsync-baseline.txt`.
 
-### [ ] R4.2 - Parallel service-backed privileged jobs (remove `hostPortLocks` serialization) (Priority: P1)
+### [x] R4.2 - Parallel service-backed privileged jobs (remove `hostPortLocks` serialization) (Priority: P1)
 - **Depends on:** `R4.1`
 - **Why / Problem:** Privileged jobs currently use `--network host`, forcing concurrent jobs on a multi-slot runner that bind `:5432` or `:6379` to serialize behind `hostPortLocks`.
 - **Files & Symbols:**
@@ -475,6 +475,7 @@ Closes every remaining tracked gap in [docs/compatibility.md](docs/compatibility
   - Tests verify network args for privileged bridge vs legacy host-net, and verify two concurrent mocked/docker-integration jobs declaring port `5432` do not serialize under bridge mode.
   - Run `go test -race ./internal/runner -count=1`.
 - **Guardrails / Non-Goals:** Never attach `fork` or `pull_request` jobs to `host.docker.internal` or mount `/var/run/docker.sock`.
+- **Verified:** `go test -race ./internal/runner -count=1`; `go build ./... && go vet ./...`; `go test ./... -count=1`; `go test ./migrations -count=1`; `docsync check --baseline .docsync-baseline.txt`. No migration required: runner networking is runner-local.
 
 ### [ ] R4.3 - Cache-aware runner placement and optional warm standby container pool (Priority: P1)
 - **Depends on:** `R1.1`, `R4.1`

@@ -22,9 +22,10 @@ services:
     volumes:
       - kern-db:/var/lib/postgresql/data
     # api reaches postgres over the compose network; the host publish exists
-    # only for operator psql and must NOT squat :5432 — trusted jobs share
-    # the host netns and their own services need it. 55432 is the
-    # kern-reserved port (docs/runner-contract.md).
+    # only for operator psql and must NOT squat :5432 - legacy host-net
+    # privileged jobs (KERN_RUNNER_HOST_NET=1) and host-executor services
+    # share the host netns and need it. 55432 is the kern-reserved port
+    # (docs/runner-contract.md).
     ports:
       - "127.0.0.1:55432:5432"
     # No restart policy here once cost the fleet a 10h outage (2026-11-25):
