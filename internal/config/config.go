@@ -11,17 +11,25 @@ import (
 
 // Config is the full control-plane configuration.
 type Config struct {
-	Env             string
-	HTTPAddr        string
-	DatabaseURL     string
-	BlobDir         string
-	SessionSecret   string
-	SecretKey       []byte
-	BootstrapEmail  string
-	BootstrapPass   string
-	BootstrapOrg    string
-	PublicBaseURL   string
-	PreviewBaseURL  string
+	Env            string
+	HTTPAddr       string
+	DatabaseURL    string
+	BlobDir        string
+	SessionSecret  string
+	SecretKey      []byte
+	BootstrapEmail string
+	BootstrapPass  string
+	BootstrapOrg   string
+	PublicBaseURL  string
+	PreviewBaseURL string
+
+	// OIDCIssuerKeyFile is a PEM RSA/P-256 private key enabling job OIDC
+	// token issuance. Empty disables the feature cleanly.
+	OIDCIssuerKeyFile string
+	// OIDCIssuerURL overrides the issuer value in discovery/JWTs. Empty uses
+	// PublicBaseURL.
+	OIDCIssuerURL string
+
 	GitHub          GitHubConfig
 	RunnerJoinToken string
 	RunnerTokenTTL  time.Duration
@@ -103,17 +111,19 @@ type GitHubConfig struct {
 // Load reads configuration and validates the required values.
 func Load() (*Config, error) {
 	cfg := &Config{
-		Env:            env("KERN_ENV", "development"),
-		HTTPAddr:       env("KERN_HTTP_ADDR", ":8080"),
-		DatabaseURL:    env("KERN_DATABASE_URL", "postgres://kern:kern@localhost:5432/kern?sslmode=disable"),
-		BlobDir:        env("KERN_BLOB_DIR", "/var/lib/kern/blobs"),
-		SessionSecret:  env("KERN_SESSION_SECRET", ""),
-		SecretKey:      []byte(env("KERN_SECRET_KEY", "")),
-		BootstrapEmail: env("KERN_BOOTSTRAP_EMAIL", ""),
-		BootstrapPass:  env("KERN_BOOTSTRAP_PASSWORD", ""),
-		BootstrapOrg:   env("KERN_BOOTSTRAP_ORG", "kern"),
-		PublicBaseURL:  strings.TrimRight(env("KERN_PUBLIC_URL", "http://localhost:8080"), "/"),
-		PreviewBaseURL: strings.TrimRight(env("KERN_PREVIEW_URL", ""), "/"),
+		Env:               env("KERN_ENV", "development"),
+		HTTPAddr:          env("KERN_HTTP_ADDR", ":8080"),
+		DatabaseURL:       env("KERN_DATABASE_URL", "postgres://kern:kern@localhost:5432/kern?sslmode=disable"),
+		BlobDir:           env("KERN_BLOB_DIR", "/var/lib/kern/blobs"),
+		SessionSecret:     env("KERN_SESSION_SECRET", ""),
+		SecretKey:         []byte(env("KERN_SECRET_KEY", "")),
+		BootstrapEmail:    env("KERN_BOOTSTRAP_EMAIL", ""),
+		BootstrapPass:     env("KERN_BOOTSTRAP_PASSWORD", ""),
+		BootstrapOrg:      env("KERN_BOOTSTRAP_ORG", "kern"),
+		PublicBaseURL:     strings.TrimRight(env("KERN_PUBLIC_URL", "http://localhost:8080"), "/"),
+		PreviewBaseURL:    strings.TrimRight(env("KERN_PREVIEW_URL", ""), "/"),
+		OIDCIssuerKeyFile: env("KERN_OIDC_ISSUER_KEY_FILE", ""),
+		OIDCIssuerURL:     strings.TrimRight(env("KERN_OIDC_ISSUER_URL", ""), "/"),
 		GitHub: GitHubConfig{
 			AppID:         env("KERN_GITHUB_APP_ID", ""),
 			PrivateKeyPEM: strings.ReplaceAll(env("KERN_GITHUB_APP_PRIVATE_KEY", ""), `\n`, "\n"),

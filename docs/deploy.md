@@ -26,6 +26,12 @@ Copy `.env.example` to `/opt/kern/.env` and fill in:
 - `KERN_BOOTSTRAP_EMAIL` / `KERN_BOOTSTRAP_PASSWORD` — first admin login.
 - `KERN_GITHUB_APP_ID`, `KERN_GITHUB_APP_PRIVATE_KEY_FILE`,
   `KERN_GITHUB_WEBHOOK_SECRET` — see section 3.
+- Optional job OIDC: `KERN_OIDC_ISSUER_KEY_FILE` - an explicit PEM RSA
+  (>=2048-bit) or P-256 EC signing key enabling `id-token: write` job tokens,
+  and `KERN_OIDC_ISSUER_URL` to override the issuer (defaults to
+  `KERN_PUBLIC_URL`). Leave the key file empty to disable the feature; the
+  discovery and JWKS documents live at `/.well-known/openid-configuration`
+  and `/.well-known/jwks.json`.
 - Optional: `KERN_RUNNER_CONCURRENCY` (jobs in parallel on this runner; unset
   means one worker per CPU, and `1` gives that single job every CPU unless
   `KERN_JOB_CPUS` is set), `KERN_RUNNER_LOAD_GATE` (pause claiming above n*CPU

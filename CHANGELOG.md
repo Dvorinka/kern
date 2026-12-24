@@ -68,6 +68,19 @@ versions follow [SemVer](https://semver.org/) — minor bumps for features, patc
 
 ### Added
 
+- Added GitHub-compatible job OIDC token issuance (`id-token: write`).
+  `internal/oidc` loads an explicit RSA (RS256) or P-256 EC (ES256) PEM key
+  from `KERN_OIDC_ISSUER_KEY_FILE` (empty disables cleanly with a clear log,
+  never an ephemeral key), serves `/.well-known/openid-configuration` and
+  `/.well-known/jwks.json` using `KERN_OIDC_ISSUER_URL` or `KERN_PUBLIC_URL`,
+  and signs job JWTs. Eligible `trusted`/`protected`/`deployment` jobs with
+  `permissions: {id-token: write}` receive `ACTIONS_ID_TOKEN_REQUEST_URL` and
+  a short-lived job-scoped HMAC `ACTIONS_ID_TOKEN_REQUEST_TOKEN` (masked like
+  other claim credentials); `GET /api/v1/runners/jobs/{jobID}/oidc-token`
+  verifies the bound active `in_progress` job and mints a 5-minute JWT with
+  standard claims for the requested audience, masking the returned JWT in
+  logs. `fork`/`pull_request` runs, missing `id-token: write`, finished/wrong
+  jobs, and missing audiences are refused.
 - Added reusable-workflow caller matrix, concurrency, failure propagation, and
   workflow_dispatch input defaults. Static caller `strategy.matrix` entries
   expand into distinct prefixed subgraphs (`caller_0_called`, ...) with

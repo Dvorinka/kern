@@ -115,6 +115,101 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/.well-known/openid-configuration": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Job OIDC issuer discovery document (404 when unconfigured) */
+        get: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description OpenID Connect discovery document */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            /** Format: uri */
+                            issuer: string;
+                            /** Format: uri */
+                            jwks_uri: string;
+                            subject_types_supported?: string[];
+                            id_token_signing_alg_values_supported: string[];
+                            response_types_supported?: string[];
+                            claims_supported?: string[];
+                        };
+                    };
+                };
+                404: components["responses"]["Error"];
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/.well-known/jwks.json": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Job OIDC issuer JSON Web Key Set (404 when unconfigured) */
+        get: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Public signing key set (RS256 or ES256) */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            keys: {
+                                kty: string;
+                                use: string;
+                                alg: string;
+                                kid: string;
+                                n?: string;
+                                e?: string;
+                                crv?: string;
+                                x?: string;
+                                y?: string;
+                            }[];
+                        };
+                    };
+                };
+                404: components["responses"]["Error"];
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/auth/login": {
         parameters: {
             query?: never;
@@ -4442,6 +4537,57 @@ export interface paths {
                     };
                     content?: never;
                 };
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/runners/jobs/{jobID}/oidc-token": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Mint a 5-minute OIDC JWT for an active job (job request token or runner token)
+         * @description Requires the job-scoped ACTIONS_ID_TOKEN_REQUEST_TOKEN (or the runner token for that lease). The job must be in_progress, on a trusted, protected or deployment run, and declare `permissions: {id-token: write}`. Fork and pull_request runs are refused. The returned JWT is masked in job logs.
+         */
+        get: {
+            parameters: {
+                query: {
+                    audience: string;
+                };
+                header?: never;
+                path: {
+                    jobID: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Signed job OIDC token */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            /** @description Compact JWS (RS256 or ES256) */
+                            value: string;
+                        };
+                    };
+                };
+                400: components["responses"]["Error"];
+                401: components["responses"]["Error"];
+                403: components["responses"]["Error"];
+                404: components["responses"]["Error"];
+                409: components["responses"]["Error"];
             };
         };
         put?: never;

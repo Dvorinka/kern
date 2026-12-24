@@ -25,6 +25,7 @@ import (
 	"github.com/dvorinka/kern/internal/config"
 	"github.com/dvorinka/kern/internal/geoip"
 	"github.com/dvorinka/kern/internal/github"
+	"github.com/dvorinka/kern/internal/oidc"
 	"github.com/dvorinka/kern/internal/orchestrator"
 	"github.com/dvorinka/kern/internal/secrets"
 	"github.com/dvorinka/kern/internal/store"
@@ -44,7 +45,10 @@ type Server struct {
 	Engine  *gin.Engine
 	GH      *github.Resolver
 	Geo     *geoip.Resolver
-	limiter *loginLimiter
+	// OIDCIssuer signs job id-token JWTs; nil when KERN_OIDC_ISSUER_KEY_FILE
+	// is unset or invalid, in which case the feature is off.
+	OIDCIssuer *oidc.Issuer
+	limiter    *loginLimiter
 	// inviteFlow overrides the GitHub device flow in tests.
 	inviteFlow *github.DeviceFlow
 
@@ -63,8 +67,9 @@ type Server struct {
 	// logMasks holds a chunked masking stream per "jobID/stepN" so a secret
 	// split across log POSTs cannot leak; claimMasks holds the clone,
 	// GitHub and cache tokens minted at claim so they mask like secrets.
-	logMasks   sync.Map
-	claimMasks sync.Map
+	logMasks    sync.Map
+	claimMasks  sync.Map
+	claimMaskMu sync.Mutex
 
 	// webhookQueue feeds the background delivery worker. Persisted rows are
 	// processed off-request so GitHub's 10s ack deadline cannot cancel a
@@ -595,6 +600,7 @@ func (s *Server) httpMetrics() gin.HandlerFunc {
 }
 
 func (s *Server) buildRouter() *gin.Engine {
+	s.initOIDCIssuer()
 	if s.Cfg.Env == "production" {
 		gin.SetMode(gin.ReleaseMode)
 	}
@@ -604,6 +610,10 @@ func (s *Server) buildRouter() *gin.Engine {
 
 	r.GET("/healthz", s.health)
 	r.GET("/readyz", s.ready)
+	// Job OIDC issuer documents: unauthenticated standard discovery/JWKS,
+	// available only when KERN_OIDC_ISSUER_KEY_FILE is configured.
+	r.GET("/.well-known/openid-configuration", s.oidcDiscovery)
+	r.GET("/.well-known/jwks.json", s.oidcJWKS)
 	r.GET("/api/v1/meta", s.meta)
 	r.POST("/api/v1/auth/login", s.login)
 	r.POST("/api/v1/auth/token", s.cliToken)
@@ -775,6 +785,11 @@ func (s *Server) buildRouter() *gin.Engine {
 		runner.GET("/runners/exec/:execID/stdin", s.execStdinFeed)
 		runner.POST("/runners/exec/:execID/finish", s.execFinish)
 	}
+
+	// Job OIDC token endpoint - accepts the job-scoped request token exposed
+	// as ACTIONS_ID_TOKEN_REQUEST_TOKEN or the leased runner token.
+	oidcAPI := api.Group("", s.requireOIDCClient())
+	oidcAPI.GET("/runners/jobs/:jobID/oidc-token", s.issueJobOIDCToken)
 
 	// GitHub cache-service v1 protocol — what @actions/cache (and the
 	// cache: option of setup-node/setup-go) speaks when ACTIONS_CACHE_URL

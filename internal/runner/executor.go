@@ -343,6 +343,11 @@ func newJobExecutor(cfg Config, c *client, claim *Claim, secretMap, varMap map[s
 	if claim.Job.CacheToken != "" {
 		maskValues = append(maskValues, claim.Job.CacheToken)
 	}
+	// The job-scoped OIDC request credential reaches steps as
+	// ACTIONS_ID_TOKEN_REQUEST_TOKEN; mask it like any other credential.
+	if claim.Job.OIDCToken != "" {
+		maskValues = append(maskValues, claim.Job.OIDCToken)
+	}
 	var logMask *secrets.Masker
 	if len(maskValues) > 0 {
 		logMask = secrets.NewMasker(maskValues)
@@ -1050,7 +1055,27 @@ func (e *executor) jobEnv() map[string]string {
 	if p := e.eventPath(); p != "" {
 		env["GITHUB_EVENT_PATH"] = p
 	}
+	// GitHub-compatible job OIDC: only when the control plane enabled the
+	// issuer, minted a job-scoped request token, the run is on an eligible
+	// trust tier, and the job explicitly declares id-token: write.
+	if tok := e.claim.Job.OIDCToken; tok != "" && oidcTrustAllowed(e.claim.Run.TrustLevel) &&
+		e.claim.Job.Permissions["id-token"] == "write" {
+		base := strings.TrimRight(e.c.base, "/")
+		env["ACTIONS_ID_TOKEN_REQUEST_URL"] = base + "/api/v1/runners/jobs/" + e.jobID + "/oidc-token?api-version=2.0"
+		env["ACTIONS_ID_TOKEN_REQUEST_TOKEN"] = tok
+	}
 	return env
+}
+
+// oidcTrustAllowed mirrors the control plane's id-token trust gate: fork and
+// pull_request runs are hostile and never receive an OIDC request credential.
+func oidcTrustAllowed(level string) bool {
+	switch level {
+	case "trusted", "protected", "deployment":
+		return true
+	default:
+		return false
+	}
 }
 
 // repoOwner is the owner half of a full repository name ("" when absent).

@@ -536,9 +536,17 @@ func (s *Server) respondWithClaim(c *gin.Context, claimed *store.ClaimedJob, run
 		}
 	}
 	cacheToken := s.cacheJobToken(claimed.Job.ID)
+	var oidcToken string
+	if s.OIDCIssuer != nil && oidcEligible(claimed.Run.TrustLevel, claimed.Job.Permissions) {
+		oidcToken = s.oidcRequestToken(claimed.Job.ID, claimed.Job.TimeoutSeconds)
+	}
 	// The claim-time credentials are secrets for masking purposes: any
 	// later echo in logs, errors, outputs or summaries must be hidden.
-	s.claimMasks.Store(claimed.Job.ID, []string{cloneToken, githubToken, cacheToken})
+	maskValues := []string{cloneToken, githubToken, cacheToken}
+	if oidcToken != "" {
+		maskValues = append(maskValues, oidcToken)
+	}
+	s.setClaimMasks(claimed.Job.ID, maskValues...)
 	s.maskers.Delete(claimed.Job.ID) // rebuilt masker must include the tokens
 	c.JSON(http.StatusOK, gin.H{
 		"job": gin.H{
@@ -547,6 +555,10 @@ func (s *Server) respondWithClaim(c *gin.Context, claimed *store.ClaimedJob, run
 			// ACTIONS_RUNTIME_TOKEN so @actions/cache works without ever
 			// exposing the runner's broad token to job code.
 			"cache_token": cacheToken,
+			// Job-scoped OIDC request credential: steps receive it as
+			// ACTIONS_ID_TOKEN_REQUEST_TOKEN when id-token: write is granted.
+			"oidc_token":  oidcToken,
+			"permissions": claimed.Job.Permissions,
 			"name":        claimed.Job.Name, "attempt": claimed.Attempt, "image": s.jobImageFor(runner, claimed.Job.Image),
 			"env": claimed.Job.Env, "matrix": claimed.Job.Matrix, "runs_on": claimed.Job.RunsOn,
 			"timeout_seconds": claimed.Job.TimeoutSeconds, "continue_on_error": claimed.Job.ContinueOnError,
@@ -703,6 +715,49 @@ func (s *Server) uploadStepSummary(c *gin.Context) {
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{"ok": true})
+}
+
+func (s *Server) setClaimMasks(jobID uuid.UUID, values ...string) {
+	cleaned := make([]string, 0, len(values))
+	for _, v := range values {
+		if v != "" {
+			cleaned = append(cleaned, v)
+		}
+	}
+	s.claimMaskMu.Lock()
+	s.claimMasks.Store(jobID, cleaned)
+	s.claimMaskMu.Unlock()
+}
+
+// addClaimMasks appends runtime-minted credentials (for example each issued
+// OIDC JWT) to the job's mask set and updates any cached masker in place.
+func (s *Server) addClaimMasks(jobID uuid.UUID, values ...string) {
+	keep := make([]string, 0, len(values))
+	for _, v := range values {
+		if v != "" {
+			keep = append(keep, v)
+		}
+	}
+	if len(keep) == 0 {
+		return
+	}
+	s.claimMaskMu.Lock()
+	var existing []string
+	if v, ok := s.claimMasks.Load(jobID); ok {
+		existing, _ = v.([]string)
+	}
+	merged := make([]string, 0, len(existing)+len(keep))
+	merged = append(merged, existing...)
+	merged = append(merged, keep...)
+	s.claimMasks.Store(jobID, merged)
+	s.claimMaskMu.Unlock()
+	if v, ok := s.maskers.Load(jobID); ok {
+		if e, ok := v.(maskerCacheEntry); ok {
+			for _, val := range keep {
+				e.m.Add(val)
+			}
+		}
+	}
 }
 
 // maskerForJob collects every secret value that could appear in this job's

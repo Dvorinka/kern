@@ -67,6 +67,35 @@ That is root-equivalent on the runner host — it is the documented price of
 `docker`/`compose` step parity and is why `fork`/`pull_request`/`deployment`
 can never reach it. Do not add trust tiers casually.
 
+## Job OIDC tokens (`id-token: write`)
+
+Job OIDC is off unless `KERN_OIDC_ISSUER_KEY_FILE` points at an explicit PEM
+RSA (>=2048-bit, RS256) or P-256 EC (ES256) private key. The control plane
+never generates an ephemeral key; when the file is empty it logs that the
+feature is disabled and the discovery/JWKS routes return 404.
+
+When enabled, the issuer URL is `KERN_OIDC_ISSUER_URL` or `KERN_PUBLIC_URL`,
+and `/.well-known/openid-configuration` plus `/.well-known/jwks.json` are
+served unauthenticated. A job receives `ACTIONS_ID_TOKEN_REQUEST_URL` and
+`ACTIONS_ID_TOKEN_REQUEST_TOKEN` only when all three hold:
+
+1. the issuer is configured;
+2. `runs.trust_level` is `trusted`, `protected`, or `deployment` - `fork` and
+   `pull_request` never receive an id-token request credential;
+3. the job's effective `permissions:` map has `id-token: write`.
+
+The request token is an HMAC-signed, job-bound, short-lived credential
+(`oidc1.<jobID>.<exp>.<sig>`), masked in job logs alongside clone, GitHub,
+and cache tokens. `GET /api/v1/runners/jobs/{jobID}/oidc-token?audience=...`
+requires either that request token (bound to the exact job) or the claimed
+runner's token; it refuses non-`in_progress` jobs, foreign/unknown jobs,
+ineligible trust tiers or permissions, and missing audiences. Issued tokens
+are 5-minute JWTs signed with the configured key, carry the standard claims
+(`iss`, `sub`, `aud`, `iat`, `exp`, `jti`, `repository`, `ref`, `sha`,
+`actor`, `workflow`, `environment`, `run_id`, `run_number`), and are added
+to the job's server-side masker immediately so echoed tokens cannot land in
+stored logs, summaries, or annotations.
+
 ## Host executor (bare metal / macOS)
 
 Runners carry an `executor` column (`docker` default, `host` opt-in via

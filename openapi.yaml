@@ -62,6 +62,67 @@ paths:
       responses:
         "200": { description: Ready }
         "503": { description: Not ready }
+  /.well-known/openid-configuration:
+    get:
+      tags: [runner-protocol]
+      servers: [{ url: / }]
+      security: []
+      summary: Job OIDC issuer discovery document (404 when unconfigured)
+      responses:
+        "200":
+          description: OpenID Connect discovery document
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [issuer, jwks_uri, id_token_signing_alg_values_supported]
+                properties:
+                  issuer: { type: string, format: uri }
+                  jwks_uri: { type: string, format: uri }
+                  subject_types_supported:
+                    type: array
+                    items: { type: string }
+                  id_token_signing_alg_values_supported:
+                    type: array
+                    items: { type: string }
+                  response_types_supported:
+                    type: array
+                    items: { type: string }
+                  claims_supported:
+                    type: array
+                    items: { type: string }
+        "404": { $ref: "#/components/responses/Error" }
+  /.well-known/jwks.json:
+    get:
+      tags: [runner-protocol]
+      servers: [{ url: / }]
+      security: []
+      summary: Job OIDC issuer JSON Web Key Set (404 when unconfigured)
+      responses:
+        "200":
+          description: Public signing key set (RS256 or ES256)
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [keys]
+                properties:
+                  keys:
+                    type: array
+                    items:
+                      type: object
+                      required: [kty, use, alg, kid]
+                      properties:
+                        kty: { type: string }
+                        use: { type: string }
+                        alg: { type: string }
+                        kid: { type: string }
+                        n: { type: string }
+                        e: { type: string }
+                        crv: { type: string }
+                        x: { type: string }
+                        y: { type: string }
+        "404": { $ref: "#/components/responses/Error" }
 
   /auth/login:
     post:
@@ -1676,6 +1737,34 @@ paths:
       parameters: [{ name: jobID, in: path, required: true, schema: { type: string, format: uuid } }]
       responses:
         "200": { description: "{cancelled, previews: [{id, port}]}" }
+  /runners/jobs/{jobID}/oidc-token:
+    get:
+      tags: [runner-protocol]
+      summary: Mint a 5-minute OIDC JWT for an active job (job request token or runner token)
+      description: >-
+        Requires the job-scoped ACTIONS_ID_TOKEN_REQUEST_TOKEN (or the runner
+        token for that lease). The job must be in_progress, on a trusted,
+        protected or deployment run, and declare `permissions: {id-token: write}`.
+        Fork and pull_request runs are refused. The returned JWT is masked in
+        job logs.
+      parameters:
+        - { name: jobID, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: audience, in: query, required: true, schema: { type: string } }
+      responses:
+        "200":
+          description: Signed job OIDC token
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [value]
+                properties:
+                  value: { type: string, description: Compact JWS (RS256 or ES256) }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
   /runners/jobs/{jobID}/previews/{previewID}/tunnel:
     get:
       tags: [runner-protocol]
