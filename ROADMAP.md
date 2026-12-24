@@ -25,8 +25,8 @@ below in order, verifying each task before marking it `[x]`.
 | Phase 5 | P1 | Auto-healing, rolling fleet updates & flaky test intelligence | 4 (`R5.1`..`R5.4`) | 4/4 | Done |
 | Phase 6 | P2 | Publishing, releases & deployment engine (M7 completion) | 3 (`R6.1`..`R6.3`) | 3/3 | Done |
 | Phase 7 | P2 | Enterprise auth, multi-org, HA & observability (M8 completion) | 4 (`R7.1`..`R7.4`) | 4/4 | Done |
-| Phase 8 | P2 | Agentic CI superpowers & `v1.0.0` release gate | 4 (`R8.1`..`R8.4`) | 2/4 | In progress |
-| **Total** | - | - | **36 tasks** | **34/36** | **94%** |
+| Phase 8 | P2 | Agentic CI superpowers & `v1.0.0` release gate | 4 (`R8.1`..`R8.4`) | 3/4 | In progress |
+| **Total** | - | - | **36 tasks** | **35/36** | **97%** |
 
 ## Execution Rules
 
@@ -813,7 +813,7 @@ Closes every remaining tracked gap in [docs/compatibility.md](docs/compatibility
 - **Guardrails / Non-Goals:** Keep `exec` strictly restricted to `admin` role and `trusted`/`protected` Docker jobs.
 - **Verified:** `go test -race ./internal/runner ./internal/api ./cmd/kern -count=1`; `go test ./migrations -count=1`; `KERN_TEST_MIGRATIONS_URL="postgres://kern:kern@localhost:5432/kern_test?sslmode=disable" go test ./migrations -count=1`; `go test ./internal/api -run TestOpenAPIRouteParity -count=1`.
 
-### [ ] R8.3 - Auto-connect repositories on GitHub App `installation` webhooks (Priority: P2)
+### [x] R8.3 - Auto-connect repositories on GitHub App `installation` webhooks (Priority: P2)
 - **Depends on:** `R1.2`, `R7.2`
 - **Why / Problem:** `docs/porting.md` notes that installing the GitHub App on "All repositories" still requires manual `kern projects create` + initial sync per repo.
 - **Files & Symbols:**
@@ -828,6 +828,7 @@ Closes every remaining tracked gap in [docs/compatibility.md](docs/compatibility
   - Webhook tests cover `auto_connect_repos=off` (ignored), `on` (idempotent create + duplicate slug handling), and org isolation.
   - Run `go test -race ./internal/api -count=1`.
 - **Guardrails / Non-Goals:** Never delete existing projects or run history automatically on uninstall.
+- **Verified:** `go test -race ./internal/api -run 'TestAutoConnect|TestInstallationWebhook' -count=1`; `go build ./... && go vet ./...`; `go test ./internal/api -run TestOpenAPIRouteParity -count=1`; `docsync check --baseline .docsync-baseline.txt`.
 
 ### [ ] R8.4 - `v1.0.0` Release Gate & Final Verification (Priority: P2)
 - **Depends on:** ALL tasks `R1.1`..`R8.3`

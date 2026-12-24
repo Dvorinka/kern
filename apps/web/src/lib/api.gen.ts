@@ -4362,6 +4362,11 @@ export interface paths {
                          * @enum {string}
                          */
                         agent_auto_token?: "on" | "off";
+                        /**
+                         * @description Auto-create projects for repositories delivered by GitHub App installation webhooks
+                         * @enum {string}
+                         */
+                        auto_connect_repos?: "on" | "off";
                         notify_url?: string;
                         notify_secret?: string;
                         /** @description CSV of success,failure,cancelled,skipped; empty = all */
@@ -7807,6 +7812,8 @@ export interface components {
             agent_webhook_secret_set: boolean;
             /** @enum {string} */
             agent_auto_token: "on" | "off";
+            /** @enum {string} */
+            auto_connect_repos: "on" | "off";
         };
         ProjectSettingsResponse: {
             settings: {

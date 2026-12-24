@@ -73,7 +73,7 @@ func (s *Server) githubAppManifest(c *gin.Context) {
 			},
 			// pull_request_target is not a subscribable App event. The webhook
 			// handler synthesizes it from pull_request deliveries.
-			"default_events": []string{"push", "pull_request", "check_run", "check_suite", "workflow_run", "release", "repository_dispatch", "merge_group"},
+			"default_events": []string{"push", "pull_request", "check_run", "check_suite", "workflow_run", "release", "repository_dispatch", "merge_group", "installation", "installation_repositories"},
 		},
 	})
 }
@@ -362,8 +362,25 @@ func (s *Server) deliveryOrg(ctx context.Context, body []byte, matchedOrg *uuid.
 		Repository struct {
 			FullName string `json:"full_name"`
 		} `json:"repository"`
+		Installation struct {
+			AppID   int64 `json:"app_id"`
+			Account struct {
+				Login string `json:"login"`
+			} `json:"account"`
+		} `json:"installation"`
 	}
-	if json.Unmarshal(body, &p) != nil || p.Repository.FullName == "" {
+	if json.Unmarshal(body, &p) != nil {
+		return uuid.Nil, false
+	}
+	if p.Repository.FullName == "" {
+		if p.Installation.AppID != 0 || p.Installation.Account.Login != "" {
+			if orgID, ok := s.resolveInstallationOrg(ctx, p.Installation.AppID, p.Installation.Account.Login); ok {
+				return orgID, true
+			}
+		}
+		if matchedOrg != nil {
+			return *matchedOrg, true
+		}
 		return uuid.Nil, false
 	}
 	projects, err := s.Store.ProjectsByRepoFullName(ctx, p.Repository.FullName)

@@ -1790,6 +1790,7 @@ paths:
                 agent_webhook_url: { type: string, description: "Signed ci.failure.actionable webhook URL; empty disables" }
                 agent_webhook_secret: { type: string, description: "HMAC secret for agent_webhook_url; never echoed back" }
                 agent_auto_token: { type: string, enum: [on, off], description: "Auto-mint a 60m PR-scoped ci-fixer MCP token on actionable failures" }
+                auto_connect_repos: { type: string, enum: [on, off], description: "Auto-create projects for repositories delivered by GitHub App installation webhooks" }
                 notify_url: { type: string }
                 notify_secret: { type: string }
                 notify_events: { type: string, description: "CSV of success,failure,cancelled,skipped; empty = all" }
@@ -3575,7 +3576,7 @@ components:
         expires_hint: { type: string }
     OrgSettingsResponse:
       type: object
-      required: [settings, self_heal, public_ci, auto_update, auto_concurrency, runner_autostart, notify_url, notify_secret_set, notify_events, toolset, notify_format, disk_alert_pct, max_transient_retries, min_runner_version, quarantine_dev_runners, agent_webhook_url, agent_webhook_secret_set, agent_auto_token]
+      required: [settings, self_heal, public_ci, auto_update, auto_concurrency, runner_autostart, notify_url, notify_secret_set, notify_events, toolset, notify_format, disk_alert_pct, max_transient_retries, min_runner_version, quarantine_dev_runners, agent_webhook_url, agent_webhook_secret_set, agent_auto_token, auto_connect_repos]
       properties:
         settings: { type: object, additionalProperties: { type: string } }
         self_heal: { type: string }
@@ -3595,6 +3596,7 @@ components:
         agent_webhook_url: { type: string }
         agent_webhook_secret_set: { type: boolean }
         agent_auto_token: { type: string, enum: [on, off] }
+        auto_connect_repos: { type: string, enum: [on, off] }
     ProjectSettingsResponse:
       type: object
       required: [settings, self_heal, fork_gate, pr_trust, flaky_quarantine, auto_concurrency, icon_path, notify_url, artifact_quota_mb, artifact_bytes, max_concurrent_jobs, max_transient_retries, prime_workflow, prime_auto, on_pr_close]

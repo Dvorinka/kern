@@ -152,21 +152,21 @@ func TestRunnerPolicySettingWrites(t *testing.T) {
 	q := "on"
 	badQ := "maybe"
 	off := "off"
-	writes, msg := orgSettingWrites(nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, &min, nil, nil, nil, nil)
+	writes, msg := orgSettingWrites(nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, &min, nil, nil, nil, nil, nil)
 	if msg != "" || writes["min_runner_version"] != min || len(writes) != 1 {
 		t.Fatalf("min_runner_version: %v %q", writes, msg)
 	}
-	if _, msg = orgSettingWrites(nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, &badMin, nil, nil, nil, nil); msg == "" {
+	if _, msg = orgSettingWrites(nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, &badMin, nil, nil, nil, nil, nil); msg == "" {
 		t.Fatal("non dotted-triple min_runner_version must fail")
 	}
-	writes, msg = orgSettingWrites(nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, &q, nil, nil, nil)
+	writes, msg = orgSettingWrites(nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, &q, nil, nil, nil, nil)
 	if msg != "" || writes["quarantine_dev_runners"] != "on" {
 		t.Fatalf("quarantine_dev_runners: %v %q", writes, msg)
 	}
-	if _, msg = orgSettingWrites(nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, &badQ, nil, nil, nil); msg == "" {
+	if _, msg = orgSettingWrites(nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, &badQ, nil, nil, nil, nil); msg == "" {
 		t.Fatal("bad quarantine_dev_runners must fail")
 	}
-	writes, msg = orgSettingWrites(nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, &off, nil, nil, nil)
+	writes, msg = orgSettingWrites(nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, &off, nil, nil, nil, nil)
 	if msg != "" || writes["quarantine_dev_runners"] != "off" {
 		t.Fatalf("quarantine_dev_runners off: %v %q", writes, msg)
 	}

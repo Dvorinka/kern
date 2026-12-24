@@ -7,6 +7,18 @@ versions follow [SemVer](https://semver.org/) — minor bumps for features, patc
 
 ### Added
 
+- Added GitHub App repository auto-connect (`R8.3`): org setting
+  `auto_connect_repos=on` (default `off`) makes `installation` (`created`)
+  and `installation_repositories` (`added`) webhooks idempotently create
+  missing projects for the delivered repositories with safely derived,
+  collision-suffixed slugs and run initial workflow discovery. Org resolution
+  uses registered `app_id`, then account login vs org slug, then the
+  single-org fallback, and refuses ambiguous multi-org deliveries.
+  `removed`/`deleted` events are audited via `github.installation_removed`
+  without deleting projects or run history. The App manifest now subscribes
+  to `installation` and `installation_repositories`; sessions and webhook
+  deliveries bind installation events to the resolved org.
+
 - Added optional PTY framing for live exec and the `kern compose up` image-load
   wrapper (`R8.2`): migration `0067_exec_tty.sql` adds `tty`, `tty_cols`,
   `tty_rows` on `exec_requests`; `POST /api/v1/jobs/:id/exec` accepts

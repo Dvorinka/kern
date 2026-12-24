@@ -146,6 +146,8 @@ func (s *Server) actOnGithubEventCached(ctx context.Context, delivery, event str
 		return s.actOnCheckRun(ctx, body)
 	case "check_suite":
 		return s.actOnCheckSuite(ctx, body)
+	case "installation", "installation_repositories":
+		return s.handleInstallationEvent(ctx, event, body)
 	default:
 		return "ignored", "event type " + event + " is recorded but not acted on"
 	}

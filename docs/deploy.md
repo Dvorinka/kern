@@ -74,6 +74,16 @@ Copy `.env.example` to `/opt/kern/.env` and fill in:
   can override on the runners page. Set to `off` to disable — lookups are the
   only traffic that sends runner IPs to a third party.
 
+### GitHub App repository auto-connect
+
+`auto_connect_repos=on` (org setting, default `off`) makes GitHub App
+`installation` and `installation_repositories` webhooks auto-create missing
+projects for delivered repositories and queue initial workflow discovery.
+`removed`/`deleted` events are audited only; projects and historical runs are
+kept. The manifest asks for `installation` +
+`installation_repositories` events; pre-existing Apps must add them in GitHub
+settings before deliveries arrive.
+
 ### Generic OIDC SSO (optional)
 
 `KERN_OIDC_ISSUER` empty leaves SSO off. Local password login stays enabled

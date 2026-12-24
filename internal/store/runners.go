@@ -24,6 +24,24 @@ func (s *Store) FirstOrg(ctx context.Context) (Org, error) {
 	return o, err
 }
 
+// OrgBySlug resolves an org by its URL slug (case-insensitive).
+func (s *Store) OrgBySlug(ctx context.Context, slug string) (Org, error) {
+	var o Org
+	err := s.pool.QueryRow(ctx, `SELECT id, slug, name, created_at FROM orgs WHERE lower(slug) = lower($1)`, slug).
+		Scan(&o.ID, &o.Slug, &o.Name, &o.CreatedAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Org{}, ErrNotFound
+	}
+	return o, err
+}
+
+// CountOrgs reports how many organizations exist in the deployment.
+func (s *Store) CountOrgs(ctx context.Context) (int, error) {
+	var n int
+	err := s.pool.QueryRow(ctx, `SELECT count(*) FROM orgs`).Scan(&n)
+	return n, err
+}
+
 type RegisterRunnerParams struct {
 	OrgID       uuid.UUID
 	Name        string

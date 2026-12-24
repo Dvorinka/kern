@@ -120,6 +120,21 @@ follow with `kern_wait_run` / `kern_diagnose_run`.
 
 Scopes apply: read/list/search/wait/diagnose tools need `read`, run triggers/reruns/cancellations/sync/remediation/deployment approval need `write`, and `kern_approve_run`/`kern_set_runner_drain`/`kern_exec_job` need `admin` plus the admin org role — matching the HTTP routes they mirror.
 
+## Auto-connect repositories on install
+
+Set org setting `auto_connect_repos=on` (default `off`) before installing the
+GitHub App. GitHub App `installation` (`created`) and
+`installation_repositories` (`added`) webhooks then idempotently create a
+project for each repository delivered for the matching org (matched by
+registered `app_id`, then account login against the org slug, then the
+single-org fallback; ambiguous multi-org deliveries are ignored rather than
+guessed) and run initial workflow discovery for it. Slugs derive from the
+repository name (`acme/Billing API` -> `billing-api`) with numeric suffixes
+when another repository already owns the slug; re-deliveries and existing
+projects are reused, never duplicated. `removed`/`deleted` deliveries are
+audited (`github.installation_removed`) without deleting projects or run
+history. The App manifest subscribes to both installation events.
+
 ## Shared runner pools and tenant tokens
 
 A runner pool is a label. Enroll the machines that should take that work with it (`kern-runner join --labels pool-a,linux,docker`) and do not put `pool-a` on anyone else's runners. Claim matches `runs-on` as a subset of the runner's labels, and every runner already counts as `self-hosted` and `kern`. A job that asks only for `self-hosted,linux,docker` can still land on a private runner that also carries those labels. Isolation holds when the workflow's `runs-on` includes the pool label and other tenants' runners do not.

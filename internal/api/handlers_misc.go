@@ -425,6 +425,7 @@ type orgSettingsRequest struct {
 	AgentWebhookURL      *string `json:"agent_webhook_url"`
 	AgentWebhookSecret   *string `json:"agent_webhook_secret"`
 	AgentAutoToken       *string `json:"agent_auto_token"`
+	AutoConnectRepos     *string `json:"auto_connect_repos"`
 }
 
 var notifyConclusions = map[string]bool{
@@ -447,9 +448,9 @@ func validMaxTransientRetries(v string) bool {
 	return err == nil && n >= 0 && n <= 10
 }
 
-func orgSettingWrites(selfHeal, publicCI, autoUpdate, autoConcurrency, runnerAutostart, notifyURL, notifySecret, notifyEvents, notifyFormat, diskAlertPct, maxTransientRetries, toolset, minRunnerVersion, quarantineDevRunners, agentWebhookURL, agentWebhookSecret, agentAutoToken *string) (map[string]string, string) {
-	if selfHeal == nil && publicCI == nil && autoUpdate == nil && autoConcurrency == nil && runnerAutostart == nil && notifyURL == nil && notifySecret == nil && notifyEvents == nil && notifyFormat == nil && diskAlertPct == nil && maxTransientRetries == nil && toolset == nil && minRunnerVersion == nil && quarantineDevRunners == nil && agentWebhookURL == nil && agentWebhookSecret == nil && agentAutoToken == nil {
-		return nil, "self_heal, public_ci, auto_update, auto_concurrency, runner_autostart, notify_url, notify_secret, notify_events, notify_format, disk_alert_pct, max_transient_retries, toolset, min_runner_version, quarantine_dev_runners, agent_webhook_url, agent_webhook_secret or agent_auto_token is required"
+func orgSettingWrites(selfHeal, publicCI, autoUpdate, autoConcurrency, runnerAutostart, notifyURL, notifySecret, notifyEvents, notifyFormat, diskAlertPct, maxTransientRetries, toolset, minRunnerVersion, quarantineDevRunners, agentWebhookURL, agentWebhookSecret, agentAutoToken, autoConnectRepos *string) (map[string]string, string) {
+	if selfHeal == nil && publicCI == nil && autoUpdate == nil && autoConcurrency == nil && runnerAutostart == nil && notifyURL == nil && notifySecret == nil && notifyEvents == nil && notifyFormat == nil && diskAlertPct == nil && maxTransientRetries == nil && toolset == nil && minRunnerVersion == nil && quarantineDevRunners == nil && agentWebhookURL == nil && agentWebhookSecret == nil && agentAutoToken == nil && autoConnectRepos == nil {
+		return nil, "self_heal, public_ci, auto_update, auto_concurrency, runner_autostart, notify_url, notify_secret, notify_events, notify_format, disk_alert_pct, max_transient_retries, toolset, min_runner_version, quarantine_dev_runners, agent_webhook_url, agent_webhook_secret, agent_auto_token or auto_connect_repos is required"
 	}
 	out := map[string]string{}
 	if selfHeal != nil {
@@ -560,6 +561,12 @@ func orgSettingWrites(selfHeal, publicCI, autoUpdate, autoConcurrency, runnerAut
 		}
 		out["agent_auto_token"] = *agentAutoToken
 	}
+	if autoConnectRepos != nil {
+		if *autoConnectRepos != "on" && *autoConnectRepos != "off" {
+			return nil, "auto_connect_repos must be on or off"
+		}
+		out["auto_connect_repos"] = *autoConnectRepos
+	}
 	return out, ""
 }
 
@@ -600,7 +607,7 @@ func (s *Server) putOrgSettings(c *gin.Context) {
 		fail(c, http.StatusBadRequest, "invalid_body", "at least one org setting field is required")
 		return
 	}
-	writes, msg := orgSettingWrites(req.SelfHeal, req.PublicCI, req.AutoUpdate, req.AutoConcurrency, req.RunnerAutostart, req.NotifyURL, req.NotifySecret, req.NotifyEvents, req.NotifyFormat, req.DiskAlertPct, req.MaxTransientRetries, req.Toolset, req.MinRunnerVersion, req.QuarantineDevRunners, req.AgentWebhookURL, req.AgentWebhookSecret, req.AgentAutoToken)
+	writes, msg := orgSettingWrites(req.SelfHeal, req.PublicCI, req.AutoUpdate, req.AutoConcurrency, req.RunnerAutostart, req.NotifyURL, req.NotifySecret, req.NotifyEvents, req.NotifyFormat, req.DiskAlertPct, req.MaxTransientRetries, req.Toolset, req.MinRunnerVersion, req.QuarantineDevRunners, req.AgentWebhookURL, req.AgentWebhookSecret, req.AgentAutoToken, req.AutoConnectRepos)
 	if msg != "" {
 		fail(c, http.StatusBadRequest, "invalid_body", msg)
 		return
