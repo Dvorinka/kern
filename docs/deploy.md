@@ -46,8 +46,10 @@ Copy `.env.example` to `/opt/kern/.env` and fill in:
 - Optional: `KERN_RUNNER_CONCURRENCY` (jobs in parallel on this runner; unset
   means one worker per CPU, and `1` gives that single job every CPU unless
   `KERN_JOB_CPUS` is set), `KERN_RUNNER_LOAD_GATE` (pause claiming above n*CPU
-  load), `KERN_RUNNER_PSI_GATE` (Linux cgroup v2 PSI `some avg10` gate; pair
-  with `--cgroupns host` on containerized agents),
+  load; host-wide loadavg inside an LXC, so prefer `KERN_RUNNER_PSI_GATE` on
+  shared hosts), `KERN_RUNNER_PSI_GATE` (Linux cgroup v2 PSI `some avg10` gate;
+  the compose runner sets `cgroupns: host`, and external containerized agents
+  should run with `--cgroupns host`),
   `KERN_RUNNER_MEM_LIMIT_BYTES` (explicit memory budget for runners inside
   memory-capped containers/VMs), `KERN_RUNNER_CACHE_MAX_BYTES`,
   `KERN_CACHE_CODEC` (`zstd` or `gzip`), `KERN_GIT_MIRRORS` (toggle bare-mirror

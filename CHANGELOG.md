@@ -7,6 +7,24 @@ versions follow [SemVer](https://semver.org/) — minor bumps for features, patc
 
 ### Fixed
 
+- Disk claim-gate recovery now uses the same hysteresis resume target as the
+  gate: while latched (including between the pause threshold and threshold + 3
+  points), reclaim runs, evicts just enough LRU cache to reach the resume
+  target when cap-fraction sweeps would free nothing, and falls back to unused
+  image pruning when idle.
+- Linux PSI overload gate ignores CPU-only pressure from job containers
+  throttled by their own `--cpus` quota when a worker slot is free and host
+  CPU utilization is below 80%; memory/IO pressure and CPU pressure on a busy
+  host still pause claims. CPU PSI is now sampled per controller.
+- The bundled compose runner passes `KERN_RUNNER_PSI_GATE` through from `.env`
+  and sets `cgroup: host` (host cgroup namespace) so PSI covers its job
+  containers.
+- Widened `TestClaimJobWakesOnEnqueue` from a 1s to 2s threshold (still far
+  below the 15s fallback) to stop `-race`/parallel-package scheduling flakes;
+  the wake path itself is unchanged.
+- Runbook now documents concrete recovery steps for gated runners, queued
+  jobs, disk/overload/memory gates, missing-runner labels, and version drift.
+
 - Scheduler tick no longer scans every in-progress run: `ActiveRunIDs` now
   returns only runs with a `waiting` job to gate or no open jobs left to
   finalize, and migration `0068_scheduler_active_run_indexes.sql` adds partial

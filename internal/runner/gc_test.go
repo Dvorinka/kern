@@ -1,6 +1,7 @@
 package runner
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -105,6 +106,74 @@ func TestSweepBoundedCache(t *testing.T) {
 	a.sweepBoundedCache()
 	if _, err := os.Stat(filepath.Join(cache, "old2.bin")); err != nil {
 		t.Error("cache bound disabled must evict nothing")
+	}
+}
+
+func TestSweepBoundedCacheForBytes(t *testing.T) {
+	root := t.TempDir()
+	cache := filepath.Join(root, "_cache", "gocache")
+	if err := os.MkdirAll(cache, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	oldPath := filepath.Join(cache, "old.bin")
+	newPath := filepath.Join(cache, "new.bin")
+	for _, p := range []string{oldPath, newPath} {
+		if err := os.WriteFile(p, make([]byte, 500), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	old := time.Now().Add(-48 * time.Hour)
+	if err := os.Chtimes(oldPath, old, old); err != nil {
+		t.Fatal(err)
+	}
+	a := &Agent{cfg: Config{WorkRoot: root}, log: zap.NewNop()}
+	a.sweepBoundedCacheForBytes(400)
+	if _, err := os.Stat(oldPath); !os.IsNotExist(err) {
+		t.Fatal("oldest cache unit should be evicted to meet the byte target")
+	}
+	if _, err := os.Stat(newPath); err != nil {
+		t.Fatalf("fresh cache unit should remain: %v", err)
+	}
+}
+
+// A latched disk gate keeps claims paused until free space reaches the
+// threshold + hysteresis margin. Reclaim must use that same target even when
+// base pressure is already gone (e.g. 10.8% free against a 10% threshold).
+func TestMaybePruneDiskUsesResumeTarget(t *testing.T) {
+	t.Setenv("TMPDIR", t.TempDir())
+	root := t.TempDir()
+	cache := filepath.Join(root, "_cache", "gocache")
+	if err := os.MkdirAll(cache, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	oldPath := filepath.Join(cache, "old.bin")
+	if err := os.WriteFile(oldPath, make([]byte, 500), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	old := time.Now().Add(-48 * time.Hour)
+	if err := os.Chtimes(oldPath, old, old); err != nil {
+		t.Fatal(err)
+	}
+
+	oldProbe := diskSpaceFn
+	diskSpaceFn = func(string) (int64, int64) { return 108, 1000 } // 10.8% free
+	defer func() { diskSpaceFn = oldProbe }()
+
+	a := &Agent{
+		cfg: Config{
+			WorkRoot:               root,
+			DiskMinFreePct:         10,
+			DiskCriticalFreePct:    5,
+			DiskCriticalFloorBytes: 0,
+			CacheMaxBytes:          1 << 30,
+		},
+		log:      zap.NewNop(),
+		dockerFn: func() bool { return false },
+	}
+	a.diskPaused.Store(true)
+	a.maybePruneDisk(context.Background())
+	if _, err := os.Stat(oldPath); !os.IsNotExist(err) {
+		t.Fatal("latched disk gate above base threshold should still trigger cache reclaim")
 	}
 }
 

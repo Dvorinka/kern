@@ -78,26 +78,92 @@ func TestMemClaimPausedWithLimit(t *testing.T) {
 }
 
 func TestOverLoadedPSIGate(t *testing.T) {
-	defer func(p func() (float64, bool), l func() (float64, bool), c func() int) {
-		cgroupPressureFn, loadAvg1Fn, cpusVisibleFn = p, l, c
-	}(cgroupPressureFn, loadAvg1Fn, cpusVisibleFn)
+	defer func(p func() (cgroupPressureSample, bool), l func() (float64, bool), c func() int, h func(*Agent) (float64, bool)) {
+		cgroupPressuresFn, loadAvg1Fn, cpusVisibleFn, hostCPUUtilFn = p, l, c, h
+	}(cgroupPressuresFn, loadAvg1Fn, cpusVisibleFn, hostCPUUtilFn)
 	loadAvg1Fn = func() (float64, bool) { return 999, true }
 	cpusVisibleFn = func() int { return 1 }
-	a := &Agent{cfg: Config{PsiGate: 25, MaxLoadPerCPU: 2}, log: zap.NewNop()}
+	hostCPUUtilFn = func(*Agent) (float64, bool) { return 50, true }
+	a := &Agent{cfg: Config{PsiGate: 25, MaxLoadPerCPU: 2, Concurrency: 2}, log: zap.NewNop()}
 
 	// PSI readable replaces loadavg: huge host load, quiet container, no pause.
-	cgroupPressureFn = func() (float64, bool) { return 5, true }
+	cgroupPressuresFn = func() (cgroupPressureSample, bool) {
+		return cgroupPressureSample{CPU: 5}, true
+	}
 	if a.overLoaded() {
 		t.Fatal("psi 5 under gate 25 should not pause despite saturated loadavg")
 	}
-	cgroupPressureFn = func() (float64, bool) { return 40, true }
+	// Memory pressure never gets the CPU-quota exemption.
+	cgroupPressuresFn = func() (cgroupPressureSample, bool) {
+		return cgroupPressureSample{Memory: 40}, true
+	}
 	if !a.overLoaded() {
-		t.Fatal("psi 40 over gate 25 should pause")
+		t.Fatal("psi memory 40 over gate 25 should pause")
+	}
+	// CPU pressure on an idle runner pauses (could be contention from other processes).
+	cgroupPressuresFn = func() (cgroupPressureSample, bool) {
+		return cgroupPressureSample{CPU: 90}, true
+	}
+	if !a.overLoaded() {
+		t.Fatal("cpu psi 90 with no active job should pause")
+	}
+	// One job saturating its own --cpus quota while the host has headroom:
+	// do not block the remaining free slot.
+	a.active.Store(1)
+	if a.overLoaded() {
+		t.Fatal("cpu psi from a quota-throttled job should not block a free slot on a host 50 percent busy")
+	}
+	// A genuinely busy host still honors CPU PSI.
+	hostCPUUtilFn = func(*Agent) (float64, bool) { return 92, true }
+	if !a.overLoaded() {
+		t.Fatal("cpu psi 90 with host 92 percent busy must pause")
+	}
+	hostCPUUtilFn = func(*Agent) (float64, bool) { return 50, true }
+	// Memory/IO pressure still gates even under the CPU exemption.
+	cgroupPressuresFn = func() (cgroupPressureSample, bool) {
+		return cgroupPressureSample{CPU: 90, IO: 30}, true
+	}
+	if !a.overLoaded() {
+		t.Fatal("IO pressure 30 over gate 25 must pause")
+	}
+	cgroupPressuresFn = func() (cgroupPressureSample, bool) {
+		return cgroupPressureSample{CPU: 90}, true
+	}
+	if a.overLoaded() {
+		t.Fatal("CPU-only quota pressure should not pause with one free slot and host headroom")
 	}
 	// PSI unreadable falls back to the loadavg gate.
-	cgroupPressureFn = func() (float64, bool) { return 0, false }
+	a.active.Store(0)
+	cgroupPressuresFn = func() (cgroupPressureSample, bool) {
+		return cgroupPressureSample{}, false
+	}
 	if !a.overLoaded() {
 		t.Fatal("psi unavailable should fall back to loadavg gate")
+	}
+}
+
+func TestHostCPUUtilSampling(t *testing.T) {
+	samples := [][2]uint64{{50, 100}, {60, 200}, {80, 300}}
+	n := 0
+	old := cpuCountersFn
+	cpuCountersFn = func() (uint64, uint64, bool) {
+		if n >= len(samples) {
+			return samples[len(samples)-1][0], samples[len(samples)-1][1], true
+		}
+		v := samples[n]
+		n++
+		return v[0], v[1], true
+	}
+	defer func() { cpuCountersFn = old }()
+	a := &Agent{log: zap.NewNop()}
+	if _, ok := a.hostCPUUtil(); ok {
+		t.Fatal("first host CPU sample should be unusable")
+	}
+	if pct, ok := a.hostCPUUtil(); !ok || pct != 10 {
+		t.Fatalf("hostCPUUtil = %v,%v want 10,true", pct, ok)
+	}
+	if pct, ok := a.hostCPUUtil(); !ok || pct != 20 {
+		t.Fatalf("hostCPUUtil = %v,%v want 20,true", pct, ok)
 	}
 }
 

@@ -53,13 +53,40 @@ labels and the failing step's log tail.
   a claim gate (`KERN_RUNNER_LOAD_GATE`, `KERN_RUNNER_PSI_GATE`,
   `KERN_RUNNER_MEM_MIN_FREE_BYTES`, or `KERN_RUNNER_MEM_LIMIT_BYTES`) - check
   the runner's own log for `load gate` / `psi pressure` / `memory` skips.
+- Gated runners and queued jobs: run `kern doctor` and `kern runners list`
+  (or `--json`), then `kern runs show <run>` for jobs waiting on labels or
+  gates. The run page `queue_reason` distinguishes no matching runner from
+  `paused by claim gate` and project concurrency caps.
+  - Disk gate (`claims_paused` contains `disk`): inspect `df -B1` on the
+    work-root filesystem and `docker system df`. The runner resumes only after
+    free space reaches `KERN_RUNNER_DISK_MIN_FREE_PCT + 3`; reclaim is
+    automatic, including LRU cache eviction toward that target. Drain the
+    runner (`kern runners drain <name>`) before manually deleting stale
+    work-root job directories or Docker resources, then undrain it. Never
+    delete a live job workspace or `_cache` entries while jobs are active.
+  - Overload gate (`claims_paused` contains `overload`): on Linux inspect
+    `/sys/fs/cgroup/{cpu,memory,io}.pressure` inside the runner cgroup scope
+    and compare with host CPU load. Prefer `KERN_RUNNER_PSI_GATE` over
+    `KERN_RUNNER_LOAD_GATE` on LXC/shared hosts and keep
+    `--cgroupns host` on containerized agents. CPU-only PSI from a job hitting
+    its own `--cpus` quota is ignored when a slot is free and host CPU is below
+    80% busy; memory/IO pressure and a genuinely busy host still pause claims.
+  - Memory gate: check `MemAvailable`/cgroup headroom against
+    `KERN_RUNNER_MEM_MIN_FREE_BYTES` and `KERN_RUNNER_MEM_LIMIT_BYTES`; drain
+    and inspect a runaway job rather than disabling the gate.
+  - No matching runner: verify the job's `runs-on` labels, runner `labels`,
+    trust tier (host executors cannot run `fork`/`pull_request`), and whether
+    the only matching runners are offline or draining. Restore the runner or
+    fix the workflow labels; do not bypass tenant/trust filters.
 - Version drift / self-update: runners with `auto_update` on pull the signed
   `kern-update.json` manifest published with each GitHub release; the compose
   deployment uses the `kern-updater` sidecar instead. `kern runners list`
   shows the reported version — a runner stuck on an old version either has
   auto-update off or its manifest fetch is failing (check runner logs for
   `update` lines, and that the release actually published
-  `kern-update.json` + `.sig`).
+  `kern-update.json` + `.sig`). An idle-off / `wake_on_demand` runner only
+  updates while online, so start it and let its next heartbeat pick up the
+  offer; per-pool updates roll one runner at a time.
 - Rolling rollout state: `runners.update_state` walks one runner per
   `self-hosted` OS/arch pool through `pending` -> `draining` (new claims
   paused, waits for in-flight jobs) -> `swapping` -> `verifying` -> `''` on

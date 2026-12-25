@@ -232,7 +232,29 @@ type Agent struct {
 	// warmPool is non-nil when KERN_RUNNER_WARM_POOL > 0; started and closed
 	// by Run on docker-executor agents.
 	warmPool *warmPool
+	// cpuUtilMu guards the last host CPU counters used by the PSI gate's
+	// CPU-quota-throttling exemption.
+	cpuUtilMu      sync.Mutex
+	cpuPrevBusy    uint64
+	cpuPrevTotal   uint64
+	cpuUtilHasPrev bool
 }
+
+// cgroupPressureSample is the per-controller worst "some avg10" PSI reading.
+type cgroupPressureSample struct {
+	CPU    float64
+	Memory float64
+	IO     float64
+}
+
+func (p cgroupPressureSample) worst() float64 {
+	return max(p.CPU, p.Memory, p.IO)
+}
+
+// psiCPUHostUtilGatePct is the host CPU utilization below which CPU PSI is
+// treated as self-inflicted job-quota throttling when a free worker slot
+// exists. Memory and IO pressure always apply.
+const psiCPUHostUtilGatePct = 80.0
 
 // toolsetHealCooldown bounds retries of an unchanged missing set. A sweep
 // runs every 30 heartbeats (~5min); a failed install plan retries after
@@ -917,10 +939,37 @@ func jobErrorHint(msg, workRoot string) string {
 
 // loadAvg1Fn and cpusVisibleFn stub the host probes in tests.
 var (
-	loadAvg1Fn       = loadAvg1
-	cpusVisibleFn    = cpusVisible
-	cgroupPressureFn = cgroupPressure
+	loadAvg1Fn        = loadAvg1
+	cpusVisibleFn     = cpusVisible
+	cpuCountersFn     = cpuCounters
+	cgroupPressuresFn = cgroupPressures
+	hostCPUUtilFn     = func(a *Agent) (float64, bool) { return a.hostCPUUtil() }
 )
+
+// hostCPUUtil returns host CPU busy percentage from two /proc/stat samples.
+func (a *Agent) hostCPUUtil() (float64, bool) {
+	busy, total, ok := cpuCountersFn()
+	if !ok {
+		return 0, false
+	}
+	a.cpuUtilMu.Lock()
+	defer a.cpuUtilMu.Unlock()
+	if !a.cpuUtilHasPrev || total <= a.cpuPrevTotal {
+		a.cpuPrevBusy, a.cpuPrevTotal, a.cpuUtilHasPrev = busy, total, true
+		return 0, false
+	}
+	if busy < a.cpuPrevBusy {
+		a.cpuPrevBusy, a.cpuPrevTotal = busy, total
+		return 0, false
+	}
+	busyDelta := busy - a.cpuPrevBusy
+	totalDelta := total - a.cpuPrevTotal
+	a.cpuPrevBusy, a.cpuPrevTotal = busy, total
+	if totalDelta == 0 {
+		return 0, false
+	}
+	return float64(busyDelta) / float64(totalDelta) * 100, true
+}
 
 // overLoaded reports whether the claim gate is engaged: loadavg1 above
 // MaxLoadPerCPU per CPU means the host is saturated and new work would only
@@ -929,10 +978,24 @@ var (
 // With PsiGate >0 and readable cgroup v2 PSI files the probe switches to
 // per-cgroup pressure instead: loadavg is host-wide inside an LXC, so a
 // saturated neighbour used to pause every runner on the hypervisor.
+//
+// CPU PSI at the container root also counts job containers throttled by
+// their own --cpus quota. When a slot is free and the host still has CPU
+// headroom, that self-inflicted pressure must not block the free slot;
+// memory/IO pressure and CPU pressure on a busy host still gate claims.
 func (a *Agent) overLoaded() bool {
 	if a.cfg.PsiGate > 0 {
-		if psi, ok := cgroupPressureFn(); ok {
-			if psi <= a.cfg.PsiGate {
+		if p, ok := cgroupPressuresFn(); ok {
+			worst := p.worst()
+			util, utilOK := hostCPUUtilFn(a)
+			if p.CPU > a.cfg.PsiGate && p.CPU >= p.Memory && p.CPU >= p.IO {
+				active := int(a.active.Load())
+				if a.cfg.Concurrency > 0 && active > 0 && active < a.cfg.Concurrency &&
+					utilOK && util < psiCPUHostUtilGatePct {
+					worst = max(p.Memory, p.IO)
+				}
+			}
+			if worst <= a.cfg.PsiGate {
 				if a.loadPaused.CompareAndSwap(true, false) {
 					a.log.Info("psi pressure cleared: resuming claims")
 				}
@@ -940,7 +1003,13 @@ func (a *Agent) overLoaded() bool {
 			}
 			if a.loadPaused.CompareAndSwap(false, true) {
 				a.log.Warn("psi pressure: pausing claims",
-					zap.Float64("pressure_avg10", psi), zap.Float64("gate", a.cfg.PsiGate))
+					zap.Float64("pressure_avg10", worst),
+					zap.Float64("cpu_pressure", p.CPU),
+					zap.Float64("memory_pressure", p.Memory),
+					zap.Float64("io_pressure", p.IO),
+					zap.Float64("host_cpu_pct", util),
+					zap.Bool("host_cpu_known", utilOK),
+					zap.Float64("gate", a.cfg.PsiGate))
 			}
 			return true
 		}

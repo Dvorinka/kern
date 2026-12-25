@@ -105,11 +105,15 @@ services:
       args:
         VERSION: ${KERN_VERSION:-dev}
     image: kern-runner:local
+    # Share the host cgroup namespace so PSI includes the job containers this
+    # runner launches; with a private namespace PSI measures only the agent.
+    cgroup: host
     environment:
       KERN_RUNNER_JOIN_TOKEN: ${KERN_RUNNER_JOIN_TOKEN:?set KERN_RUNNER_JOIN_TOKEN}
       DOCKER_CONFIG: /opt/kern/work/home/.docker
       KERN_RUNNER_CONCURRENCY: ${KERN_RUNNER_CONCURRENCY:-1}
       KERN_RUNNER_LOAD_GATE: ${KERN_RUNNER_LOAD_GATE:-0}
+      KERN_RUNNER_PSI_GATE: ${KERN_RUNNER_PSI_GATE:-0}
       KERN_RUNNER_IMAGE_MAX_AGE: ${KERN_RUNNER_IMAGE_MAX_AGE:-168h}
       KERN_RUNNER_LABELS: ${KERN_RUNNER_LABELS:-}
       KERN_JOB_CPUS: ${KERN_JOB_CPUS:-}
