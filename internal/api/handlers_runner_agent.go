@@ -1100,16 +1100,23 @@ func (s *Server) finishJob(c *gin.Context) {
 	}
 	go func(job store.Job) {
 		defer postCancel()
-		if run, rerr := s.Store.Run(postCtx, job.RunID); rerr == nil {
-			s.postJobCheck(postCtx, run, job, "completed")
-		}
-		if s.Orch != nil {
-			if err := s.Orch.AdvanceRun(postCtx, job.RunID); err != nil && s.Log != nil {
-				s.Log.Error("advance after job finish", zap.Error(err))
-			}
-		}
+		s.advanceRunAfterJobFinish(postCtx, job)
 	}(job)
 	c.JSON(http.StatusOK, gin.H{"ok": true})
+}
+
+// advanceRunAfterJobFinish advances the DAG before posting the GitHub check:
+// the check path can block on GitHub DNS/API for the whole postCtx budget, and
+// downstream jobs must not wait on an outbound status update.
+func (s *Server) advanceRunAfterJobFinish(ctx context.Context, job store.Job) {
+	if s.Orch != nil {
+		if err := s.Orch.AdvanceRun(ctx, job.RunID); err != nil && s.Log != nil {
+			s.Log.Error("advance after job finish", zap.Error(err))
+		}
+	}
+	if run, rerr := s.Store.Run(ctx, job.RunID); rerr == nil {
+		s.postJobCheck(ctx, run, job, "completed")
+	}
 }
 
 // observeJobPhases parses the phases object from a finishJob metrics payload

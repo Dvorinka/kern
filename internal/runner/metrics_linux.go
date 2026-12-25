@@ -4,10 +4,70 @@ package runner
 
 import (
 	"os"
+	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
 )
+
+const cgroupV2Root = "/sys/fs/cgroup"
+
+// cgroupSelfPath returns this process's cgroup v2 path from /proc/self/cgroup.
+// A private cgroup namespace reports "/", while a host namespace reports the
+// full hierarchy path (for example "/lxc.payload.903/system.slice/docker-x").
+func cgroupSelfPath() string {
+	data, err := os.ReadFile("/proc/self/cgroup")
+	if err != nil {
+		return "/"
+	}
+	for _, line := range strings.Split(string(data), "\n") {
+		if strings.HasPrefix(line, "0::") {
+			p := strings.TrimPrefix(line, "0::")
+			if p == "" {
+				return "/"
+			}
+			return p
+		}
+	}
+	return "/"
+}
+
+// cgroupScopePath returns the cgroup subtree whose PSI and limits describe the
+// runner's own workload. A containerized agent on a host with --cgroupns host
+// sees the host root in /sys/fs/cgroup; inside an LXC that would make a noisy
+// neighbour pause every runner on the hypervisor. The LXC container cgroup
+// (lxc.payload.<id> or lxc/<id>) is the widest subtree that contains every job
+// container on that runner without crossing into other tenants.
+func cgroupScopePath(self string) string {
+	clean := filepath.Clean("/" + self)
+	parts := strings.Split(strings.TrimPrefix(clean, "/"), "/")
+	if len(parts) == 0 || parts[0] == "" {
+		return "/"
+	}
+	if strings.HasPrefix(parts[0], "lxc.payload.") && len(parts[0]) > len("lxc.payload.") {
+		return "/" + parts[0]
+	}
+	if parts[0] == "lxc" && len(parts) >= 2 && parts[1] != "" {
+		return "/lxc/" + parts[1]
+	}
+	return "/"
+}
+
+func cgroupSelfDir() string {
+	p := cgroupSelfPath()
+	if p == "/" {
+		return cgroupV2Root
+	}
+	return filepath.Join(cgroupV2Root, strings.TrimPrefix(p, "/"))
+}
+
+func cgroupScopeDir() string {
+	p := cgroupScopePath(cgroupSelfPath())
+	if p == "/" {
+		return cgroupV2Root
+	}
+	return filepath.Join(cgroupV2Root, strings.TrimPrefix(p, "/"))
+}
 
 // cpuCounters reads the aggregate "cpu" line of /proc/stat. busy is everything
 // except idle+iowait.
@@ -70,17 +130,23 @@ func psiSomeAvg10(path string) (float64, bool) {
 	return 0, false
 }
 
-// cgroupPressure returns the worst "some avg10" across the cgroup v2 PSI
-// files present. ok=false when none are readable — cgroup v1, a runtime
-// that does not delegate PSI, or a non-Linux build (stubbed elsewhere).
-func cgroupPressure() (float64, bool) {
+// cgroupPressureAt returns the worst "some avg10" across the cgroup v2 PSI
+// files present in dir.
+func cgroupPressureAt(dir string) (float64, bool) {
 	worst := -1.0
 	for _, ctl := range []string{"cpu", "memory", "io"} {
-		if v, ok := psiSomeAvg10("/sys/fs/cgroup/" + ctl + ".pressure"); ok && v > worst {
+		if v, ok := psiSomeAvg10(filepath.Join(dir, ctl+".pressure")); ok && v > worst {
 			worst = v
 		}
 	}
 	return worst, worst >= 0
+}
+
+// cgroupPressure returns the worst "some avg10" across the cgroup v2 PSI
+// files at the runner's workload scope. ok=false when none are readable —
+// cgroup v1, a runtime that does not delegate PSI, or a non-Linux build.
+func cgroupPressure() (float64, bool) {
+	return cgroupPressureAt(cgroupScopeDir())
 }
 
 // cpusVisible counts the processors the kernel reports via /proc/cpuinfo.
@@ -129,7 +195,7 @@ func memInfo() (total, available int64, ok bool) {
 // container this is the agent container's usage only — sibling job
 // containers sit in their own cgroups (see Agent.memAvailable).
 func cgroupCurrent() (int64, bool) {
-	raw, err := os.ReadFile("/sys/fs/cgroup/memory.current")
+	raw, err := os.ReadFile(filepath.Join(cgroupSelfDir(), "memory.current"))
 	if err != nil {
 		return 0, false
 	}
@@ -144,7 +210,8 @@ func cgroupCurrent() (int64, bool) {
 // limit (memory.max - memory.current). ok=false without cgroup v2 or with an
 // unbounded ("max") limit — /proc/meminfo stays the fallback.
 func cgroupMemAvailable() (int64, bool) {
-	maxRaw, err := os.ReadFile("/sys/fs/cgroup/memory.max")
+	dir := cgroupSelfDir()
+	maxRaw, err := os.ReadFile(filepath.Join(dir, "memory.max"))
 	if err != nil {
 		return 0, false
 	}
@@ -152,7 +219,7 @@ func cgroupMemAvailable() (int64, bool) {
 	if err != nil || max <= 0 {
 		return 0, false // "max" or unreadable — no cgroup cap
 	}
-	curRaw, err := os.ReadFile("/sys/fs/cgroup/memory.current")
+	curRaw, err := os.ReadFile(filepath.Join(dir, "memory.current"))
 	if err != nil {
 		return 0, false
 	}

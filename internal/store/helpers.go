@@ -12,9 +12,11 @@ func (s *Store) ProjectByID(ctx context.Context, id uuid.UUID) (Project, error) 
 	return scanProject(s.pool.QueryRow(ctx, `SELECT `+projectColumns+` FROM projects WHERE id = $1`, id))
 }
 
-// ActiveRunIDs lists in_progress runs that have advanceable work (excluding
-// runs parked solely on waiting_approval jobs so long-lived approval queues
-// cannot starve active runs).
+// ActiveRunIDs lists in_progress runs that have advanceable work: a waiting
+// job the orchestrator can queue/skip, or no open jobs left so the run can be
+// finalized. Runs whose jobs are all queued/in_progress or parked on
+// waiting_approval have nothing for AdvanceRun to do; scanning them every
+// tick cost O(active runs) queries and starved newer runs under a backlog.
 func (s *Store) ActiveRunIDs(ctx context.Context, limit int) ([]uuid.UUID, error) {
 	if limit <= 0 {
 		limit = 500
@@ -23,8 +25,12 @@ func (s *Store) ActiveRunIDs(ctx context.Context, limit int) ([]uuid.UUID, error
 		SELECT r.id FROM workflow_runs r
 		WHERE r.status = 'in_progress'
 		  AND (
-			NOT EXISTS (SELECT 1 FROM jobs j WHERE j.run_id = r.id)
-			OR EXISTS (SELECT 1 FROM jobs j WHERE j.run_id = r.id AND j.status <> 'waiting_approval')
+			EXISTS (SELECT 1 FROM jobs j WHERE j.run_id = r.id AND j.status = 'waiting')
+			OR NOT EXISTS (
+				SELECT 1 FROM jobs j
+				WHERE j.run_id = r.id
+				  AND j.status IN ('queued', 'waiting', 'waiting_approval', 'in_progress')
+			)
 		  )
 		ORDER BY r.created_at
 		LIMIT $1`, limit)

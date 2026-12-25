@@ -811,15 +811,17 @@ func (a *Agent) diskClaimPaused() bool {
 		return false
 	}
 	if a.diskPaused.CompareAndSwap(false, true) {
-		// Wake the GC loop now rather than at the next 15m tick — pressure
-		// latches exactly when reclaim is most needed (#373).
-		select {
-		case a.pruneCh <- struct{}{}:
-		default:
-		}
 		a.log.Warn("disk pressure: pausing job claims",
 			zap.Int64("free_bytes", free), zap.Int64("total_bytes", total),
 			zap.Float64("min_free_pct", a.cfg.DiskMinFreePct))
+	}
+	// Wake the GC loop on every pressure probe, not only on the latch edge:
+	// a sweep that ran while a job was active defers cache/image reclaim, so
+	// the next probe after the last job finishes must trigger the deep pass
+	// rather than waiting up to 15 minutes for the periodic tick.
+	select {
+	case a.pruneCh <- struct{}{}:
+	default:
 	}
 	return true
 }
