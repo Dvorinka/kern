@@ -178,6 +178,9 @@ func (s *Store) ClaimJob(ctx context.Context, runnerID uuid.UUID, lease time.Dur
 			-- max_concurrent_jobs may hold only that many in-progress jobs
 			-- at once, so one tenant cannot flood the pool. A LEFT JOIN
 			-- miss (session/webhook runs, uncapped tokens) is uncapped.
+			-- Scope by tokens with queued or running work in this org rather
+			-- than by current org membership: runs dispatched before the
+			-- owner was removed from the org must keep their cap.
 			SELECT t.id AS token_id, t.max_concurrent_jobs AS max_jobs,
 				(SELECT count(*) FROM jobs q
 				 JOIN workflow_runs qr ON qr.id = q.run_id
@@ -187,10 +190,27 @@ func (s *Store) ClaimJob(ctx context.Context, runnerID uuid.UUID, lease time.Dur
 			CROSS JOIN me
 			WHERE t.max_concurrent_jobs > 0
 			  AND EXISTS (
-				SELECT 1 FROM org_members om
-				WHERE om.user_id = t.user_id AND om.org_id = me.org_id
+				SELECT 1
+				FROM workflow_runs qr
+				JOIN jobs q ON q.run_id = qr.id
+				JOIN projects p ON p.id = qr.project_id
+				WHERE qr.dispatch_token_id = t.id
+				  AND p.org_id = me.org_id
+				  AND q.status IN ('queued', 'in_progress')
 			  )
 			FOR UPDATE OF t
+		), unblocking AS MATERIALIZED (
+			-- Precompute once per claim which (run_id, job_key) pairs have a
+			-- waiting dependent instead of scanning jobs per candidate in
+			-- ORDER BY on a deep queue.
+			SELECT DISTINCT dep.run_id, need.job_key
+			FROM jobs dep
+			CROSS JOIN LATERAL unnest(dep.needs) AS need(job_key)
+			JOIN workflow_runs wr ON wr.id = dep.run_id
+			JOIN projects wp ON wp.id = wr.project_id
+			CROSS JOIN me
+			WHERE dep.status = 'waiting'
+			  AND wp.org_id = me.org_id
 		), cancelled AS (
 			-- Job-level concurrency: keep queue depth at 1 per
 			-- (project_id, concurrency_group) and cancel the older in-progress
@@ -435,10 +455,9 @@ func (s *Store) ClaimJob(ctx context.Context, runnerID uuid.UUID, lease time.Dur
 				(j.queued_at < now() - make_interval(secs => $4)) DESC,
 				CASE WHEN j.queued_at < now() - make_interval(secs => $4) THEN false
 				     ELSE EXISTS (
-					SELECT 1 FROM jobs dep
-					WHERE dep.run_id = j.run_id
-					  AND dep.status = 'waiting'
-					  AND j.job_key = ANY(dep.needs)
+					SELECT 1 FROM unblocking u
+					WHERE u.run_id = j.run_id
+					  AND u.job_key = j.job_key
 				     )
 				END DESC,
 				CASE WHEN j.queued_at < now() - make_interval(secs => $4) THEN 0 ELSE j.est_seconds END DESC,
