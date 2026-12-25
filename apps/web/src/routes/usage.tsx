@@ -4,9 +4,18 @@ import { useMemo, useState } from "react";
 import { client, unwrap } from "../lib/client";
 import type { UsageResponse } from "../lib/types";
 import { ActivityMap } from "../components/activitymap";
-import { WorkspaceNav } from "../components/fan/workspace-nav";
-import { Card, CardHeader, EmptyState, PageHeader, Spinner, cn } from "../components/ui";
+import {
+	Card,
+	CardHeader,
+	cn,
+	EmptyState,
+	Figures,
+	PageHeader,
+	Spinner,
+	type Figure,
+} from "../components/ui";
 import { projectColor, seconds } from "../lib/format";
+import { projectStyle } from "../lib/project-color";
 
 const WINDOWS = [7, 30, 90];
 
@@ -50,62 +59,43 @@ export function UsagePage() {
 	const uRunners = u?.runners ?? [];
 	const uFailures = u?.failures ?? [];
 	const t = u?.totals;
-	const successRate = t && t.runs > 0 ? `${Math.round((t.runs_success / t.runs) * 100)}%` : "—";
+	const successRate = t && t.runs > 0 ? `${Math.round((t.runs_success / t.runs) * 100)}%` : "-";
 
-	const kpis = t
+	const figures: Figure[] = t
 		? [
 				{
-					k: "Runner time",
-					v: minutes(t.runner_seconds),
-					c: `${t.jobs} jobs · ${t.runs} runs`,
+					label: "Runner time",
+					value: minutes(t.runner_seconds),
+					hint: `${t.jobs} jobs in ${t.runs} runs.`,
 				},
 				{
-					k: "Hosted equivalent",
-					v: usd(data!.hosted_equiv_usd),
-					c: `${t.billable_minutes} billed min · GitHub Linux 2-core @ ${usd(data!.rate_usd_per_min)}/min`,
+					label: "On GitHub's runners",
+					value: usd(data!.hosted_equiv_usd),
+					hint: `${t.billable_minutes} minutes on a 2-core Linux runner at ${usd(data!.rate_usd_per_min)} each. GitHub rounds every job up to a whole minute.`,
+				},
+				{ label: "Runs passed", value: successRate, hint: `${t.runs_success} of ${t.runs} runs.` },
+				{
+					label: "Typical job",
+					value: t.job_median_seconds > 0 ? seconds(t.job_median_seconds) : "None",
 				},
 				{
-					k: "Median queue wait",
-					v: t.queue_median_seconds > 0 ? seconds(t.queue_median_seconds) : "—",
-					c: "queued → started",
-				},
-				{
-					k: "Median job",
-					v: t.job_median_seconds > 0 ? seconds(t.job_median_seconds) : "—",
-					c: "per job, wall clock",
-				},
-				{ k: "Success rate", v: successRate, c: `${t.runs_success} of ${t.runs} runs` },
-				{
-					k: "Billed waste dodged",
-					v: (() => {
-						const waste = t.billable_minutes * 60 - t.runner_seconds;
-						return waste > 0 ? minutes(waste) : "—";
-					})(),
-					c:
-						t.billable_minutes * 60 - t.runner_seconds > 0
-							? `GitHub would meter ${Math.round(((t.billable_minutes * 60 - t.runner_seconds) / Math.max(t.runner_seconds, 1)) * 100)}% beyond real compute`
-							: "billing matches compute exactly",
-				},
-				{
-					k: "Queue-free share",
-					v: `${Math.max(0, Math.round(100 - (t.queue_median_seconds / Math.max(t.job_median_seconds, 1)) * 100))}%`,
-					c: `jobs spend ${seconds(t.queue_median_seconds) || "0s"} waiting — the rest is work`,
+					label: "Typical wait",
+					value: t.queue_median_seconds > 0 ? seconds(t.queue_median_seconds) : "None",
+					hint: "From queued to started.",
 				},
 			]
 		: [];
 
 	return (
 		<>
-			<WorkspaceNav />
 			<PageHeader
-				mark="web"
 				title="Usage"
-				sub="What the fleet consumed — and what GitHub-hosted runners would have billed for the same work. Billable minutes round each job up to the whole minute, exactly as GitHub meters."
+				sub="What your runners did, and what the same work would cost on GitHub."
 				actions={
-					<div className="tabs" style={{ border: 0 }}>
+					<div className="seg" role="group" aria-label="Period">
 						{WINDOWS.map((w) => (
-							<button key={w} className={w === days ? "on" : ""} onClick={() => setDays(w)}>
-								{w}d
+							<button key={w} type="button" aria-pressed={w === days} onClick={() => setDays(w)}>
+								{w} days
 							</button>
 						))}
 					</div>
@@ -116,23 +106,14 @@ export function UsagePage() {
 				<Spinner />
 			) : (
 				<>
-					<div className="panel kpis kpis-dense">
-						{kpis.map((k) => (
-							<div className="kpi" key={k.k}>
-								<div className="k">{k.k}</div>
-								<div className="v">{k.v}</div>
-								<div className="c fl">{k.c}</div>
-							</div>
-						))}
-					</div>
+					<Figures items={figures} />
 
 					<MinutesChart daysList={uDays} days={days} />
 
 					<div className="mt-4 grid grid-cols-[3fr_2fr] items-stretch gap-4 max-lg:grid-cols-1">
 						<div className="panel">
 							<div className="phead">
-								<span className="pt">Activity</span>
-								<span className="r">cell = dominant status · weight = run count</span>
+								<span className="pt">Runs per day</span>
 							</div>
 							<ActivityMap counts={[...dayTotals.values()]} weeks={14} />
 						</div>
@@ -143,7 +124,6 @@ export function UsagePage() {
 						<Card className="mt-4">
 							<CardHeader
 								title="Failure causes"
-								sub="failed steps by diagnosis kind — which workflow line keeps breaking"
 								actions={
 									<Link to="/runs?tab=failed" className="lnk text-xs">
 										failed runs
@@ -170,7 +150,7 @@ export function UsagePage() {
 												</Link>
 											</td>
 											<td className="num">{f.count}</td>
-											<td className="num">{f.fixable > 0 ? f.fixable : "—"}</td>
+											<td className="num">{f.fixable > 0 ? f.fixable : "-"}</td>
 										</tr>
 									))}
 								</tbody>
@@ -180,7 +160,7 @@ export function UsagePage() {
 
 					<div className="mt-4 grid grid-cols-2 items-start gap-4 max-lg:grid-cols-1">
 						<Card>
-							<CardHeader title="By project" sub="runner time" />
+							<CardHeader title="By project" />
 							{uProjects.length === 0 ? (
 								<EmptyState title="No completed jobs in this window." />
 							) : (
@@ -197,11 +177,7 @@ export function UsagePage() {
 										{uProjects.map((p) => (
 											<tr key={p.slug}>
 												<td className="lead">
-													<Link
-														to={`/projects/${p.slug}`}
-														className="lnk"
-														style={{ color: projectColor(p.slug) }}
-													>
+													<Link to={`/projects/${p.slug}`} className="lnk">
 														{p.name || p.slug}
 													</Link>
 												</td>
@@ -210,13 +186,13 @@ export function UsagePage() {
 												<td className="num">
 													{t!.runner_seconds > 0 ? (
 														<span className="shcell">
-															<span className="meter sm">
+															<span className="meter sm" style={projectStyle(p.slug)}>
 																<i style={{ width: `${(p.seconds / t!.runner_seconds) * 100}%` }} />
 															</span>
 															{Math.round((p.seconds / t!.runner_seconds) * 100)}%
 														</span>
 													) : (
-														"—"
+														"-"
 													)}
 												</td>
 											</tr>
@@ -226,7 +202,7 @@ export function UsagePage() {
 							)}
 						</Card>
 						<Card>
-							<CardHeader title="By runner" sub="jobs claimed" />
+							<CardHeader title="By runner" />
 							{uRunners.length === 0 ? (
 								<EmptyState title="No runner activity in this window." />
 							) : (
@@ -298,12 +274,7 @@ function MinutesChart({
 		<div className="panel mt-4">
 			<div className="phead">
 				<span className="pt">Billable minutes per day</span>
-				<span className="r">
-					per-job ceiling — the meter GitHub would read
-					<span className="g3" style={{ marginLeft: 10 }}>
-						0–{yMax}m
-					</span>
-				</span>
+				<span className="r">up to {yMax} minutes</span>
 			</div>
 			{!any && <div className="emptynote">No completed jobs in this window.</div>}
 			{any && (
@@ -358,7 +329,6 @@ function ShareDonut({ projects }: { projects: UsageResponse["usage"]["projects"]
 		<div className="panel">
 			<div className="phead">
 				<span className="pt">Time by project</span>
-				<span className="r">share of runner seconds · hover a slice</span>
 			</div>
 			<div className="donut">
 				<svg viewBox="0 0 120 120" className="dsvg">
@@ -385,7 +355,7 @@ function ShareDonut({ projects }: { projects: UsageResponse["usage"]["projects"]
 								onMouseLeave={() => setActive(null)}
 								onClick={() => nav(`/projects/${p.slug}`)}
 							>
-								<title>{`${p.name || p.slug} — ${minutes(p.seconds)} · ${Math.round(frac * 100)}%`}</title>
+								<title>{`${p.name || p.slug}: ${minutes(p.seconds)}, ${Math.round(frac * 100)}%`}</title>
 							</circle>
 						);
 						acc += frac;

@@ -1,10 +1,17 @@
 import type { CSSProperties } from "react";
 import type { Job, Run } from "../lib/types";
 import { duration } from "../lib/format";
-import { jobHue, jobTint } from "./fingerprint";
+import { inferJobKind } from "../lib/fan-adapter";
+
+const KIND_TONE = {
+	check: "var(--j1)",
+	test: "var(--j2)",
+	build: "var(--j3)",
+	ship: "var(--j4)",
+};
 
 // Pipeline trace — the mockup's .plate: one shared clock for every job.
-// Pattern bars carry job identity, blue means live, the stop-x marks a
+// Shades carry the kind of job, blue means live, the stop-x marks a
 // failure, dashed is a job still parked on a need or a runner.
 
 const LH = 56;
@@ -177,7 +184,7 @@ export function RunGantt({
 					failed {j.completed_at ? duration(j.started_at, j.completed_at) : ""}
 				</b>
 			);
-		return <b>{j.completed_at && st != null ? duration(j.started_at, j.completed_at) : "—"}</b>;
+		return <b>{j.completed_at && st != null ? duration(j.started_at, j.completed_at) : "-"}</b>;
 	};
 
 	// dependency connector: the need a job actually waited on (latest finisher)
@@ -207,7 +214,7 @@ export function RunGantt({
 				<div className="sec2">
 					<h3>Trace</h3>
 					<span>
-						{jobs.length} job{jobs.length === 1 ? "" : "s"} · one clock for every job
+						{jobs.length} job{jobs.length === 1 ? "" : "s"}
 					</span>
 				</div>
 			)}
@@ -233,7 +240,7 @@ export function RunGantt({
 								}
 								title={onPickJob ? `Show steps for ${l.j.name}` : undefined}
 							>
-								<b style={{ color: jobTint(l.j.job_key || l.j.name) }}>{l.j.name}</b>
+								<b>{l.j.name}</b>
 								<small>{laneSub(l)}</small>
 							</div>
 						))}
@@ -319,19 +326,19 @@ export function RunGantt({
 														left: `${pct(l.qs)}%`,
 														width: `${Math.max(0.6, pct(l.st) - pct(l.qs))}%`,
 													}}
-													title={`${l.j.name} · queued ${mmss(l.st - l.qs)}`}
+													title={`${l.j.name} queued ${mmss(l.st - l.qs)}`}
 												/>
 											)}
 											<i
-												className={`bar pat-${jobHue(l.j.job_key || l.j.name)}${l.running ? " run" : ""}${l.failed ? " fail" : ""}${crit.has(li) ? " crit" : ""}`}
+												className={`bar${l.running ? " run" : ""}${l.failed ? " fail" : ""}${crit.has(li) ? " crit" : ""}`}
 												style={
 													{
 														left: `${pct(l.st)}%`,
 														width: `${Math.max(0.6, pct(l.en ?? now) - pct(l.st))}%`,
-														"--jhc": jobTint(l.j.job_key || l.j.name),
+														"--jhc": KIND_TONE[inferJobKind(l.j.job_key, l.j.name)],
 													} as CSSProperties
 												}
-												title={`${l.j.name} · ${duration(l.j.started_at, l.j.completed_at)}`}
+												title={`${l.j.name}: ${duration(l.j.started_at, l.j.completed_at)}`}
 											/>
 											{/* Phase boundary ticks within the exec bar (R4.5). */}
 											{(() => {
@@ -355,7 +362,7 @@ export function RunGantt({
 															key={`ph-${key}-${si}`}
 															className="bar phase-tick"
 															style={{ left: `${pct(tickAt)}%` }}
-															title={`${l.j.name} · ${label} ${mmss(ms)}`}
+															title={`${l.j.name}: ${label} ${mmss(ms)}`}
 														/>
 													);
 												});

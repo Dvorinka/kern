@@ -68,38 +68,10 @@ describe("LoginPage", () => {
 		expect(screen.getByRole("heading", { name: "Sign in" })).toBeInTheDocument();
 	});
 
-	it("renders the hero fan mark with interactive output nodes", () => {
+	it("keeps the artwork out of the accessibility tree", () => {
 		stubFetch(null);
-		render(<LoginPage />, { wrapper });
-		expect(screen.getByRole("img", { name: /fan mark/i })).toBeInTheDocument();
-		expect(screen.getByRole("button", { name: "check jobs" })).toBeInTheDocument();
-		expect(screen.getByRole("button", { name: "test jobs" })).toBeInTheDocument();
-		expect(screen.getByRole("button", { name: "build jobs" })).toBeInTheDocument();
-	});
-
-	it("renders the interactive kind legend and syncs hover with the hero", () => {
-		stubFetch(null);
-		render(<LoginPage />, { wrapper });
-		const legendBtn = screen.getByRole("button", { name: "Test" });
-		expect(legendBtn).toHaveAttribute("aria-pressed", "false");
-		fireEvent.mouseEnter(legendBtn);
-		expect(legendBtn).toHaveAttribute("aria-pressed", "true");
-		fireEvent.mouseLeave(legendBtn);
-		expect(legendBtn).toHaveAttribute("aria-pressed", "false");
-	});
-
-	it("click pins the kind highlight until clicked again", () => {
-		stubFetch(null);
-		render(<LoginPage />, { wrapper });
-		const legendBtn = screen.getByRole("button", { name: "Test" });
-		// Click pins: stays pressed after mouse leave.
-		fireEvent.click(legendBtn);
-		fireEvent.mouseLeave(legendBtn);
-		expect(legendBtn).toHaveAttribute("aria-pressed", "true");
-		// Click again unpins.
-		fireEvent.click(legendBtn);
-		fireEvent.mouseLeave(legendBtn);
-		expect(legendBtn).toHaveAttribute("aria-pressed", "false");
+		const { container } = render(<LoginPage />, { wrapper });
+		expect(container.querySelector(".fan-signin-stage")).toHaveAttribute("aria-hidden", "true");
 	});
 
 	it("toggles password visibility", () => {
@@ -157,7 +129,7 @@ describe("LoginPage", () => {
 		expect(screen.getByText("Caps Lock is on.")).toBeInTheDocument();
 	});
 
-	it("renders meta badges when instance metadata is available", async () => {
+	it("shows the instance version when instance metadata is available", async () => {
 		stubFetch({
 			name: "kern",
 			version: "v0.30.0",
@@ -169,15 +141,15 @@ describe("LoginPage", () => {
 		await waitFor(() => {
 			expect(screen.getAllByText("v0.30.0").length).toBeGreaterThan(0);
 		});
-		expect(screen.getAllByText("production").length).toBeGreaterThan(0);
 	});
 
-	it("renders feature highlights on the stage", () => {
+	it("links to the source", () => {
 		stubFetch(null);
 		render(<LoginPage />, { wrapper });
-		expect(screen.getByText("Your workflows, unchanged")).toBeInTheDocument();
-		expect(screen.getByText("Your machines")).toBeInTheDocument();
-		expect(screen.getByText("One binary + Postgres")).toBeInTheDocument();
+		expect(screen.getByRole("link", { name: /open source/i })).toHaveAttribute(
+			"href",
+			"https://github.com/Dvorinka/kern",
+		);
 	});
 
 	it("shows the SSO link when OIDC is enabled and preserves next", async () => {

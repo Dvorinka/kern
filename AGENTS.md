@@ -18,7 +18,7 @@ Settled architecture (authoritative - supersedes earlier notes in `project.md`):
 | Queue | PostgreSQL only (`FOR UPDATE SKIP LOCKED`, leases, heartbeats, `not_before` retry backoff). No Redis/NATS |
 | Blob storage | `internal/blobs`: filesystem driver (`KERN_BLOB_DIR`) and S3/MinIO driver (`internal/blobs/s3.go`, streaming multipart `Put`, presigned transfers) |
 | Auth | Local argon2id passwords, HMAC-signed HttpOnly cookie sessions (`kern_session`), hashed API tokens (`kern_...`), hashed runner tokens (`kernr_...`). No Better Auth. Generic OIDC SSO (`internal/oidc/client.go`, `R7.1`) with discovery/JWKS rotation validation, org-bound `auth_identities`, optional JIT (`auth_source=oidc`), and local break-glass login |
-| Frontend | `apps/web`: React 19.3.1, Vite 8.4.4, TypeScript ~7.1.2, Tailwind v4, TanStack Query v5, Lucide, `openapi-fetch` (`apps/web/src/lib/api.gen.ts`), Fan console design across 15 routes. **NOT SolidJS** |
+| Frontend | `apps/web`: React 19.3.1, Vite 8.4.4, TypeScript ~7.1.2, Tailwind v4, TanStack Query v5, Lucide, `openapi-fetch` (`apps/web/src/lib/api.gen.ts`), unified console design across 15 routes. **NOT SolidJS** |
 | API contract | `openapi.yaml` (OpenAPI 3.1), enforced by `TestOpenAPIRouteParity`, generated client in `apps/web/src/lib/api.gen.ts` |
 | AI / MCP | Streamable HTTP `/api/v1/mcp` (`2025-06-18` / `2025-03-26`), `POST`/`GET`/`DELETE`, sessions, resources, prompts, tool annotations, **30 tools** |
 | Observability | `zap` JSON logs, Prometheus `/api/v1/metrics` (behind auth), Sentry/Rustrak (`internal/telemetry/sentry.go`), OTLP/HTTP Maple (`internal/telemetry/tracing.go`) |
@@ -51,7 +51,7 @@ Settled architecture (authoritative - supersedes earlier notes in `project.md`):
 | `internal/update` | Ed25519 manifest verify, compiled-in public key, rollout lease helpers |
 | `internal/version` | Build-time version string (`-ldflags -X ...`) |
 | `internal/workflows` | YAML model, validator, matrix expansion, reusable workflows, services, cron parser, event matching, compiler |
-| `apps/web/src` | React 19 Fan console SPA (`apps/web/src/components`, `apps/web/src/routes`, `apps/web/src/lib`, `apps/web/src/styles`) |
+| `apps/web/src` | React 19 console SPA (`apps/web/src/components`, `apps/web/src/routes`, `apps/web/src/lib`, `apps/web/src/styles`) |
 | `migrations/` | 65 versioned goose SQL files (`migrations/0001_init.sql`..`migrations/0065_login_rate_limits.sql`) |
 | `deployments/` | `deployments/docker-compose.yml`, Dockerfiles, `deployments/kern-updater.sh`, `deployments/vm-scaler.sh`, `deployments/macos-vm-scaler.sh`, `deployments/install-runners.sh`, Grafana dashboard/alerts |
 | `docs/` | Operator, architecture, compatibility, security, backup, and audit documentation |

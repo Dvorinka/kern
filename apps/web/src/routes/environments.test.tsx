@@ -176,8 +176,8 @@ describe("EnvironmentsPage deployments", () => {
 			}),
 		]);
 		expect(await screen.findByText("rollback of dep-old")).toBeInTheDocument();
-		expect(await screen.findByText("health:unhealthy")).toBeInTheDocument();
-		const rollback = screen.getByRole("button", { name: "Rollback" });
+		expect(await screen.findByText("unhealthy")).toBeInTheDocument();
+		const rollback = screen.getByRole("button", { name: "Roll back" });
 		expect(rollback).toBeEnabled();
 		fireEvent.click(rollback);
 		await waitFor(() => {
@@ -196,13 +196,13 @@ describe("EnvironmentsPage deployments", () => {
 			}),
 		]);
 		expect(await screen.findByText("from staging")).toBeInTheDocument();
-		expect(await screen.findByText("health:healthy")).toBeInTheDocument();
+		expect(await screen.findByText("healthy")).toBeInTheDocument();
 		const select = await screen.findByLabelText("Promote staging deployment to");
 		expect(select).toBeDisabled();
 		const promote = within(select.closest("span") as HTMLElement).getByRole("button", {
 			name: "Promote",
 		});
-		const rollback = screen.getByRole("button", { name: "Rollback" });
+		const rollback = screen.getByRole("button", { name: "Roll back" });
 		expect(promote).toBeDisabled();
 		expect(rollback).toBeDisabled();
 	});

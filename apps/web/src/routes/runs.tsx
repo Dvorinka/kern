@@ -1,27 +1,23 @@
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useMemo, useState, type KeyboardEvent } from "react";
+import { useMemo, useState } from "react";
 import { Link, useOutletContext, useSearchParams } from "react-router-dom";
-import { Pause, Play, RotateCw, Search, X } from "lucide-react";
+import { Pause, Play, Search, X } from "lucide-react";
 import { client, unwrap } from "../lib/client";
 import {
-	fmtSecs,
 	groupRunsByPush,
-	inferJobKind,
 	isFanActive,
-	jobFanState,
 	pushFanState,
-	runElapsedSeconds,
-	runFanState,
 	waitingReason,
 	type FanState,
 	type PushGroup,
 } from "../lib/fan-adapter";
-import { refName, relTime, shortSha } from "../lib/format";
+import { refName } from "../lib/format";
 import type { Job, Run } from "../lib/types";
 import type { ShellContext } from "../components/layout";
 import { useRunDetails } from "../components/fingerprint";
-import { ProjectTile, RunGlyph, StateNode, STATE_WORD, Swatch } from "../components/fan/marks";
-import { Spinner } from "../components/ui";
+import { ProjectTile } from "../components/fan/marks";
+import { LedgerPush } from "../components/runs/ledger";
+import { PageHeader, Spinner } from "../components/ui";
 
 type Tab = "" | "running" | "failed" | "cancelled";
 
@@ -58,7 +54,6 @@ export function RunsPage() {
 	const classification = params.get("classification") ?? "";
 	const [branch, setBranch] = useState("");
 	const [search, setSearch] = useState("");
-	const [pickedPushId, setPickedPushId] = useState<string | null>(null);
 
 	const active = TABS.find((t) => t.key === tab) ?? TABS[0]!;
 	const { data, isLoading, fetchNextPage, hasNextPage, isFetchingNextPage } = useInfiniteQuery({
@@ -152,8 +147,6 @@ export function RunsPage() {
 	}, [detailRuns, details]);
 
 	const pushes = useMemo(() => groupRunsByPush(visibleRuns, jobsByRun), [visibleRuns, jobsByRun]);
-	const recent = pushes.slice(0, 12);
-	const selected = recent.find((p) => p.id === pickedPushId) ?? recent[0] ?? null;
 
 	const runners = runnersData?.runners ?? [];
 	const queued = queueData?.jobs ?? [];
@@ -171,36 +164,6 @@ export function RunsPage() {
 		},
 		onSuccess: () => qc.invalidateQueries({ queryKey: ["runs"] }),
 	});
-	const approveRun = useMutation({
-		mutationFn: async (id: string) =>
-			unwrap(await client.POST("/runs/{id}/approve", { params: { path: { id } } })),
-		onSuccess: () => {
-			qc.invalidateQueries({ queryKey: ["runs"] });
-			qc.invalidateQueries({ queryKey: ["overview"] });
-		},
-	});
-	const cancelRun = useMutation({
-		mutationFn: async (id: string) =>
-			unwrap(await client.POST("/runs/{id}/cancel", { params: { path: { id } } })),
-		onSuccess: () => {
-			qc.invalidateQueries({ queryKey: ["runs"] });
-			qc.invalidateQueries({ queryKey: ["queue"] });
-		},
-	});
-	const rerunFailed = useMutation({
-		mutationFn: async (id: string) =>
-			unwrap(
-				await client.POST("/runs/{id}/rerun", {
-					params: { path: { id } },
-					body: { failed: true },
-				}),
-			),
-		onSuccess: () => {
-			qc.invalidateQueries({ queryKey: ["runs"] });
-			qc.invalidateQueries({ queryKey: ["overview"] });
-		},
-	});
-
 	const groups = useMemo(() => {
 		const out: { key: string; label: string; pushes: PushGroup[] }[] = [];
 		const activePushes = pushes.filter((p) => isFanActive(pushFanState(p)));
@@ -227,28 +190,6 @@ export function RunsPage() {
 			{ replace: true },
 		);
 
-	const jobCountOf = (p: PushGroup) =>
-		Math.max(
-			1,
-			p.runs.reduce((n, r) => n + Math.max(1, p.jobsByRun.get(r.id)?.length ?? 1), 0),
-		);
-	const ceiling = Math.max(1, ...recent.map(jobCountOf));
-
-	const onStripKey = (e: KeyboardEvent<HTMLDivElement>) => {
-		if (!recent.length) return;
-		const idx = Math.max(
-			0,
-			recent.findIndex((p) => p.id === selected?.id),
-		);
-		if (e.key === "ArrowRight") {
-			e.preventDefault();
-			setPickedPushId(recent[(idx + 1) % recent.length]!.id);
-		} else if (e.key === "ArrowLeft") {
-			e.preventDefault();
-			setPickedPushId(recent[(idx - 1 + recent.length) % recent.length]!.id);
-		}
-	};
-
 	const preferredState: FanState | undefined =
 		tab === "failed"
 			? "failed"
@@ -260,34 +201,22 @@ export function RunsPage() {
 
 	return (
 		<>
-			<section className="dispatch-shell">
-				<header className="dispatch-heading">
-					<div>
-						<h1>Runs</h1>
-						<p>
-							{visibleRuns.length} workflow {visibleRuns.length === 1 ? "run" : "runs"} across{" "}
-							{pushes.length} {pushes.length === 1 ? "push" : "pushes"}
-							{total > runs.length ? ` (${total} total)` : ""}
-						</p>
-					</div>
-					<div className="acts">
-						<button
-							type="button"
-							className={paused ? "stage-live-btn paused" : "stage-live-btn"}
-							onClick={togglePlayback}
-						>
-							<i aria-hidden="true" />
+			<PageHeader
+				title="Runs"
+				actions={
+					<>
+						<button type="button" className="btn" aria-pressed={paused} onClick={togglePlayback}>
 							{paused ? (
-								<Play size={13} aria-hidden="true" />
+								<Play size={14} aria-hidden="true" />
 							) : (
-								<Pause size={13} aria-hidden="true" />
+								<Pause size={14} aria-hidden="true" />
 							)}
-							{paused ? "Resume" : "Pause"}
+							{paused ? "Resume updates" : "Pause updates"}
 						</button>
 						{tab === "cancelled" && (counts?.cancelled ?? 0) > 0 && (
 							<button
 								type="button"
-								className="btn ghost-stage"
+								className="btn"
 								disabled={clearCancelled.isPending}
 								onClick={() => clearCancelled.mutate()}
 							>
@@ -301,141 +230,35 @@ export function RunsPage() {
 						>
 							<Play size={15} aria-hidden="true" /> Run a workflow
 						</button>
-					</div>
-				</header>
+					</>
+				}
+			/>
 
-				{selected && (
-					<div className="dispatch-strip">
-						<div className="dispatch-activity">
-							<h2 id="latest-pushes">Latest pushes</h2>
-							<div
-								className="dispatch-marks"
-								role="group"
-								aria-labelledby="latest-pushes"
-								onKeyDown={onStripKey}
-							>
-								{recent.map((push) => {
-									const st = pushFanState(push);
-									const count = jobCountOf(push);
-									return (
-										<button
-											key={push.id}
-											type="button"
-											aria-pressed={selected.id === push.id}
-											aria-controls="dispatch-selection"
-											aria-label={`${push.project}: ${push.title}, ${STATE_WORD[st]}, ${count} jobs`}
-											title={push.title}
-											onMouseEnter={() => setPickedPushId(push.id)}
-											onClick={() => setPickedPushId(push.id)}
-										>
-											<span
-												className="dispatch-signal"
-												aria-hidden="true"
-												style={{ height: `${Math.max(12, (count / ceiling) * 100)}%` }}
-											>
-												{push.runs.map((run) => (
-													<i
-														key={run.id}
-														className={runFanState(run, push.jobsByRun.get(run.id))}
-														style={{
-															flexGrow: Math.max(1, push.jobsByRun.get(run.id)?.length ?? 1),
-														}}
-													/>
-												))}
-											</span>
-											<StateNode state={st} size={15} decorative />
-										</button>
-									);
-								})}
-							</div>
-							<div className="dispatch-axis">
-								<span>Newest first (Arrow keys navigate)</span>
-								<span>Height shows job count</span>
-							</div>
-						</div>
-						<div id="dispatch-selection" className="dispatch-selection">
-							<div className="dispatch-meta">
-								<ProjectTile slug={selected.project} size={24} />
-								<Link to={`/projects/${selected.project}`}>{selected.project}</Link>
-								<span>{refName(selected.ref)}</span>
-								<code>{shortSha(selected.sha)}</code>
-								<small>{relTime(new Date(selected.at).toISOString())}</small>
-							</div>
-							<h3>{selected.title}</h3>
-							<DispatchBranches push={selected} showBeads />
-							<div className="dispatch-quick-acts">
-								{selected.runs.some((r) => r.status === "awaiting_approval") && (
-									<button
-										type="button"
-										className="btn stage-btn"
-										onClick={() => {
-											const target = selected.runs.find((r) => r.status === "awaiting_approval");
-											if (target) approveRun.mutate(target.id);
-										}}
-									>
-										Approve run
-									</button>
-								)}
-								{selected.runs.some((r) => r.conclusion === "failure") && (
-									<button
-										type="button"
-										className="btn stage-btn"
-										onClick={() => {
-											const target = selected.runs.find((r) => r.conclusion === "failure");
-											if (target) rerunFailed.mutate(target.id);
-										}}
-									>
-										<RotateCw size={13} aria-hidden="true" /> Re-run failed
-									</button>
-								)}
-								{selected.runs.some((r) => r.status === "in_progress" || r.status === "queued") && (
-									<button
-										type="button"
-										className="btn ghost-stage"
-										onClick={() => {
-											const target = selected.runs.find(
-												(r) => r.status === "in_progress" || r.status === "queued",
-											);
-											if (target) cancelRun.mutate(target.id);
-										}}
-									>
-										<X size={13} aria-hidden="true" /> Cancel active
-									</button>
-								)}
-							</div>
-						</div>
-					</div>
-				)}
-
-				{queued.length > 0 && (
-					<div className="dispatch-queue-dock" aria-label="Queued jobs">
-						<div className="dispatch-queue-head">
-							<b>Queue ({queued.length})</b>
-							<span>{waitingReason(queued, runners)}</span>
-						</div>
-						<div className="dispatch-queue-list">
-							{queued.slice(0, 8).map((q) => (
-								<Link
-									key={q.id}
-									to={`/runs/${q.run_id}?job=${encodeURIComponent(q.job_key)}`}
-									className="dispatch-queue-item"
-								>
-									<Swatch kind={inferJobKind(q.job_key, q.name)} tone="stage" size={14} />
+			{queued.length > 0 && (
+				<section className="waiting" aria-label="Queued jobs">
+					<p>
+						<b>
+							{queued.length} {queued.length === 1 ? "job is" : "jobs are"} waiting for a runner
+						</b>
+						<span>{waitingReason(queued, runners)}</span>
+					</p>
+					<ul>
+						{queued.slice(0, 6).map((q) => (
+							<li key={q.id}>
+								<Link to={`/runs/${q.run_id}?job=${encodeURIComponent(q.job_key)}`}>
+									<ProjectTile slug={q.project_slug} size={20} />
 									<b>{q.name}</b>
-									<small>
-										{q.project_slug} #{q.run_number}
-									</small>
 									<code>{q.runs_on.join(", ") || "any"}</code>
-									<span>{relTime(q.queued_at)}</span>
 								</Link>
-							))}
-						</div>
-					</div>
-				)}
-			</section>
+							</li>
+						))}
+						{queued.length > 6 && <li className="more">and {queued.length - 6} more</li>}
+					</ul>
+				</section>
+			)}
 
-			<div className="filters dispatch-filters">
-				<div className="seg big" role="group" aria-label="State">
+			<div className="filters">
+				<div className="seg" role="group" aria-label="State">
 					{TABS.map((t) => (
 						<button
 							key={t.key || "all"}
@@ -487,7 +310,8 @@ export function RunsPage() {
 						onClick={() => setParam("day", "")}
 						title="Clear day filter"
 					>
-						{new Date(day).toLocaleDateString(undefined, { month: "short", day: "numeric" })} x
+						{new Date(day).toLocaleDateString(undefined, { month: "short", day: "numeric" })}
+						<X size={13} aria-hidden="true" />
 					</button>
 				)}
 				<label className="find">
@@ -520,15 +344,10 @@ export function RunsPage() {
 					</button>
 				</section>
 			) : (
-				<div className="dispatch-ledger">
+				<div className="ledger">
 					{groups.map((g) => (
-						<section className="dispatch-group" key={g.key}>
-							<div className="dispatch-group-head">
-								<h2>{g.label}</h2>
-								<span>
-									{g.pushes.length} {g.pushes.length === 1 ? "push" : "pushes"}
-								</span>
-							</div>
+						<section key={g.key}>
+							<h2>{g.label}</h2>
 							<ol>
 								{g.pushes.map((p) => (
 									<LedgerPush key={p.id} push={p} preferred={preferredState} />
@@ -553,96 +372,6 @@ export function RunsPage() {
 				</div>
 			)}
 		</>
-	);
-}
-
-function DispatchBranches({ push, showBeads }: { push: PushGroup; showBeads?: boolean }) {
-	return (
-		<ul className="run-branches" aria-label="Workflows">
-			{push.runs.map((run) => {
-				const jobs = push.jobsByRun.get(run.id) ?? [];
-				const state = runFanState(run, jobs);
-				const failure = jobs.find((j) => j.conclusion === "failure");
-				return (
-					<li key={run.id}>
-						<div className={`branch-row ${state}`}>
-							<Link to={`/runs/${run.id}`} className={`branch-main ${state}`}>
-								<b>
-									{run.workflow_name} <small>#{run.run_number}</small>
-								</b>
-								<RunGlyph run={run} jobs={jobs} height={26} />
-								<span className="branch-state">
-									<StateNode state={state} size={14} decorative />
-									{state === "failed" && failure
-										? `${failure.name} failed`
-										: state === "failed" && run.classification
-											? run.classification
-											: STATE_WORD[state]}
-								</span>
-								<time>{fmtSecs(runElapsedSeconds(run))}</time>
-							</Link>
-							{showBeads && jobs.length > 0 && (
-								<div className="branch-beads" aria-label={`Jobs in ${run.workflow_name}`}>
-									{jobs.slice(0, 8).map((j) => {
-										const js = jobFanState(j);
-										return (
-											<Link
-												key={j.id}
-												to={`/runs/${run.id}?job=${encodeURIComponent(j.job_key)}`}
-												className={`job-bead-link ${js}`}
-												title={`${j.name}: ${js}`}
-											>
-												<Swatch
-													kind={inferJobKind(j.job_key, j.name)}
-													tone={
-														js === "live" ? "stage-live" : js === "failed" ? "stage-fail" : "stage"
-													}
-													size={13}
-												/>
-												<span>{j.name}</span>
-											</Link>
-										);
-									})}
-								</div>
-							)}
-						</div>
-					</li>
-				);
-			})}
-		</ul>
-	);
-}
-
-function LedgerPush({ push, preferred }: { push: PushGroup; preferred?: FanState }) {
-	const ts = new Date(push.at);
-	const st = pushFanState(push);
-	const run =
-		push.runs.find((r) => runFanState(r, push.jobsByRun.get(r.id)) === (preferred ?? st)) ??
-		push.runs[0]!;
-	return (
-		<li className="dispatch-entry">
-			<div className="dispatch-time">
-				<time dateTime={ts.toISOString()} title={ts.toLocaleString()}>
-					{ts.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}
-				</time>
-				<StateNode state={st} size={16} />
-			</div>
-			<div className="dispatch-commit">
-				<ProjectTile slug={push.project} size={32} />
-				<div>
-					<Link className="dispatch-title" to={`/runs/${run.id}`}>
-						{push.title}
-					</Link>
-					<p>
-						<Link to={`/projects/${push.project}`}>{push.project}</Link>
-						<span>{refName(push.ref)}</span>
-						<code>{shortSha(push.sha)}</code>
-						<small>{push.actor}</small>
-					</p>
-				</div>
-			</div>
-			<DispatchBranches push={push} />
-		</li>
 	);
 }
 

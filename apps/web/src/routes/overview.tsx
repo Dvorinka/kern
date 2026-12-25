@@ -3,23 +3,13 @@ import { useMemo, useState } from "react";
 import { Link, useNavigate, useOutletContext } from "react-router-dom";
 import { Play } from "lucide-react";
 import { client, unwrap } from "../lib/client";
-import {
-	fmtSecs,
-	groupRunsByPush,
-	isFanActive,
-	pushFanState,
-	runElapsedSeconds,
-	runFanState,
-	waitingReason,
-	type PushGroup,
-} from "../lib/fan-adapter";
-import { refName, relTime, shortSha } from "../lib/format";
-import type { DayCount, Notification, UsageResponse } from "../lib/types";
+import { runFanState, waitingReason } from "../lib/fan-adapter";
+import { refName, relTime } from "../lib/format";
+import type { DayCount, Job, Notification, Run, Runner, UsageResponse } from "../lib/types";
 import type { ShellContext } from "../components/layout";
 import { useRunDetails } from "../components/fingerprint";
-import { LiveFan } from "../components/fan/stage";
-import { ProjectTile, RunGlyph, StateNode, STATE_WORD } from "../components/fan/marks";
-import { Spinner } from "../components/ui";
+import { RunHistory, type HistoryRow } from "../components/runs/run-history";
+import { Figures, Spinner } from "../components/ui";
 
 const plural = (n: number, w: string) => `${n} ${w}${n === 1 ? "" : "s"}`;
 
@@ -35,7 +25,7 @@ interface AttentionItem {
 export function OverviewPage() {
 	const nav = useNavigate();
 	const qc = useQueryClient();
-	const { openRun, paused, togglePlayback, pollMs } = useOutletContext<ShellContext>();
+	const { openRun, pollMs } = useOutletContext<ShellContext>();
 
 	const { data, isLoading } = useQuery({
 		queryKey: ["overview"],
@@ -44,8 +34,14 @@ export function OverviewPage() {
 	});
 	const { data: runsData } = useQuery({
 		queryKey: ["runs", "overview"],
-		queryFn: async () => unwrap(await client.GET("/runs", { params: { query: { limit: 60 } } })),
+		queryFn: async () => unwrap(await client.GET("/runs", { params: { query: { limit: 100 } } })),
 		refetchInterval: pollMs(5000),
+	});
+	const { data: projectData } = useQuery({
+		queryKey: ["projects", "summary"],
+		queryFn: async () =>
+			unwrap(await client.GET("/projects", { params: { query: { summary: "1" } } })),
+		refetchInterval: pollMs(15000),
 	});
 	const { data: runnersData } = useQuery({
 		queryKey: ["runners"],
@@ -99,10 +95,32 @@ export function OverviewPage() {
 	});
 
 	const runs = useMemo(() => runsData?.runs ?? [], [runsData]);
-	const detailSlice = useMemo(() => runs.slice(0, 40), [runs]);
+	// The feed alone starves quiet projects, so each row also takes the ten
+	// recent runs its summary carries.
+	const rows = useMemo<HistoryRow[]>(() => {
+		const at = (r: Run) => Date.parse(r.created_at);
+		return (projectData?.projects ?? [])
+			.map((project) => {
+				const byId = new Map(
+					(projectData?.summaries?.[project.slug]?.recent_runs ?? []).map((r) => [r.id, r]),
+				);
+				for (const r of runs) if (r.project_id === project.id) byId.set(r.id, r);
+				const summary = projectData?.summaries?.[project.slug];
+				return {
+					project,
+					icon: summary?.icon_path,
+					failing: summary?.main_run?.conclusion === "failure",
+					runs: [...byId.values()].sort((a, b) => at(b) - at(a)).slice(0, 14),
+				};
+			})
+			.filter((r) => r.runs.length > 0)
+			.sort((a, b) => at(b.runs[0]!) - at(a.runs[0]!));
+	}, [projectData, runs]);
+	// GET /runs/jobs takes at most 200 ids.
+	const detailSlice = useMemo(() => rows.flatMap((r) => r.runs).slice(0, 200), [rows]);
 	const details = useRunDetails(detailSlice);
 	const jobsByRun = useMemo(() => {
-		const m = new Map<string, ReturnType<typeof useRunDetails>[number]["data"]["jobs"]>();
+		const m = new Map<string, Job[]>();
 		detailSlice.forEach((r, i) => {
 			const jobs = details[i]?.data?.jobs;
 			if (jobs) m.set(r.id, jobs);
@@ -110,23 +128,8 @@ export function OverviewPage() {
 		return m;
 	}, [detailSlice, details]);
 
-	const pushes = useMemo(
-		() =>
-			groupRunsByPush(
-				runs,
-				jobsByRun as Map<
-					string,
-					NonNullable<ReturnType<typeof useRunDetails>[number]["data"]["jobs"]>
-				>,
-			),
-		[runs, jobsByRun],
-	);
 	const runners = useMemo(() => runnersData?.runners ?? [], [runnersData]);
 	const queued = useMemo(() => queueData?.jobs ?? [], [queueData]);
-	const finished = useMemo(
-		() => pushes.filter((p) => !isFanActive(pushFanState(p))).slice(0, 7),
-		[pushes],
-	);
 
 	const attention = useMemo<AttentionItem[]>(() => {
 		const out: AttentionItem[] = [];
@@ -150,7 +153,7 @@ export function OverviewPage() {
 					id: n.id,
 					tone: "hold",
 					title: n.title,
-					why: `${n.sub || "Suggested fix ready"} / ${relTime(n.created_at)}`,
+					why: `${n.sub || "Suggested fix ready"}, ${relTime(n.created_at)}`,
 					to: n.href,
 					action: { label: "Approve fix", run: () => approveFix.mutate(n) },
 				});
@@ -159,7 +162,7 @@ export function OverviewPage() {
 					id: n.id,
 					tone: "fail",
 					title: n.title,
-					why: `${n.sub || "Inbound delivery failed"} / ${relTime(n.created_at)}`,
+					why: `${n.sub || "Inbound delivery failed"}, ${relTime(n.created_at)}`,
 					to: "/deliveries",
 				});
 			}
@@ -228,23 +231,14 @@ export function OverviewPage() {
 		0,
 	);
 
+	const failing = rows.filter((r) => r.failing).length;
+	const slots = runners.reduce((n, r) => n + (r.status === "online" ? (r.concurrency ?? 1) : 0), 0);
+
 	return (
 		<>
 			<header className="fan-head overview-head">
 				<div>
-					<h1>
-						{running ? `${plural(running, "job")} running` : "The fleet is idle"}
-						{queued.length > 0 && (
-							<>
-								, <span className="overview-waiting">{queued.length} waiting</span>
-							</>
-						)}
-					</h1>
-					<p>
-						{queued.length
-							? waitingReason(queued, runners)
-							: `Nothing is waiting. ${plural(free, "slot")} free for the next push.`}
-					</p>
+					<h1>Overview</h1>
 				</div>
 				<div className="acts">
 					<button type="button" className="btn solid" onClick={() => openRun()}>
@@ -253,51 +247,62 @@ export function OverviewPage() {
 				</div>
 			</header>
 
-			<LiveFan
-				pushes={pushes}
-				runners={runners}
-				queued={queued}
-				paused={paused}
-				togglePlayback={togglePlayback}
-			/>
+			{rows.length > 0 && (
+				<Figures
+					items={[
+						{
+							label: "Failing on main",
+							value: `${failing} of ${plural(rows.length, "project")}`,
+							bad: failing > 0,
+							href: "/projects",
+						},
+						{ label: "Jobs running", value: running, href: "/runs?tab=running" },
+						{
+							label: "Jobs waiting",
+							value: queued.length,
+							hint: queued.length > 0 ? waitingReason(queued, runners) : undefined,
+							href: "/runs",
+						},
+						{ label: "Free slots", value: `${free} of ${slots}`, href: "/runners" },
+					]}
+				/>
+			)}
 
-			<div className="fan-split overview-split">
-				<section className="sheet attention-sheet">
-					<div className="sheethead">
-						<h2>
-							Needs you <span className="section-count">{attention.length}</span>
-						</h2>
-					</div>
-					{attention.length === 0 && (
-						<p className="fan-empty-inline">Nothing needs a decision right now.</p>
-					)}
-					{attention.map((n) => (
-						<div className={`need ${n.tone}`} key={n.id}>
-							<i aria-hidden="true" />
-							<div>
-								<Link to={n.to}>{n.title}</Link>
-								<small>{n.why}</small>
-							</div>
-							{n.action && (
-								<button type="button" className="btn" onClick={n.action.run}>
-									{n.action.label}
-								</button>
-							)}
+			{rows.length > 0 ? (
+				<RunHistory rows={rows} jobsByRun={jobsByRun} />
+			) : (
+				<section className="sheet empty-sheet">
+					<h2>Your runs will appear here</h2>
+					<p>Add a project, then push a commit or run one of its workflows.</p>
+					<Link to="/projects" className="btn">
+						Add a project
+					</Link>
+				</section>
+			)}
+
+			<div className="overview-split">
+				{attention.length > 0 && (
+					<section className="sheet attention-sheet">
+						<div className="sheethead">
+							<h2>Needs attention</h2>
 						</div>
-					))}
-				</section>
-
-				<section className="sheet recent-sheet">
-					<div className="sheethead">
-						<h2>Recent pushes</h2>
-						<Link to="/runs">All runs</Link>
-					</div>
-					{finished.length === 0 && <p className="fan-empty-inline">No completed pushes yet.</p>}
-					{finished.map((p) => (
-						<CompactPushRow key={p.id} push={p} onOpen={(id) => nav(`/runs/${id}`)} />
-					))}
-				</section>
-
+						{attention.map((n) => (
+							<div className={`need ${n.tone}`} key={n.id}>
+								<i aria-hidden="true" />
+								<div>
+									<Link to={n.to}>{n.title}</Link>
+									<small>{n.why}</small>
+								</div>
+								{n.action && (
+									<button type="button" className="btn" onClick={n.action.run}>
+										{n.action.label}
+									</button>
+								)}
+							</div>
+						))}
+					</section>
+				)}
+				<Bench runners={runners} />
 				<FortnightChart
 					dayCounts={dayCounts?.days ?? []}
 					usageDays={usageData?.usage.days ?? []}
@@ -308,66 +313,49 @@ export function OverviewPage() {
 	);
 }
 
-export function CompactPushRow({
-	push,
-	onOpen,
-	inProject,
-}: {
-	push: PushGroup;
-	onOpen: (runId: string) => void;
-	inProject?: boolean;
-}) {
-	const s = pushFanState(push);
-	const main =
-		push.runs.find((r) => runFanState(r, push.jobsByRun.get(r.id)) === s) ?? push.runs[0]!;
+/** Every runner with a cell per slot; a busy one opens the job in it. */
+function Bench({ runners }: { runners: Runner[] }) {
+	if (runners.length === 0) return null;
 	return (
-		<div
-			className={inProject ? "fan-push compact bare" : "fan-push compact"}
-			role="link"
-			tabIndex={0}
-			onClick={() => onOpen(main.id)}
-			onKeyDown={(e) => {
-				if (e.key === "Enter" || e.key === " ") {
-					e.preventDefault();
-					onOpen(main.id);
-				}
-			}}
-		>
-			<StateNode state={s} size={19} />
-			{!inProject && <ProjectTile slug={push.project} size={30} />}
-			<div className="two">
-				<Link to={`/runs/${main.id}`} className="t" onClick={(e) => e.stopPropagation()}>
-					{push.title}
-				</Link>
-				<small>
-					{!inProject && <b>{push.project}</b>}
-					<span>{refName(push.ref)}</span>
-					{inProject && <code>{shortSha(push.sha)}</code>}
-					<span>{relTime(new Date(push.at).toISOString())}</span>
-				</small>
+		<section className="sheet bench">
+			<div className="sheethead">
+				<h2>Runners</h2>
+				<Link to="/runners">Open fleet</Link>
 			</div>
-			<div className="chips">
-				{push.runs.slice(0, 3).map((r) => {
-					const rs = runFanState(r, push.jobsByRun.get(r.id));
+			<ul>
+				{runners.map((r) => {
+					const jobs = r.active_job_list ?? [];
+					const slots = Math.max(1, r.concurrency || 1, jobs.length);
+					const off = r.status === "offline";
 					return (
-						<Link
-							key={r.id}
-							to={`/runs/${r.id}`}
-							className={`chip ${rs}`}
-							onClick={(e) => e.stopPropagation()}
-							title={`${r.workflow_name} #${r.run_number}: ${STATE_WORD[rs]}`}
-						>
-							<RunGlyph run={r} jobs={push.jobsByRun.get(r.id)} height={26} />
-							<span>
-								<b>{r.workflow_name}</b>
-								<small>{rs === "failed" ? "failed" : fmtSecs(runElapsedSeconds(r))}</small>
-							</span>
-						</Link>
+						<li key={r.id} className={off ? "off" : undefined}>
+							<Link to={`/runners?runner=${r.id}`}>
+								<b>{r.name}</b>
+								<small>{off ? "Offline" : r.draining ? "Draining" : `${r.os} ${r.arch}`}</small>
+							</Link>
+							<div className="bench-slots">
+								{Array.from({ length: slots }, (_, i) => {
+									const j = jobs[i];
+									if (!j) return <span key={i} aria-hidden="true" />;
+									const label = `${j.name}, ${j.project_slug}`;
+									return (
+										<Link
+											key={j.id}
+											to={`/runs/${j.run_id}?job=${encodeURIComponent(j.key)}`}
+											aria-label={label}
+											title={label}
+										/>
+									);
+								})}
+							</div>
+							<small className="bench-load">
+								{off ? "None available" : `${jobs.length} of ${slots} busy`}
+							</small>
+						</li>
 					);
 				})}
-				{push.runs.length > 3 && <span className="chip-more">+{push.runs.length - 3}</span>}
-			</div>
-		</div>
+			</ul>
+		</section>
 	);
 }
 
@@ -387,7 +375,15 @@ function FortnightChart({
 	const [selected, setSelected] = useState<number | null>(null);
 
 	const points = useMemo(() => {
-		const map = new Map<string, { day: string; total: number; failed: number; minutes: number }>();
+		const map = new Map<
+			string,
+			{
+				day: string;
+				total: number;
+				failed: number;
+				minutes: number;
+			}
+		>();
 		for (let i = 13; i >= 0; i--) {
 			const d = new Date(Date.now() - i * 86_400_000).toISOString().slice(0, 10);
 			map.set(d, { day: d, total: 0, failed: 0, minutes: 0 });

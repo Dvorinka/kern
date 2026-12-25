@@ -6,6 +6,8 @@
 	"scripts": {
 		"dev": "vite",
 		"build": "tsc -b && vite build",
+		"demo": "vite --config vite.demo.config.ts",
+		"demo:build": "vite build --config vite.demo.config.ts",
 		"lint": "oxlint",
 		"format": "oxfmt",
 		"format:check": "oxfmt --check",

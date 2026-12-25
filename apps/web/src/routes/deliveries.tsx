@@ -3,11 +3,10 @@ import { useState } from "react";
 import { Bell, ChevronDown, ChevronRight, Webhook } from "lucide-react";
 import { client, unwrap } from "../lib/client";
 import type { NotificationDelivery, WebhookDelivery } from "../lib/types";
-import { EmptyState, PageHeader, Spinner, cn } from "../components/ui";
-import { WorkspaceNav } from "../components/fan/workspace-nav";
+import { cn, EmptyState, Figures, PageHeader, Spinner } from "../components/ui";
 import { StatusSq } from "../components/status";
 import { CopyButton } from "./settings";
-import { catColor, relTime } from "../lib/format";
+import { relTime } from "../lib/format";
 
 type DeliveryTab = "github" | "notifications";
 
@@ -33,10 +32,8 @@ export function DeliveriesPage() {
 
 	return (
 		<>
-			<WorkspaceNav />
 			<PageHeader
-				mark="build"
-				title="Deliveries"
+				title="Webhooks"
 				sub="Inbound GitHub webhooks and outbound notification attempts"
 			/>
 			<div className="detail-tabs" role="tablist" aria-label="Delivery logs">
@@ -65,35 +62,13 @@ export function DeliveriesPage() {
 			) : (
 				<>
 					{total > 0 && (
-						<div className="panel kpis mb-4">
-							<div className="kpi">
-								<div className="k">deliveries</div>
-								<div className="v">{total}</div>
-								<div className="c">last received {relTime(deliveries[0]?.received_at)}</div>
-							</div>
-							<div className="kpi">
-								<div className="k">failed</div>
-								<div className="v">{counts.failed ?? 0}</div>
-								<div className="c">
-									{total
-										? `${Math.round(((total - (counts.failed ?? 0)) / total) * 100)}% processed`
-										: "—"}
-								</div>
-							</div>
-							<div className="kpi">
-								<div className="k">top event</div>
-								<div className="v flex items-center gap-2" style={{ fontSize: 22 }}>
-									{events[0] && (
-										<span
-											className="inline-block h-2.5 w-2.5 shrink-0 rounded-full"
-											style={{ background: catColor(events[0][0]) }}
-										/>
-									)}
-									<span className="truncate">{events[0]?.[0] ?? "—"}</span>
-								</div>
-								<div className="c">{events[0] ? `${events[0][1]} of ${total}` : ""}</div>
-							</div>
-						</div>
+						<Figures
+							items={[
+								{ label: "Received", value: total },
+								{ label: "Last one", value: relTime(deliveries[0]?.received_at) },
+								{ label: "Failed", value: counts.failed ?? 0, bad: (counts.failed ?? 0) > 0 },
+							]}
+						/>
 					)}
 					<div className="panel">
 						{total === 0 ? (
@@ -115,7 +90,7 @@ export function DeliveriesPage() {
 												aria-pressed={statusF === s}
 												onClick={() => setStatusF(s)}
 											>
-												{s || "all"} · {n}
+												{s ? s[0]!.toUpperCase() + s.slice(1) : "All"} <small>{n}</small>
 											</button>
 										);
 									})}
@@ -162,36 +137,15 @@ function NotificationDeliveries() {
 	return (
 		<>
 			{deliveries.length > 0 && (
-				<div className="panel kpis mb-4">
-					<div className="kpi">
-						<div className="k">attempts</div>
-						<div className="v">{deliveries.length}</div>
-						<div className="c">recent outbound notifications</div>
-					</div>
-					<div className="kpi">
-						<div className="k">delivered</div>
-						<div className="v">{delivered}</div>
-						<div className="c">accepted by target</div>
-					</div>
-					<div className="kpi">
-						<div className="k">dead</div>
-						<div className="v" style={dead ? { color: "var(--err)" } : undefined}>
-							{dead}
-						</div>
-						<div className="c">gave up after retries</div>
-					</div>
-					<div className="kpi">
-						<div className="k">pending</div>
-						<div className="v">{pending}</div>
-						<div className="c">awaiting next attempt</div>
-					</div>
-				</div>
+				<Figures
+					items={[
+						{ label: "Delivered", value: delivered },
+						{ label: "Pending", value: pending, hint: "Waiting for the next attempt." },
+						{ label: "Gave up", value: dead, bad: dead > 0, hint: "Every retry failed." },
+					]}
+				/>
 			)}
 			<div className="panel">
-				<div className="phead">
-					<span className="pt">Notification deliveries</span>
-					<span className="r">target URL secrets masked by server · payloads hidden</span>
-				</div>
 				{isLoading ? (
 					<Spinner />
 				) : error ? (
@@ -220,27 +174,25 @@ function NotificationDeliveryRow({ d }: { d: NotificationDelivery }) {
 		<div className="border-b border-[var(--line)] px-4 py-3 text-xs last:border-0">
 			<div className="flex flex-wrap items-center gap-2">
 				<span className={`rpill ${state.cls}`}>{state.label}</span>
-				<span className="font-mono font-medium" style={{ color: catColor(d.event) }}>
-					{d.event}
-				</span>
+				<span className="font-mono font-medium">{d.event}</span>
 				<span className="text-[var(--faint)]">
 					{d.attempts} attempt{d.attempts === 1 ? "" : "s"}
 				</span>
 				<span className="ml-auto text-[var(--faint)]">created {relTime(d.created_at)}</span>
 			</div>
 			<div
-				className="mt-1.5 min-w-0 break-all rounded border border-[var(--line)] bg-[var(--bg)] px-2 py-1 font-mono text-[11px] text-[var(--dim)]"
+				className="mt-1.5 min-w-0 break-all rounded border border-[var(--line)] bg-[var(--bg)] px-2 py-1 font-mono text-xs text-[var(--dim)]"
 				title="Target URL with credentials and token-like segments masked"
 			>
 				{d.target_url}
 			</div>
-			<div className="mt-1.5 flex flex-wrap gap-x-4 gap-y-1 text-[11px] text-[var(--faint)]">
+			<div className="mt-1.5 flex flex-wrap gap-x-4 gap-y-1 text-xs text-[var(--faint)]">
 				<span>delivered {d.delivered_at ? relTime(d.delivered_at) : "-"}</span>
 				<span>dead {d.dead_at ? relTime(d.dead_at) : "-"}</span>
 				{!d.delivered_at && !d.dead_at && <span>next attempt {relTime(d.next_attempt_at)}</span>}
 			</div>
 			{d.last_error && (
-				<div className="mt-1.5 break-words text-[11px] text-[var(--err)]">
+				<div className="mt-1.5 break-words text-xs text-[var(--err)]">
 					last error: {d.last_error}
 				</div>
 			)}
@@ -264,7 +216,7 @@ function DeliveryRow({ d }: { d: WebhookDelivery }) {
 				type="button"
 				onClick={() => setOpen((o) => !o)}
 				aria-expanded={open}
-				className="flex w-full cursor-pointer items-center gap-3 px-4 py-2 text-left hover:bg-[var(--raise2)]"
+				className="flex w-full cursor-pointer items-center gap-3 px-4 py-2 text-left max-sm:gap-2 hover:bg-[var(--raise2)]"
 			>
 				{open ? (
 					<ChevronDown size={13} className="shrink-0 text-[var(--faint)]" />
@@ -275,13 +227,8 @@ function DeliveryRow({ d }: { d: WebhookDelivery }) {
 					<StatusSq status={d.status} />
 					{d.status}
 				</span>
-				<span
-					className="w-28 shrink-0 text-[13px] font-medium"
-					style={{ color: catColor(d.event) }}
-				>
-					{d.event}
-				</span>
-				<span className="min-w-0 flex-1 truncate font-mono text-xs text-[var(--faint)]">
+				<span className="w-28 shrink-0 truncate text-[13px] font-medium">{d.event}</span>
+				<span className="min-w-0 flex-1 truncate font-mono text-xs text-[var(--faint)] max-sm:invisible">
 					{d.delivery_id}
 				</span>
 				{d.error && (
@@ -292,16 +239,16 @@ function DeliveryRow({ d }: { d: WebhookDelivery }) {
 						{d.error}
 					</span>
 				)}
-				<span className="w-20 shrink-0 text-right text-xs text-[var(--faint)]">
+				<span className="shrink-0 text-right text-xs text-[var(--faint)]">
 					{relTime(d.received_at)}
 				</span>
 			</button>
 			{open && (
 				<div className="border-t border-[var(--line)]">
-					<div className="flex items-center gap-3 px-4 py-1.5 text-[11px] text-[var(--faint)]">
+					<div className="flex items-center gap-3 px-4 py-1.5 text-xs text-[var(--faint)]">
 						<span>
-							{d.processed_at ? `processed ${relTime(d.processed_at)}` : "not yet processed"}
-							{d.provider ? ` · ${d.provider}` : ""}
+							{d.processed_at ? `Processed ${relTime(d.processed_at)}` : "Not processed yet"}
+							{d.provider ? `, sent by ${d.provider}` : ""}
 						</span>
 						{detail?.delivery.payload && (
 							<span className="ml-auto flex items-center gap-1">
@@ -310,7 +257,7 @@ function DeliveryRow({ d }: { d: WebhookDelivery }) {
 							</span>
 						)}
 					</div>
-					<pre className="max-h-96 overflow-auto px-4 pb-3 font-mono text-[11px] leading-relaxed text-[var(--dim)]">
+					<pre className="max-h-96 overflow-auto px-4 pb-3 font-mono text-xs leading-relaxed text-[var(--dim)]">
 						{detail?.delivery.payload
 							? JSON.stringify(detail.delivery.payload, null, 2)
 							: "Loading payload..."}

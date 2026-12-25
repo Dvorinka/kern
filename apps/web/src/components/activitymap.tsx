@@ -94,7 +94,7 @@ export function ActivityMap({ counts, weeks = 10 }: { counts: DayTotals[]; weeks
 									style={{
 										opacity: d.status === "none" ? 1 : 0.28 + (d.count / max) * 0.72,
 									}}
-									title={`${d.label} — ${d.count} run${d.count === 1 ? "" : "s"}${d.status === "failure" ? " · failures" : ""} — open day`}
+									title={`${d.label}: ${d.count} run${d.count === 1 ? "" : "s"}${d.status === "failure" ? ", mostly failed" : ""}`}
 									onClick={() => nav(`/runs?day=${d.date}`)}
 									aria-label={`${d.label}: ${d.count} runs`}
 								/>
@@ -112,19 +112,13 @@ export function ActivityMap({ counts, weeks = 10 }: { counts: DayTotals[]; weeks
 			</div>
 			<div className="amleg">
 				<span>{days.filter((d) => d.count > 0).length} active days</span>
-				<span className="key i ok" aria-hidden="true" />
-				{legend.success} ok
-				<span className="key i err" aria-hidden="true" />
-				{legend.failure} failed
-				{legend.running > 0 && (
-					<>
-						<span className="key i live" aria-hidden="true" />
-						{legend.running} live
-					</>
-				)}
+				<span className="key ok" aria-hidden="true" />
+				{legend.success + legend.running} runs
+				<span className="key err" aria-hidden="true" />
+				{legend.failure} on days that mostly failed
 				{legend.cancelled > 0 && (
 					<>
-						<span className="key i cxl" aria-hidden="true" />
+						<span className="key cxl" aria-hidden="true" />
 						{legend.cancelled} cancelled
 					</>
 				)}

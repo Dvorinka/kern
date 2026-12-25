@@ -20,9 +20,9 @@ import { ADMIN_ONLY_TITLE, WRITE_ONLY_TITLE } from "../lib/access";
 import { client, unwrap } from "../lib/client";
 import {
 	fmtSecs,
-	inferJobKind,
 	jobElapsedSeconds,
 	jobFanState,
+	nodeState,
 	runFanState,
 } from "../lib/fan-adapter";
 import type { Annotation, Deployment, Job, Step } from "../lib/types";
@@ -30,7 +30,7 @@ import { useAuth } from "../lib/auth";
 import { LogView } from "../components/log-view";
 import { FanTrace } from "../components/fan/trace";
 import { RunGantt } from "../components/gantt";
-import { KindLegend, ProjectTile, RunGlyph, StateNode, Swatch } from "../components/fan/marks";
+import { KindLegend, ProjectTile, RunGlyph, StateNode } from "../components/fan/marks";
 import { CopyButton } from "../components/fan/dialog";
 import { TestsPanel } from "../components/tests-panel";
 import { Button, Spinner, cn } from "../components/ui";
@@ -276,7 +276,7 @@ export function RunDetailPage() {
 			? `${counts.join(", ")} in ${totalDur}.`
 			: state === "approval"
 				? "Review pending environment gates before deployment continues."
-				: `${jobs.length} ${jobs.length === 1 ? "job" : "jobs"} / ${run.event} by ${run.actor}`;
+				: "";
 
 	const usedRunner =
 		selectedJob && selectedJob.runner_id
@@ -296,7 +296,7 @@ export function RunDetailPage() {
 			<header className={failedJob ? "fan-head runhead failed-head" : "fan-head runhead"}>
 				<div>
 					<div className="runtitle">
-						<ProjectTile slug={run.project_slug} size={40} />
+						<ProjectTile slug={run.project_slug} size={48} />
 						<div className="two">
 							<b>{title}</b>
 							<small>
@@ -307,7 +307,7 @@ export function RunDetailPage() {
 								<span>{refName(run.ref)}</span>
 								<code>{shortSha(run.sha)}</code>
 								<span>
-									{run.actor}, {relTime(run.created_at)}
+									{run.event} by {run.actor}, {relTime(run.created_at)}
 								</span>
 								{settings?.public_ci === "on" && (
 									<Link to={`/ci/${run.id}`} className="public-link">
@@ -323,7 +323,7 @@ export function RunDetailPage() {
 								<StateNode state={state} size={34} decorative />
 								{headline}
 							</h1>
-							<p>{subline}</p>
+							{subline && <p>{subline}</p>}
 						</>
 					)}
 				</div>
@@ -403,32 +403,30 @@ export function RunDetailPage() {
 
 			{failedJob && (
 				<section className="answer" aria-label="Why it failed">
-					<div className="failure-status">
+					<div>
 						<h1>
-							<StateNode state="failed" size={28} decorative /> {headline}
+							<StateNode state="failed" size={30} decorative /> {headline}
 						</h1>
 						<p>{subline}</p>
-					</div>
-					<div>
 						<h2>
 							{failedStep?.diagnosis?.summary ||
 								failedJob.error ||
 								`Job ${failedJob.name} exited with failure.`}
 						</h2>
-						<code>
-							{failedStep?.diagnosis?.kind || failedJob.classification || "failure"}
-							{failedStep ? ` / step ${failedStep.number}: ${failedStep.name}` : ""}
-						</code>
+						{failedStep && (
+							<p>
+								Step {failedStep.number}, <b>{failedStep.name}</b>
+								{(failedStep.diagnosis?.kind || failedJob.classification) && (
+									<code>{failedStep.diagnosis?.kind || failedJob.classification}</code>
+								)}
+							</p>
+						)}
 						{failedStep?.diagnosis?.suggestion && <pre>{failedStep.diagnosis.suggestion}</pre>}
 						{failedStep?.diagnosis?.remediation && (
 							<RemediationBar job={failedJob} step={failedStep} />
 						)}
 					</div>
 					<div>
-						<p>
-							Keys: <code>[</code> / <code>]</code> switch jobs, <code>e</code> jumps to error,{" "}
-							<code>/</code> filters log lines.
-						</p>
 						<div className="acts">
 							<button
 								type="button"
@@ -479,7 +477,7 @@ export function RunDetailPage() {
 										Gantt
 									</button>
 								</div>
-								<KindLegend tone="stage" />
+								<KindLegend />
 							</div>
 							{traceView === "trace" ? (
 								<FanTrace
@@ -520,11 +518,7 @@ export function RunDetailPage() {
 						<div className="recorder-console">
 							<div className="recorder-title">
 								<h2 ref={logRef} tabIndex={-1}>
-									<Swatch
-										kind={inferJobKind(selectedJob.job_key, selectedJob.name)}
-										tone={jobFanState(selectedJob) === "failed" ? "stage-fail" : "stage-live"}
-										size={16}
-									/>{" "}
+									<StateNode state={nodeState(jobFanState(selectedJob))} size={16} decorative />
 									{selectedJob.name}
 								</h2>
 								<div className="recorder-head-acts">
@@ -543,186 +537,202 @@ export function RunDetailPage() {
 									)}
 								</div>
 							</div>
-							<p className="recorder-job">
-								{selectedJob.runner_version ? `${selectedJob.runner_version} / ` : ""}
-								{selectedJob.image || "host executor"}
-								{selectedJob.started_at
-									? ` / waited ${duration(selectedJob.queued_at, selectedJob.started_at)} / ran ${fmtSecs(jobElapsedSeconds(selectedJob))}`
-									: ` / ${selectedJob.queue_reason || jobFanState(selectedJob)}`}
-							</p>
-
-							{steps.length > 0 && (
-								<ol className="recorder-steps" aria-label="Job steps">
-									{steps.map((s) => {
-										const stCls =
-											s.conclusion === "failure"
-												? "bad"
-												: s.status === "running"
-													? "live"
-													: s.status === "completed"
-														? "ok"
-														: "";
-										const active = selectedStep?.id === s.id;
-										return (
-											<li key={s.id}>
-												<button
-													type="button"
-													aria-pressed={active}
-													title={s.name}
-													onClick={() => {
-														pick(selectedJob, null, s.number);
-														setConsoleTab("logs");
-													}}
-												>
-													<i className={stCls} aria-hidden="true" />
-													<span>{s.name}</span>
-													<small>{duration(s.started_at, s.completed_at)}</small>
-												</button>
-											</li>
-										);
-									})}
-								</ol>
-							)}
-
-							<div className="recorder-tabs" role="tablist" aria-label="Console panel">
-								{(
-									[
-										["logs", "Logs"],
-										["summary", "Summary"],
-										["annotations", `Annotations (${allAnnotations.length})`],
-										["tests", "Tests"],
-										["artifacts", "Artifacts & Previews"],
-										["details", "Details"],
-									] as const
-								).map(([key, label]) => (
-									<button
-										key={key}
-										type="button"
-										role="tab"
-										aria-selected={consoleTab === key}
-										onClick={() => setConsoleTab(key)}
-									>
-										{label}
-									</button>
-								))}
-							</div>
-
-							<div className="recorder-body">
-								{consoleTab === "logs" && (
+							<ul className="specs recorder-job">
+								<li>{selectedJob.image || "No container"}</li>
+								{selectedJob.started_at ? (
 									<>
-										{(selectedJob.config_warnings?.length ?? 0) > 0 && (
-											<div className="recorder-warn">
-												<AlertTriangle size={14} aria-hidden="true" />
-												<span>{selectedJob.config_warnings!.join(" / ")}</span>
-											</div>
-										)}
-										{selectedStep ? (
-											<LogView
-												key={selectedStep.id}
-												stepId={selectedStep.id}
-												active={live && selectedStep.status === "running"}
-												header={selectedStep.name}
-												focusErrorSeq={focusErrorSeq}
-												seekShare={share}
-											/>
-										) : (
-											<p className="recorder-empty">
-												{selectedJob.status === "waiting_approval"
-													? `Deployment to ${selectedJob.environment || "environment"} awaits approval.`
-													: selectedJob.queue_reason
-														? `Queued: ${selectedJob.queue_reason}`
-														: "Log output appears once a runner starts this job."}
-											</p>
-										)}
+										<li>waited {duration(selectedJob.queued_at, selectedJob.started_at)}</li>
+										<li>ran {fmtSecs(jobElapsedSeconds(selectedJob))}</li>
 									</>
+								) : (
+									<li>{selectedJob.queue_reason || jobFanState(selectedJob)}</li>
 								)}
-								{consoleTab === "summary" &&
-									(selectedStep?.has_summary ? (
-										<StepSummary stepId={selectedStep.id} />
-									) : (
-										<p className="recorder-empty">No GITHUB_STEP_SUMMARY recorded for this step.</p>
-									))}
-								{consoleTab === "annotations" &&
-									(allAnnotations.length > 0 ? (
-										<AnnotationList annotations={allAnnotations} />
-									) : (
-										<p className="recorder-empty">No annotations emitted by this step.</p>
-									))}
-								{consoleTab === "tests" && <TestsPanel runId={run.id} />}
-								{consoleTab === "artifacts" && (
-									<div className="recorder-stack">
-										<RunArtifacts runId={run.id} />
-										<JobPreviews key={selectedJob.id} job={selectedJob} active={live} />
-									</div>
-								)}
-								{consoleTab === "details" && (
-									<dl className="recorder-details">
-										<div>
-											<dt>Runs on</dt>
-											<dd>{selectedJob.runs_on.join(", ") || "any"}</dd>
-										</div>
-										<div>
-											<dt>Image</dt>
-											<dd>{selectedJob.image || "host"}</dd>
-										</div>
-										<div>
-											<dt>Environment</dt>
-											<dd>{selectedJob.environment || "none"}</dd>
-										</div>
-										<div>
-											<dt>Peak CPU</dt>
-											<dd>
-												{selectedJob.metrics?.cpu_pct_peak != null
-													? `${Math.round(selectedJob.metrics.cpu_pct_peak)}%`
-													: "-"}
-											</dd>
-										</div>
-										<div>
-											<dt>Peak Memory</dt>
-											<dd>
-												{selectedJob.metrics?.mem_bytes_peak != null
-													? bytes(selectedJob.metrics.mem_bytes_peak)
-													: "-"}
-											</dd>
-										</div>
-										<div>
-											<dt>Peak Disk</dt>
-											<dd>
-												{selectedJob.metrics?.disk_bytes_peak != null
-													? bytes(selectedJob.metrics.disk_bytes_peak)
-													: "-"}
-											</dd>
-										</div>
-										<div>
-											<dt>Attempt</dt>
-											<dd>{selectedJob.attempt}</dd>
-										</div>
-										{selectedJob.outputs && Object.keys(selectedJob.outputs).length > 0 && (
-											<div className="wide">
-												<dt>Outputs</dt>
-												<dd>
-													<pre>{JSON.stringify(selectedJob.outputs, null, 2)}</pre>
-												</dd>
-											</div>
-										)}
-										<div className="wide">
-											<dt>Diagnosis bundle</dt>
-											<dd>
-												<CopyButton text={bundleText} label="Copy JSON" />
-												{!bundleText && (
+							</ul>
+
+							<div className={steps.length > 0 ? "recorder-split" : undefined}>
+								{steps.length > 0 && (
+									<ol className="recorder-steps" aria-label="Job steps">
+										{steps.map((s) => {
+											const stCls =
+												s.conclusion === "failure"
+													? "bad"
+													: s.status === "running"
+														? "live"
+														: s.status === "completed"
+															? "ok"
+															: "";
+											const active = selectedStep?.id === s.id;
+											return (
+												<li key={s.id}>
 													<button
 														type="button"
-														className="btn ghost-stage tiny"
-														onClick={() => void loadDiagnose()}
+														aria-pressed={active}
+														title={s.name}
+														onClick={() => {
+															pick(selectedJob, null, s.number);
+															setConsoleTab("logs");
+														}}
 													>
-														Load bundle
+														<i className={stCls} aria-hidden="true" />
+														<span>{s.name}</span>
+														<small>{duration(s.started_at, s.completed_at)}</small>
 													</button>
-												)}
-											</dd>
-										</div>
-									</dl>
+												</li>
+											);
+										})}
+									</ol>
 								)}
+
+								<div className="recorder-pane">
+									<div className="recorder-tabs" role="tablist" aria-label="Console panel">
+										{(
+											[
+												["logs", "Logs"],
+												["summary", "Summary"],
+												[
+													"annotations",
+													allAnnotations.length > 0 ? `Notes (${allAnnotations.length})` : "Notes",
+												],
+												["tests", "Tests"],
+												["artifacts", "Artifacts and previews"],
+												["details", "Details"],
+											] as const
+										).map(([key, label]) => (
+											<button
+												key={key}
+												type="button"
+												role="tab"
+												aria-selected={consoleTab === key}
+												onClick={() => setConsoleTab(key)}
+											>
+												{label}
+											</button>
+										))}
+									</div>
+
+									<div className="recorder-body">
+										{consoleTab === "logs" && (
+											<>
+												{(selectedJob.config_warnings?.length ?? 0) > 0 && (
+													<div className="recorder-warn">
+														<AlertTriangle size={14} aria-hidden="true" />
+														<span>{selectedJob.config_warnings!.join(" / ")}</span>
+													</div>
+												)}
+												{selectedStep ? (
+													<LogView
+														key={selectedStep.id}
+														stepId={selectedStep.id}
+														active={live && selectedStep.status === "running"}
+														header={selectedStep.name}
+														focusErrorSeq={focusErrorSeq}
+														seekShare={share}
+													/>
+												) : (
+													<p className="recorder-empty">
+														{selectedJob.status === "waiting_approval"
+															? `Deployment to ${selectedJob.environment || "environment"} awaits approval.`
+															: selectedJob.queue_reason
+																? `Queued: ${selectedJob.queue_reason}`
+																: "Log output appears once a runner starts this job."}
+													</p>
+												)}
+											</>
+										)}
+										{consoleTab === "summary" &&
+											(selectedStep?.has_summary ? (
+												<StepSummary stepId={selectedStep.id} />
+											) : (
+												<p className="recorder-empty">
+													No GITHUB_STEP_SUMMARY recorded for this step.
+												</p>
+											))}
+										{consoleTab === "annotations" &&
+											(allAnnotations.length > 0 ? (
+												<AnnotationList annotations={allAnnotations} />
+											) : (
+												<p className="recorder-empty">No annotations emitted by this step.</p>
+											))}
+										{consoleTab === "tests" && <TestsPanel runId={run.id} />}
+										{consoleTab === "artifacts" && (
+											<div className="recorder-stack">
+												<RunArtifacts runId={run.id} />
+												<JobPreviews key={selectedJob.id} job={selectedJob} active={live} />
+											</div>
+										)}
+										{consoleTab === "details" && (
+											<dl className="recorder-details">
+												<div>
+													<dt>Runs on</dt>
+													<dd>{selectedJob.runs_on.join(", ") || "any"}</dd>
+												</div>
+												<div>
+													<dt>Image</dt>
+													<dd>{selectedJob.image || "host"}</dd>
+												</div>
+												<div>
+													<dt>Environment</dt>
+													<dd>{selectedJob.environment || "none"}</dd>
+												</div>
+												<div>
+													<dt>Peak CPU</dt>
+													<dd>
+														{selectedJob.metrics?.cpu_pct_peak != null
+															? `${Math.round(selectedJob.metrics.cpu_pct_peak)}%`
+															: "-"}
+													</dd>
+												</div>
+												<div>
+													<dt>Peak Memory</dt>
+													<dd>
+														{selectedJob.metrics?.mem_bytes_peak != null
+															? bytes(selectedJob.metrics.mem_bytes_peak)
+															: "-"}
+													</dd>
+												</div>
+												<div>
+													<dt>Peak Disk</dt>
+													<dd>
+														{selectedJob.metrics?.disk_bytes_peak != null
+															? bytes(selectedJob.metrics.disk_bytes_peak)
+															: "-"}
+													</dd>
+												</div>
+												<div>
+													<dt>Attempt</dt>
+													<dd>{selectedJob.attempt}</dd>
+												</div>
+												{selectedJob.outputs && Object.keys(selectedJob.outputs).length > 0 && (
+													<div className="wide">
+														<dt>Outputs</dt>
+														<dd>
+															<pre>{JSON.stringify(selectedJob.outputs, null, 2)}</pre>
+														</dd>
+													</div>
+												)}
+												<div className="wide">
+													<dt>Diagnosis bundle</dt>
+													<dd>
+														<CopyButton text={bundleText} label="Copy JSON" />
+														{!bundleText && (
+															<button
+																type="button"
+																className="btn ghost-stage tiny"
+																onClick={() => void loadDiagnose()}
+															>
+																Load bundle
+															</button>
+														)}
+													</dd>
+												</div>
+											</dl>
+										)}
+									</div>
+								</div>
 							</div>
+							<p className="shortcuts">
+								<kbd>[</kbd> <kbd>]</kbd> switch job <kbd>e</kbd> next error <kbd>/</kbd> filter
+							</p>
 						</div>
 					</div>
 				</section>

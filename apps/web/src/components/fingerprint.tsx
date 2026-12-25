@@ -128,7 +128,7 @@ export function Fingerprint({
 	return (
 		<div
 			className={cn("pbar", small && "sm", className)}
-			title={segs.map((s) => s.label).join(" · ") || "no job timing"}
+			title={segs.map((s) => s.label).join(", ") || "no job timing"}
 			style={!jobs ? { background: "var(--raise2)" } : undefined}
 		>
 			{jobs &&

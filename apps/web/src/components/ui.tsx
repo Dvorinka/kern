@@ -1,3 +1,4 @@
+import { Link } from "react-router-dom";
 import { clsx, type ClassValue } from "clsx";
 import { twMerge } from "tailwind-merge";
 import type { ButtonHTMLAttributes, InputHTMLAttributes, ReactNode } from "react";
@@ -18,13 +19,13 @@ export function Button({
 	return (
 		<button
 			className={cn(
-				"inline-flex cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap rounded-full font-medium transition-colors",
+				"inline-flex cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap rounded-[var(--r)] font-medium transition-colors",
 				"disabled:cursor-not-allowed disabled:opacity-50",
-				size === "sm" ? "h-7 px-3 text-xs" : "h-8 px-3.5 text-xs",
+				size === "sm" ? "h-8 px-3 text-[13px]" : "h-[34px] px-3.5 text-[13.5px]",
 				variant === "default" &&
 					"border border-[var(--line2)] bg-[var(--raise)] text-[var(--ink)] hover:border-[var(--ink)]",
 				variant === "primary" &&
-					"bg-[var(--ink)] text-[var(--paper)] border border-[var(--ink)] hover:bg-[var(--live)] hover:border-[var(--live)] hover:text-white",
+					"border border-[var(--action)] bg-[var(--action)] text-[var(--action-ink)] hover:border-[var(--action-hover)] hover:bg-[var(--action-hover)]",
 				variant === "danger" &&
 					"border border-[var(--ctl)] bg-[var(--raise)] text-[var(--err)] hover:border-[var(--err)]",
 				variant === "ghost" && "text-[var(--dim)] hover:bg-[var(--raise2)] hover:text-[var(--ink)]",
@@ -39,9 +40,9 @@ export function Input({ className, ...props }: InputHTMLAttributes<HTMLInputElem
 	return (
 		<input
 			className={cn(
-				"h-9 w-full rounded-full border border-[var(--line2)] bg-[var(--raise)] px-4 font-mono text-xs",
-				"text-[var(--ink)] placeholder:font-sans placeholder:text-[var(--faint)] outline-none",
-				"focus:border-[var(--ink)]",
+				"h-[34px] w-full rounded-[var(--r)] border border-[var(--line2)] bg-[var(--raise)] px-3 text-[13px]",
+				"text-[var(--ink)] placeholder:text-[var(--faint)] outline-none",
+				"focus:border-[var(--live)]",
 				className,
 			)}
 			{...props}
@@ -77,33 +78,50 @@ export function PageHeader({
 	title,
 	sub,
 	actions,
-	mark,
 }: {
 	title: string;
 	sub?: ReactNode;
 	actions?: ReactNode;
-	// mark gives each page its own tile — a pattern for pipeline-shaped
-	// pages, a state square for the rest.
-	mark?: "lint" | "build" | "web" | "live" | "err" | "ok";
 }) {
 	return (
 		<div className="ph">
-			<span
-				className={cn(
-					"phm",
-					mark === "lint" || mark === "build" || mark === "web"
-						? `pat-${mark}`
-						: mark
-							? `sqm ${mark}`
-							: "pat-build",
-				)}
-			/>
 			<div className="phb">
 				<h1>{title}</h1>
 				{sub && <p>{sub}</p>}
 			</div>
 			{actions && <div className="pha">{actions}</div>}
 		</div>
+	);
+}
+
+export interface Figure {
+	label: string;
+	value: ReactNode;
+	/** One sentence for the tooltip: how the number is worked out. */
+	hint?: string;
+	bad?: boolean;
+	href?: string;
+}
+
+/** The few numbers a page leads with, set as type rather than tiles. */
+export function Figures({ items }: { items: Figure[] }) {
+	return (
+		<dl className="figures lead-figures">
+			{items.map((f) => (
+				<div key={f.label} title={f.hint}>
+					<dt>{f.label}</dt>
+					<dd className={f.bad ? "bad" : undefined}>
+						{!f.href ? (
+							f.value
+						) : f.href.startsWith("/") ? (
+							<Link to={f.href}>{f.value}</Link>
+						) : (
+							<a href={f.href}>{f.value}</a>
+						)}
+					</dd>
+				</div>
+			))}
+		</dl>
 	);
 }
 
@@ -146,7 +164,7 @@ export function Spinner() {
 export function KV({ k, v, mono }: { k: string; v: ReactNode; mono?: boolean }) {
 	return (
 		<div className="min-w-0 py-1">
-			<div className="text-[11px] text-[var(--faint)]">{k}</div>
+			<div className="text-xs text-[var(--faint)]">{k}</div>
 			<div
 				className={cn(
 					"mt-0.5 text-xs text-[var(--ink)]",

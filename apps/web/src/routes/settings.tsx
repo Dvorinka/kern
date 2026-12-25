@@ -3,7 +3,6 @@ import { useState, type FormEvent, type ReactNode } from "react";
 import { Check, Copy, PlugZap, RefreshCw, Trash2 } from "lucide-react";
 import { Link, useNavigate, useOutletContext } from "react-router-dom";
 import type { DensityChoice, RefreshChoice, ShellContext, ThemeChoice } from "../components/layout";
-import { WorkspaceNav } from "../components/fan/workspace-nav";
 import { ADMIN_ONLY_TITLE, WRITE_ONLY_TITLE } from "../lib/access";
 import { useAuth } from "../lib/auth";
 import { client, unwrap } from "../lib/client";
@@ -50,7 +49,7 @@ function LockedCard({ title, sub }: { title: string; sub?: string }) {
 	return (
 		<Card className="mb-4">
 			<CardHeader title={title} sub={sub} />
-			<p className="px-4 pb-4 text-xs text-[var(--dim)]" role="note">
+			<p className="px-5 pb-4 text-xs text-[var(--dim)]" role="note">
 				Admin only - {ADMIN_ONLY_TITLE} required for this section.
 			</p>
 		</Card>
@@ -61,6 +60,7 @@ import {
 	Card,
 	CardHeader,
 	EmptyState,
+	Figures,
 	Input,
 	KV,
 	PageHeader,
@@ -93,15 +93,10 @@ export function SettingsPage() {
 	const [active, setActive] = useState("s-appearance");
 	return (
 		<>
-			<WorkspaceNav />
-			<PageHeader
-				mark="ok"
-				title="Settings"
-				sub="Access tokens, automation policy, and instance information"
-			/>
+			<PageHeader title="Settings" />
 			{!canAdmin && (
 				<p className="mb-3 text-xs text-[var(--dim)]" role="note">
-					Signed in without admin access - {ADMIN_ONLY_TITLE}. Read-only sections are disabled.
+					Signed in without admin access: {ADMIN_ONLY_TITLE}. Read-only sections are disabled.
 				</p>
 			)}
 			{!canWrite && canAdmin && (
@@ -110,65 +105,69 @@ export function SettingsPage() {
 				</p>
 			)}
 			<SettingsStatus />
-			<div className="sidx">
-				{SECTIONS.map((s) => (
-					<a
-						key={s.id}
-						href={`#${s.id}`}
-						className={active === s.id ? "on" : ""}
-						onClick={() => setActive(s.id)}
-					>
-						{s.label}
-					</a>
-				))}
-			</div>
-			<div id="s-appearance">
-				<AppearanceCard />
-			</div>
-			<div id="s-github">
-				<GitHubCard />
-			</div>
-			<div id="s-public">
-				<PublicCICard />
-			</div>
-			<div id="s-heal">
-				<SelfHealCard />
-			</div>
-			<div id="s-fleet">
-				<SchedulingCard />
-			</div>
-			<div id="s-auto">
-				<AutoUpdateCard />
-			</div>
-			<div id="s-wake">
-				<WakeOnDemandCard />
-			</div>
-			<div id="s-members">
-				<MembersCard />
-			</div>
-			<div id="s-sessions">
-				<SessionsCard />
-			</div>
-			<div id="s-orgs">
-				<OrganizationsCard />
-			</div>
-			<div id="s-sso">
-				<SSOCard />
-			</div>
-			<div id="s-notify">
-				<NotifyCard />
-			</div>
-			<div id="s-tokens">
-				<TokensCard />
-			</div>
-			<div id="s-update">
-				<UpdateCard />
-			</div>
-			<div id="s-instance">
-				<InstanceCard />
-			</div>
-			<div id="s-audit">
-				<AuditCard />
+			<div className="settings">
+				<nav className="sidx" aria-label="Settings sections">
+					{SECTIONS.map((s) => (
+						<a
+							key={s.id}
+							href={`#${s.id}`}
+							aria-current={active === s.id ? "true" : undefined}
+							onClick={() => setActive(s.id)}
+						>
+							{s.label}
+						</a>
+					))}
+				</nav>
+				<div className="settings-body">
+					<div id="s-appearance">
+						<AppearanceCard />
+					</div>
+					<div id="s-github">
+						<GitHubCard />
+					</div>
+					<div id="s-public">
+						<PublicCICard />
+					</div>
+					<div id="s-heal">
+						<SelfHealCard />
+					</div>
+					<div id="s-fleet">
+						<SchedulingCard />
+					</div>
+					<div id="s-auto">
+						<AutoUpdateCard />
+					</div>
+					<div id="s-wake">
+						<WakeOnDemandCard />
+					</div>
+					<div id="s-members">
+						<MembersCard />
+					</div>
+					<div id="s-sessions">
+						<SessionsCard />
+					</div>
+					<div id="s-orgs">
+						<OrganizationsCard />
+					</div>
+					<div id="s-sso">
+						<SSOCard />
+					</div>
+					<div id="s-notify">
+						<NotifyCard />
+					</div>
+					<div id="s-tokens">
+						<TokensCard />
+					</div>
+					<div id="s-update">
+						<UpdateCard />
+					</div>
+					<div id="s-instance">
+						<InstanceCard />
+					</div>
+					<div id="s-audit">
+						<AuditCard />
+					</div>
+				</div>
 			</div>
 		</>
 	);
@@ -197,7 +196,7 @@ function AppearanceCard() {
 					<div className="appearance-row">
 						<div>
 							<b>Theme</b>
-							<p>Follow system appearance or pin light paper / dark ink.</p>
+							<p>Match your system, or always use light or dark.</p>
 						</div>
 						<div className="seg" role="group" aria-label="Theme">
 							{(
@@ -246,7 +245,7 @@ function AppearanceCard() {
 					<div className="appearance-row">
 						<div>
 							<b>Live refresh cadence</b>
-							<p>Control how frequently live run, fleet, and topology views poll the API.</p>
+							<p>How often live runs and runners update.</p>
 						</div>
 						<div className="seg" role="group" aria-label="Live refresh cadence">
 							{(
@@ -271,7 +270,7 @@ function AppearanceCard() {
 					<label className="appearance-row cursor-pointer">
 						<div>
 							<b>Reduce interface motion</b>
-							<p>Disables animated halos, flowing topology pulses, and transitions.</p>
+							<p>Turns off animation and transitions.</p>
 						</div>
 						<input
 							type="checkbox"
@@ -307,47 +306,30 @@ function SettingsStatus() {
 		queryFn: async () => unwrap(await client.GET("/instance/update")),
 	});
 	const ghConnected = Boolean(gh.data?.env_app) || (gh.data?.apps.length ?? 0) > 0;
-	const cells = [
-		{
-			k: "github",
-			v: gh.data ? (ghConnected ? "linked" : "off") : "…",
-			c: ghConnected ? "app credentials active" : "no app connected",
-			bad: gh.data != null && !ghConnected,
-			to: "s-github",
-		},
-		{
-			k: "members",
-			v: !canAdmin ? "locked" : members.data ? String(members.data.members.length) : "…",
-			c: !canAdmin ? ADMIN_ONLY_TITLE : "people with access",
-			bad: !canAdmin,
-			to: "s-members",
-		},
-		{
-			k: "api tokens",
-			v: tokens.data ? String(tokens.data.tokens.length) : "…",
-			c: "live credentials",
-			to: "s-tokens",
-		},
-		{
-			k: "update",
-			v: update.data ? (update.data.available ? (update.data.latest ?? "new") : "current") : "…",
-			c: update.data?.available ? "new version available" : "instance is current",
-			bad: Boolean(update.data?.available),
-			to: "s-update",
-		},
-	];
 	return (
-		<div className="panel kpis mb-4">
-			{cells.map((c) => (
-				<a className="kpi rowlink" key={c.k} href={`#${c.to}`}>
-					<div className="k">{c.k}</div>
-					<div className="v" style={c.bad ? { color: "var(--err)" } : undefined}>
-						{c.v}
-					</div>
-					<div className="c">{c.c}</div>
-				</a>
-			))}
-		</div>
+		<Figures
+			items={[
+				{
+					label: "GitHub app",
+					value: gh.data ? (ghConnected ? "Connected" : "Not connected") : "...",
+					bad: gh.data != null && !ghConnected,
+					href: "#s-github",
+				},
+				...(canAdmin
+					? [{ label: "Members", value: members.data?.members.length ?? "...", href: "#s-members" }]
+					: []),
+				{ label: "API tokens", value: tokens.data?.tokens.length ?? "...", href: "#s-tokens" },
+				{
+					label: "Version",
+					value: update.data
+						? update.data.available
+							? `${update.data.latest ?? "New version"} available`
+							: "Up to date"
+						: "...",
+					href: "#s-update",
+				},
+			]}
+		/>
 	);
 }
 
@@ -387,8 +369,8 @@ function GitHubCard() {
 			{isLoading ? (
 				<Spinner />
 			) : !connected ? (
-				<div className="px-4 py-3 text-xs text-[var(--dim)]">
-					No GitHub app connected. Connect one to link repositories — GitHub walks you through app
+				<div className="px-5 py-3 text-xs text-[var(--dim)]">
+					No GitHub app connected. Connect one to link repositories. GitHub walks you through app
 					creation and installation.
 				</div>
 			) : (
@@ -397,7 +379,7 @@ function GitHubCard() {
 						<Row>
 							<span className="sq ok" style={{ width: 7, height: 7 }} />
 							<span className="min-w-0 flex-1 text-xs text-[var(--dim)]">
-								Environment app <span className="font-mono">#{data.env_app.app_id}</span> —
+								Environment app <span className="font-mono">#{data.env_app.app_id}</span>:
 								configured on the host, takes precedence over org apps.
 							</span>
 						</Row>
@@ -409,7 +391,7 @@ function GitHubCard() {
 								<a className="lnk" href={a.html_url} target="_blank" rel="noreferrer">
 									{a.name}
 								</a>{" "}
-								<span className="font-mono text-[var(--faint)]">@{a.slug}</span> · added{" "}
+								<span className="font-mono text-[var(--faint)]">@{a.slug}</span>, added{" "}
 								{relTime(a.created_at)}
 							</span>
 							<Button
@@ -433,10 +415,10 @@ function GitHubCard() {
 				</>
 			)}
 			{connect.error && (
-				<div className="px-4 py-2 text-xs text-[var(--err)]">{connect.error.message}</div>
+				<div className="px-5 py-2 text-xs text-[var(--err)]">{connect.error.message}</div>
 			)}
 			{disconnect.error && (
-				<div className="px-4 py-2 text-xs text-[var(--err)]">{disconnect.error.message}</div>
+				<div className="px-5 py-2 text-xs text-[var(--err)]">{disconnect.error.message}</div>
 			)}
 		</Card>
 	);
@@ -476,7 +458,7 @@ function PublicCICard() {
 				</Row>
 			</SettingsGate>
 			{setPublic.error && (
-				<div className="px-4 py-2 text-xs text-[var(--err)]">{setPublic.error.message}</div>
+				<div className="px-5 py-2 text-xs text-[var(--err)]">{setPublic.error.message}</div>
 			)}
 		</Card>
 	);
@@ -506,10 +488,10 @@ function SelfHealCard() {
 			<SettingsGate enabled={canAdmin} title={ADMIN_ONLY_TITLE}>
 				<Row>
 					<span className="min-w-0 flex-1 text-xs text-[var(--dim)]">
-						<b className="font-medium text-[var(--ink)]">off</b> diagnoses only ·{" "}
+						<b className="font-medium text-[var(--ink)]">off</b> diagnoses only,{" "}
 						<b className="font-medium text-[var(--ink)]">approve</b> queues the fix for your
-						approval in the bell menu · <b className="font-medium text-[var(--ink)]">auto</b>{" "}
-						applies the allow-listed fix and retries once.
+						approval in the bell menu, <b className="font-medium text-[var(--ink)]">auto</b> applies
+						the allow-listed fix and retries once.
 					</span>
 					<select
 						className="fsel"
@@ -525,7 +507,7 @@ function SelfHealCard() {
 				</Row>
 			</SettingsGate>
 			{setHeal.error && (
-				<div className="px-4 py-2 text-xs text-[var(--err)]">{setHeal.error.message}</div>
+				<div className="px-5 py-2 text-xs text-[var(--err)]">{setHeal.error.message}</div>
 			)}
 		</Card>
 	);
@@ -551,7 +533,7 @@ function SchedulingCard() {
 			<SettingsGate enabled={canAdmin} title={ADMIN_ONLY_TITLE}>
 				<Row>
 					<span className="min-w-0 flex-1 text-xs text-[var(--dim)]">
-						<b className="font-medium text-[var(--ink)]">Auto-concurrency</b> — cancel superseded
+						<b className="font-medium text-[var(--ink)]">Auto-concurrency:</b> cancel superseded
 						in-progress runs on the same ref when a workflow omits a{" "}
 						<span className="font-mono">concurrency:</span> block.
 					</span>
@@ -568,7 +550,7 @@ function SchedulingCard() {
 				</Row>
 				<Row>
 					<span className="min-w-0 flex-1 text-xs text-[var(--dim)]">
-						<b className="font-medium text-[var(--ink)]">Transient retries</b> — automatically
+						<b className="font-medium text-[var(--ink)]">Transient retries:</b> automatically
 						requeue jobs on another runner after transient infra or network failures.
 					</span>
 					<select
@@ -587,7 +569,7 @@ function SchedulingCard() {
 				</Row>
 				<Row>
 					<span className="min-w-0 flex-1 text-xs text-[var(--dim)]">
-						<b className="font-medium text-[var(--ink)]">Disk alert threshold</b> — alert when a
+						<b className="font-medium text-[var(--ink)]">Disk alert threshold:</b> alert when a
 						runner&apos;s free disk percentage drops below this limit (0 = off).
 					</span>
 					<span className="flex items-center gap-1.5">
@@ -615,7 +597,7 @@ function SchedulingCard() {
 				</Row>
 				<Row>
 					<span className="min-w-0 flex-1 text-xs text-[var(--dim)]">
-						<b className="font-medium text-[var(--ink)]">Declared host toolset</b> — comma-separated
+						<b className="font-medium text-[var(--ink)]">Declared host toolset:</b> comma-separated
 						binaries verified on host-executor heartbeats to detect runner drift.
 					</span>
 					<input
@@ -636,7 +618,7 @@ function SchedulingCard() {
 				</Row>
 			</SettingsGate>
 			{save.error && (
-				<div className="px-4 py-2 text-xs text-[var(--err)]">{save.error.message}</div>
+				<div className="px-5 py-2 text-xs text-[var(--err)]">{save.error.message}</div>
 			)}
 		</Card>
 	);
@@ -684,7 +666,7 @@ function AutoUpdateCard() {
 				</Row>
 			</SettingsGate>
 			{setAuto.error && (
-				<div className="px-4 py-2 text-xs text-[var(--err)]">{setAuto.error.message}</div>
+				<div className="px-5 py-2 text-xs text-[var(--err)]">{setAuto.error.message}</div>
 			)}
 		</Card>
 	);
@@ -714,7 +696,7 @@ function WakeOnDemandCard() {
 						When on, a host-side scaler may power runner hosts up for queued work and back down when
 						idle. When off, no host is ever started. Per-runner{" "}
 						<span className="font-mono">wake_on_demand</span> toggles on the runners page opt
-						individual hosts out — see deployments/vm-scaler.sh for scaler-backed hosts.
+						individual hosts out. See deployments/vm-scaler.sh for scaler-backed hosts.
 					</span>
 					<select
 						className="fsel"
@@ -729,7 +711,7 @@ function WakeOnDemandCard() {
 				</Row>
 			</SettingsGate>
 			{setWake.error && (
-				<div className="px-4 py-2 text-xs text-[var(--err)]">{setWake.error.message}</div>
+				<div className="px-5 py-2 text-xs text-[var(--err)]">{setWake.error.message}</div>
 			)}
 		</Card>
 	);
@@ -769,8 +751,8 @@ function UpdateCard() {
 			) : (
 				<>
 					{!data.ok ? (
-						<div className="px-4 py-3 text-xs text-[var(--faint)]">
-							Could not reach {data.repo} releases{data.error ? ` — ${data.error}` : ""}.
+						<div className="px-5 py-3 text-xs text-[var(--faint)]">
+							Could not reach {data.repo} releases{data.error ? `: ${data.error}` : ""}.
 						</div>
 					) : data.available ? (
 						<Row>
@@ -796,7 +778,7 @@ function UpdateCard() {
 							</span>
 						</Row>
 					)}
-					<div className="border-t border-[var(--line)] px-4 py-2 text-xs text-[var(--dim)]">
+					<div className="border-t border-[var(--line)] px-5 py-2 text-xs text-[var(--dim)]">
 						{data.manifest_ok
 							? `Signed manifest for ${data.latest}${data.git_sha ? ` (${data.git_sha.slice(0, 7)})` : ""}.`
 							: data.manifest_error || "No signed manifest on this release."}
@@ -810,10 +792,10 @@ function UpdateCard() {
 							? " The host updater will fast-forward master and rebuild the API."
 							: ""}
 					</div>
-					<div className="px-4 pb-3 text-xs text-[var(--faint)]">
+					<div className="px-5 pb-3 text-xs text-[var(--faint)]">
 						Host updater: {data.updater}
-						{data.updater_at ? ` · ${relTime(data.updater_at)}` : ""}
-						{data.updater_error ? ` — ${data.updater_error}` : ""}
+						{data.updater_at ? `, ${relTime(data.updater_at)}` : ""}
+						{data.updater_error ? `: ${data.updater_error}` : ""}
 						{data.updater === "not_seen" ? ". Start it with compose profile update." : ""}
 					</div>
 				</>
@@ -868,10 +850,10 @@ function AuditCard() {
 							<span className="min-w-0 flex-1 truncate font-mono text-xs text-[var(--dim)] max-sm:w-full max-sm:flex-none max-sm:whitespace-normal max-sm:break-all">
 								{href ? (
 									<Link to={href} className="lnk">
-										{e.target || "—"}
+										{e.target || "-"}
 									</Link>
 								) : (
-									e.target || "—"
+									e.target || "-"
 								)}
 							</span>
 							<span className="w-40 flex-none truncate text-right text-xs text-[var(--faint)] max-sm:w-full max-sm:text-left">
@@ -926,12 +908,7 @@ function MembersCard() {
 	});
 
 	if (!canAdmin) {
-		return (
-			<LockedCard
-				title="Members"
-				sub="org accounts — admins manage the fleet, members run pipelines"
-			/>
-		);
+		return <LockedCard title="Members" sub="Admins manage the fleet, members run pipelines" />;
 	}
 
 	const submit = (e: FormEvent<HTMLFormElement>) => {
@@ -950,7 +927,7 @@ function MembersCard() {
 		<Card className="mb-4">
 			<CardHeader
 				title="Members"
-				sub="org accounts — admins manage the fleet, members run pipelines"
+				sub="Admins manage the fleet, members run pipelines"
 				actions={
 					<Button size="sm" variant="primary" onClick={() => setCreating((v) => !v)}>
 						Add member
@@ -960,7 +937,7 @@ function MembersCard() {
 			{creating && (
 				<form
 					onSubmit={submit}
-					className="flex flex-wrap items-center gap-3 border-b border-[var(--line)] px-4 py-3"
+					className="flex flex-wrap items-center gap-3 border-b border-[var(--line)] px-5 py-3"
 				>
 					<Input name="email" type="email" placeholder="email" required className="w-56" />
 					<Input name="name" placeholder="name" className="w-40" />
@@ -994,10 +971,10 @@ function MembersCard() {
 					<Row key={m.id} className="flex-wrap">
 						<span className="min-w-0 flex-1 truncate font-medium">
 							{m.email}
-							{m.id === me?.user.id && <span className="text-[var(--faint)]"> · you</span>}
+							{m.id === me?.user.id && <span className="text-[var(--faint)]"> (you)</span>}
 						</span>
 						<span className="w-32 flex-none truncate text-xs text-[var(--dim)]">
-							{m.name || "—"}
+							{m.name || "-"}
 						</span>
 						<select
 							className="fsel"
@@ -1031,9 +1008,9 @@ function MembersCard() {
 				))
 			)}
 			{setRole.error && (
-				<div className="px-4 py-2 text-xs text-[var(--err)]">{setRole.error.message}</div>
+				<div className="px-5 py-2 text-xs text-[var(--err)]">{setRole.error.message}</div>
 			)}
-			{del.error && <div className="px-4 py-2 text-xs text-[var(--err)]">{del.error.message}</div>}
+			{del.error && <div className="px-5 py-2 text-xs text-[var(--err)]">{del.error.message}</div>}
 		</Card>
 	);
 }
@@ -1064,7 +1041,7 @@ function SessionsCard() {
 		<Card className="mb-4">
 			<CardHeader
 				title="Sessions"
-				sub="Active sign-ins for your account — revoke any that are not yours"
+				sub="Revoke any sign-in that is not yours"
 				actions={
 					sessions.length > 1 ? (
 						<Button
@@ -1091,7 +1068,7 @@ function SessionsCard() {
 						<span className="min-w-0 flex-1 truncate font-medium">
 							{s.current ? "This device" : "Session"}
 							{s.current && (
-								<span className="ml-2 rounded bg-[var(--ok)]/15 px-1.5 py-0.5 text-[10px] text-[var(--ok)]">
+								<span className="ml-2 rounded bg-[var(--ok)]/15 px-1.5 py-0.5 text-xs text-[var(--ok)]">
 									current
 								</span>
 							)}
@@ -1121,7 +1098,7 @@ function SessionsCard() {
 				))
 			)}
 			{(revoke.error || revokeOthers.error) && (
-				<div className="px-4 py-2 text-xs text-[var(--err)]">
+				<div className="px-5 py-2 text-xs text-[var(--err)]">
 					{(revoke.error ?? revokeOthers.error)?.message}
 				</div>
 			)}
@@ -1184,7 +1161,7 @@ export function OrganizationsCard() {
 			{creating && allowCreate && (
 				<form
 					onSubmit={submit}
-					className="flex flex-wrap items-center gap-3 border-b border-[var(--line)] px-4 py-3"
+					className="flex flex-wrap items-center gap-3 border-b border-[var(--line)] px-5 py-3"
 				>
 					<Input name="name" placeholder="organization name" required className="w-56" />
 					<Input
@@ -1212,7 +1189,7 @@ export function OrganizationsCard() {
 							{o.name}
 							<span className="ml-2 font-mono text-xs text-[var(--faint)]">{o.slug}</span>
 							{o.active && (
-								<span className="ml-2 rounded bg-[var(--ok)]/15 px-1.5 py-0.5 text-[10px] text-[var(--ok)]">
+								<span className="ml-2 rounded bg-[var(--ok)]/15 px-1.5 py-0.5 text-xs text-[var(--ok)]">
 									active
 								</span>
 							)}
@@ -1232,12 +1209,12 @@ export function OrganizationsCard() {
 				))
 			)}
 			{!allowCreate && (
-				<p className="px-4 pb-3 pt-2 text-xs text-[var(--dim)]" role="note">
+				<p className="px-5 pb-3 pt-2 text-xs text-[var(--dim)]" role="note">
 					Organization creation is disabled on this instance (KERN_ALLOW_ORG_CREATE=false).
 				</p>
 			)}
 			{(switchOrg.error || create.error) && (
-				<div className="px-4 py-2 text-xs text-[var(--err)]" role="alert">
+				<div className="px-5 py-2 text-xs text-[var(--err)]" role="alert">
 					{(switchOrg.error ?? create.error)?.message}
 				</div>
 			)}
@@ -1269,12 +1246,9 @@ function NotifyCard() {
 	};
 	return (
 		<Card className="mb-4">
-			<CardHeader
-				title="Notifications"
-				sub="POST run.completed to a webhook when a run finishes — retried with backoff, HMAC-signed if a secret is set"
-			/>
+			<CardHeader title="Notifications" sub="Calls a webhook when a run finishes" />
 			<SettingsGate enabled={canAdmin} title={ADMIN_ONLY_TITLE}>
-				<form onSubmit={submit} className="flex flex-wrap items-center gap-3 px-4 py-3">
+				<form onSubmit={submit} className="flex flex-wrap items-center gap-3 px-5 py-3">
 					<Input
 						name="url"
 						type="url"
@@ -1300,7 +1274,7 @@ function NotifyCard() {
 						name="secret"
 						type="password"
 						placeholder={
-							data?.notify_secret_set ? "secret set — enter to rotate" : "signing secret (optional)"
+							data?.notify_secret_set ? "Secret set, type to replace" : "signing secret (optional)"
 						}
 						className="w-56"
 					/>
@@ -1383,9 +1357,9 @@ function TokensCard() {
 				}
 			/>
 			{minted && (
-				<div className="flex items-center gap-2 border-b border-[var(--line)] bg-[var(--ok)]/5 px-4 py-2.5">
+				<div className="flex items-center gap-2 border-b border-[var(--line)] bg-[var(--ok)]/5 px-5 py-2.5">
 					<span className="text-xs text-[var(--ok)]">
-						Token created — copy it now, it will not be shown again:
+						Token created. Copy it now, it will not be shown again:
 					</span>
 					<code className="min-w-0 flex-1 truncate font-mono text-xs">{minted}</code>
 					<CopyButton text={minted} />
@@ -1397,7 +1371,7 @@ function TokensCard() {
 			{creating && canWrite && (
 				<form
 					onSubmit={submit}
-					className="flex flex-wrap items-center gap-3 border-b border-[var(--line)] px-4 py-3"
+					className="flex flex-wrap items-center gap-3 border-b border-[var(--line)] px-5 py-3"
 				>
 					<Input name="name" placeholder="token name" required className="w-48" />
 					{["read", "write", "admin"].map((s) => (
@@ -1453,9 +1427,9 @@ function TokensCard() {
 						<span className="font-mono text-xs text-[var(--faint)]">{t.prefix}…</span>
 						<span className="text-xs text-[var(--dim)]">
 							{t.scopes.join(", ")}
-							{t.projects?.length ? ` · ${t.projects.join(" ")}` : ""}
-							{t.labels?.length ? ` · ${t.labels.join(" ")}` : ""}
-							{t.max_concurrent_jobs ? ` · cap ${t.max_concurrent_jobs}` : ""}
+							{t.projects?.length ? `, ${t.projects.join(" ")}` : ""}
+							{t.labels?.length ? `, ${t.labels.join(" ")}` : ""}
+							{t.max_concurrent_jobs ? `, up to ${t.max_concurrent_jobs} jobs` : ""}
 						</span>
 						<span className="w-24 text-right text-xs text-[var(--faint)]">
 							{t.expires_at ? `expires ${relTime(t.expires_at)}` : "no expiry"}
@@ -1493,13 +1467,13 @@ export function SSOCard() {
 				title="SSO"
 				sub="Generic OpenID Connect sign-in (read-only; configured on the API host)"
 			/>
-			<div className="grid grid-cols-2 gap-x-8 px-4 pb-3 md:grid-cols-4">
+			<div className="grid grid-cols-2 gap-x-8 px-5 pb-3 md:grid-cols-4">
 				<KV k="Status" v={enabled ? "Enabled" : "Disabled"} />
 				<KV k="Issuer" v={enabled ? data?.oidc_issuer || "-" : "-"} mono />
 				<KV k="Default role" v={enabled ? data?.oidc_default_role || "member" : "-"} />
 				<KV k="JIT provisioning" v={enabled ? (data?.oidc_jit ? "On" : "Off") : "-"} />
 			</div>
-			<p className="px-4 pb-4 text-xs text-[var(--dim)]" role="note">
+			<p className="px-5 pb-4 text-xs text-[var(--dim)]" role="note">
 				{enabled
 					? "Roles sync from the IdP group map at each SSO login. Local password login remains available as break-glass."
 					: "SSO is off. Set KERN_OIDC_ISSUER and the KERN_OIDC_* client settings on the API host to enable it."}
@@ -1517,8 +1491,8 @@ function InstanceCard() {
 		<Card className="p-4">
 			<div className="grid grid-cols-2 gap-x-8 md:grid-cols-3">
 				<KV k="Instance" v={data?.name ?? "KERN"} />
-				<KV k="Version" v={data?.version ?? "—"} mono />
-				<KV k="Environment" v={data?.env ?? "—"} mono />
+				<KV k="Version" v={data?.version ?? "-"} mono />
+				<KV k="Environment" v={data?.env ?? "-"} mono />
 			</div>
 		</Card>
 	);

@@ -39,7 +39,7 @@ test.afterEach(() => {
 	unauthorizedProbes = 0;
 });
 
-test("login page renders hero, legend, features, and live /meta badges", async ({
+test("login page renders the form, artwork, source link and live version", async ({
 	page,
 	request,
 }) => {
@@ -52,101 +52,12 @@ test("login page renders hero, legend, features, and live /meta badges", async (
 	await page.goto("/login");
 	await expect(page.getByRole("heading", { name: "Sign in" })).toBeVisible();
 
-	// Hero fan mark with three interactive output nodes.
-	await expect(page.getByRole("img", { name: /fan mark/i })).toBeVisible();
-	await expect(page.getByRole("button", { name: "check jobs" })).toBeVisible();
-	await expect(page.getByRole("button", { name: "test jobs" })).toBeVisible();
-	await expect(page.getByRole("button", { name: "build jobs" })).toBeVisible();
+	await expect(page.locator(".fan-signin-stage svg")).toBeVisible();
 
-	// Interactive kind legend with all four kinds.
-	for (const label of ["Check", "Test", "Build", "Ship"]) {
-		await expect(page.getByRole("button", { name: label, exact: true })).toBeVisible();
-	}
-
-	// Feature highlight cards (scoped to the features container to avoid
-	// matching the form tagline "Your workflows, on your machines.").
-	const features = page.locator(".fan-signin-features");
-	await expect(features.getByText("Your workflows, unchanged")).toBeVisible();
-	await expect(features.getByText("Your machines", { exact: true })).toBeVisible();
-	await expect(features.getByText("One binary + Postgres")).toBeVisible();
-
-	// Live /meta badges on the stage and in the form footer. Use exact text
-	// matching: version "dev" is a substring of env "development".
-	const stage = page.locator(".fan-signin-stage");
-	await expect(stage.getByText(meta.version, { exact: true })).toBeVisible();
-	await expect(stage.getByText(meta.env, { exact: true })).toBeVisible();
-	await expect(
-		page.locator(".fan-signin-foot").getByText(meta.version, { exact: true }),
-	).toBeVisible();
-});
-
-test("hero node and legend hover/click sync aria-pressed state", async ({ page }) => {
-	await page.goto("/login");
-	await expect(page.getByRole("heading", { name: "Sign in" })).toBeVisible();
-
-	const legendTest = page.getByRole("button", { name: "Test", exact: true });
-	const heroTest = page.getByRole("button", { name: "test jobs" });
-
-	// Hover is transient: pressed while hovering, released on leave.
-	await expect(legendTest).toHaveAttribute("aria-pressed", "false");
-	await legendTest.hover({ force: true });
-	await expect(legendTest).toHaveAttribute("aria-pressed", "true");
-	await page.mouse.move(0, 0);
-	await expect(legendTest).toHaveAttribute("aria-pressed", "false");
-
-	// Click pins the highlight: stays pressed after the pointer leaves.
-	await legendTest.click({ force: true });
-	await page.mouse.move(0, 0);
-	await expect(legendTest).toHaveAttribute("aria-pressed", "true");
-
-	// Click again unpins: released once the pointer leaves.
-	await legendTest.click({ force: true });
-	await page.mouse.move(0, 0);
-	await expect(legendTest).toHaveAttribute("aria-pressed", "false");
-
-	// Hero SVG node behaves the same way. Playwright's hover() cannot
-	// reliably target SVG <g> elements, so dispatch native events directly
-	// via the DOM. React synthesizes mouseenter/mouseleave from
-	// mouseover/mouseout at the root listener.
-	await expect(heroTest).toHaveAttribute("aria-pressed", "false");
-	await heroTest.evaluate((el) => {
-		el.dispatchEvent(new MouseEvent("mouseover", { bubbles: true }));
-	});
-	await expect(heroTest).toHaveAttribute("aria-pressed", "true");
-	await heroTest.evaluate((el) => {
-		el.dispatchEvent(new MouseEvent("mouseout", { bubbles: true }));
-	});
-	await expect(heroTest).toHaveAttribute("aria-pressed", "false");
-
-	await heroTest.evaluate((el) => {
-		el.dispatchEvent(new MouseEvent("click", { bubbles: true }));
-	});
-	await heroTest.evaluate((el) => {
-		el.dispatchEvent(new MouseEvent("mouseout", { bubbles: true }));
-	});
-	await expect(heroTest).toHaveAttribute("aria-pressed", "true");
-
-	await heroTest.evaluate((el) => {
-		el.dispatchEvent(new MouseEvent("click", { bubbles: true }));
-	});
-	await heroTest.evaluate((el) => {
-		el.dispatchEvent(new MouseEvent("mouseout", { bubbles: true }));
-	});
-	await expect(heroTest).toHaveAttribute("aria-pressed", "false");
-
-	// Keyboard: focus highlights (transient), Enter toggles the pin.
-	// Blur by focusing the email input deterministically (Tab would move
-	// focus to the next hero node, changing hoverKind).
-	await heroTest.focus();
-	await expect(heroTest).toHaveAttribute("aria-pressed", "true");
-	await page.keyboard.press("Enter");
-	await page.getByLabel("Email").focus();
-	// Pin persists after blur.
-	await expect(heroTest).toHaveAttribute("aria-pressed", "true");
-	await heroTest.focus();
-	await page.keyboard.press("Enter");
-	await page.getByLabel("Email").focus();
-	await expect(heroTest).toHaveAttribute("aria-pressed", "false");
+	// The footer carries the live version and the way to the source.
+	const foot = page.locator(".fan-signin-foot");
+	await expect(foot.getByText(meta.version, { exact: true })).toBeVisible();
+	await expect(foot.getByRole("link", { name: /open source/i })).toBeVisible();
 });
 
 test("theme toggle switches paper<->ink and persists across reload", async ({ page }) => {
@@ -251,7 +162,7 @@ test("responsive layout has zero horizontal overflow at four viewports in both t
 	}
 });
 
-test("reduced-motion disables hero animations and shows final state", async ({ browser }) => {
+test("reduced-motion renders sign-in without animation", async ({ browser }) => {
 	const context = await browser.newContext({
 		reducedMotion: "reduce",
 		viewport: { width: 1440, height: 900 },
@@ -260,43 +171,7 @@ test("reduced-motion disables hero animations and shows final state", async ({ b
 	await page.goto("/login");
 	await expect(page.getByRole("heading", { name: "Sign in" })).toBeVisible();
 
-	// Under prefers-reduced-motion: reduce, hero cords, flow dashes, halos,
-	// hubs, output nodes, and the check mark all have animation: none and
-	// opacity: 1 (final state, no entrance transition).
-	const styles = await page.evaluate(() => {
-		const pick = (sel: string) => {
-			const el = document.querySelector(sel);
-			if (!el) return null;
-			const cs = getComputedStyle(el);
-			return { animationName: cs.animationName, opacity: cs.opacity };
-		};
-		return {
-			cord: pick(".hero-cord"),
-			flow: pick(".hero-flow"),
-			halo: pick(".hero-halo"),
-			hub: pick(".hero-hub"),
-			out: pick(".hero-out"),
-			check: pick(".hero-check"),
-		};
-	});
-
-	for (const [key, val] of Object.entries(styles)) {
-		expect(val, `${key} should exist`).not.toBeNull();
-		expect(val!.animationName, `${key} animation disabled`).toBe("none");
-		expect(val!.opacity, `${key} fully visible`).toBe("1");
-	}
-
-	// Flow dashes and halos are display:none under reduced motion.
-	const hidden = await page.evaluate(() => {
-		const flow = document.querySelector(".hero-flow");
-		const halo = document.querySelector(".hero-halo");
-		return {
-			flowDisplay: flow ? getComputedStyle(flow).display : null,
-			haloDisplay: halo ? getComputedStyle(halo).display : null,
-		};
-	});
-	expect(hidden.flowDisplay).toBe("none");
-	expect(hidden.haloDisplay).toBe("none");
+	expect(await page.evaluate(() => document.getAnimations().length)).toBe(0);
 
 	// The page is still fully functional: form renders and is submittable.
 	await expect(page.getByLabel("Email")).toBeVisible();

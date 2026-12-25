@@ -102,7 +102,7 @@ export function NotificationsBell() {
 										</a>
 									</div>
 									{n.fix && n.fix.length > 0 && (
-										<div className="mt-1 rounded border border-[var(--line)] bg-[var(--bg)] px-2 py-1 font-mono text-[10px] text-[var(--dim)]">
+										<div className="mt-1 rounded border border-[var(--line)] bg-[var(--bg)] px-2 py-1 font-mono text-xs text-[var(--dim)]">
 											{n.fix.map((f, i) => (
 												<div key={i} className="truncate" title={f}>
 													{f}
@@ -112,7 +112,7 @@ export function NotificationsBell() {
 									)}
 									<div className="ns">
 										{n.sub}
-										{n.sub ? " · " : ""}
+										{n.sub ? ", " : ""}
 										{relTime(n.created_at)}
 									</div>
 								</div>

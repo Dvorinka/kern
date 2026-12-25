@@ -8,6 +8,7 @@ blob-data/
 .env.local
 node_modules/
 dist/
+dist-demo/
 .DS_Store
 coverage/
 .cache/

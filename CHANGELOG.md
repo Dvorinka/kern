@@ -5,6 +5,26 @@ versions follow [SemVer](https://semver.org/) — minor bumps for features, patc
 
 ## [Unreleased]
 
+### Changed
+
+- Redesigned the web console. The overview leads with run history: one row per
+  project, one cell per run and one segment per job, shaded by kind of job.
+  Blue, red and amber are reserved for running, failed and awaiting approval.
+  Runs are grouped by push, runners show a slot per job, and the run page has a
+  full-width timeline above the log. Every page shares one set of controls, new
+  light and dark themes with a dark navigation, and self-hosted IBM Plex Sans
+  and JetBrains Mono. The logo, routes and API are unchanged.
+
+### Added
+
+- `pnpm demo` in `apps/web` runs the console on sample data without an API, and
+  `pnpm demo:build` writes it to a single HTML file.
+
+### Removed
+
+- The runner slot matrix, runner inspector panel and per-runner CPU sparkline;
+  the rack rows show the same jobs and load.
+
 ### Fixed
 
 - Self-update rollouts can start on online claim-gate-paused runners (for

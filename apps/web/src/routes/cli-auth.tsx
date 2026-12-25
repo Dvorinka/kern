@@ -4,7 +4,7 @@ import { Link, Navigate, useSearchParams } from "react-router-dom";
 import { Check, ShieldCheck, Terminal, X } from "lucide-react";
 import { client, unwrap } from "../lib/client";
 import { useAuth } from "../lib/auth";
-import { FanMark } from "../components/layout";
+import { Mark } from "../components/fan/marks";
 import { Button, Input, Spinner } from "../components/ui";
 
 function formatCode(raw: string): string {
@@ -83,7 +83,7 @@ export function CliAuthPage() {
 		<div className="console-bg flex min-h-screen flex-col items-center justify-center px-4 py-12">
 			<Link to="/" className="brand mb-8 no-underline">
 				<span className="tile">
-					<FanMark />
+					<Mark size={20} />
 				</span>
 				<span>KERN</span>
 			</Link>
@@ -181,14 +181,14 @@ export function CliAuthPage() {
 				) : (
 					<div className="space-y-4">
 						<div className="rounded-xl border border-[var(--line)] bg-[var(--raise2)] px-4 py-3 text-center">
-							<div className="text-[10px] font-semibold uppercase tracking-widest text-[var(--faint)]">
+							<div className="text-xs font-semibold uppercase tracking-widest text-[var(--faint)]">
 								Verification code
 							</div>
 							<div className="mt-1 font-mono text-2xl font-extrabold tracking-[0.22em] text-[var(--ink)]">
 								{data.user_code}
 							</div>
 							{data.hostname && (
-								<div className="mt-1 text-[11px] text-[var(--faint)]">
+								<div className="mt-1 text-xs text-[var(--faint)]">
 									Requested from{" "}
 									<span className="font-mono text-[var(--dim)]">{data.hostname}</span>
 								</div>
@@ -197,7 +197,7 @@ export function CliAuthPage() {
 
 						<div className="space-y-2.5">
 							<label className="block">
-								<span className="mb-1 block text-[11px] font-medium text-[var(--dim)]">
+								<span className="mb-1 block text-xs font-medium text-[var(--dim)]">
 									Token label
 								</span>
 								<Input
@@ -208,7 +208,7 @@ export function CliAuthPage() {
 								/>
 							</label>
 							<label className="block">
-								<span className="mb-1 block text-[11px] font-medium text-[var(--dim)]">
+								<span className="mb-1 block text-xs font-medium text-[var(--dim)]">
 									Token expiration
 								</span>
 								<select
@@ -224,7 +224,7 @@ export function CliAuthPage() {
 							</label>
 						</div>
 
-						<div className="flex items-start gap-2 text-[11px] text-[var(--faint)]">
+						<div className="flex items-start gap-2 text-xs text-[var(--faint)]">
 							<ShieldCheck size={14} className="mt-0.5 shrink-0 text-[var(--dim)]" />
 							<span>
 								Confirm the code above matches your terminal before authorizing. You can revoke this

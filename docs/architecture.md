@@ -178,7 +178,7 @@ count stays in the jobs table — the payload field only corroborates it.
   PR and ad-hoc `kern exec` YAML from `LatestWorkflowVersion`, cron schedules,
   and runner prime runs.
 - **Dashboard (`apps/web`):** React 19 + Vite 8 + Tailwind v4 + TanStack
-  Query SPA adopting the unified Fan console design across 15 routes.
+  Query SPA with one console design across 15 routes.
 - **Observability:** `zap` JSON logs, Prometheus `/api/v1/metrics` (behind
   auth), opt-in Sentry/Rustrak error reporting (`SENTRY_DSN`), and opt-in
   OTLP/HTTP tracing (`OTEL_EXPORTER_OTLP_ENDPOINT`), plus per-job phase timing

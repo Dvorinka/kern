@@ -36,6 +36,11 @@ export function isFanActive(s: FanState): boolean {
 	return s === "live" || s === "queued";
 }
 
+// nodeState picks the status mark for a job; blocked and skipped jobs have no
+// mark of their own.
+export const nodeState = (s: FanJobState): FanState =>
+	s === "blocked" ? "queued" : s === "skipped" ? "cancelled" : s;
+
 export function jobFanState(job: Job): FanJobState {
 	if (job.status === "in_progress") return "live";
 	if (job.status === "waiting_approval") return "approval";
@@ -73,12 +78,6 @@ export function pushFanState(push: PushGroup): FanState {
 		if (STATE_PRIORITY[s] > STATE_PRIORITY[best]) best = s;
 	}
 	return best;
-}
-
-export function projectHue(slug: string): 1 | 2 | 3 | 4 {
-	let h = 0;
-	for (let i = 0; i < slug.length; i++) h = (h * 31 + slug.charCodeAt(i)) >>> 0;
-	return ((h % 4) + 1) as 1 | 2 | 3 | 4;
 }
 
 export function groupRunsByPush(runs: Run[], jobsByRun?: Map<string, Job[]>): PushGroup[] {

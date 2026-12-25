@@ -392,7 +392,7 @@ export function LogView({
 					<span style={{ color: "#777" }}>finished</span>
 				)}
 				<span style={{ color: "#555" }}>
-					{parsed.length} lines{counts.err ? ` · ${counts.err} errors` : ""}
+					{parsed.length} lines{counts.err ? `, ${counts.err} errors` : ""}
 				</span>
 				<span
 					className="r"
@@ -542,13 +542,13 @@ export function LogView({
 			>
 				{parsed.length === 0 && !err && (
 					<div className="l">
-						<span className="lnum">·</span>
+						<span className="lnum" />
 						<span className="lm">No log output yet.</span>
 					</div>
 				)}
 				{parsed.length > 0 && shown.length === 0 && (
 					<div className="l">
-						<span className="lnum">·</span>
+						<span className="lnum" />
 						<span className="lm">No lines match.</span>
 					</div>
 				)}

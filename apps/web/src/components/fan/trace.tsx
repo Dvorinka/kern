@@ -1,11 +1,11 @@
 import { useMemo, useState, type MouseEvent } from "react";
 import { inferJobKind, jobFanState, fmtSecs } from "../../lib/fan-adapter";
 import type { Job, Run } from "../../lib/types";
-import { texture, useWidth } from "./marks";
+import { useWidth } from "./marks";
 
 const LANE = 58;
 const TOP = 40;
-const BAR = 26;
+const BAR = 32;
 
 const tickStep = (total: number, marks: number) =>
 	[10, 15, 30, 60, 120, 300, 600, 1200].find((s) => total / s <= marks) ?? 1800;
@@ -169,22 +169,6 @@ export function FanTrace({
 			>
 				{W > 0 && (
 					<svg width={W} height={H} aria-hidden="true">
-						<defs>
-							{jobs.map((j, i) => {
-								const b = bounds.get(j.id)!;
-								return (
-									<clipPath key={j.id} id={`clip-job-${j.id}`}>
-										<rect
-											x={x(b.a)}
-											y={y(i) - BAR / 2}
-											width={Math.max(BAR, x(b.b) - x(b.a))}
-											height={BAR}
-											rx={BAR / 2}
-										/>
-									</clipPath>
-								);
-							})}
-						</defs>
 						{Array.from({ length: Math.floor(total / 1000 / step) + 1 }, (_, i) => i * step).map(
 							(s) => (
 								<g key={s} className="grid">
@@ -242,7 +226,6 @@ export function FanTrace({
 							const b = bounds.get(j.id)!;
 							const st = jobFanState(j);
 							const top = y(i) - BAR / 2;
-							const w = Math.max(BAR, x(b.b) - x(b.a));
 							const waitLine = j.started_at && b.q < b.a;
 							if (!j.started_at) {
 								return (
@@ -253,65 +236,21 @@ export function FanTrace({
 										y={top + 4}
 										width={Math.max(BAR, x(b.b) - x(b.q))}
 										height={BAR - 8}
-										rx={(BAR - 8) / 2}
+										rx="3"
 									/>
 								);
 							}
-							const tone = st === "failed" ? "stage-fail" : st === "live" ? "stage-live" : "stage";
-							const kind = inferJobKind(j.job_key, j.name);
 							return (
-								<g key={j.id} className={`bar ${st} ${j.id === selectedJob.id ? "sel" : ""}`}>
-									{waitLine && (
-										<line className="queue-cord" x1={x(b.q)} x2={x(b.a)} y1={y(i)} y2={y(i)} />
-									)}
-									{j.id === selectedJob.id && (
-										<rect
-											className="ring"
-											x={x(b.a) - 5}
-											y={top - 5}
-											width={w + 10}
-											height={BAR + 10}
-											rx={BAR / 2 + 5}
-										/>
-									)}
-									<g clipPath={`url(#clip-job-${j.id})`}>
-										<rect
-											x={x(b.a)}
-											y={top}
-											width={w}
-											height={BAR}
-											style={{ fill: texture(kind, tone) }}
-										/>
-										{(j.steps ?? []).slice(1).map((s) => {
-											if (!s.started_at) return null;
-											const sx = x(Date.parse(s.started_at));
-											return sx > x(b.a) + 3 && sx < x(b.b) - 3 ? (
-												<rect
-													key={s.id}
-													className="kern"
-													x={sx - 1}
-													y={top}
-													width="2"
-													height={BAR}
-												/>
-											) : null;
-										})}
-									</g>
-									<rect
-										className="edge"
-										x={x(b.a) + 1}
-										y={top + 1}
-										width={w - 2}
-										height={BAR - 2}
-										rx={BAR / 2 - 1}
+								waitLine && (
+									<line
+										key={j.id}
+										className="queue-cord"
+										x1={x(b.q)}
+										x2={x(b.a)}
+										y1={y(i)}
+										y2={y(i)}
 									/>
-									{st === "failed" && (
-										<g className="cross">
-											<circle cx={x(b.a) + w - 2} cy={y(i)} r="12" />
-											<path d={`M${x(b.a) + w - 6} ${y(i) - 4}l8 8m0 -8l-8 8`} />
-										</g>
-									)}
-								</g>
+								)
 							);
 						})}
 						{live && <line className="nowline" x1={x(now)} x2={x(now)} y1={TOP - 6} y2={H - 8} />}
@@ -347,6 +286,26 @@ export function FanTrace({
 									{j.started_at ? fmtSecs(b.dur) : ""}
 								</span>
 							)}
+							{W > 0 && j.started_at && (
+								<span
+									className={`tbar ${st}${j.id === selectedJob.id ? " sel" : ""}`}
+									style={{
+										left: x(b.a),
+										top: y(i) - BAR / 2,
+										width: Math.max(6, x(b.b) - x(b.a)),
+										height: BAR,
+									}}
+								>
+									<i className={`strip ${inferJobKind(j.job_key, j.name)} ${st}`} />
+									{(j.steps ?? []).slice(1).map((s) => {
+										if (!s.started_at) return null;
+										const sx = x(Date.parse(s.started_at)) - x(b.a);
+										return sx > 3 && sx < x(b.b) - x(b.a) - 3 ? (
+											<em key={s.id} style={{ left: sx - 1 }} />
+										) : null;
+									})}
+								</span>
+							)}
 						</div>
 					);
 				})}
@@ -360,7 +319,7 @@ export function FanTrace({
 					>
 						<b>{clock((at - t0) / 1000)}</b>
 						{under.name}
-						{underStep ? ` / ${underStep.name}` : under.started_at ? "" : " / waiting"}
+						{underStep ? `, ${underStep.name}` : under.started_at ? "" : ", waiting"}
 					</div>
 				)}
 			</div>

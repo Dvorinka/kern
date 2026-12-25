@@ -2,13 +2,12 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useMemo, useState, type FormEvent } from "react";
 import { Link, useNavigate, useOutletContext, useParams, useSearchParams } from "react-router-dom";
 import {
-	ArrowUpRight,
 	FolderGit2,
 	GitBranch,
-	Pause,
 	Play,
 	Plus,
 	RefreshCw,
+	Search,
 	SlidersHorizontal,
 } from "lucide-react";
 import { ADMIN_ONLY_TITLE, WRITE_ONLY_TITLE } from "../lib/access";
@@ -18,6 +17,7 @@ import { connectGitHubApp } from "../lib/github";
 import type {
 	Invite,
 	InviteCreateResponse,
+	Job,
 	Project,
 	ProjectSummary,
 	ProjectSettingsWrite,
@@ -26,24 +26,22 @@ import type {
 } from "../lib/types";
 import { CopyButton, Dialog } from "../components/fan/dialog";
 import type { ShellContext } from "../components/layout";
+import { useRunDetails } from "../components/fingerprint";
+import { ProjectTile, RunGlyph, STATE_WORD, StateNode } from "../components/fan/marks";
+import { LedgerPush } from "../components/runs/ledger";
+import { RunStrip } from "../components/runs/run-strip";
+import { groupRunsByPush, runFanState, type FanState } from "../lib/fan-adapter";
 import {
-	BigGlyph,
-	KindLegend,
-	ProjectTile,
-	RunGlyph,
-	STATE_WORD,
-	StateNode,
-} from "../components/fan/marks";
-import {
-	fmtSecs,
-	groupRunsByPush,
-	pushFanState,
-	runElapsedSeconds,
-	runFanState,
-	type FanState,
-} from "../lib/fan-adapter";
-import { Button, Card, CardHeader, EmptyState, Input, KV, Spinner } from "../components/ui";
-import { refName, relTime, seconds, shortSha } from "../lib/format";
+	Button,
+	Card,
+	CardHeader,
+	EmptyState,
+	Input,
+	KV,
+	PageHeader,
+	Spinner,
+} from "../components/ui";
+import { relTime, seconds } from "../lib/format";
 
 type PortfolioFilter = "all" | "active" | "broken" | "quiet";
 type PortfolioSort = "activity" | "pass_rate" | "name" | "runs";
@@ -203,7 +201,7 @@ export function InvitesCard({ slug }: { slug: string }) {
 					{create.isPending ? "Creating..." : "Create invite"}
 				</Button>
 			</form>
-			<p className="px-4 pt-2 text-[11px] text-[var(--faint)]">
+			<p className="px-4 pt-2 text-xs text-[var(--faint)]">
 				Omit GitHub login with a PR number to invite that PR author. Contributor invites need a PR;
 				maintainer invites need the admin role and admin token scope. The secret lives only in the
 				one-time link fragment.
@@ -315,12 +313,11 @@ export function ProjectsPage() {
 	const nav = useNavigate();
 	const qc = useQueryClient();
 	const { canAdmin, canWrite } = useAuth();
-	const { openRun, paused, togglePlayback, pollMs } = useOutletContext<ShellContext>();
+	const { openRun, pollMs } = useOutletContext<ShellContext>();
 	const [creating, setCreating] = useState(false);
 	const [filter, setFilter] = useState<PortfolioFilter>("all");
 	const [sort, setSort] = useState<PortfolioSort>("activity");
 	const [search, setSearch] = useState("");
-	const [pickedSlug, setPickedSlug] = useState<string | null>(null);
 	const [syncingSlug, setSyncingSlug] = useState<string | null>(null);
 
 	const { data, isLoading } = useQuery({
@@ -367,37 +364,6 @@ export function ProjectsPage() {
 	const projects = useMemo(() => data?.projects ?? [], [data]);
 	const summaries = useMemo(() => data?.summaries ?? {}, [data]);
 
-	const totals = useMemo(() => {
-		let runs = 0;
-		let workflows = 0;
-		let done = 0;
-		let ok = 0;
-		let active = 0;
-		let broken = 0;
-		for (const p of projects) {
-			const s = summaries[p.slug];
-			if (!s) continue;
-			runs += s.total_runs;
-			workflows += s.workflow_count;
-			done += s.completed_runs;
-			ok += s.success_runs;
-			active += s.active_runs;
-			if (projectHealthState(s) === "failed") broken++;
-		}
-		const rate = done > 0 ? Math.round((ok / done) * 100) : null;
-		return { runs, workflows, rate, active, broken };
-	}, [projects, summaries]);
-
-	const orderedForStrip = useMemo(() => {
-		return [...projects].sort(
-			(a, b) => projectLastAt(b, summaries[b.slug]) - projectLastAt(a, summaries[a.slug]),
-		);
-	}, [projects, summaries]);
-
-	const selectedProject =
-		orderedForStrip.find((p) => p.slug === pickedSlug) ?? orderedForStrip[0] ?? null;
-	const selectedSummary = selectedProject ? summaries[selectedProject.slug] : undefined;
-
 	const visible = useMemo(() => {
 		const needle = search.trim().toLowerCase();
 		const list = projects.filter((p) => {
@@ -427,56 +393,18 @@ export function ProjectsPage() {
 		});
 	}, [projects, summaries, filter, sort, search]);
 
-	const moveSelection = (dir: -1 | 1) => {
-		if (!orderedForStrip.length || !selectedProject) return;
-		const i = orderedForStrip.findIndex((p) => p.slug === selectedProject.slug);
-		const next = orderedForStrip[(i + dir + orderedForStrip.length) % orderedForStrip.length];
-		if (next) setPickedSlug(next.slug);
-	};
-
-	const maxRuns = Math.max(1, ...orderedForStrip.map((p) => summaries[p.slug]?.total_runs ?? 0));
-
-	const headline =
-		projects.length === 0
-			? "No projects yet."
-			: totals.broken > 0
-				? `${totals.broken} of ${projects.length} project${projects.length === 1 ? "" : "s"} need attention`
-				: totals.rate != null
-					? `${projects.length} project${projects.length === 1 ? "" : "s"}, ${totals.rate}% passing`
-					: `${projects.length} project${projects.length === 1 ? "" : "s"} wired`;
-
 	return (
 		<div className="fan-page">
-			<section className="portfolio-shell" aria-label="Projects overview">
-				<header className="portfolio-heading">
-					<div>
-						<h1 className="big">{headline}</h1>
-						<p>
-							{totals.workflows} workflow{totals.workflows === 1 ? "" : "s"} across {totals.runs}{" "}
-							recorded run{totals.runs === 1 ? "" : "s"}
-							{totals.active > 0 ? ` - ${totals.active} active right now` : ""}
-						</p>
-					</div>
-					<div className="acts">
+			<PageHeader
+				title="Projects"
+				actions={
+					<>
 						<button
 							type="button"
-							className={paused ? "stage-live-btn paused" : "stage-live-btn"}
-							onClick={togglePlayback}
-						>
-							<i aria-hidden="true" />
-							{paused ? (
-								<Play size={13} aria-hidden="true" />
-							) : (
-								<Pause size={13} aria-hidden="true" />
-							)}
-							{paused ? "Resume" : "Pause"}
-						</button>
-						<button
-							type="button"
-							className="btn stage-btn"
+							className="btn"
 							onClick={() => connect.mutate()}
 							disabled={connect.isPending || !canAdmin}
-							title={!canAdmin ? ADMIN_ONLY_TITLE : "Connect a GitHub App"}
+							title={!canAdmin ? ADMIN_ONLY_TITLE : undefined}
 						>
 							{connect.isPending ? "Connecting..." : "Connect GitHub"}
 						</button>
@@ -485,195 +413,19 @@ export function ProjectsPage() {
 							className="btn solid"
 							onClick={() => setCreating((c) => !c)}
 							disabled={!canAdmin}
-							title={!canAdmin ? ADMIN_ONLY_TITLE : "Create a project"}
+							title={!canAdmin ? ADMIN_ONLY_TITLE : undefined}
 						>
-							<Plus size={14} aria-hidden="true" />
+							<Plus size={15} aria-hidden="true" />
 							New project
 						</button>
-					</div>
-				</header>
-
-				{selectedProject && (
-					<div className="portfolio-stage">
-						<div className="portfolio-strip-pane">
-							<div className="portfolio-strip-head">
-								<b>Portfolio health strip</b>
-								<span>Select a bar or use arrow keys</span>
-							</div>
-							<div
-								className="portfolio-bars"
-								role="group"
-								aria-label="Inspect a project"
-								onKeyDown={(e) => {
-									if (e.key === "ArrowLeft") {
-										e.preventDefault();
-										moveSelection(-1);
-									} else if (e.key === "ArrowRight") {
-										e.preventDefault();
-										moveSelection(1);
-									}
-								}}
-							>
-								{orderedForStrip.slice(0, 18).map((p) => {
-									const s = summaries[p.slug];
-									const st = projectHealthState(s);
-									const total = s?.total_runs ?? 0;
-									const pct = total > 0 ? Math.max(18, Math.round((total / maxRuns) * 100)) : 12;
-									const ok = s?.success_runs ?? 0;
-									const fail = s?.failed_runs ?? 0;
-									const active = s?.active_runs ?? 0;
-									const isSel = selectedProject.slug === p.slug;
-									return (
-										<button
-											key={p.id}
-											type="button"
-											className={isSel ? "pf-bar on" : "pf-bar"}
-											aria-pressed={isSel}
-											title={`${p.name} - ${total} runs`}
-											onClick={() => setPickedSlug(p.slug)}
-											onMouseEnter={() => setPickedSlug(p.slug)}
-										>
-											<span className="pf-bar-col" style={{ height: `${pct}%` }} aria-hidden="true">
-												{total === 0 ? (
-													<i className="quiet" style={{ flexGrow: 1 }} />
-												) : (
-													<>
-														{fail > 0 && <i className="failed" style={{ flexGrow: fail }} />}
-														{active > 0 && <i className="live" style={{ flexGrow: active }} />}
-														{ok > 0 && <i className="done" style={{ flexGrow: ok }} />}
-													</>
-												)}
-											</span>
-											<StateNode state={st} size={13} decorative />
-											<span className="pf-bar-lbl" title={p.slug}>
-												{p.slug}
-											</span>
-										</button>
-									);
-								})}
-							</div>
-							<div className="portfolio-legend">
-								<KindLegend tone="stage" />
-							</div>
-						</div>
-
-						<div className="portfolio-inspector">
-							<div className="pinsp-head">
-								<ProjectTile
-									slug={selectedProject.slug}
-									size={40}
-									iconPath={selectedSummary?.icon_path}
-									repoFullName={selectedProject.repo_full_name}
-									defaultBranch={selectedProject.default_branch}
-									localPath={selectedProject.local_path}
-								/>
-								<div className="pinsp-id">
-									<div className="pinsp-title">
-										<h2>{selectedProject.name}</h2>
-										<StateNode state={projectHealthState(selectedSummary)} size={16} />
-									</div>
-									<p>
-										{selectedProject.repo_full_name ||
-											selectedProject.local_path ||
-											selectedProject.repo_url ||
-											selectedProject.slug}
-									</p>
-								</div>
-								<span className="pinsp-rate">
-									{projectPassRate(selectedSummary) != null
-										? `${projectPassRate(selectedSummary)}%`
-										: "--"}
-									<small>pass rate</small>
-								</span>
-							</div>
-
-							<div className="pinsp-meta">
-								<span>
-									<GitBranch size={12} aria-hidden="true" />
-									{selectedProject.default_branch || "main"}
-								</span>
-								<span>{selectedSummary?.workflow_count ?? 0} workflows</span>
-								<span>{selectedSummary?.total_runs ?? 0} runs</span>
-								{selectedSummary?.recent_runs[0] && (
-									<span>last {relTime(selectedSummary.recent_runs[0].created_at)}</span>
-								)}
-							</div>
-
-							{selectedSummary?.main_run && (
-								<div className="pinsp-commit">
-									<Link to={`/runs/${selectedSummary.main_run.id}`}>
-										{selectedSummary.main_run.commit_message?.split("\n")[0] ||
-											selectedSummary.main_run.workflow_name}
-									</Link>
-									<span>
-										{refName(selectedSummary.main_run.ref)} -{" "}
-										{shortSha(selectedSummary.main_run.sha)}
-									</span>
-								</div>
-							)}
-
-							<div className="pinsp-glyph">
-								{selectedSummary?.main_jobs && selectedSummary.main_jobs.length > 0 ? (
-									<BigGlyph
-										jobs={selectedSummary.main_jobs}
-										tone="stage"
-										onSelectJob={(job) => {
-											if (!selectedSummary.main_run) return;
-											nav(
-												`/runs/${selectedSummary.main_run.id}?job=${encodeURIComponent(job.key)}`,
-											);
-										}}
-									/>
-								) : (
-									<p className="pinsp-empty">
-										No workflow topology recorded yet. Sync or trigger a run to draw it here.
-									</p>
-								)}
-							</div>
-
-							<div className="acts">
-								<button
-									type="button"
-									className="btn solid"
-									onClick={() => nav(`/projects/${selectedProject.slug}`)}
-								>
-									Open project
-									<ArrowUpRight size={14} aria-hidden="true" />
-								</button>
-								<button
-									type="button"
-									className="btn stage-btn"
-									disabled={syncingSlug === selectedProject.slug || !canWrite}
-									title={!canWrite ? WRITE_ONLY_TITLE : "Sync workflows"}
-									onClick={() => syncProject.mutate(selectedProject.slug)}
-								>
-									<RefreshCw
-										size={13}
-										className={syncingSlug === selectedProject.slug ? "animate-spin" : ""}
-										aria-hidden="true"
-									/>
-									Sync workflows
-								</button>
-								<button
-									type="button"
-									className="btn stage-btn"
-									onClick={() => openRun(selectedProject.slug)}
-									disabled={!canWrite}
-									title={!canWrite ? WRITE_ONLY_TITLE : "Run a workflow"}
-								>
-									<Play size={13} aria-hidden="true" />
-									Run workflow
-								</button>
-							</div>
-						</div>
-					</div>
-				)}
-			</section>
+					</>
+				}
+			/>
 
 			{creating && canAdmin && (
 				<section className="sheet create-sheet" aria-label="Create project">
 					<header className="sheethead">
-						<h2>Wire a new repository</h2>
+						<h2>Add a repository</h2>
 						<button type="button" className="btn" onClick={() => setCreating(false)}>
 							Cancel
 						</button>
@@ -711,7 +463,7 @@ export function ProjectsPage() {
 				</section>
 			) : (
 				<>
-					<div className="filters portfolio-filters">
+					<div className="filters">
 						<div className="seg" role="tablist" aria-label="Filter projects">
 							{(
 								[
@@ -743,12 +495,15 @@ export function ProjectsPage() {
 							<option value="name">Name</option>
 							<option value="runs">Most runs</option>
 						</select>
-						<input
-							className="find"
-							placeholder="Search projects, repos, branches..."
-							value={search}
-							onChange={(e) => setSearch(e.target.value)}
-						/>
+						<label className="find">
+							<Search size={15} aria-hidden="true" />
+							<input
+								aria-label="Search projects"
+								placeholder="Search projects, repos, branches..."
+								value={search}
+								onChange={(e) => setSearch(e.target.value)}
+							/>
+						</label>
 					</div>
 
 					{visible.length === 0 ? (
@@ -791,16 +546,16 @@ function ProjectCard({
 	onRun: () => void;
 	canWrite: boolean;
 }) {
-	const nav = useNavigate();
-	const [hoverRun, setHoverRun] = useState<Run | null>(null);
 	const state = projectHealthState(summary);
 	const rate = projectPassRate(summary);
-	const recent = summary?.recent_runs.slice(0, 10) ?? [];
-	const mainRun = summary?.main_run ?? recent[0] ?? null;
+	const mainRun = summary?.main_run ?? null;
+	// Oldest first, so the newest run sits at the right like on the overview.
+	const recent = summary?.recent_runs.slice(0, 10).reverse() ?? [];
+	const latest = mainRun ?? recent[recent.length - 1];
 
 	return (
-		<article className={state === "failed" ? "pcard-fan is-failed" : "pcard-fan"}>
-			<header className="pcard-head">
+		<article className="pcard-fan">
+			<div className="pcard-head">
 				<ProjectTile
 					slug={project.slug}
 					size={36}
@@ -813,89 +568,39 @@ function ProjectCard({
 					<Link to={`/projects/${project.slug}`} className="pcard-name">
 						{project.name}
 					</Link>
-					<small>{project.repo_full_name || project.local_path || project.default_branch}</small>
+					<small>{project.repo_full_name || project.local_path || project.slug}</small>
 				</div>
-				<StateNode state={state} size={18} />
-			</header>
-
-			<div className="pcard-kpis">
-				<span
-					className={
-						rate != null && rate < 50 ? "bad" : rate != null && rate < 80 ? "warn" : undefined
-					}
-				>
-					{rate != null ? `${rate}% ok` : "no history"}
-				</span>
-				<span>
-					{summary?.workflow_count ?? 0} workflow{(summary?.workflow_count ?? 0) === 1 ? "" : "s"}
-				</span>
-				<span>{summary?.total_runs ?? 0} runs</span>
 			</div>
 
-			<div className="pcard-glyph" onClick={() => nav(`/projects/${project.slug}`)}>
-				{summary?.main_jobs && summary.main_jobs.length > 0 ? (
-					<BigGlyph
-						jobs={summary.main_jobs}
-						tone="paper"
-						onSelectJob={(job) => {
-							if (!mainRun) return;
-							nav(`/runs/${mainRun.id}?job=${encodeURIComponent(job.key)}`);
-						}}
-					/>
-				) : (
-					<p className="pcard-empty">
-						{mainRun
-							? mainRun.commit_message?.split("\n")[0] || mainRun.workflow_name
-							: "No runs recorded yet"}
-					</p>
-				)}
-			</div>
+			{latest ? (
+				<Link to={`/runs/${latest.id}`} className="pcard-latest">
+					<span className="pcard-ribbon">
+						<RunStrip run={latest} jobs={mainRun ? (summary?.main_jobs ?? []) : undefined} />
+					</span>
+					<span className={`pcard-state ${state}`}>
+						<StateNode state={state} size={16} decorative />
+						<b>{latest.commit_message?.split("\n")[0] || latest.workflow_name}</b>
+						<time>{relTime(latest.created_at)}</time>
+					</span>
+				</Link>
+			) : (
+				<p className="pcard-empty">
+					No runs yet. Sync the workflows, then push or run one to see it here.
+				</p>
+			)}
 
-			<div
-				className="pcard-history"
-				onMouseLeave={() => setHoverRun(null)}
-				aria-label="Recent run history"
-			>
-				<div className="pcard-beads">
-					{recent.length === 0 ? (
-						<span className="pcard-hist-empty">waiting for first push</span>
-					) : (
-						recent.map((r) => {
-							const st = runFanState(r);
-							return (
-								<button
-									key={r.id}
-									type="button"
-									className={`rbead ${st}`}
-									aria-label={`${r.workflow_name} #${r.run_number}: ${STATE_WORD[st]}`}
-									onMouseEnter={() => setHoverRun(r)}
-									onFocus={() => setHoverRun(r)}
-									onClick={() => nav(`/runs/${r.id}`)}
-								/>
-							);
-						})
-					)}
-				</div>
-				<div className="pcard-preview">
-					{hoverRun ? (
-						<>
-							<b>#{hoverRun.run_number}</b>
-							<span>{hoverRun.workflow_name}</span>
-							<span className={`st-${runFanState(hoverRun)}`}>
-								{STATE_WORD[runFanState(hoverRun)]}
-							</span>
-							<time>{relTime(hoverRun.created_at)}</time>
-						</>
-					) : mainRun ? (
-						<>
-							<span>{refName(mainRun.ref)}</span>
-							<span>{shortSha(mainRun.sha)}</span>
-							<time>{relTime(mainRun.created_at)}</time>
-						</>
-					) : (
-						<span>branch {project.default_branch || "main"}</span>
-					)}
-				</div>
+			<div className="pcard-history" role="group" aria-label="Recent runs">
+				{recent.map((r) => (
+					<Link
+						key={r.id}
+						to={`/runs/${r.id}`}
+						title={`${r.workflow_name} #${r.run_number}, ${STATE_WORD[runFanState(r)].toLowerCase()}, ${relTime(r.created_at)}`}
+						aria-label={`${r.workflow_name} #${r.run_number}: ${STATE_WORD[runFanState(r)]}`}
+					>
+						<RunStrip run={r} />
+					</Link>
+				))}
+				{rate != null && <span>{rate}% passing</span>}
 			</div>
 
 			<footer className="pcard-acts">
@@ -903,10 +608,10 @@ function ProjectCard({
 					type="button"
 					className="btn"
 					disabled={syncing || !canWrite}
-					title={!canWrite ? WRITE_ONLY_TITLE : "Sync workflows"}
+					title={!canWrite ? WRITE_ONLY_TITLE : "Read the workflow files again"}
 					onClick={onSync}
 				>
-					<RefreshCw size={12} className={syncing ? "animate-spin" : ""} aria-hidden="true" />
+					<RefreshCw size={13} className={syncing ? "animate-spin" : ""} aria-hidden="true" />
 					Sync
 				</button>
 				<button
@@ -914,12 +619,12 @@ function ProjectCard({
 					className="btn"
 					onClick={onRun}
 					disabled={!canWrite}
-					title={!canWrite ? WRITE_ONLY_TITLE : "Run a workflow"}
+					title={!canWrite ? WRITE_ONLY_TITLE : undefined}
 				>
-					<Play size={12} aria-hidden="true" />
+					<Play size={13} aria-hidden="true" />
 					Run
 				</button>
-				<Link to={`/projects/${project.slug}`} className="btn solid">
+				<Link to={`/projects/${project.slug}`} className="btn">
 					Open
 				</Link>
 			</footer>
@@ -1121,7 +826,17 @@ export function ProjectDetailPage() {
 	});
 
 	const runs = useMemo(() => runsData?.runs ?? [], [runsData]);
-	const pushes = useMemo(() => groupRunsByPush(runs), [runs]);
+	const detailRuns = useMemo(() => runs.slice(0, 24), [runs]);
+	const details = useRunDetails(detailRuns);
+	const pushes = useMemo(() => {
+		const jobs = new Map<string, Job[]>();
+		detailRuns.forEach((r, i) => {
+			const list = details[i]?.data?.jobs;
+			if (list) jobs.set(r.id, list);
+		});
+		return groupRunsByPush(runs, jobs);
+	}, [runs, detailRuns, details]);
+	const jobsOf = (id: string) => details[detailRuns.findIndex((r) => r.id === id)]?.data?.jobs;
 	const counts = runsData?.counts;
 	const latestByWf = useMemo(() => {
 		const m = new Map<string, Run>();
@@ -1165,48 +880,42 @@ export function ProjectDetailPage() {
 				All projects
 			</Link>
 
-			<section className="project-hero-shell">
-				<header className="project-hero-head">
-					<div className="project-hero-id">
-						<ProjectTile
-							slug={project.slug}
-							size={48}
-							iconPath={psettings?.icon_path}
-							repoFullName={project.repo_full_name}
-							defaultBranch={project.default_branch}
-							localPath={project.local_path}
-						/>
-						<div>
-							<h1>{project.name}</h1>
-							<p>
-								{project.repo_url ? (
-									<a href={project.repo_url} target="_blank" rel="noreferrer">
-										{project.repo_full_name || project.repo_url}
-									</a>
-								) : (
-									project.repo_full_name || project.local_path || project.slug
-								)}{" "}
-								- <span className="mono">{project.default_branch || "main"}</span> -{" "}
-								{project.provider}
-							</p>
-						</div>
+			<header className="phero">
+				<div className="phero-id">
+					<ProjectTile
+						slug={project.slug}
+						size={48}
+						iconPath={psettings?.icon_path}
+						repoFullName={project.repo_full_name}
+						defaultBranch={project.default_branch}
+						localPath={project.local_path}
+					/>
+					<div>
+						<h1>{project.name}</h1>
+						<p>
+							{project.repo_url ? (
+								<a href={project.repo_url} target="_blank" rel="noreferrer">
+									{project.repo_full_name || project.repo_url}
+								</a>
+							) : (
+								<span>{project.repo_full_name || project.local_path || project.slug}</span>
+							)}
+							<span className="branch">
+								<GitBranch size={14} aria-hidden="true" />
+								{project.default_branch || "main"}
+							</span>
+						</p>
 					</div>
 					<div className="acts">
-						<Link
-							to={`/runs?project=${encodeURIComponent(project.slug)}`}
-							className="btn stage-btn"
-						>
-							Runs
-						</Link>
 						<button
 							type="button"
-							className="btn stage-btn"
+							className="btn"
 							onClick={() => sync.mutate()}
 							disabled={sync.isPending || !canWrite}
-							title={!canWrite ? WRITE_ONLY_TITLE : "Sync workflows"}
+							title={!canWrite ? WRITE_ONLY_TITLE : "Read the workflow files again"}
 						>
 							<RefreshCw
-								size={13}
+								size={14}
 								className={sync.isPending ? "animate-spin" : ""}
 								aria-hidden="true"
 							/>
@@ -1217,113 +926,34 @@ export function ProjectDetailPage() {
 							className="btn solid"
 							onClick={() => openRun(project.slug)}
 							disabled={!canWrite}
-							title={!canWrite ? WRITE_ONLY_TITLE : "Run a workflow"}
+							title={!canWrite ? WRITE_ONLY_TITLE : undefined}
 						>
-							<Play size={13} aria-hidden="true" />
+							<Play size={14} aria-hidden="true" />
 							Run workflow
 						</button>
 					</div>
-				</header>
-
-				<div className="project-hero-kpis">
-					<div>
-						<b>{rate != null ? `${rate}%` : "--"}</b>
-						<span>pass rate ({fails} failed)</span>
-					</div>
-					<div>
-						<b>{median != null ? seconds(median) : "--"}</b>
-						<span>median duration</span>
-					</div>
-					<div>
-						<b>{totalRuns}</b>
-						<span>recorded runs</span>
-					</div>
-					<div>
-						<b>{workflows.length}</b>
-						<span>workflows discovered</span>
-					</div>
 				</div>
-
-				{workflows.length > 0 && (
-					<div className="wf-fan-strip" aria-label="Workflow fan-out strip">
-						{workflows.map((w) => {
-							const latest = latestByWf.get(w.id);
-							const diag = diagByPath.get(w.path);
-							const diagCount = diag?.count ?? w.diagnostics?.length ?? 0;
-							const invalid = diag ? !diag.valid : false;
-							return (
-								<div key={w.id} className={w.disabled ? "wf-card disabled" : "wf-card"}>
-									<div className="wf-card-top">
-										<div className="wf-card-id">
-											<b>{w.name}</b>
-											<small>{w.path}</small>
-										</div>
-										{latest ? (
-											<Link to={`/runs/${latest.id}`} aria-label={`Open latest ${w.name} run`}>
-												<RunGlyph run={latest} height={28} />
-											</Link>
-										) : (
-											<span className="wf-card-none">no runs</span>
-										)}
-									</div>
-									<div className="wf-card-meta">
-										{latest ? (
-											<span className={`wf-st ${runFanState(latest)}`}>
-												<StateNode state={runFanState(latest)} size={13} decorative />#
-												{latest.run_number} {relTime(latest.created_at)}
-											</span>
-										) : (
-											<span>awaiting trigger</span>
-										)}
-										{(invalid || diagCount > 0) && (
-											<span className={invalid ? "wf-diag bad" : "wf-diag"}>
-												{invalid ? "invalid" : `${diagCount} note${diagCount === 1 ? "" : "s"}`}
-											</span>
-										)}
-									</div>
-									<div className="wf-card-acts">
-										{w.disabled ? (
-											<button
-												type="button"
-												className="btn stage-btn"
-												onClick={() => setDisabled.mutate({ id: w.id, disabled: false })}
-												disabled={setDisabled.isPending || !canWrite}
-												title={!canWrite ? WRITE_ONLY_TITLE : "Enable workflow"}
-											>
-												Enable
-											</button>
-										) : (
-											<>
-												<button
-													type="button"
-													className="btn solid"
-													onClick={() => trigger.mutate({ wfID: w.id })}
-													disabled={trigger.isPending || !canWrite}
-													title={!canWrite ? WRITE_ONLY_TITLE : "Run workflow"}
-												>
-													<Play size={11} aria-hidden="true" /> Run
-												</button>
-												<button
-													type="button"
-													className="btn stage-btn"
-													onClick={() => {
-														setTab("workflows");
-														setDispatchWf(w.id);
-													}}
-													disabled={!canWrite}
-													title={!canWrite ? WRITE_ONLY_TITLE : "Dispatch workflow"}
-												>
-													<SlidersHorizontal size={11} aria-hidden="true" /> Dispatch
-												</button>
-											</>
-										)}
-									</div>
-								</div>
-							);
-						})}
-					</div>
+				{totalRuns > 0 && (
+					<dl className="figures">
+						<div>
+							<dt>Pass rate</dt>
+							<dd>{rate != null ? `${rate}%` : "None finished"}</dd>
+						</div>
+						<div>
+							<dt>Typical run</dt>
+							<dd>{median != null ? seconds(median) : "None finished"}</dd>
+						</div>
+						<div>
+							<dt>Failed</dt>
+							<dd>{fails}</dd>
+						</div>
+						<div>
+							<dt>Total runs</dt>
+							<dd>{totalRuns}</dd>
+						</div>
+					</dl>
 				)}
-			</section>
+			</header>
 
 			{syncResult && <SyncResult result={syncResult} />}
 			{sync.error && <p className="form-err mb-3">{sync.error.message}</p>}
@@ -1331,10 +961,10 @@ export function ProjectDetailPage() {
 			<div className="detail-tabs" role="tablist" aria-label="Project sections">
 				{(
 					[
-						["pushes", `Pushes (${pushes.length})`],
-						["workflows", `Workflows (${workflows.length})`],
+						["pushes", "Pushes"],
+						["workflows", "Workflows"],
 						["environments", "Environments"],
-						["secrets", "Secrets & Vars"],
+						["secrets", "Secrets and variables"],
 						...(canAdmin ? ([["invites", "Invites"]] as [DetailTab, string][]) : []),
 						["settings", "Settings"],
 					] as [DetailTab, string][]
@@ -1352,80 +982,30 @@ export function ProjectDetailPage() {
 				))}
 			</div>
 
-			{tab === "pushes" && (
-				<section className="sheet">
-					<header className="sheethead">
-						<h2>Recent pushes</h2>
-						<Link to={`/runs?project=${encodeURIComponent(project.slug)}`} className="btn">
-							All runs
-						</Link>
-					</header>
-					{pushes.length === 0 ? (
+			{tab === "pushes" &&
+				(pushes.length === 0 ? (
+					<section className="sheet">
 						<p className="fan-empty-inline">
-							No runs yet. Push to a wired repo or trigger a workflow above.
+							No runs yet. Push to the repository or run a workflow to see it here.
 						</p>
-					) : (
-						<ol className="m-0 list-none p-0">
-							{pushes.slice(0, 15).map((push) => {
-								const st = pushFanState(push);
-								const lead = push.runs[0]!;
-								const ts = new Date(push.at);
-								return (
-									<li key={push.id} className="dispatch-entry">
-										<div className="dispatch-time">
-											<time dateTime={ts.toISOString()} title={ts.toLocaleString()}>
-												{relTime(lead.created_at)}
-											</time>
-											<StateNode state={st} size={16} />
-										</div>
-										<div className="dispatch-commit">
-											<div className="min-w-0">
-												<Link to={`/runs/${lead.id}`} className="dispatch-title">
-													{push.title}
-												</Link>
-												<p>
-													<span>{refName(push.ref)}</span>
-													<code>{shortSha(push.sha)}</code>
-													<small>{push.actor}</small>
-												</p>
-											</div>
-										</div>
-										<ul className="run-branches" aria-label="Workflows">
-											{push.runs.map((r) => {
-												const rs = runFanState(r);
-												return (
-													<li key={r.id}>
-														<div className={`branch-row ${rs}`}>
-															<Link to={`/runs/${r.id}`} className={`branch-main ${rs}`}>
-																<b>
-																	{r.workflow_name} <small>#{r.run_number}</small>
-																</b>
-																<RunGlyph run={r} height={22} />
-																<span className="branch-state">
-																	<StateNode state={rs} size={14} decorative />
-																	{STATE_WORD[rs]}
-																</span>
-																<time>{fmtSecs(runElapsedSeconds(r))}</time>
-															</Link>
-														</div>
-													</li>
-												);
-											})}
-										</ul>
-									</li>
-								);
-							})}
+					</section>
+				) : (
+					<div className="ledger">
+						<ol>
+							{pushes.slice(0, 15).map((push) => (
+								<LedgerPush key={push.id} push={push} showProject={false} />
+							))}
 						</ol>
-					)}
-				</section>
-			)}
+						<div className="ledger-more">
+							<Link to={`/runs?project=${encodeURIComponent(project.slug)}`} className="btn">
+								See all runs
+							</Link>
+						</div>
+					</div>
+				))}
 
 			{tab === "workflows" && (
 				<section className="sheet">
-					<header className="sheethead">
-						<h2>Workflows</h2>
-						<span className="section-count">{workflows.length} discovered</span>
-					</header>
 					{workflows.length === 0 ? (
 						<EmptyState
 							title="No workflows"
@@ -1434,21 +1014,35 @@ export function ProjectDetailPage() {
 					) : (
 						workflows.map((w) => {
 							const latest = latestByWf.get(w.id);
+							const diag = diagByPath.get(w.path);
+							const notes = diag?.count ?? w.diagnostics?.length ?? 0;
 							return (
 								<div key={w.id} className="border-b border-[var(--line)] last:border-0">
 									<div className="wf-list-row">
 										<div className="min-w-0 flex-1">
 											<div className="flex flex-wrap items-center gap-2">
 												<b className={w.disabled ? "text-[var(--faint)]" : ""}>{w.name}</b>
-												{w.disabled && <span className="wf-diag">disabled</span>}
-												{latest && (
-													<Link to={`/runs/${latest.id}`} className="wf-last-link">
-														#{latest.run_number} {STATE_WORD[runFanState(latest)]}
-													</Link>
+												{w.disabled && <span className="wf-diag">Disabled</span>}
+												{diag && !diag.valid ? (
+													<span className="wf-diag bad">Invalid</span>
+												) : (
+													notes > 0 && (
+														<span className="wf-diag">
+															{notes} {notes === 1 ? "warning" : "warnings"}
+														</span>
+													)
 												)}
 											</div>
 											<span className="mono text-xs text-[var(--faint)]">{w.path}</span>
 										</div>
+										{latest && (
+											<Link to={`/runs/${latest.id}`} className="wf-last-link">
+												<RunGlyph run={latest} jobs={jobsOf(latest.id)} height={32} width={160} />
+												<span>
+													{STATE_WORD[runFanState(latest)]} {relTime(latest.created_at)}
+												</span>
+											</Link>
+										)}
 										<div className="flex flex-wrap items-center gap-2">
 											{w.disabled ? (
 												<Button
@@ -1626,7 +1220,7 @@ export function ProjectDetailPage() {
 									/>
 									<input
 										key={psettings?.icon_path ?? ""}
-										className="h-7 w-44 rounded-lg border border-[var(--ctl)] bg-transparent px-2 font-mono text-[11px]"
+										className="h-7 w-44 rounded-lg border border-[var(--ctl)] bg-transparent px-2 font-mono text-xs"
 										placeholder="logo.png - path in repo"
 										list={`icon-list-${slug}`}
 										defaultValue={psettings?.icon_path ?? ""}
@@ -1650,7 +1244,7 @@ export function ProjectDetailPage() {
 									</datalist>
 									{iconScan && iconScan.icons.length > 0 && (
 										<span
-											className="text-[10px] text-[var(--faint)]"
+											className="text-xs text-[var(--faint)]"
 											title={iconScan.icons.slice(0, 12).join("\n")}
 										>
 											{iconScan.icons.length} found
@@ -1724,7 +1318,7 @@ export function ProjectDetailPage() {
 							v={
 								<input
 									key={psettings?.notify_url ?? ""}
-									className="h-7 w-52 rounded-lg border border-[var(--ctl)] bg-transparent px-2 font-mono text-[11px]"
+									className="h-7 w-52 rounded-lg border border-[var(--ctl)] bg-transparent px-2 font-mono text-xs"
 									placeholder="inherit org - or 'off'"
 									defaultValue={psettings?.notify_url ?? ""}
 									onKeyDown={(e) => {
@@ -1748,7 +1342,7 @@ export function ProjectDetailPage() {
 								<span className="flex items-center gap-2">
 									<input
 										key={psettings?.artifact_quota_mb ?? "0"}
-										className="h-7 w-28 rounded-lg border border-[var(--ctl)] bg-transparent px-2 font-mono text-[11px]"
+										className="h-7 w-28 rounded-lg border border-[var(--ctl)] bg-transparent px-2 font-mono text-xs"
 										type="number"
 										min={0}
 										placeholder="MB - 0 = off"
@@ -1769,7 +1363,7 @@ export function ProjectDetailPage() {
 										}}
 									/>
 									{psettings?.artifact_bytes != null && (
-										<span className="text-[10px] text-[var(--faint)]">
+										<span className="text-xs text-[var(--faint)]">
 											used {(psettings.artifact_bytes / 1048576).toFixed(1)} MB
 										</span>
 									)}
@@ -1782,7 +1376,7 @@ export function ProjectDetailPage() {
 								<span className="flex items-center gap-2">
 									<input
 										key={psettings?.max_concurrent_jobs ?? "0"}
-										className="h-7 w-28 rounded-lg border border-[var(--ctl)] bg-transparent px-2 font-mono text-[11px]"
+										className="h-7 w-28 rounded-lg border border-[var(--ctl)] bg-transparent px-2 font-mono text-xs"
 										type="number"
 										min={0}
 										placeholder="0 = uncapped"
@@ -1802,7 +1396,7 @@ export function ProjectDetailPage() {
 											}
 										}}
 									/>
-									<span className="text-[10px] text-[var(--faint)]">max in-progress</span>
+									<span className="text-xs text-[var(--faint)]">max in-progress</span>
 								</span>
 							}
 						/>
@@ -2007,7 +1601,7 @@ function DispatchPanel({
 									onChange={() => toggleRunner(r.name)}
 								/>
 								{r.name}
-								<span className="text-[10px] text-[var(--faint)]">({r.status})</span>
+								<span className="text-xs text-[var(--faint)]">({r.status})</span>
 							</label>
 						))
 					)}

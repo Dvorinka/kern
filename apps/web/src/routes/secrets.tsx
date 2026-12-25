@@ -1,14 +1,14 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useMemo, useState, type FormEvent } from "react";
-import { Link, useSearchParams } from "react-router-dom";
+import { useSearchParams } from "react-router-dom";
 import { Code2, Copy, KeyRound, Pencil, Trash2 } from "lucide-react";
 import { ADMIN_ONLY_TITLE } from "../lib/access";
 import { useAuth } from "../lib/auth";
 import { client, unwrap } from "../lib/client";
 import type { SecretSummary } from "../lib/types";
-import { Button, Card, EmptyState, Input, PageHeader, Spinner } from "../components/ui";
-import { WorkspaceNav } from "../components/fan/workspace-nav";
-import { catColor, projectColor, relTime } from "../lib/format";
+import { Button, Card, EmptyState, Figures, Input, PageHeader, Spinner } from "../components/ui";
+import { relTime } from "../lib/format";
+import { GroupHead } from "../components/runs/group-head";
 
 // Secrets are scoped org → project → environment. The API filters by
 // ?project=<slug>&environment=<name>; an unscoped read returns org and
@@ -176,11 +176,9 @@ export function SecretsPage() {
 
 	return (
 		<>
-			<WorkspaceNav />
 			<PageHeader
-				mark="ok"
 				title="Secrets"
-				sub={`Encrypted at rest; delivered only to trusted runs and masked in logs - showing ${scopeLabel}`}
+				sub="Encrypted, given only to trusted runs, and masked in logs."
 				actions={
 					<div className="flex items-center gap-2">
 						<select
@@ -235,30 +233,18 @@ export function SecretsPage() {
 				</p>
 			)}
 			{allSecrets.length > 0 && (
-				<div className="panel kpis mb-4">
-					<div className="kpi">
-						<div className="k">secrets</div>
-						<div className="v">{allSecrets.length}</div>
-						<div className="c">in {scopeLabel}</div>
-					</div>
-					<div className="kpi">
-						<div className="k">scopes</div>
-						<div className="v">{groups.length}</div>
-						<div className="c">org + projects</div>
-					</div>
-					<div className="kpi">
-						<div className="k">stale</div>
-						<div className="v" style={stale ? { color: "var(--err)" } : undefined}>
-							{stale}
-						</div>
-						<div className="c">older than 90d - rotate</div>
-					</div>
-					<div className="kpi">
-						<div className="k">rotated 7d</div>
-						<div className="v">{fresh}</div>
-						<div className="c">fresh values</div>
-					</div>
-				</div>
+				<Figures
+					items={[
+						{ label: "Secrets", value: allSecrets.length },
+						{ label: "Changed this week", value: fresh },
+						{
+							label: "Due for rotation",
+							value: stale,
+							bad: stale > 0,
+							hint: "Unchanged for more than 90 days.",
+						},
+					]}
+				/>
 			)}
 			{needsGhcrToken && (
 				<Card className="mb-4 border-[var(--warn)] p-4">
@@ -329,30 +315,10 @@ export function SecretsPage() {
 						groups.map((g) => (
 							<div key={g.label}>
 								{groups.length > 1 && (
-									<div className="vgh">
-										{g.slug ? (
-											<span>
-												<Link
-													to={`/projects/${g.slug}`}
-													className="lnk"
-													style={{ color: projectColor(g.slug) }}
-												>
-													{g.slug}
-												</Link>
-												{g.envName && (
-													<>
-														{" / "}
-														<span style={{ color: catColor(g.envName) }}>{g.envName}</span>
-													</>
-												)}
-											</span>
-										) : (
-											g.label
-										)}
-										<span>
-											{g.items.length} secret{g.items.length === 1 ? "" : "s"}
-										</span>
-									</div>
+									<GroupHead
+										slug={g.slug}
+										label={g.slug ? g.envName && <span>{g.envName}</span> : "Organization"}
+									/>
 								)}
 								{g.items.map((s) => {
 									const isStale = Date.now() - Date.parse(s.updated_at) > STALE;
@@ -471,7 +437,6 @@ function VarsCard({ slug, canAdmin }: { slug: string; canAdmin: boolean }) {
 	return (
 		<div className="mt-6">
 			<PageHeader
-				mark="ok"
 				title="Variables"
 				sub={`Project configuration for the vars context - plaintext, delivered to all runs - ${slug}`}
 				actions={

@@ -4,9 +4,9 @@ import { Download, Package, ShieldCheck, Tag } from "lucide-react";
 import { Link } from "react-router-dom";
 import { client, unwrap } from "../lib/client";
 import type { Artifact, ArtifactProvenance, Release } from "../lib/types";
-import { Button, EmptyState, KV, PageHeader, Spinner } from "../components/ui";
-import { WorkspaceNav } from "../components/fan/workspace-nav";
-import { bytes, projectColor, relTime, shortSha } from "../lib/format";
+import { EmptyState, Figures, KV, PageHeader, Spinner } from "../components/ui";
+import { bytes, relTime, shortSha } from "../lib/format";
+import { GroupHead } from "../components/runs/group-head";
 
 type Tab = "artifacts" | "releases";
 
@@ -46,35 +46,27 @@ export function ArtifactsPage() {
 
 	return (
 		<>
-			<WorkspaceNav />
 			<PageHeader
-				mark="web"
 				title="Artifacts"
 				sub="Files uploaded by actions/upload-artifact, stored as compressed archives"
 				actions={
-					<div
-						role="tablist"
-						aria-label="Artifacts and releases"
-						className="flex items-center gap-1"
-					>
-						<Button
-							size="sm"
-							variant={tab === "artifacts" ? "primary" : "default"}
+					<div role="tablist" aria-label="Artifacts and releases" className="seg">
+						<button
+							type="button"
 							role="tab"
 							aria-selected={tab === "artifacts"}
 							onClick={() => setTab("artifacts")}
 						>
 							Artifacts
-						</Button>
-						<Button
-							size="sm"
-							variant={tab === "releases" ? "primary" : "default"}
+						</button>
+						<button
+							type="button"
 							role="tab"
 							aria-selected={tab === "releases"}
 							onClick={() => setTab("releases")}
 						>
 							Releases
-						</Button>
+						</button>
 					</div>
 				}
 			/>
@@ -93,48 +85,27 @@ export function ArtifactsPage() {
 					</div>
 				) : (
 					<>
-						<div className="panel kpis mb-4">
-							<div className="kpi">
-								<div className="k">artifacts</div>
-								<div className="v">{data?.stats.count ?? artifacts.length}</div>
-								<div className="c">
-									across {data?.stats.runs ?? groups.length} run
-									{(data?.stats.runs ?? groups.length) === 1 ? "" : "s"}
-								</div>
-							</div>
-							<div className="kpi">
-								<div className="k">stored</div>
-								<div className="v">{bytes(data?.stats.bytes ?? 0)}</div>
-								<div className="c">compressed archives</div>
-							</div>
-							<div className="kpi">
-								<div className="k">largest</div>
-								<div className="v">{bytes(data?.stats.largest ?? largest)}</div>
-								<div className="c">single archive</div>
-							</div>
-						</div>
+						<Figures
+							items={[
+								{ label: "Artifacts", value: data?.stats.count ?? artifacts.length },
+								{ label: "Runs with artifacts", value: data?.stats.runs ?? groups.length },
+								{ label: "Stored", value: bytes(data?.stats.bytes ?? 0) },
+								{ label: "Largest", value: bytes(data?.stats.largest ?? largest) },
+							]}
+						/>
 						<div className="panel">
 							{groups.map((g) => (
 								<div key={g.runId}>
-									<div className="vgh">
-										<span>
-											<Link
-												to={`/projects/${g.project}`}
-												className="lnk"
-												style={{ color: projectColor(g.project) }}
-											>
-												{g.project}
-											</Link>{" "}
-											·{" "}
+									<GroupHead
+										slug={g.project}
+										label={
 											<Link to={`/runs/${g.runId}`} className="lnk">
 												run #{g.runNumber}
 											</Link>
-										</span>
-										<span>
-											{g.items.length} file{g.items.length === 1 ? "" : "s"} ·{" "}
-											{bytes(g.items.reduce((n, a) => n + a.size_bytes, 0))}
-										</span>
-									</div>
+										}
+									>
+										{bytes(g.items.reduce((n, a) => n + a.size_bytes, 0))}
+									</GroupHead>
 									{g.items.map((a) => {
 										const open = expanded === a.id;
 										return (
@@ -152,14 +123,16 @@ export function ArtifactsPage() {
 															/>
 														</div>
 													</div>
-													<span className="w-16 shrink-0 text-right font-mono text-xs text-[var(--dim)]">
+													<span className="w-16 shrink-0 text-right font-mono max-sm:mr-auto max-sm:text-left text-xs text-[var(--dim)]">
 														{bytes(a.size_bytes)}
 													</span>
 													<span
-														className="w-24 shrink-0 text-right text-[11px] text-[var(--faint)]"
+														className="w-28 shrink-0 text-right text-xs text-[var(--faint)]"
 														title={a.expires_at ? `Expires ${a.expires_at}` : "No expiry"}
 													>
-														{a.expires_at ? `exp ${relTime(a.expires_at)}` : relTime(a.created_at)}
+														{a.expires_at
+															? `expires ${relTime(a.expires_at).replace(" from now", "")}`
+															: "kept"}
 													</span>
 													<button
 														type="button"
@@ -248,10 +221,10 @@ function ProvenanceDetail({ doc }: { doc: ArtifactProvenance }) {
 	const meta = doc.predicate.runDetails.metadata;
 	return (
 		<>
-			<p className="mt-2 text-[11px] text-[var(--dim)]">
+			<p className="mt-2 text-xs text-[var(--dim)]">
 				{doc.signed
 					? `Signed attestation (${doc.attestation}).`
-					: `Metadata attestation (${doc.attestation}) - unsigned; not Sigstore/cosign signed.`}
+					: `Metadata attestation (${doc.attestation}). It is not signed with Sigstore or cosign.`}
 			</p>
 			<div className="mt-2 grid grid-cols-1 gap-x-6 sm:grid-cols-2">
 				<KV k="subject" v={subject?.name ?? "-"} />
@@ -265,7 +238,7 @@ function ProvenanceDetail({ doc }: { doc: ArtifactProvenance }) {
 				<KV k="actor / event" v={`${ext.actor || "-"} (${ext.event || "-"})`} />
 				<KV
 					k="timestamps"
-					v={`run ${relTime(meta.run_created_at)} · artifact ${relTime(meta.artifact_created_at)}`}
+					v={`run ${relTime(meta.run_created_at)}, artifact ${relTime(meta.artifact_created_at)}`}
 				/>
 			</div>
 			<details className="mt-3">
@@ -274,7 +247,7 @@ function ProvenanceDetail({ doc }: { doc: ArtifactProvenance }) {
 				</summary>
 				<pre
 					tabIndex={0}
-					className="mt-2 max-h-64 overflow-auto rounded-xl border border-[var(--line)] bg-[var(--paper)] p-3 font-mono text-[11px] leading-relaxed text-[var(--ink)]"
+					className="mt-2 max-h-64 overflow-auto rounded-xl border border-[var(--line)] bg-[var(--paper)] p-3 font-mono text-xs leading-relaxed text-[var(--ink)]"
 				>
 					{JSON.stringify(doc, null, 2)}
 				</pre>
@@ -339,17 +312,10 @@ function ReleaseRow({ release }: { release: Release }) {
 				)}
 			</div>
 			<div className="flex shrink-0 items-center gap-3">
-				<Link
-					to={`/projects/${release.project_slug}`}
-					className="lnk text-xs"
-					style={{ color: projectColor(release.project_slug) }}
-				>
+				<Link to={`/projects/${release.project_slug}`} className="lnk text-xs">
 					{release.project_slug}
 				</Link>
-				<span
-					className="hidden font-mono text-[11px] text-[var(--dim)] md:inline"
-					title={release.sha}
-				>
+				<span className="hidden font-mono text-xs text-[var(--dim)] md:inline" title={release.sha}>
 					{release.sha ? shortSha(release.sha) : "-"}
 				</span>
 				{release.run_id && release.run_number > 0 ? (
@@ -357,9 +323,9 @@ function ReleaseRow({ release }: { release: Release }) {
 						run #{release.run_number}
 					</Link>
 				) : (
-					<span className="hidden text-[11px] text-[var(--faint)] sm:inline">no run</span>
+					<span className="hidden text-xs text-[var(--faint)] sm:inline">no run</span>
 				)}
-				<span className="w-20 shrink-0 text-right text-[11px] text-[var(--faint)]" title={when}>
+				<span className="w-20 shrink-0 text-right text-xs text-[var(--faint)]" title={when}>
 					{relTime(when)}
 				</span>
 			</div>

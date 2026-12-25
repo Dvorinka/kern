@@ -148,7 +148,7 @@ describe("ArtifactsPage provenance and releases", () => {
 		expect(toggle).toHaveAttribute("aria-expanded", "false");
 		fireEvent.click(toggle);
 		expect(
-			await screen.findByText(/Metadata attestation \(metadata\) - unsigned/),
+			await screen.findByText(/Metadata attestation \(metadata\)\. It is not signed/),
 		).toBeInTheDocument();
 		expect(screen.getByText("deadbeefcafebabe")).toBeInTheDocument();
 		expect(screen.getByText("kern-runner:r-1 (v1.2.3)")).toBeInTheDocument();

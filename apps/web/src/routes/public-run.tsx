@@ -5,8 +5,7 @@ import { ApiError, client, unwrap } from "../lib/client";
 import type { PublicRunResponse } from "../lib/types";
 import { PageHeader, Spinner } from "../components/ui";
 import { StatusPill, StatusSq } from "../components/status";
-import { jobTint } from "../components/fingerprint";
-import { catColor, duration, projectColor, relTime, refName, shortSha } from "../lib/format";
+import { duration, relTime, refName, shortSha } from "../lib/format";
 
 export function PublicRunPage() {
 	const { id } = useParams<{ id: string }>();
@@ -59,7 +58,7 @@ function useNow(active: boolean) {
 }
 
 function runElapsed(run: PublicRunResponse["run"], now: number) {
-	if (!run.started_at) return "—";
+	if (!run.started_at) return "-";
 	const end = run.completed_at ? new Date(run.completed_at).getTime() : now;
 	const ms = Math.max(0, end - new Date(run.started_at).getTime());
 	const s = Math.floor(ms / 1000);
@@ -84,21 +83,20 @@ function PublicBody({ data }: { data: PublicRunResponse }) {
 	return (
 		<>
 			<PageHeader
-				mark="build"
 				title={title}
 				sub={
 					<div className="flex flex-wrap items-baseline gap-x-3.5">
 						<span>
-							<span style={{ color: jobTint(run.workflow_name) }}>{run.workflow_name}</span> ·{" "}
+							<span>{run.workflow_name}</span>{" "}
 							<b className="font-medium text-[var(--ink)]">#{run.run_number}</b>
 						</span>
 						<span className="font-mono">{refName(run.ref)}</span>
 						<span className="font-mono">{shortSha(run.sha)}</span>
 						<span>
-							<span style={{ color: catColor(run.event) }}>{run.event}</span>
+							<span>{run.event}</span>
 							{run.actor ? ` by ${run.actor}` : ""}
 						</span>
-						<span style={{ color: projectColor(run.project_slug) }}>{run.project_slug}</span>
+						<span>{run.project_slug}</span>
 					</div>
 				}
 				actions={
@@ -134,18 +132,13 @@ function PublicBody({ data }: { data: PublicRunResponse }) {
 					<span className="r">{jobs.length}</span>
 				</div>
 				{jobs.length === 0 ? (
-					<div className="px-4 py-3 text-[11px] text-[var(--faint)]">No jobs yet.</div>
+					<div className="px-4 py-3 text-xs text-[var(--faint)]">No jobs yet.</div>
 				) : (
 					jobs.map((job, i) => (
 						<div key={`${job.name}-${i}`} className="border-b border-[var(--line)] last:border-0">
 							<div className="flex items-center gap-3 px-4 py-2.5">
 								<StatusSq status={job.status} conclusion={job.conclusion} />
-								<span
-									className="min-w-0 flex-1 truncate font-medium"
-									style={{ color: jobTint(job.name) }}
-								>
-									{job.name}
-								</span>
+								<span className="min-w-0 flex-1 truncate font-medium">{job.name}</span>
 								<span className="tabular-nums text-xs text-[var(--faint)]">
 									{duration(job.started_at, job.completed_at)}
 								</span>
@@ -162,7 +155,7 @@ function PublicBody({ data }: { data: PublicRunResponse }) {
 												<span className="truncate">{step.name}</span>
 												{step.diagnosis && (
 													<span className="block text-[var(--faint)]">
-														{step.diagnosis.summary} — {step.diagnosis.suggestion}
+														{step.diagnosis.summary}. {step.diagnosis.suggestion}
 													</span>
 												)}
 											</span>
@@ -177,7 +170,7 @@ function PublicBody({ data }: { data: PublicRunResponse }) {
 					))
 				)}
 			</div>
-			<p className="mt-3 text-[11px] text-[var(--faint)]">Logs stay on the signed-in run page.</p>
+			<p className="mt-3 text-xs text-[var(--faint)]">Logs stay on the signed-in run page.</p>
 		</>
 	);
 }

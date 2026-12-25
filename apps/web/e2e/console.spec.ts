@@ -95,7 +95,7 @@ test("login, logout, and second-session revocation work through the live API", a
 test("overview and runs filters preserve project and day query parameters", async ({ page }) => {
 	await login(page);
 	await page.goto("/");
-	await expect(page.getByRole("heading", { name: "Fleet topology" })).toBeVisible();
+	await expect(page.getByRole("heading", { level: 1 })).toBeVisible();
 	await expect(page.getByRole("button", { name: "Run a workflow" })).toBeVisible();
 
 	await page.goto(`/runs?project=${encodeURIComponent(seeded.slug)}`);
@@ -242,7 +242,7 @@ test("fleet filters, drain toggles, and env editor validation work for a registe
 		);
 		await byName().getByRole("button", { name: "Undrain", exact: true }).click();
 		expect((await undrain).ok()).toBeTruthy();
-		await expect(byName()).not.toContainText("draining -");
+		await expect(byName()).not.toContainText("draining");
 
 		await byName()
 			.getByRole("button", { name: `More actions for ${runnerName}` })
@@ -364,7 +364,7 @@ test("responsive layout has zero horizontal overflow at desktop and mobile in bo
 test("command palette handles keyboard open, arrows, focus trap, and escape", async ({ page }) => {
 	await login(page);
 	await page.goto("/");
-	await expect(page.getByRole("heading", { name: "Fleet topology" })).toBeVisible();
+	await expect(page.getByRole("heading", { level: 1 })).toBeVisible();
 	const modifier = process.platform === "darwin" ? "Meta" : "Control";
 	await page.keyboard.press(`${modifier}+k`);
 	const dialog = page.getByRole("dialog", { name: "Search" });

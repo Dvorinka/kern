@@ -7,10 +7,9 @@ import { client, unwrap } from "../lib/client";
 import { useAuth } from "../lib/auth";
 import type { Deployment, Environment } from "../lib/types";
 import { Button, Card, EmptyState, Input, PageHeader, Spinner } from "../components/ui";
-import { WorkspaceNav } from "../components/fan/workspace-nav";
 import { Row } from "../components/layout";
 import { StatusSq } from "../components/status";
-import { catColor, refName, relTime, shortSha } from "../lib/format";
+import { refName, relTime, shortSha } from "../lib/format";
 
 export function EnvironmentsPage() {
 	const { canAdmin } = useAuth();
@@ -51,16 +50,14 @@ export function EnvironmentsPage() {
 
 	return (
 		<>
-			<WorkspaceNav />
 			<PageHeader
-				mark="live"
 				title="Environments"
 				sub="A protected environment can require reviewers, a wait, and a branch pattern"
 				actions={
 					list.length > 0 && (
 						<>
 							<select
-								className="h-7 rounded-lg border border-[var(--ctl)] bg-transparent px-2 text-xs"
+								className="fsel"
 								value={slug}
 								onChange={(e) => setParams({ project: e.target.value })}
 								aria-label="Project"
@@ -71,11 +68,6 @@ export function EnvironmentsPage() {
 									</option>
 								))}
 							</select>
-							{slug && (
-								<Link to={`/projects/${slug}`} className="lnk text-xs" title="Open project">
-									project
-								</Link>
-							)}
 							<Button
 								size="sm"
 								variant="primary"
@@ -107,29 +99,6 @@ export function EnvironmentsPage() {
 						<Spinner />
 					) : (
 						<>
-							{(envs.data?.environments.length ?? 0) > 0 && (
-								<div className="panel kpis mb-4">
-									<div className="kpi">
-										<div className="k">environments</div>
-										<div className="v">{envs.data!.environments.length}</div>
-										<div className="c">in {slug}</div>
-									</div>
-									<div className="kpi">
-										<div className="k">protected</div>
-										<div className="v">
-											{envs.data!.environments.filter((e) => e.protected).length}
-										</div>
-										<div className="c">with gates on</div>
-									</div>
-									<div className="kpi">
-										<div className="k">waiting</div>
-										<div className="v">
-											{(deps.data?.deployments ?? []).filter((d) => d.status === "queued").length}
-										</div>
-										<div className="c">for approval</div>
-									</div>
-								</div>
-							)}
 							<Card>
 								{!envs.data || envs.data.environments.length === 0 ? (
 									<EmptyState
@@ -146,7 +115,6 @@ export function EnvironmentsPage() {
 					{envs.error && <p className="mt-2 text-xs text-[var(--err)]">{envs.error.message}</p>}
 					<div className="sec2">
 						<h3>Deployments</h3>
-						<span>{slug} history</span>
 					</div>
 					{deps.isLoading ? (
 						<Spinner />
@@ -211,7 +179,7 @@ function AddEnvironment({ slug, onClose }: { slug: string; onClose: () => void }
 				<Input name="name" placeholder="name" required pattern="[^\s=]+" className="w-48" />
 				<label className="flex items-center gap-1.5 text-xs text-[var(--dim)]">
 					<input name="protected" type="checkbox" className="accent-[var(--ink)]" />
-					protected
+					Protected
 				</label>
 				<Input
 					name="approvals"
@@ -302,17 +270,14 @@ function EnvRow({ slug, env }: { slug: string; env: Environment }) {
 	};
 	return (
 		<Row className="flex-wrap">
-			<span
-				className="font-mono min-w-24 flex-1 truncate text-[13px]"
-				style={{ color: catColor(env.name) }}
-			>
-				{env.name}
+			<span className="font-mono min-w-24 flex-1 truncate text-[13px]">{env.name}</span>
+			<span className="text-xs text-[var(--faint)]">
+				{env.protected ? "Protected" : "Open to all"}
 			</span>
-			<span className="text-xs text-[var(--faint)]">{env.protected ? "protected" : "open"}</span>
 			<label className="flex items-center gap-1.5 text-xs text-[var(--dim)]">
-				approvals
+				Approvals
 				<select
-					className="h-7 rounded-lg border border-[var(--ctl)] bg-transparent px-1.5 text-xs"
+					className="fsel"
 					value={env.required_approvals}
 					disabled={put.isPending || !canAdmin}
 					title={!canAdmin ? ADMIN_ONLY_TITLE : undefined}
@@ -332,7 +297,7 @@ function EnvRow({ slug, env }: { slug: string; env: Environment }) {
 				title={!canAdmin ? ADMIN_ONLY_TITLE : undefined}
 				onClick={() => put.mutate(rule({ protected: !env.protected }))}
 			>
-				{env.protected ? "Open" : "Protect"}
+				{env.protected ? "Unprotect" : "Protect"}
 			</Button>
 			<Button
 				size="sm"
@@ -350,7 +315,7 @@ function EnvRow({ slug, env }: { slug: string; env: Environment }) {
 			{env.protected && (
 				<div className="flex basis-full flex-wrap items-center gap-2 pt-1">
 					<label className="flex items-center gap-1.5 text-xs text-[var(--dim)]">
-						wait
+						Wait
 						<Input
 							type="number"
 							min={0}
@@ -366,7 +331,7 @@ function EnvRow({ slug, env }: { slug: string; env: Environment }) {
 						<span className="text-[var(--faint)]">min</span>
 					</label>
 					<label className="flex min-w-40 flex-1 items-center gap-1.5 text-xs text-[var(--dim)]">
-						reviewers
+						Reviewers
 						<Input
 							value={emails}
 							placeholder="any member"
@@ -379,9 +344,9 @@ function EnvRow({ slug, env }: { slug: string; env: Environment }) {
 						/>
 					</label>
 					<label className="flex items-center gap-1.5 text-xs text-[var(--dim)]">
-						branches
+						Branches
 						<select
-							className="h-7 rounded-lg border border-[var(--ctl)] bg-transparent px-1.5 text-xs"
+							className="fsel"
 							value={policy}
 							disabled={!canAdmin}
 							title={!canAdmin ? ADMIN_ONLY_TITLE : undefined}
@@ -392,8 +357,8 @@ function EnvRow({ slug, env }: { slug: string; env: Environment }) {
 								if (canAdmin) put.mutate(rule({ branch_policy }));
 							}}
 						>
-							<option value="all">all</option>
-							<option value="selected">selected</option>
+							<option value="all">All</option>
+							<option value="selected">Selected</option>
 						</select>
 					</label>
 					{policy === "selected" && (
@@ -507,45 +472,35 @@ function DeploymentRow({ d, slug, envs }: { d: Deployment; slug: string; envs: E
 	const err = act.error ?? rollback.error ?? promote.error;
 	return (
 		<Row className="flex-wrap">
-			<span className="flex flex-col items-center self-stretch py-0.5" aria-hidden="true">
-				<span className="w-px flex-1 bg-[var(--line)]" />
-				<span className="my-0.5 h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--stage-rail)]" />
-				<span className="w-px flex-1 bg-[var(--line)]" />
-			</span>
 			<StatusSq status={d.status} />
-			<span
-				className="font-mono w-28 truncate text-[13px]"
-				style={{ color: catColor(d.environment_name) }}
-			>
-				{d.environment_name}
-			</span>
+			<span className="font-mono w-28 truncate text-[13px]">{d.environment_name}</span>
 			<span className="min-w-24 flex-1 truncate text-xs text-[var(--dim)]">
 				{d.job_name}
 				<span className="text-[var(--faint)]">
 					{" "}
-					· {refName(d.ref)} {shortSha(d.sha)} · {relTime(d.created_at)}
+					from {refName(d.ref)} at {shortSha(d.sha)}, {relTime(d.created_at)}
 				</span>
 			</span>
 			{lineage && (
-				<span className="rounded-full border border-[var(--line2)] px-2 py-0.5 text-[11px] text-[var(--dim)]">
+				<span className="rounded-full border border-[var(--line2)] px-2 py-0.5 text-xs text-[var(--dim)]">
 					{lineage}
 				</span>
 			)}
 			{d.health_status && (
 				<span
-					className="text-[11px]"
+					className="text-xs capitalize"
 					style={{ color: healthColor }}
 					title={d.health_detail || d.health_url || undefined}
 				>
-					health:{d.health_status}
+					{d.health_status}
 				</span>
 			)}
 			<Link to={`/runs/${d.run_id}`} className="lnk font-mono text-xs">
 				#{d.run_number}
 			</Link>
-			<span className="font-mono text-xs text-[var(--faint)]">
-				{approvals.length}/{d.required_approvals}
-				{timer ? ` · ${timer}` : ""}
+			<span className="text-xs text-[var(--faint)]">
+				{d.required_approvals > 0 && `${approvals.length} of ${d.required_approvals} approved`}
+				{timer ? ` ${timer}` : ""}
 			</span>
 			{waiting && allowed && (
 				<>
@@ -580,20 +535,20 @@ function DeploymentRow({ d, slug, envs }: { d: Deployment; slug: string; envs: E
 					title={!canWrite ? WRITE_ONLY_TITLE : "Roll back to the last successful deployment"}
 					onClick={() => rollback.mutate()}
 				>
-					Rollback
+					Roll back
 				</Button>
 			)}
 			{canPromote && (
 				<span className="flex flex-wrap items-center gap-1.5">
 					<select
-						className="h-7 rounded-lg border border-[var(--ctl)] bg-transparent px-1.5 text-xs"
+						className="fsel"
 						value={targetEnv}
 						disabled={!canWrite || promote.isPending}
 						title={!canWrite ? WRITE_ONLY_TITLE : undefined}
 						aria-label={`Promote ${d.environment_name} deployment to`}
 						onChange={(e) => setTargetEnv(e.target.value)}
 					>
-						<option value="">promote to...</option>
+						<option value="">Promote to...</option>
 						{otherEnvs.map((e) => (
 							<option key={e.id} value={e.name}>
 								{e.name}

@@ -91,7 +91,7 @@ caches, webhook/notification deliveries, and contributor invites.
 | `cmd/kern` | Operator CLI: auth, projects, runs, logs, `diagnose`, `exec`, `ssh`, `optimize`, `invite`, `doctor` |
 | `cmd/migrate` | Standalone goose schema migrator (also runs automatically on `cmd/api` boot) |
 | `internal/` | Core Go packages - see [docs/architecture.md](docs/architecture.md) |
-| `apps/web` | React 19 + Vite + Tailwind v4 Fan console powered by generated OpenAPI 3.1 types |
+| `apps/web` | React 19 + Vite + Tailwind v4 console powered by generated OpenAPI 3.1 types |
 | `migrations/` | Forward-only versioned PostgreSQL schema (`goose`) |
 | `deployments/` | Single-node and 2-replica HA Docker Compose, Dockerfiles, updater, scaler, and backup scripts |
 

@@ -226,7 +226,7 @@ export function FleetMap({
 				ref={svgRef}
 				viewBox={`${view.x} ${view.y} ${view.w} ${view.h}`}
 				role="img"
-				aria-label="Fleet world map — scroll to zoom, drag to pan, click a site"
+				aria-label="Fleet world map: scroll to zoom, drag to pan, click a site"
 				className={drag.current?.moved ? "fm-dragging" : ""}
 				onPointerDown={(e) => {
 					drag.current = { px: e.clientX, py: e.clientY, vx: view.x, vy: view.y, moved: false };
@@ -473,7 +473,7 @@ export function FleetMap({
 				<div className="fm-tip" style={{ left: `${tip.x}%`, top: `${tip.y}%` }}>
 					<div className="fm-tip-name">{hovered.city}</div>
 					<div className="fm-tip-sub">
-						{hovered.runners.map((r) => r.name).join(", ")} ·{" "}
+						{hovered.runners.map((r) => r.name).join(", ")},{" "}
 						{hovered.st === "live"
 							? `${hovered.jobs.length} live job${hovered.jobs.length === 1 ? "" : "s"}`
 							: hovered.st}
@@ -506,7 +506,7 @@ export function FleetMap({
 			)}
 			{unlocated > 0 && (
 				<span className="fm-note">
-					{unlocated} runner{unlocated === 1 ? "" : "s"} without a location — resolves on next
+					{unlocated} runner{unlocated === 1 ? "" : "s"} without a location. It resolves on the next
 					heartbeat or edit manually on the runners page
 				</span>
 			)}
@@ -592,7 +592,7 @@ export function GeoPicker({
 				ref={svgRef}
 				viewBox={`${view.x} ${view.y} ${view.w} ${view.h}`}
 				role="application"
-				aria-label="Location picker — click to drop a pin, scroll to zoom, drag to pan"
+				aria-label="Location picker: click to drop a pin, scroll to zoom, drag to pan"
 				className={drag.current?.moved ? "fm-dragging" : ""}
 				onPointerDown={(e) => {
 					drag.current = { px: e.clientX, py: e.clientY, vx: view.x, vy: view.y, moved: false };
