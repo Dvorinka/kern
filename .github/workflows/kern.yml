@@ -6,8 +6,52 @@ on:
   push:
     branches: [master]
   pull_request:
+
+concurrency:
+  group: kern-ci-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
+  # Gate: run Go and web lanes only when their source trees changed, for
+  # PRs and master pushes alike. Unusual/empty diffs fail open to both lanes.
+  changes:
+    runs-on: [self-hosted, linux, x64]
+    outputs:
+      go: ${{ steps.f.outputs.go }}
+      web: ${{ steps.f.outputs.web }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - id: f
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BEFORE: ${{ github.event.before }}
+        run: |
+          git fetch -q origin master
+          D=""
+          if [ "$EVENT_NAME" = "pull_request" ]; then
+            base=$(git merge-base origin/master HEAD)
+            D=$(git diff --name-only "$base"...HEAD)
+          else
+            base="$BEFORE"
+            case "$base" in
+              ""|*[!0-9a-f]*|0000000000000000000000000000000000000000)
+                base=$(git rev-parse --verify HEAD^ 2>/dev/null || true) ;;
+            esac
+            if [ -n "$base" ] && git cat-file -e "$base^{commit}" 2>/dev/null; then
+              D=$(git diff --name-only "$base" HEAD)
+            fi
+          fi
+          [ -n "$D" ] || D=$(git ls-files)
+          go=false; web=false
+          if printf '%s\n' "$D" | grep -E '(\.go$|^go\.(mod|sum)$|^openapi\.yaml$|^migrations/|^deployments/|^\.github/workflows/kern\.yml$)' >/dev/null; then go=true; fi
+          if printf '%s\n' "$D" | grep -E '^(apps/web/|openapi\.yaml$|\.github/workflows/kern\.yml$)' >/dev/null; then web=true; fi
+          echo "go=$go" >> "$GITHUB_OUTPUT"
+          echo "web=$web" >> "$GITHUB_OUTPUT"
   go:
+    needs: changes
+    if: needs.changes.outputs.go == 'true'
     runs-on: [self-hosted, linux, x64]
     # NOTE: jobs.<id>.priority is a KERN extension — GitHub Actions rejects
     # unknown job keys and fails the whole file, so it cannot live here.
@@ -38,6 +82,8 @@ jobs:
       - name: test
         run: go test ./... -count=1
   web:
+    needs: changes
+    if: needs.changes.outputs.web == 'true'
     runs-on: [self-hosted, linux, x64]
     container:
       image: node:24
