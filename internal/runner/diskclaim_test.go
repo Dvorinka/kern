@@ -37,6 +37,36 @@ func TestDiskClaimPausedTransitions(t *testing.T) {
 	}
 }
 
+func TestDiskClaimPausedSignalsPruneWhileLatched(t *testing.T) {
+	var free int64 = 5 << 30
+	old := diskSpaceFn
+	diskSpaceFn = func(string) (int64, int64) { return free, 100 << 30 }
+	defer func() { diskSpaceFn = old }()
+
+	a := &Agent{log: zap.NewNop(), pruneCh: make(chan struct{}, 1)}
+	a.cfg.WorkRoot = t.TempDir()
+	a.cfg.DiskMinFreePct = 10
+
+	if !a.diskClaimPaused() {
+		t.Fatal("expected claims paused under the threshold")
+	}
+	select {
+	case <-a.pruneCh:
+	default:
+		t.Fatal("first pressure probe did not signal reclaim")
+	}
+	// Still latched and still under pressure: each probe must retry the
+	// reclaim so a sweep deferred while jobs were active runs once idle.
+	if !a.diskClaimPaused() {
+		t.Fatal("expected claims still paused")
+	}
+	select {
+	case <-a.pruneCh:
+	default:
+		t.Fatal("repeat pressure probe did not re-signal reclaim")
+	}
+}
+
 func TestDiskClaimPausedDisabled(t *testing.T) {
 	old := diskSpaceFn
 	diskSpaceFn = func(string) (int64, int64) { return 1, 100 << 30 }

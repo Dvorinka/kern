@@ -8,6 +8,43 @@ import (
 	"testing"
 )
 
+func TestCgroupScopePath(t *testing.T) {
+	cases := []struct {
+		self, want string
+	}{
+		{"/", "/"},
+		{"", "/"},
+		{"/system.slice/kern-runner.service", "/"},
+		{"/lxc.payload.903/system.slice/docker-abc.scope", "/lxc.payload.903"},
+		{"/lxc/903/docker/abc", "/lxc/903"},
+		{"/lxc.payload./docker/x", "/"},
+	}
+	for _, tc := range cases {
+		if got := cgroupScopePath(tc.self); got != tc.want {
+			t.Errorf("cgroupScopePath(%q) = %q, want %q", tc.self, got, tc.want)
+		}
+	}
+}
+
+func TestCgroupPressureAt(t *testing.T) {
+	dir := t.TempDir()
+	write := func(name, body string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("cpu.pressure", "some avg10=1.00 avg60=0.50 avg300=0.25 total=1\n")
+	write("memory.pressure", "some avg10=12.50 avg60=1.00 avg300=0.50 total=2\n")
+	write("io.pressure", "some avg10=3.00 avg60=2.00 avg300=1.00 total=3\n")
+	if v, ok := cgroupPressureAt(dir); !ok || v != 12.5 {
+		t.Fatalf("cgroupPressureAt = %v,%v want 12.5,true", v, ok)
+	}
+	if _, ok := cgroupPressureAt(t.TempDir()); ok {
+		t.Fatal("missing pressure files reported readable")
+	}
+}
+
 func TestPsiSomeAvg10(t *testing.T) {
 	dir := t.TempDir()
 	p := filepath.Join(dir, "cpu.pressure")

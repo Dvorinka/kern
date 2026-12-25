@@ -3,6 +3,27 @@
 All notable changes to KERN. Format follows [Keep a Changelog](https://keepachangelog.com/);
 versions follow [SemVer](https://semver.org/) — minor bumps for features, patch for fixes.
 
+## [Unreleased]
+
+### Fixed
+
+- Scheduler tick no longer scans every in-progress run: `ActiveRunIDs` now
+  returns only runs with a `waiting` job to gate or no open jobs left to
+  finalize, and migration `0068_scheduler_active_run_indexes.sql` adds partial
+  indexes for the in-progress run and per-run job probes. Under a burst this
+  cuts per-tick `AdvanceRun` work from O(active runs) to O(advanceable runs).
+- Runner cgroup PSI resolves the LXC container cgroup (`lxc.payload.<id>` or
+  `lxc/<id>`) from `/proc/self/cgroup` instead of always reading
+  `/sys/fs/cgroup/*.pressure`; with `--cgroupns host` that root is the
+  hypervisor host, so a noisy neighbour could pause every runner on the host.
+  Memory cgroup probes also read the runner's own cgroup path.
+- Disk claim-gate recovery re-signals reclaim on every pressure probe and runs
+  safe stale-workspace/stale-tmp sweeps while jobs are active, so cache/image
+  reclaim is retried promptly after the last job finishes instead of waiting
+  for the 15-minute periodic sweep while claims stay latched.
+- `finishJob` advances the run DAG before posting the GitHub job check, so a
+  slow GitHub API or DNS stall can no longer delay downstream job dispatch.
+
 ## [1.0.0] - 2026-12-25
 
 ### Added

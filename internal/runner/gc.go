@@ -791,10 +791,21 @@ func (a *Agent) maybePruneDisk(ctx context.Context) {
 				zap.Int64("free_before", free), zap.Int64("free_after", free2))
 		}
 	}
-	// Deep reclaim can remove objects a live job is reading (ledger images,
-	// job workspaces, _cache entries mid-build) — it stays idle-gated.
+	// Stale workspaces protect active job IDs and aged /tmp scratch is far
+	// older than a live step, so both are safe while jobs run. They are the
+	// reclaim that still works when a long build keeps active > 0 (otherwise
+	// the claim gate can stay latched for the whole build).
+	if critical {
+		a.sweepWorkspacesOlderThan(criticalWorkspaceAge)
+		a.sweepTmpStale(criticalTmpAge)
+	} else {
+		a.sweepTmpStale(warnTmpAge)
+	}
+	// Cache eviction and image removal can pull files out from under a live
+	// job, so those stay idle-gated. The repeated prune signal from the claim
+	// gate retries this immediately after the last job finishes.
 	if a.active.Load() > 0 {
-		a.log.Warn("disk pressure: jobs active, deep reclaim deferred",
+		a.log.Warn("disk pressure: jobs active, cache/image reclaim deferred",
 			zap.Int64("free_bytes", free), zap.Int64("total_bytes", total),
 			zap.Float64("min_free_pct", pct), zap.Bool("critical", critical))
 		return
@@ -808,15 +819,11 @@ func (a *Agent) maybePruneDisk(ctx context.Context) {
 			a.sweepImagesOlder(ctx, criticalImageAge)
 			a.pruneUnusedImages(ctx)
 		}
-		a.sweepWorkspacesOlderThan(criticalWorkspaceAge)
 		a.sweepBoundedCacheTo(a.cfg.CacheMaxBytes / 2)
-		a.sweepTmpStale(criticalTmpAge)
 	} else {
-		// Warn tier while idle: milder escalation — aged /tmp scratch and a
-		// 3/4 cache floor. Image and workspace horizons stay at steady
-		// state; tightening those on warn pressure would churn hot caches
-		// for space docker prune may already recover.
-		a.sweepTmpStale(warnTmpAge)
+		// Warn tier while idle: a 3/4 cache floor. Image horizons stay at
+		// steady state; tightening those on warn pressure would churn hot
+		// caches for space docker prune may already recover.
 		a.sweepBoundedCacheTo(a.cfg.CacheMaxBytes * 3 / 4)
 	}
 }

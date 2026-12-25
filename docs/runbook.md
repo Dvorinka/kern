@@ -105,11 +105,14 @@ Symptoms: jobs die with `ENOSPC` mid-step, `docker` errors, runner GC warnings.
   stale, remote actions cache by SHA under `_cache/_actions`, node/tool caches
   under `_node`/`_toolcache`.
 - Below `KERN_RUNNER_DISK_MIN_FREE_PCT` (default 10, `0` disables) the runner
-  prunes reclaimable Docker space — but only while idle; active jobs defer it.
+  prunes reclaimable Docker space. Safe stale-workspace and stale-tmp sweeps
+  run even while jobs are active; cache/image reclaim stays idle-gated and is
+  retried on each pressure probe after the last job finishes.
 - Under the critical tier — free below `KERN_RUNNER_DISK_CRITICAL_FREE_PCT`
   (default 5) or `KERN_RUNNER_DISK_CRITICAL_FLOOR_BYTES` (default 2 GiB),
   whichever trips first — the runner additionally drops ledger images unused
-  >24h, workspaces >2h, and evicts `_cache` to half its cap. Still idle-gated.
+  >24h, workspaces >2h, and evicts `_cache` to half its cap. Cache/image
+  removal remains idle-gated; workspace/tmp removal runs while active.
 - `KERN_RUNNER_MEM_MIN_FREE_BYTES` (default 1 GiB, `0` disables) pauses
   claims while host `MemAvailable` sits below the floor — a job claimed
   under memory pressure would swap or OOM mid-step and starve neighbours
