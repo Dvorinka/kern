@@ -51,6 +51,11 @@ jobs:
       - name: install pnpm
         run: |
           mkdir -p "$PNPM_HOME" "$pnpm_config_store_dir"
+          # The runner prepends its node20 toolset to PATH; this job image is
+          # node:24, so put the image's /usr/local/bin first for pnpm/oxlint.
+          export PATH="/usr/local/bin:$PATH"
+          echo "/usr/local/bin" >> "$GITHUB_PATH"
+          node --version
           # Always install the pinned pnpm into PNPM_HOME: the runner image's
           # node toolset ships an older corepack shim on PATH whose key
           # verification can fail against the npm registry.
