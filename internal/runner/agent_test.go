@@ -289,6 +289,45 @@ func TestBurstSlotAllowedAndEffectiveConcurrency(t *testing.T) {
 	}
 }
 
+func TestReserveBurstSlotCapsConcurrentReservations(t *testing.T) {
+	defer func(p func() (cgroupPressureSample, bool), h func(*Agent) (float64, bool), m func() (int64, bool)) {
+		cgroupPressuresFn, hostCPUUtilFn, memAvailableFn = p, h, m
+	}(cgroupPressuresFn, hostCPUUtilFn, memAvailableFn)
+	cpuPct := 25.0
+	cpuOK := true
+	cgroupPressuresFn = func() (cgroupPressureSample, bool) {
+		return cgroupPressureSample{CPU: 1, Memory: 1, IO: 1}, true
+	}
+	hostCPUUtilFn = func(*Agent) (float64, bool) { return cpuPct, cpuOK }
+	memAvailableFn = func() (int64, bool) { return 4 << 30, true }
+	a := &Agent{
+		cfg: Config{Concurrency: 2, MaxConcurrency: 4, PsiGate: 20, MemMinFreeBytes: 1 << 30},
+		log: zap.NewNop(),
+	}
+	a.active.Store(2)
+	if !a.reserveBurstSlot() {
+		t.Fatal("first burst reservation at active=2 should succeed")
+	}
+	if a.reserveBurstSlot() {
+		t.Fatal("second concurrent burst reservation exceeded the +1 ramp")
+	}
+	a.claiming.Store(0)
+	a.active.Store(3)
+	if !a.reserveBurstSlot() {
+		t.Fatal("next burst step at active=3 should succeed")
+	}
+	a.claiming.Store(0)
+	a.active.Store(4)
+	if a.reserveBurstSlot() {
+		t.Fatal("burst reservation must stop at MaxConcurrency")
+	}
+	a.active.Store(2)
+	cpuOK = false
+	if a.reserveBurstSlot() {
+		t.Fatal("unknown CPU sample must deny burst capacity")
+	}
+}
+
 func TestGateClearWakesWorkerAndHeartbeat(t *testing.T) {
 	defer func(d func(string) (int64, int64), m func() (int64, bool), l func() (float64, bool), c func() int) {
 		diskSpaceFn, memAvailableFn, loadAvg1Fn, cpusVisibleFn = d, m, l, c

@@ -26,16 +26,16 @@ import (
 )
 
 type Config struct {
-	ControlURL    string
-	JoinToken     string
-	Name          string
-	Labels        []string
-	WorkRoot      string
+	ControlURL     string
+	JoinToken      string
+	Name           string
+	Labels         []string
+	WorkRoot       string
 	Concurrency    int
 	MaxConcurrency int
 	JobCPUs        string
-	JobMemory     string
-	LeaseDuration time.Duration
+	JobMemory      string
+	LeaseDuration  time.Duration
 	// MaxLoadPerCPU pauses claiming while loadavg1 exceeds this multiple of
 	// the host's CPU count (KERN_RUNNER_LOAD_GATE). Zero disables the gate.
 	MaxLoadPerCPU float64
@@ -805,15 +805,18 @@ func (a *Agent) workerLoop(ctx context.Context, n int) {
 		}
 		if n >= a.cfg.Concurrency {
 			// Burst workers only claim when resources have clear headroom, and
-			// ramp one slot above active load to avoid thundering bursts.
-			if !a.burstSlotAllowed() || int(a.active.Load()+a.claiming.Load()) >= a.effectiveConcurrency() {
+			// ramp one slot above active load to avoid thundering bursts. The
+			// reservation is atomic so two burst workers cannot both pass the
+			// check and exceed the ramp ceiling.
+			if !a.reserveBurstSlot() {
 				sleepOrWake(ctx, 3*time.Second, a.gateWakeCh)
 				continue
 			}
+		} else {
+			// Mark the claim in flight: a 25s poll inside the busy() check let
+			// self-update re-exec the runner mid-claim and burn the lease (#373).
+			a.claiming.Add(1)
 		}
-		// Mark the claim in flight: a 25s poll inside the busy() check let
-		// self-update re-exec the runner mid-claim and burn the lease (#373).
-		a.claiming.Add(1)
 		claim, err := a.c.claim(ctx, 25)
 		if err != nil {
 			a.claiming.Add(-1)
@@ -1090,12 +1093,13 @@ func (a *Agent) hostCPUUtil() (float64, bool) {
 }
 
 // burstSlotAllowed reports whether an elastic burst slot above Concurrency may
-// claim work without pushing the runner into contention.
+// claim work without pushing the runner into contention. Unknown CPU or
+// memory readings deny burst capacity rather than granting it blindly.
 func (a *Agent) burstSlotAllowed() bool {
 	if a.updating.Load() || a.retire.Load() || a.diskPaused.Load() || a.memPaused.Load() || a.overLoaded() {
 		return false
 	}
-	if util, ok := hostCPUUtilFn(a); ok && util >= burstCPUMaxPct {
+	if util, ok := hostCPUUtilFn(a); !ok || util >= burstCPUMaxPct {
 		return false
 	}
 	if a.cfg.PsiGate > 0 {
@@ -1106,11 +1110,23 @@ func (a *Agent) burstSlotAllowed() bool {
 		}
 	}
 	if a.cfg.MemMinFreeBytes > 0 {
-		if avail, ok := a.memAvailable(); ok && avail < 2*a.cfg.MemMinFreeBytes {
+		if avail, ok := a.memAvailable(); !ok || avail < 2*a.cfg.MemMinFreeBytes {
 			return false
 		}
 	}
 	return true
+}
+
+// burstRampAt caps elastic concurrency at one slot above active load.
+func (a *Agent) burstRampAt(active int) int {
+	base := a.cfg.Concurrency
+	if base <= 0 {
+		base = 1
+	}
+	if a.cfg.MaxConcurrency <= base {
+		return base
+	}
+	return max(base, min(a.cfg.MaxConcurrency, active+1))
 }
 
 // effectiveConcurrency reports the slot count advertised on heartbeats and
@@ -1121,13 +1137,28 @@ func (a *Agent) effectiveConcurrency() int {
 	if base <= 0 {
 		base = 1
 	}
-	if a.cfg.MaxConcurrency <= base {
+	if a.cfg.MaxConcurrency <= base || !a.burstSlotAllowed() {
 		return base
 	}
-	if !a.burstSlotAllowed() {
-		return base
+	return a.burstRampAt(int(a.active.Load()))
+}
+
+// reserveBurstSlot atomically reserves one in-flight claim mark for a burst
+// worker when active load plus in-flight claims is below the ramp ceiling.
+func (a *Agent) reserveBurstSlot() bool {
+	if a.cfg.MaxConcurrency <= max(a.cfg.Concurrency, 1) || !a.burstSlotAllowed() {
+		return false
 	}
-	return max(base, min(a.cfg.MaxConcurrency, int(a.active.Load())+1))
+	for {
+		active := int(a.active.Load())
+		claiming := a.claiming.Load()
+		if active+int(claiming) >= a.burstRampAt(active) {
+			return false
+		}
+		if a.claiming.CompareAndSwap(claiming, claiming+1) {
+			return true
+		}
+	}
 }
 
 // overLoaded reports whether the claim gate is engaged: loadavg1 above

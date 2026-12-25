@@ -44,6 +44,15 @@ versions follow [SemVer](https://semver.org/) — minor bumps for features, patc
 
 ### Fixed
 
+- Hardened the engine performance slice after adversarial review: secret
+  writes/deletes now invalidate cached job maskers and chunked log streams,
+  failed masker builds are not cached, claim-time maskers drop any previous
+  attempt's streams, burst-slot reservations are atomic and deny unknown
+  CPU/memory readings, background image refreshes start only after the job's
+  containers are up (credentialed service pulls stay synchronous), truncated
+  `ghcache` PATCH bodies return 400 with detached orphan cleanup, and
+  migration `0069` builds both indexes with `CREATE INDEX CONCURRENTLY`
+  outside a transaction.
 - Self-update rollouts can start on online claim-gate-paused runners (for
   example disk-latched runners) so they receive the runner binary that repairs
   their reclaim path; active jobs still drain before the swap.

@@ -162,10 +162,12 @@ func (m *Masker) maskLocked(s string) string {
 // MaskBytes masks a complete buffer. For chunked streams use Stream — a
 // secret split across two MaskBytes calls would not be caught here.
 func (m *Masker) MaskBytes(b []byte) []byte {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	if len(m.values) == 0 {
 		return b
 	}
-	return []byte(m.Mask(string(b)))
+	return []byte(m.maskLocked(string(b)))
 }
 
 // NewStream returns a chunked masking stream over the same values.

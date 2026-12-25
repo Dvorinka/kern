@@ -200,6 +200,11 @@ type executor struct {
 	// checkout, services, cache restore, step exec. Always non-nil so host
 	// executors report phases too; merged into jobs.metrics at finish.
 	phases *phaseTimer
+	// bgPulls queues stale-while-revalidate image refreshes until this job's
+	// containers are created, so a refresh cannot replace the tag between
+	// metadata inspection and docker run for the job being prepared.
+	bgPullMu sync.Mutex
+	bgPulls  []func()
 	// shell is the in-container interpreter; bash when present, sh otherwise
 	// (GitHub runners fall back the same way — e.g. alpine images).
 	shell string
@@ -657,6 +662,7 @@ func (e *executor) prepare(ctx context.Context) error {
 		}
 		e.phases.stop("services")
 	}
+	e.runQueuedBackgroundPulls()
 	return nil
 }
 
@@ -709,6 +715,7 @@ func (e *executor) prepareHost(ctx context.Context) error {
 	// Host mode gets the same work-root budget as containers — ENOSPC is
 	// worse bare-metal, where nothing isolates the job from the host fs.
 	e.startDiskSampler(ctx)
+	e.runQueuedBackgroundPulls()
 	return nil
 }
 
@@ -791,6 +798,27 @@ func (e *executor) pull(ctx context.Context) error {
 	return e.pullImage(ctx)
 }
 
+// queueBackgroundPull stores a refresh to start after this job's containers
+// are up. Callers run it best-effort; prepare failures discard the queue.
+func (e *executor) queueBackgroundPull(fn func()) {
+	if fn == nil {
+		return
+	}
+	e.bgPullMu.Lock()
+	e.bgPulls = append(e.bgPulls, fn)
+	e.bgPullMu.Unlock()
+}
+
+func (e *executor) runQueuedBackgroundPulls() {
+	e.bgPullMu.Lock()
+	pulls := e.bgPulls
+	e.bgPulls = nil
+	e.bgPullMu.Unlock()
+	for _, fn := range pulls {
+		fn()
+	}
+}
+
 func (e *executor) pullImage(ctx context.Context) error {
 	if _, err := exec.LookPath("docker"); err != nil {
 		return fmt.Errorf("docker binary not found on runner host")
@@ -805,8 +833,10 @@ func (e *executor) pullImage(ctx context.Context) error {
 	if !pullSync {
 		recordImageUse(e.cfg.WorkRoot, image)
 		if refreshAsync {
-			triggerBackgroundPull(image, func(bctx context.Context) error {
-				return e.docker(bctx, "pull", "-q", image)
+			e.queueBackgroundPull(func() {
+				triggerBackgroundPull(image, func(bctx context.Context) error {
+					return e.docker(bctx, "pull", "-q", image)
+				})
 			})
 		}
 		return nil

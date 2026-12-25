@@ -14,6 +14,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -544,6 +545,20 @@ func TestGHCacheUploadStreamingValidation(t *testing.T) {
 	}
 	if keys, err := s.Blobs.List("gh-incoming/"); err != nil || len(keys) != 0 {
 		t.Fatalf("oversized chunk leaked blobs: %v %v", keys, err)
+	}
+
+	// Truncated transport body is a client range error, not a 500, and leaves
+	// no orphan chunk behind.
+	tp := httptest.NewRequest(http.MethodPatch, upload, iotest.ErrReader(io.ErrUnexpectedEOF))
+	tp.Header.Set("Authorization", "Bearer "+tok)
+	tp.Header.Set("Content-Range", "bytes 0-4/*")
+	tpw := httptest.NewRecorder()
+	r.ServeHTTP(tpw, tp)
+	if tpw.Code != http.StatusBadRequest {
+		t.Fatalf("truncated chunk = %d %s, want 400", tpw.Code, tpw.Body)
+	}
+	if keys, err := s.Blobs.List("gh-incoming/"); err != nil || len(keys) != 0 {
+		t.Fatalf("truncated chunk leaked blobs: %v %v", keys, err)
 	}
 
 	// Exact body succeeds.

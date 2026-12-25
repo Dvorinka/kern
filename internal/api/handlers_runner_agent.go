@@ -630,7 +630,9 @@ func (s *Server) respondWithClaim(c *gin.Context, claimed *store.ClaimedJob, run
 		maskValues = append(maskValues, oidcToken)
 	}
 	s.setClaimMasks(claimed.Job.ID, maskValues...)
-	s.maskers.Delete(claimed.Job.ID) // rebuilt masker must include the tokens
+	// Rebuild both the cached masker and any chunked streams from a previous
+	// attempt so the freshly minted claim tokens are masked too.
+	s.dropJobMasking(claimed.Job.ID)
 	c.JSON(http.StatusOK, gin.H{
 		"job": gin.H{
 			"id": claimed.Job.ID, "run_id": claimed.Job.RunID, "key": claimed.Job.Key,
@@ -849,6 +851,8 @@ func (s *Server) addClaimMasks(jobID uuid.UUID, values ...string) {
 
 // maskerForJob collects every secret value that could appear in this job's
 // logs — project/org secrets plus the job's environment-scoped secrets.
+// Failed lookups return a best-effort masker without caching it so a transient
+// database error cannot suppress masking for the whole TTL.
 func (s *Server) maskerForJob(c *gin.Context, job store.Job) *secrets.Masker {
 	if v, ok := s.maskers.Load(job.ID); ok {
 		if e := v.(maskerCacheEntry); time.Now().Before(e.exp) {
@@ -856,28 +860,32 @@ func (s *Server) maskerForJob(c *gin.Context, job store.Job) *secrets.Masker {
 		}
 		s.maskers.Delete(job.ID)
 	}
-	m := s.buildJobMasker(c, job)
-	s.maskers.Store(job.ID, maskerCacheEntry{m: m, exp: time.Now().Add(5 * time.Minute)})
+	m, complete := s.buildJobMasker(c, job)
+	if complete {
+		s.maskers.Store(job.ID, maskerCacheEntry{m: m, exp: time.Now().Add(5 * time.Minute)})
+	}
 	return m
 }
 
-func (s *Server) buildJobMasker(c *gin.Context, job store.Job) *secrets.Masker {
+func (s *Server) buildJobMasker(c *gin.Context, job store.Job) (*secrets.Masker, bool) {
 	run, err := s.Store.Run(c.Request.Context(), job.RunID)
 	if err != nil {
-		return secrets.NewMasker(nil)
+		return secrets.NewMasker(nil), false
 	}
 	project, err := s.Store.ProjectByID(c.Request.Context(), run.ProjectID)
 	if err != nil {
-		return secrets.NewMasker(nil)
+		return secrets.NewMasker(nil), false
 	}
 	rows, err := s.Store.SecretsForProject(c.Request.Context(), project.OrgID, project.ID)
 	if err != nil {
-		return secrets.NewMasker(nil)
+		return secrets.NewMasker(nil), false
 	}
 	if job.Environment != "" {
-		if envRows, err := s.Store.SecretsForEnvironment(c.Request.Context(), project.ID, job.Environment); err == nil {
-			rows = append(rows, envRows...)
+		envRows, err := s.Store.SecretsForEnvironment(c.Request.Context(), project.ID, job.Environment)
+		if err != nil {
+			return secrets.NewMasker(nil), false
 		}
+		rows = append(rows, envRows...)
 	}
 	values := make([]string, 0, len(rows))
 	for _, sec := range rows {
@@ -890,7 +898,35 @@ func (s *Server) buildJobMasker(c *gin.Context, job store.Job) *secrets.Masker {
 	if v, ok := s.claimMasks.Load(job.ID); ok {
 		values = append(values, v.([]string)...)
 	}
-	return secrets.NewMasker(values)
+	return secrets.NewMasker(values), true
+}
+
+// dropJobMasking evicts a job's cached masker and chunked log streams so the
+// next write rebuilds them from current secrets and claim credentials.
+func (s *Server) dropJobMasking(jobID uuid.UUID) {
+	s.maskers.Delete(jobID)
+	prefix := jobID.String() + "/"
+	s.logMasks.Range(func(k, _ any) bool {
+		if key, ok := k.(string); ok && strings.HasPrefix(key, prefix) {
+			s.logMasks.Delete(key)
+		}
+		return true
+	})
+}
+
+// invalidateMaskers refreshes every active job masker after a secret write or
+// delete. Existing chunked streams are dropped so new secrets are masked from
+// the next log chunk on; a held-back partial suffix (bounded by max secret
+// length) is discarded rather than emitted unmasked.
+func (s *Server) invalidateMaskers() {
+	s.maskers.Range(func(k, _ any) bool {
+		s.maskers.Delete(k)
+		return true
+	})
+	s.logMasks.Range(func(k, _ any) bool {
+		s.logMasks.Delete(k)
+		return true
+	})
 }
 
 // logStreamFor returns the chunked masking stream for a job step, creating

@@ -378,7 +378,7 @@ func (s *Server) ghCacheUpload(c *gin.Context) {
 	if limit <= 0 {
 		limit = 4 << 30
 	}
-	if end+1 > limit {
+	if end >= limit {
 		fail(c, http.StatusRequestEntityTooLarge, "cache_too_large",
 			"cache archive exceeds KERN_CACHE_MAX_BYTES")
 		return
@@ -397,14 +397,26 @@ func (s *Server) ghCacheUpload(c *gin.Context) {
 		return
 	}
 	chunkRef := fmt.Sprintf("gh-incoming/%d/%d", up.ID, start)
+	// Cleanup runs detached from the request context: a client disconnect
+	// cancels that context, which would otherwise make Delete a no-op and
+	// leave the partial chunk behind as an orphan.
+	deleteChunk := func() {
+		dctx, cancel := context.WithTimeout(context.WithoutCancel(c.Request.Context()), 10*time.Second)
+		defer cancel()
+		_ = s.blobStore(dctx).Delete(chunkRef)
+	}
 	written, _, err := s.blobStore(c.Request.Context()).Put(chunkRef, io.LimitReader(c.Request.Body, expectedLen+1))
 	if err != nil {
-		_ = s.blobStore(c.Request.Context()).Delete(chunkRef)
+		deleteChunk()
+		if errors.Is(err, io.ErrUnexpectedEOF) {
+			fail(c, http.StatusBadRequest, "invalid_range", "chunk size does not match Content-Range")
+			return
+		}
 		s.internalError(c, err)
 		return
 	}
 	if written != expectedLen {
-		_ = s.blobStore(c.Request.Context()).Delete(chunkRef)
+		deleteChunk()
 		if written > expectedLen {
 			fail(c, http.StatusRequestEntityTooLarge, "chunk_too_large", "chunk exceeds Content-Range")
 			return
@@ -415,7 +427,7 @@ func (s *Server) ghCacheUpload(c *gin.Context) {
 	if err := s.Store.InsertGHChunk(c.Request.Context(), up.ID, start, end, chunkRef); err != nil {
 		// A failed insert leaves no row pointing at the object — drop it or
 		// it becomes a permanent gh-incoming orphan (CT908 leaked ~20G this way).
-		_ = s.blobStore(c.Request.Context()).Delete(chunkRef)
+		deleteChunk()
 		s.internalError(c, err)
 		return
 	}

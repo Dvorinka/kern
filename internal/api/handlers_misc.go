@@ -1118,6 +1118,7 @@ func (s *Server) putSecret(c *gin.Context) {
 		s.internalError(c, err)
 		return
 	}
+	s.invalidateMaskers()
 	s.Store.Audit(c.Request.Context(), user.OrgID, &user.ID, "secret.write", name)
 	c.Status(http.StatusNoContent)
 }
@@ -1140,6 +1141,7 @@ func (s *Server) deleteSecret(c *gin.Context) {
 				s.internalError(c, err)
 				return
 			}
+			s.invalidateMaskers()
 			s.Store.Audit(c.Request.Context(), user.OrgID, &user.ID, "secret.delete", name)
 			c.Status(http.StatusNoContent)
 			return

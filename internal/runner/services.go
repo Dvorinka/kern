@@ -244,12 +244,19 @@ func (e *executor) pullService(ctx context.Context, svc ClaimService) error {
 		exists = e.imageExists(ctx, svc.Image)
 	}
 	pullSync, refreshAsync := pullSmartDecision(policy, svc.Image, exists, lastImagePull(svc.Image), time.Now())
+	// Credentialed service pulls stay synchronous instead of carrying the
+	// registry credential object in a background closure past the job.
+	if refreshAsync && svc.Credentials != nil {
+		pullSync, refreshAsync = true, false
+	}
 	if !pullSync {
 		recordImageUse(e.cfg.WorkRoot, svc.Image)
 		if refreshAsync {
 			svcCopy := svc
-			triggerBackgroundPull(svc.Image, func(bctx context.Context) error {
-				return e.pullServiceImage(bctx, svcCopy)
+			e.queueBackgroundPull(func() {
+				triggerBackgroundPull(svc.Image, func(bctx context.Context) error {
+					return e.pullServiceImage(bctx, svcCopy)
+				})
 			})
 		}
 		return nil
