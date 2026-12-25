@@ -75,6 +75,29 @@ func TestRunnerRolloutOneAtATimePerPoolAndRelease(t *testing.T) {
 	}
 }
 
+func TestRunnerRolloutStartsOnClaimGatePausedRunner(t *testing.T) {
+	s, ctx := testStore(t)
+	r := rolloutRunner(t, ctx, s, "roll-paused", "v0.30.0", "linux", "amd64",
+		[]string{"self-hosted", "linux", "ubuntu-latest"})
+	if _, err := s.pool.Exec(ctx, `UPDATE runners SET claims_paused = 'disk' WHERE id = $1`, r.ID); err != nil {
+		t.Fatalf("pause runner: %v", err)
+	}
+	res, err := s.AdvanceRunnerUpdate(ctx, r.ID, "v0.40.0", true, RunnerUpdateTimeout)
+	if err != nil {
+		t.Fatalf("advance paused runner: %v", err)
+	}
+	if !res.Offer || res.State != "swapping" {
+		t.Fatalf("paused idle runner should be offered the update: %+v", res)
+	}
+	got, err := s.Runner(ctx, r.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !got.Draining || got.UpdateState != "swapping" || got.UpdateTargetVersion != "v0.40.0" {
+		t.Fatalf("paused runner update state = %+v", got)
+	}
+}
+
 func TestRunnerRolloutDrainsActiveJobsBeforeSwap(t *testing.T) {
 	s, ctx := testStore(t)
 	r := rolloutRunner(t, ctx, s, "roll-drain", "v0.30.0", "linux", "amd64",

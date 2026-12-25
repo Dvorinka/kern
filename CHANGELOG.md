@@ -7,6 +7,9 @@ versions follow [SemVer](https://semver.org/) — minor bumps for features, patc
 
 ### Fixed
 
+- Self-update rollouts can start on online claim-gate-paused runners (for
+  example disk-latched runners) so they receive the runner binary that repairs
+  their reclaim path; active jobs still drain before the swap.
 - Disk claim-gate recovery now uses the same hysteresis resume target as the
   gate: while latched (including between the pause threshold and threshold + 3
   points), reclaim runs, evicts just enough LRU cache to reach the resume

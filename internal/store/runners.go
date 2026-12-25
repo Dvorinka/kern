@@ -684,7 +684,10 @@ func (s *Store) AdvanceRunnerUpdate(ctx context.Context, runnerID uuid.UUID,
 
 	switch r.UpdateState {
 	case "":
-		if !allowStart || r.Draining || r.ClaimsPaused != "" || targetVersion == "" || !update.Newer(r.Version, targetVersion) {
+		// A paused runner is still online and safe to roll: entering draining
+		// waits for any in-flight jobs before swapping, and a disk-latched
+		// runner specifically needs the new binary to recover its reclaim path.
+		if !allowStart || r.Draining || targetVersion == "" || !update.Newer(r.Version, targetVersion) {
 			break
 		}
 		var poolBusy bool
