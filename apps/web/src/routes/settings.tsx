@@ -1,13 +1,61 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useState, type FormEvent } from "react";
+import { useState, type FormEvent, type ReactNode } from "react";
 import { Check, Copy, PlugZap, RefreshCw, Trash2 } from "lucide-react";
-import { Link, useOutletContext } from "react-router-dom";
+import { Link, useNavigate, useOutletContext } from "react-router-dom";
 import type { DensityChoice, RefreshChoice, ShellContext, ThemeChoice } from "../components/layout";
 import { WorkspaceNav } from "../components/fan/workspace-nav";
-import { api } from "../lib/api";
+import { ADMIN_ONLY_TITLE, WRITE_ONLY_TITLE } from "../lib/access";
+import { useAuth } from "../lib/auth";
 import { client, unwrap } from "../lib/client";
 import { connectGitHubApp } from "../lib/github";
-import type { APIToken, AuditEvent, Member, UpdateInfo } from "../lib/types";
+import type { Member } from "../lib/types";
+
+type Role = Member["role"];
+type OrgSettingsPatch = {
+	self_heal?: "off" | "approve" | "auto";
+	public_ci?: "on" | "off";
+	auto_update?: "on" | "off";
+	auto_concurrency?: "on" | "off";
+	runner_autostart?: "on" | "off";
+	disk_alert_pct?: string;
+	max_transient_retries?: string;
+	notify_url?: string;
+	notify_secret?: string;
+	notify_events?: string;
+	notify_format?: "kern" | "slack";
+	toolset?: string;
+};
+
+function SettingsGate({
+	enabled,
+	title,
+	children,
+}: {
+	enabled: boolean;
+	title: string;
+	children: ReactNode;
+}) {
+	return (
+		<fieldset
+			disabled={!enabled}
+			title={!enabled ? title : undefined}
+			className="m-0 min-w-0 border-0 p-0"
+		>
+			{children}
+		</fieldset>
+	);
+}
+
+function LockedCard({ title, sub }: { title: string; sub?: string }) {
+	return (
+		<Card className="mb-4">
+			<CardHeader title={title} sub={sub} />
+			<p className="px-4 pb-4 text-xs text-[var(--dim)]" role="note">
+				Admin only - {ADMIN_ONLY_TITLE} required for this section.
+			</p>
+		</Card>
+	);
+}
 import {
 	Button,
 	Card,
@@ -31,6 +79,8 @@ const SECTIONS: { id: string; label: string }[] = [
 	{ id: "s-wake", label: "Wake on demand" },
 	{ id: "s-members", label: "Members" },
 	{ id: "s-sessions", label: "Sessions" },
+	{ id: "s-orgs", label: "Organizations" },
+	{ id: "s-sso", label: "SSO" },
 	{ id: "s-notify", label: "Notifications" },
 	{ id: "s-tokens", label: "Tokens" },
 	{ id: "s-update", label: "Update" },
@@ -39,14 +89,26 @@ const SECTIONS: { id: string; label: string }[] = [
 ];
 
 export function SettingsPage() {
+	const { canAdmin, canWrite } = useAuth();
 	const [active, setActive] = useState("s-appearance");
 	return (
 		<>
 			<WorkspaceNav />
-			<PageHeader mark="ok"
+			<PageHeader
+				mark="ok"
 				title="Settings"
 				sub="Access tokens, automation policy, and instance information"
 			/>
+			{!canAdmin && (
+				<p className="mb-3 text-xs text-[var(--dim)]" role="note">
+					Signed in without admin access - {ADMIN_ONLY_TITLE}. Read-only sections are disabled.
+				</p>
+			)}
+			{!canWrite && canAdmin && (
+				<p className="mb-3 text-xs text-[var(--dim)]" role="note">
+					{WRITE_ONLY_TITLE}; write controls are disabled.
+				</p>
+			)}
 			<SettingsStatus />
 			<div className="sidx">
 				{SECTIONS.map((s) => (
@@ -60,25 +122,60 @@ export function SettingsPage() {
 					</a>
 				))}
 			</div>
-			<div id="s-appearance"><AppearanceCard /></div>
-			<div id="s-github"><GitHubCard /></div>
-			<div id="s-public"><PublicCICard /></div>
-			<div id="s-heal"><SelfHealCard /></div>
-			<div id="s-fleet"><SchedulingCard /></div>
-			<div id="s-auto"><AutoUpdateCard /></div>
-			<div id="s-wake"><WakeOnDemandCard /></div>
-			<div id="s-members"><MembersCard /></div>
-			<div id="s-sessions"><SessionsCard /></div>
-			<div id="s-notify"><NotifyCard /></div>
-			<div id="s-tokens"><TokensCard /></div>
-			<div id="s-update"><UpdateCard /></div>
-			<div id="s-instance"><InstanceCard /></div>
-			<div id="s-audit"><AuditCard /></div>
+			<div id="s-appearance">
+				<AppearanceCard />
+			</div>
+			<div id="s-github">
+				<GitHubCard />
+			</div>
+			<div id="s-public">
+				<PublicCICard />
+			</div>
+			<div id="s-heal">
+				<SelfHealCard />
+			</div>
+			<div id="s-fleet">
+				<SchedulingCard />
+			</div>
+			<div id="s-auto">
+				<AutoUpdateCard />
+			</div>
+			<div id="s-wake">
+				<WakeOnDemandCard />
+			</div>
+			<div id="s-members">
+				<MembersCard />
+			</div>
+			<div id="s-sessions">
+				<SessionsCard />
+			</div>
+			<div id="s-orgs">
+				<OrganizationsCard />
+			</div>
+			<div id="s-sso">
+				<SSOCard />
+			</div>
+			<div id="s-notify">
+				<NotifyCard />
+			</div>
+			<div id="s-tokens">
+				<TokensCard />
+			</div>
+			<div id="s-update">
+				<UpdateCard />
+			</div>
+			<div id="s-instance">
+				<InstanceCard />
+			</div>
+			<div id="s-audit">
+				<AuditCard />
+			</div>
 		</>
 	);
 }
 
 function AppearanceCard() {
+	const { canWrite } = useAuth();
 	const {
 		theme,
 		chooseTheme,
@@ -91,94 +188,99 @@ function AppearanceCard() {
 	} = useOutletContext<ShellContext>();
 	return (
 		<Card className="mb-4">
-			<CardHeader title="Appearance" sub="Theme, density, refresh cadence, and motion preferences" />
-			<div className="appearance-body">
-				<div className="appearance-row">
-					<div>
-						<b>Theme</b>
-						<p>Follow system appearance or pin light paper / dark ink.</p>
+			<CardHeader
+				title="Appearance"
+				sub="Theme, density, refresh cadence, and motion preferences"
+			/>
+			<SettingsGate enabled={canWrite} title={WRITE_ONLY_TITLE}>
+				<div className="appearance-body">
+					<div className="appearance-row">
+						<div>
+							<b>Theme</b>
+							<p>Follow system appearance or pin light paper / dark ink.</p>
+						</div>
+						<div className="seg" role="group" aria-label="Theme">
+							{(
+								[
+									["system", "System"],
+									["paper", "Light"],
+									["ink", "Dark"],
+								] as [ThemeChoice, string][]
+							).map(([id, label]) => (
+								<button
+									key={id}
+									type="button"
+									aria-pressed={theme === id}
+									className={theme === id ? "on" : ""}
+									onClick={() => chooseTheme(id)}
+								>
+									{label}
+								</button>
+							))}
+						</div>
 					</div>
-					<div className="seg" role="group" aria-label="Theme">
-						{(
-							[
-								["system", "System"],
-								["paper", "Light"],
-								["ink", "Dark"],
-							] as [ThemeChoice, string][]
-						).map(([id, label]) => (
-							<button
-								key={id}
-								type="button"
-								aria-pressed={theme === id}
-								className={theme === id ? "on" : ""}
-								onClick={() => chooseTheme(id)}
-							>
-								{label}
-							</button>
-						))}
+					<div className="appearance-row">
+						<div>
+							<b>Interface density</b>
+							<p>Switch between spacious reading layout and compact operator spacing.</p>
+						</div>
+						<div className="seg" role="group" aria-label="Interface density">
+							{(
+								[
+									["comfortable", "Comfortable"],
+									["compact", "Compact"],
+								] as [DensityChoice, string][]
+							).map(([id, label]) => (
+								<button
+									key={id}
+									type="button"
+									aria-pressed={density === id}
+									className={density === id ? "on" : ""}
+									onClick={() => chooseDensity(id)}
+								>
+									{label}
+								</button>
+							))}
+						</div>
 					</div>
+					<div className="appearance-row">
+						<div>
+							<b>Live refresh cadence</b>
+							<p>Control how frequently live run, fleet, and topology views poll the API.</p>
+						</div>
+						<div className="seg" role="group" aria-label="Live refresh cadence">
+							{(
+								[
+									["fast", "Fast"],
+									["balanced", "Balanced"],
+									["manual", "Manual"],
+								] as [RefreshChoice, string][]
+							).map(([id, label]) => (
+								<button
+									key={id}
+									type="button"
+									aria-pressed={refreshMode === id}
+									className={refreshMode === id ? "on" : ""}
+									onClick={() => chooseRefreshMode(id)}
+								>
+									{label}
+								</button>
+							))}
+						</div>
+					</div>
+					<label className="appearance-row cursor-pointer">
+						<div>
+							<b>Reduce interface motion</b>
+							<p>Disables animated halos, flowing topology pulses, and transitions.</p>
+						</div>
+						<input
+							type="checkbox"
+							checked={reduceMotion}
+							onChange={(e) => chooseMotion(e.target.checked)}
+						/>
+					</label>
 				</div>
-				<div className="appearance-row">
-					<div>
-						<b>Interface density</b>
-						<p>Switch between spacious reading layout and compact operator spacing.</p>
-					</div>
-					<div className="seg" role="group" aria-label="Interface density">
-						{(
-							[
-								["comfortable", "Comfortable"],
-								["compact", "Compact"],
-							] as [DensityChoice, string][]
-						).map(([id, label]) => (
-							<button
-								key={id}
-								type="button"
-								aria-pressed={density === id}
-								className={density === id ? "on" : ""}
-								onClick={() => chooseDensity(id)}
-							>
-								{label}
-							</button>
-						))}
-					</div>
-				</div>
-				<div className="appearance-row">
-					<div>
-						<b>Live refresh cadence</b>
-						<p>Control how frequently live run, fleet, and topology views poll the API.</p>
-					</div>
-					<div className="seg" role="group" aria-label="Live refresh cadence">
-						{(
-							[
-								["fast", "Fast"],
-								["balanced", "Balanced"],
-								["manual", "Manual"],
-							] as [RefreshChoice, string][]
-						).map(([id, label]) => (
-							<button
-								key={id}
-								type="button"
-								aria-pressed={refreshMode === id}
-								className={refreshMode === id ? "on" : ""}
-								onClick={() => chooseRefreshMode(id)}
-							>
-								{label}
-							</button>
-						))}
-					</div>
-				</div>
-				<label className="appearance-row cursor-pointer">
-					<div>
-						<b>Reduce interface motion</b>
-						<p>Disables animated halos, flowing topology pulses, and transitions.</p>
-					</div>
-					<input
-						type="checkbox"
-						checked={reduceMotion}
-						onChange={(e) => chooseMotion(e.target.checked)}
-					/>
-				</label>
-			</div>
+			</SettingsGate>
 		</Card>
 	);
 }
@@ -186,24 +288,23 @@ function AppearanceCard() {
 // SettingsStatus is the page's own dashboard: what is wired, who is here,
 // and whether the instance is current — before the ten cards below.
 function SettingsStatus() {
+	const { canAdmin } = useAuth();
 	const gh = useQuery({
 		queryKey: ["github-app"],
-		queryFn: () =>
-			api.get<{ env_app: { app_id: string } | null; apps: { id: string }[] }>(
-				"/github-app/status",
-			),
+		queryFn: async () => unwrap(await client.GET("/github-app/status")),
 	});
 	const members = useQuery({
 		queryKey: ["members"],
-		queryFn: () => api.get<{ members: Member[] }>("/members"),
+		enabled: canAdmin,
+		queryFn: async () => unwrap(await client.GET("/members")),
 	});
 	const tokens = useQuery({
 		queryKey: ["tokens"],
-		queryFn: () => api.get<{ tokens: APIToken[] }>("/auth/tokens"),
+		queryFn: async () => unwrap(await client.GET("/auth/tokens")),
 	});
 	const update = useQuery({
 		queryKey: ["update"],
-		queryFn: () => api.get<UpdateInfo>("/instance/update"),
+		queryFn: async () => unwrap(await client.GET("/instance/update")),
 	});
 	const ghConnected = Boolean(gh.data?.env_app) || (gh.data?.apps.length ?? 0) > 0;
 	const cells = [
@@ -216,8 +317,9 @@ function SettingsStatus() {
 		},
 		{
 			k: "members",
-			v: members.data ? String(members.data.members.length) : "…",
-			c: "people with access",
+			v: !canAdmin ? "locked" : members.data ? String(members.data.members.length) : "…",
+			c: !canAdmin ? ADMIN_ONLY_TITLE : "people with access",
+			bad: !canAdmin,
 			to: "s-members",
 		},
 		{
@@ -228,7 +330,7 @@ function SettingsStatus() {
 		},
 		{
 			k: "update",
-			v: update.data ? (update.data.available ? update.data.latest ?? "new" : "current") : "…",
+			v: update.data ? (update.data.available ? (update.data.latest ?? "new") : "current") : "…",
 			c: update.data?.available ? "new version available" : "instance is current",
 			bad: Boolean(update.data?.available),
 			to: "s-update",
@@ -249,24 +351,17 @@ function SettingsStatus() {
 	);
 }
 
-type GitHubAppRow = {
-	id: string;
-	slug: string;
-	name: string;
-	html_url: string;
-	created_at: string;
-};
-
 function GitHubCard() {
+	const { canAdmin } = useAuth();
 	const qc = useQueryClient();
 	const { data, isLoading } = useQuery({
 		queryKey: ["github-app"],
-		queryFn: () =>
-			api.get<{ env_app: { app_id: string } | null; apps: GitHubAppRow[] }>("/github-app/status"),
+		queryFn: async () => unwrap(await client.GET("/github-app/status")),
 	});
 	const connect = useMutation({ mutationFn: connectGitHubApp });
 	const disconnect = useMutation({
-		mutationFn: (id: string) => api.del(`/github-app/${id}`),
+		mutationFn: async (id: string) =>
+			unwrap(await client.DELETE("/github-app/{id}", { params: { path: { id } } })),
 		onSuccess: () => qc.invalidateQueries({ queryKey: ["github-app"] }),
 	});
 	const apps = data?.apps ?? [];
@@ -280,7 +375,8 @@ function GitHubCard() {
 					<Button
 						size="sm"
 						variant="primary"
-						disabled={connect.isPending}
+						disabled={connect.isPending || !canAdmin}
+						title={!canAdmin ? ADMIN_ONLY_TITLE : "Connect a GitHub App"}
 						onClick={() => connect.mutate()}
 					>
 						<PlugZap size={13} />
@@ -319,8 +415,12 @@ function GitHubCard() {
 							<Button
 								size="sm"
 								variant="ghost"
-								title="Stop using this app (the GitHub app itself is untouched)"
-								disabled={disconnect.isPending}
+								title={
+									!canAdmin
+										? ADMIN_ONLY_TITLE
+										: "Stop using this app (the GitHub app itself is untouched)"
+								}
+								disabled={disconnect.isPending || !canAdmin}
 								onClick={() => {
 									if (confirm(`Disconnect ${a.name}? KERN stops using its credentials.`))
 										disconnect.mutate(a.id);
@@ -343,34 +443,38 @@ function GitHubCard() {
 }
 
 function PublicCICard() {
+	const { canAdmin } = useAuth();
 	const qc = useQueryClient();
 	const { data } = useQuery({
 		queryKey: ["settings"],
-		queryFn: () => api.get<{ self_heal: string; public_ci: string }>("/settings"),
+		queryFn: async () => unwrap(await client.GET("/settings")),
 	});
 	const setPublic = useMutation({
-		mutationFn: (v: string) => api.put("/settings", { public_ci: v }),
+		mutationFn: async (v: "on" | "off") =>
+			unwrap(await client.PUT("/settings", { body: { public_ci: v } })),
 		onSuccess: () => qc.invalidateQueries({ queryKey: ["settings"] }),
 	});
 	return (
 		<Card className="mb-4">
 			<CardHeader title="Public runs" />
-			<Row>
-				<span className="min-w-0 flex-1 text-xs text-[var(--dim)]">
-					GitHub check links open without a login. Status, jobs, and step names only. Logs stay
-					private.
-				</span>
-				<select
-					className="fsel"
-					aria-label="Public runs"
-					value={data?.public_ci ?? "off"}
-					disabled={setPublic.isPending}
-					onChange={(e) => setPublic.mutate(e.target.value)}
-				>
-					<option value="off">off</option>
-					<option value="on">on</option>
-				</select>
-			</Row>
+			<SettingsGate enabled={canAdmin} title={ADMIN_ONLY_TITLE}>
+				<Row>
+					<span className="min-w-0 flex-1 text-xs text-[var(--dim)]">
+						GitHub check links open without a login. Status, jobs, and step names only. Logs stay
+						private.
+					</span>
+					<select
+						className="fsel"
+						aria-label="Public runs"
+						value={data?.public_ci ?? "off"}
+						disabled={setPublic.isPending}
+						onChange={(e) => setPublic.mutate(e.target.value as "on" | "off")}
+					>
+						<option value="off">off</option>
+						<option value="on">on</option>
+					</select>
+				</Row>
+			</SettingsGate>
 			{setPublic.error && (
 				<div className="px-4 py-2 text-xs text-[var(--err)]">{setPublic.error.message}</div>
 			)}
@@ -379,13 +483,15 @@ function PublicCICard() {
 }
 
 function SelfHealCard() {
+	const { canAdmin } = useAuth();
 	const qc = useQueryClient();
 	const { data } = useQuery({
 		queryKey: ["settings"],
-		queryFn: () => api.get<{ self_heal: string; public_ci: string }>("/settings"),
+		queryFn: async () => unwrap(await client.GET("/settings")),
 	});
 	const setHeal = useMutation({
-		mutationFn: (v: string) => api.put("/settings", { self_heal: v }),
+		mutationFn: async (v: "off" | "approve" | "auto") =>
+			unwrap(await client.PUT("/settings", { body: { self_heal: v } })),
 		onSuccess: () => {
 			qc.invalidateQueries({ queryKey: ["settings"] });
 			qc.invalidateQueries({ queryKey: ["notifications"] });
@@ -397,25 +503,27 @@ function SelfHealCard() {
 				title="Self-heal"
 				sub="allow-listed fixes for fixable step failures; every approval is audit-logged"
 			/>
-			<Row>
-				<span className="min-w-0 flex-1 text-xs text-[var(--dim)]">
-					<b className="font-medium text-[var(--ink)]">off</b> diagnoses only ·{" "}
-					<b className="font-medium text-[var(--ink)]">approve</b> queues the fix for your approval
-					in the bell menu · <b className="font-medium text-[var(--ink)]">auto</b> applies the
-					allow-listed fix and retries once.
-				</span>
-				<select
-					className="fsel"
-					aria-label="Self-heal"
-					value={data?.self_heal ?? "off"}
-					disabled={setHeal.isPending}
-					onChange={(e) => setHeal.mutate(e.target.value)}
-				>
-					<option value="off">off</option>
-					<option value="approve">approve</option>
-					<option value="auto">auto</option>
-				</select>
-			</Row>
+			<SettingsGate enabled={canAdmin} title={ADMIN_ONLY_TITLE}>
+				<Row>
+					<span className="min-w-0 flex-1 text-xs text-[var(--dim)]">
+						<b className="font-medium text-[var(--ink)]">off</b> diagnoses only ·{" "}
+						<b className="font-medium text-[var(--ink)]">approve</b> queues the fix for your
+						approval in the bell menu · <b className="font-medium text-[var(--ink)]">auto</b>{" "}
+						applies the allow-listed fix and retries once.
+					</span>
+					<select
+						className="fsel"
+						aria-label="Self-heal"
+						value={data?.self_heal ?? "off"}
+						disabled={setHeal.isPending}
+						onChange={(e) => setHeal.mutate(e.target.value as "off" | "approve" | "auto")}
+					>
+						<option value="off">off</option>
+						<option value="approve">approve</option>
+						<option value="auto">auto</option>
+					</select>
+				</Row>
+			</SettingsGate>
 			{setHeal.error && (
 				<div className="px-4 py-2 text-xs text-[var(--err)]">{setHeal.error.message}</div>
 			)}
@@ -424,19 +532,14 @@ function SelfHealCard() {
 }
 
 function SchedulingCard() {
+	const { canAdmin } = useAuth();
 	const qc = useQueryClient();
 	const { data } = useQuery({
 		queryKey: ["settings"],
-		queryFn: () =>
-			api.get<{
-				auto_concurrency: string;
-				max_transient_retries: string;
-				disk_alert_pct: string;
-				toolset: string;
-			}>("/settings"),
+		queryFn: async () => unwrap(await client.GET("/settings")),
 	});
 	const save = useMutation({
-		mutationFn: (body: Record<string, string>) => api.put("/settings", body),
+		mutationFn: async (body: OrgSettingsPatch) => unwrap(await client.PUT("/settings", { body })),
 		onSuccess: () => qc.invalidateQueries({ queryKey: ["settings"] }),
 	});
 	return (
@@ -445,89 +548,93 @@ function SchedulingCard() {
 				title="Scheduling &amp; fleet resilience"
 				sub="Auto-concurrency, transient retries, disk protection, and host toolset verification"
 			/>
-			<Row>
-				<span className="min-w-0 flex-1 text-xs text-[var(--dim)]">
-					<b className="font-medium text-[var(--ink)]">Auto-concurrency</b> — cancel superseded
-					in-progress runs on the same ref when a workflow omits a{" "}
-					<span className="font-mono">concurrency:</span> block.
-				</span>
-				<select
-					className="fsel"
-					aria-label="Auto-concurrency"
-					value={data?.auto_concurrency ?? "on"}
-					disabled={save.isPending}
-					onChange={(e) => save.mutate({ auto_concurrency: e.target.value })}
-				>
-					<option value="on">on</option>
-					<option value="off">off</option>
-				</select>
-			</Row>
-			<Row>
-				<span className="min-w-0 flex-1 text-xs text-[var(--dim)]">
-					<b className="font-medium text-[var(--ink)]">Transient retries</b> — automatically requeue
-					jobs on another runner after transient infra or network failures.
-				</span>
-				<select
-					className="fsel"
-					aria-label="Max transient retries"
-					value={data?.max_transient_retries ?? "1"}
-					disabled={save.isPending}
-					onChange={(e) => save.mutate({ max_transient_retries: e.target.value })}
-				>
-					{[0, 1, 2, 3, 5, 10].map((n) => (
-						<option key={n} value={String(n)}>
-							{n === 0 ? "0 (off)" : String(n)}
-						</option>
-					))}
-				</select>
-			</Row>
-			<Row>
-				<span className="min-w-0 flex-1 text-xs text-[var(--dim)]">
-					<b className="font-medium text-[var(--ink)]">Disk alert threshold</b> — alert when a
-					runner&apos;s free disk percentage drops below this limit (0 = off).
-				</span>
-				<span className="flex items-center gap-1.5">
+			<SettingsGate enabled={canAdmin} title={ADMIN_ONLY_TITLE}>
+				<Row>
+					<span className="min-w-0 flex-1 text-xs text-[var(--dim)]">
+						<b className="font-medium text-[var(--ink)]">Auto-concurrency</b> — cancel superseded
+						in-progress runs on the same ref when a workflow omits a{" "}
+						<span className="font-mono">concurrency:</span> block.
+					</span>
+					<select
+						className="fsel"
+						aria-label="Auto-concurrency"
+						value={data?.auto_concurrency ?? "on"}
+						disabled={save.isPending}
+						onChange={(e) => save.mutate({ auto_concurrency: e.target.value as "on" | "off" })}
+					>
+						<option value="on">on</option>
+						<option value="off">off</option>
+					</select>
+				</Row>
+				<Row>
+					<span className="min-w-0 flex-1 text-xs text-[var(--dim)]">
+						<b className="font-medium text-[var(--ink)]">Transient retries</b> — automatically
+						requeue jobs on another runner after transient infra or network failures.
+					</span>
+					<select
+						className="fsel"
+						aria-label="Max transient retries"
+						value={data?.max_transient_retries ?? "1"}
+						disabled={save.isPending}
+						onChange={(e) => save.mutate({ max_transient_retries: e.target.value })}
+					>
+						{[0, 1, 2, 3, 5, 10].map((n) => (
+							<option key={n} value={String(n)}>
+								{n === 0 ? "0 (off)" : String(n)}
+							</option>
+						))}
+					</select>
+				</Row>
+				<Row>
+					<span className="min-w-0 flex-1 text-xs text-[var(--dim)]">
+						<b className="font-medium text-[var(--ink)]">Disk alert threshold</b> — alert when a
+						runner&apos;s free disk percentage drops below this limit (0 = off).
+					</span>
+					<span className="flex items-center gap-1.5">
+						<input
+							className="fsel w-20 text-right font-mono"
+							type="number"
+							min={0}
+							max={100}
+							aria-label="Disk alert threshold percent"
+							key={`disk-${data?.disk_alert_pct ?? "10"}`}
+							defaultValue={data?.disk_alert_pct ?? "10"}
+							onKeyDown={(e) => {
+								if (e.key === "Enter")
+									save.mutate({
+										disk_alert_pct: (e.target as HTMLInputElement).value.trim() || "0",
+									});
+							}}
+							onBlur={(e) => {
+								const v = e.target.value.trim() || "0";
+								if (v !== (data?.disk_alert_pct ?? "10")) save.mutate({ disk_alert_pct: v });
+							}}
+						/>
+						<span className="text-xs text-[var(--faint)]">%</span>
+					</span>
+				</Row>
+				<Row>
+					<span className="min-w-0 flex-1 text-xs text-[var(--dim)]">
+						<b className="font-medium text-[var(--ink)]">Declared host toolset</b> — comma-separated
+						binaries verified on host-executor heartbeats to detect runner drift.
+					</span>
 					<input
-						className="fsel w-20 text-right font-mono"
-						type="number"
-						min={0}
-						max={100}
-						aria-label="Disk alert threshold percent"
-						key={`disk-${data?.disk_alert_pct ?? "10"}`}
-						defaultValue={data?.disk_alert_pct ?? "10"}
+						className="fsel w-56 font-mono"
+						aria-label="Declared toolset"
+						placeholder="e.g. go,node,pnpm,docker,gh"
+						key={`tools-${data?.toolset ?? ""}`}
+						defaultValue={data?.toolset ?? ""}
 						onKeyDown={(e) => {
 							if (e.key === "Enter")
-								save.mutate({ disk_alert_pct: (e.target as HTMLInputElement).value.trim() || "0" });
+								save.mutate({ toolset: (e.target as HTMLInputElement).value.trim() });
 						}}
 						onBlur={(e) => {
-							const v = e.target.value.trim() || "0";
-							if (v !== (data?.disk_alert_pct ?? "10")) save.mutate({ disk_alert_pct: v });
+							const v = e.target.value.trim();
+							if (v !== (data?.toolset ?? "")) save.mutate({ toolset: v });
 						}}
 					/>
-					<span className="text-xs text-[var(--faint)]">%</span>
-				</span>
-			</Row>
-			<Row>
-				<span className="min-w-0 flex-1 text-xs text-[var(--dim)]">
-					<b className="font-medium text-[var(--ink)]">Declared host toolset</b> — comma-separated
-					binaries verified on host-executor heartbeats to detect runner drift.
-				</span>
-				<input
-					className="fsel w-56 font-mono"
-					aria-label="Declared toolset"
-					placeholder="e.g. go,node,pnpm,docker,gh"
-					key={`tools-${data?.toolset ?? ""}`}
-					defaultValue={data?.toolset ?? ""}
-					onKeyDown={(e) => {
-						if (e.key === "Enter")
-							save.mutate({ toolset: (e.target as HTMLInputElement).value.trim() });
-					}}
-					onBlur={(e) => {
-						const v = e.target.value.trim();
-						if (v !== (data?.toolset ?? "")) save.mutate({ toolset: v });
-					}}
-				/>
-			</Row>
+				</Row>
+			</SettingsGate>
 			{save.error && (
 				<div className="px-4 py-2 text-xs text-[var(--err)]">{save.error.message}</div>
 			)}
@@ -536,14 +643,15 @@ function SchedulingCard() {
 }
 
 function AutoUpdateCard() {
+	const { canAdmin } = useAuth();
 	const qc = useQueryClient();
 	const { data } = useQuery({
 		queryKey: ["settings"],
-		queryFn: () =>
-			api.get<{ self_heal: string; public_ci: string; auto_update: string }>("/settings"),
+		queryFn: async () => unwrap(await client.GET("/settings")),
 	});
 	const setAuto = useMutation({
-		mutationFn: (v: string) => api.put("/settings", { auto_update: v }),
+		mutationFn: async (v: "on" | "off") =>
+			unwrap(await client.PUT("/settings", { body: { auto_update: v } })),
 		onSuccess: () => {
 			qc.invalidateQueries({ queryKey: ["settings"] });
 			qc.invalidateQueries({ queryKey: ["update"] });
@@ -555,24 +663,26 @@ function AutoUpdateCard() {
 				title="Automatic updates"
 				sub="off by default. A signed release is the only thing this will apply"
 			/>
-			<Row>
-				<span className="min-w-0 flex-1 text-xs text-[var(--dim)]">
-					When on, the host updater fast-forwards the checkout and rebuilds the API. The API process
-					cannot replace its own container. Runners with{" "}
-					<span className="font-mono">KERN_RUNNER_UPDATE=1</span> pull the signed image and replace
-					themselves, one at a time. An unsigned release is shown and not applied.
-				</span>
-				<select
-					className="fsel"
-					aria-label="Automatic updates"
-					value={data?.auto_update ?? "off"}
-					disabled={setAuto.isPending}
-					onChange={(e) => setAuto.mutate(e.target.value)}
-				>
-					<option value="off">off</option>
-					<option value="on">on</option>
-				</select>
-			</Row>
+			<SettingsGate enabled={canAdmin} title={ADMIN_ONLY_TITLE}>
+				<Row>
+					<span className="min-w-0 flex-1 text-xs text-[var(--dim)]">
+						When on, the host updater fast-forwards the checkout and rebuilds the API. The API
+						process cannot replace its own container. Runners with{" "}
+						<span className="font-mono">KERN_RUNNER_UPDATE=1</span> pull the signed image and
+						replace themselves, one at a time. An unsigned release is shown and not applied.
+					</span>
+					<select
+						className="fsel"
+						aria-label="Automatic updates"
+						value={data?.auto_update ?? "off"}
+						disabled={setAuto.isPending}
+						onChange={(e) => setAuto.mutate(e.target.value as "on" | "off")}
+					>
+						<option value="off">off</option>
+						<option value="on">on</option>
+					</select>
+				</Row>
+			</SettingsGate>
 			{setAuto.error && (
 				<div className="px-4 py-2 text-xs text-[var(--err)]">{setAuto.error.message}</div>
 			)}
@@ -581,14 +691,15 @@ function AutoUpdateCard() {
 }
 
 function WakeOnDemandCard() {
+	const { canAdmin } = useAuth();
 	const qc = useQueryClient();
 	const { data } = useQuery({
 		queryKey: ["settings"],
-		queryFn: () =>
-			api.get<{ runner_autostart: string }>("/settings"),
+		queryFn: async () => unwrap(await client.GET("/settings")),
 	});
 	const setWake = useMutation({
-		mutationFn: (v: string) => api.put("/settings", { runner_autostart: v }),
+		mutationFn: async (v: "on" | "off") =>
+			unwrap(await client.PUT("/settings", { body: { runner_autostart: v } })),
 		onSuccess: () => qc.invalidateQueries({ queryKey: ["settings"] }),
 	});
 	return (
@@ -597,24 +708,26 @@ function WakeOnDemandCard() {
 				title="Wake on demand"
 				sub="fleet-wide kill-switch for external scalers (deployments/vm-scaler.sh)"
 			/>
-			<Row>
-				<span className="min-w-0 flex-1 text-xs text-[var(--dim)]">
-					When on, a host-side scaler may power runner hosts up for queued work and back
-					down when idle. When off, no host is ever started. Per-runner{" "}
-					<span className="font-mono">wake_on_demand</span> toggles on the runners page opt
-					individual hosts out — see deployments/vm-scaler.sh for scaler-backed hosts.
-				</span>
-				<select
-					className="fsel"
-					aria-label="Wake on demand"
-					value={data?.runner_autostart ?? "on"}
-					disabled={setWake.isPending}
-					onChange={(e) => setWake.mutate(e.target.value)}
-				>
-					<option value="on">on</option>
-					<option value="off">off</option>
-				</select>
-			</Row>
+			<SettingsGate enabled={canAdmin} title={ADMIN_ONLY_TITLE}>
+				<Row>
+					<span className="min-w-0 flex-1 text-xs text-[var(--dim)]">
+						When on, a host-side scaler may power runner hosts up for queued work and back down when
+						idle. When off, no host is ever started. Per-runner{" "}
+						<span className="font-mono">wake_on_demand</span> toggles on the runners page opt
+						individual hosts out — see deployments/vm-scaler.sh for scaler-backed hosts.
+					</span>
+					<select
+						className="fsel"
+						aria-label="Wake on demand"
+						value={data?.runner_autostart ?? "on"}
+						disabled={setWake.isPending}
+						onChange={(e) => setWake.mutate(e.target.value as "on" | "off")}
+					>
+						<option value="on">on</option>
+						<option value="off">off</option>
+					</select>
+				</Row>
+			</SettingsGate>
 			{setWake.error && (
 				<div className="px-4 py-2 text-xs text-[var(--err)]">{setWake.error.message}</div>
 			)}
@@ -626,11 +739,12 @@ function UpdateCard() {
 	const qc = useQueryClient();
 	const { data } = useQuery({
 		queryKey: ["update"],
-		queryFn: () => api.get<UpdateInfo>("/instance/update"),
+		queryFn: async () => unwrap(await client.GET("/instance/update")),
 		retry: 0,
 	});
 	const refresh = useMutation({
-		mutationFn: () => api.get<UpdateInfo>("/instance/update?refresh=1"),
+		mutationFn: async () =>
+			unwrap(await client.GET("/instance/update", { params: { query: { refresh: "1" } } })),
 		onSuccess: () => qc.invalidateQueries({ queryKey: ["update"] }),
 	});
 	return (
@@ -728,10 +842,14 @@ function auditHref(action: string, target: string): string | null {
 }
 
 function AuditCard() {
+	const { canAdmin } = useAuth();
 	const { data, isLoading } = useQuery({
 		queryKey: ["audit"],
-		queryFn: () => api.get<{ events: AuditEvent[] }>("/audit?limit=30"),
+		enabled: canAdmin,
+		queryFn: async () => unwrap(await client.GET("/audit", { params: { query: { limit: 30 } } })),
 	});
+	if (!canAdmin)
+		return <LockedCard title="Audit trail" sub="approvals, settings changes, and secrets writes" />;
 	return (
 		<Card className="mb-4">
 			<CardHeader title="Audit trail" sub="approvals, settings changes, and secrets writes" />
@@ -743,9 +861,11 @@ function AuditCard() {
 				data.events.map((e) => {
 					const href = auditHref(e.action, e.target);
 					return (
-						<Row key={e.id}>
-							<span className="w-44 flex-none font-mono text-xs text-[var(--ink)]">{e.action}</span>
-							<span className="min-w-0 flex-1 truncate font-mono text-xs text-[var(--dim)]">
+						<Row key={e.id} className="flex-wrap gap-y-1">
+							<span className="w-44 flex-none font-mono text-xs text-[var(--ink)] max-sm:w-full">
+								{e.action}
+							</span>
+							<span className="min-w-0 flex-1 truncate font-mono text-xs text-[var(--dim)] max-sm:w-full max-sm:flex-none max-sm:whitespace-normal max-sm:break-all">
 								{href ? (
 									<Link to={href} className="lnk">
 										{e.target || "—"}
@@ -754,10 +874,10 @@ function AuditCard() {
 									e.target || "—"
 								)}
 							</span>
-							<span className="w-40 flex-none truncate text-right text-xs text-[var(--faint)]">
+							<span className="w-40 flex-none truncate text-right text-xs text-[var(--faint)] max-sm:w-full max-sm:text-left">
 								{e.actor || "system"}
 							</span>
-							<span className="w-20 flex-none text-right text-xs text-[var(--faint)]">
+							<span className="w-20 flex-none text-right text-xs text-[var(--faint)] max-sm:w-full max-sm:text-left">
 								{relTime(e.created_at)}
 							</span>
 						</Row>
@@ -769,33 +889,50 @@ function AuditCard() {
 }
 
 function MembersCard() {
+	const { canAdmin } = useAuth();
 	const qc = useQueryClient();
 	const { data: me } = useQuery({
 		queryKey: ["me"],
-		queryFn: () => api.get<{ user: { id: string; role: string } }>("/auth/me"),
+		queryFn: async () => unwrap(await client.GET("/auth/me")),
 	});
 	const { data, isLoading } = useQuery({
 		queryKey: ["members"],
-		queryFn: () => api.get<{ members: Member[] }>("/members"),
+		enabled: canAdmin,
+		queryFn: async () => unwrap(await client.GET("/members")),
 	});
 	const [creating, setCreating] = useState(false);
 	const create = useMutation({
-		mutationFn: (body: { email: string; name: string; password: string; role: string }) =>
-			api.post("/members", body),
+		mutationFn: async (body: { email: string; name: string; password: string; role: Role }) =>
+			unwrap(await client.POST("/members", { body })),
 		onSuccess: () => {
 			setCreating(false);
 			qc.invalidateQueries({ queryKey: ["members"] });
 		},
 	});
 	const setRole = useMutation({
-		mutationFn: ({ id, role }: { id: string; role: string }) =>
-			api.patch(`/members/${id}`, { role }),
+		mutationFn: async ({ id, role }: { id: string; role: Role }) =>
+			unwrap(
+				await client.PATCH("/members/{id}", {
+					params: { path: { id } },
+					body: { role },
+				}),
+			),
 		onSuccess: () => qc.invalidateQueries({ queryKey: ["members"] }),
 	});
 	const del = useMutation({
-		mutationFn: (id: string) => api.del(`/members/${id}`),
+		mutationFn: async (id: string) =>
+			unwrap(await client.DELETE("/members/{id}", { params: { path: { id } } })),
 		onSuccess: () => qc.invalidateQueries({ queryKey: ["members"] }),
 	});
+
+	if (!canAdmin) {
+		return (
+			<LockedCard
+				title="Members"
+				sub="org accounts — admins manage the fleet, members run pipelines"
+			/>
+		);
+	}
 
 	const submit = (e: FormEvent<HTMLFormElement>) => {
 		e.preventDefault();
@@ -804,7 +941,7 @@ function MembersCard() {
 			email: String(fd.get("email")).trim(),
 			name: String(fd.get("name")).trim(),
 			password: String(fd.get("password")),
-			role: String(fd.get("role")),
+			role: String(fd.get("role")) as Role,
 		});
 		e.currentTarget.reset();
 	};
@@ -854,7 +991,7 @@ function MembersCard() {
 				<EmptyState title="No members" hint="The bootstrap admin is the only account." />
 			) : (
 				data.members.map((m) => (
-					<Row key={m.id}>
+					<Row key={m.id} className="flex-wrap">
 						<span className="min-w-0 flex-1 truncate font-medium">
 							{m.email}
 							{m.id === me?.user.id && <span className="text-[var(--faint)]"> · you</span>}
@@ -867,7 +1004,7 @@ function MembersCard() {
 							aria-label={`Role for ${m.email}`}
 							value={m.role}
 							disabled={setRole.isPending}
-							onChange={(e) => setRole.mutate({ id: m.id, role: e.target.value })}
+							onChange={(e) => setRole.mutate({ id: m.id, role: e.target.value as Role })}
 						>
 							<option value="member">member</option>
 							<option value="admin">admin</option>
@@ -904,6 +1041,7 @@ function MembersCard() {
 // SessionsCard is the first domain on the generated OpenAPI client
 // (src/lib/client.ts) — sessions endpoints exist only there.
 function SessionsCard() {
+	const { canWrite } = useAuth();
 	const qc = useQueryClient();
 	const { data, isLoading } = useQuery({
 		queryKey: ["sessions"],
@@ -932,7 +1070,8 @@ function SessionsCard() {
 						<Button
 							size="sm"
 							variant="ghost"
-							disabled={revokeOthers.isPending}
+							disabled={revokeOthers.isPending || !canWrite}
+							title={!canWrite ? WRITE_ONLY_TITLE : "Sign out of every other session"}
 							onClick={() => {
 								if (confirm("Sign out of every other session?")) revokeOthers.mutate();
 							}}
@@ -948,7 +1087,7 @@ function SessionsCard() {
 				<EmptyState title="No sessions" hint="Sign in again to create one." />
 			) : (
 				sessions.map((s) => (
-					<Row key={s.id}>
+					<Row key={s.id} className="flex-wrap">
 						<span className="min-w-0 flex-1 truncate font-medium">
 							{s.current ? "This device" : "Session"}
 							{s.current && (
@@ -968,7 +1107,11 @@ function SessionsCard() {
 							variant="ghost"
 							disabled={revoke.isPending}
 							onClick={() => {
-								if (s.current ? confirm("Revoke this session? You will be signed out.") : confirm("Revoke this session?"))
+								if (
+									s.current
+										? confirm("Revoke this session? You will be signed out.")
+										: confirm("Revoke this session?")
+								)
 									revoke.mutate(s.id);
 							}}
 						>
@@ -986,25 +1129,131 @@ function SessionsCard() {
 	);
 }
 
+export function OrganizationsCard() {
+	const qc = useQueryClient();
+	const nav = useNavigate();
+	const { data: meta } = useQuery({
+		queryKey: ["meta"],
+		queryFn: async () => unwrap(await client.GET("/meta")),
+	});
+	const { data, isLoading } = useQuery({
+		queryKey: ["orgs"],
+		queryFn: async () => unwrap(await client.GET("/orgs")),
+	});
+	const [creating, setCreating] = useState(false);
+	const switchOrg = useMutation({
+		mutationFn: async (orgId: string) =>
+			unwrap(await client.POST("/auth/switch-org", { body: { org_id: orgId } })),
+		onSuccess: () => {
+			nav("/");
+			void qc.resetQueries();
+		},
+	});
+	const create = useMutation({
+		mutationFn: async (body: { name: string; slug: string }) =>
+			unwrap(await client.POST("/orgs", { body })),
+		onSuccess: () => {
+			setCreating(false);
+			qc.invalidateQueries({ queryKey: ["orgs"] });
+		},
+	});
+	const allowCreate = Boolean(meta?.allow_org_create);
+	const orgs = data?.orgs ?? [];
+	const submit = (e: FormEvent<HTMLFormElement>) => {
+		e.preventDefault();
+		const fd = new FormData(e.currentTarget);
+		create.mutate({
+			name: String(fd.get("name")).trim(),
+			slug: String(fd.get("slug")).trim(),
+		});
+		e.currentTarget.reset();
+	};
+	return (
+		<Card className="mb-4">
+			<CardHeader
+				title="Organizations"
+				sub="Every org you belong to - switching changes the console tenant and session scope"
+				actions={
+					allowCreate ? (
+						<Button size="sm" variant="primary" onClick={() => setCreating((v) => !v)}>
+							New organization
+						</Button>
+					) : undefined
+				}
+			/>
+			{creating && allowCreate && (
+				<form
+					onSubmit={submit}
+					className="flex flex-wrap items-center gap-3 border-b border-[var(--line)] px-4 py-3"
+				>
+					<Input name="name" placeholder="organization name" required className="w-56" />
+					<Input
+						name="slug"
+						placeholder="slug (optional)"
+						pattern="[a-z0-9][a-z0-9-]*"
+						className="w-44"
+					/>
+					<Button type="submit" variant="primary" size="sm" disabled={create.isPending}>
+						Create
+					</Button>
+					{create.error && (
+						<span className="text-xs text-[var(--err)]">{create.error.message}</span>
+					)}
+				</form>
+			)}
+			{isLoading ? (
+				<Spinner />
+			) : orgs.length === 0 ? (
+				<EmptyState title="No organizations" hint="You are not a member of any organization." />
+			) : (
+				orgs.map((o) => (
+					<Row key={o.id} className="flex-wrap">
+						<span className="min-w-0 flex-1 truncate font-medium">
+							{o.name}
+							<span className="ml-2 font-mono text-xs text-[var(--faint)]">{o.slug}</span>
+							{o.active && (
+								<span className="ml-2 rounded bg-[var(--ok)]/15 px-1.5 py-0.5 text-[10px] text-[var(--ok)]">
+									active
+								</span>
+							)}
+						</span>
+						<span className="w-24 flex-none text-xs text-[var(--dim)]">{o.role}</span>
+						{!o.active && (
+							<Button
+								size="sm"
+								variant="ghost"
+								disabled={switchOrg.isPending}
+								onClick={() => switchOrg.mutate(o.id)}
+							>
+								Switch
+							</Button>
+						)}
+					</Row>
+				))
+			)}
+			{!allowCreate && (
+				<p className="px-4 pb-3 pt-2 text-xs text-[var(--dim)]" role="note">
+					Organization creation is disabled on this instance (KERN_ALLOW_ORG_CREATE=false).
+				</p>
+			)}
+			{(switchOrg.error || create.error) && (
+				<div className="px-4 py-2 text-xs text-[var(--err)]" role="alert">
+					{(switchOrg.error ?? create.error)?.message}
+				</div>
+			)}
+		</Card>
+	);
+}
+
 function NotifyCard() {
+	const { canAdmin } = useAuth();
 	const qc = useQueryClient();
 	const { data } = useQuery({
 		queryKey: ["settings"],
-		queryFn: () =>
-			api.get<{
-				notify_url: string;
-				notify_secret_set: boolean;
-				notify_events: string;
-				notify_format: string;
-			}>("/settings"),
+		queryFn: async () => unwrap(await client.GET("/settings")),
 	});
 	const save = useMutation({
-		mutationFn: (body: {
-			notify_url: string;
-			notify_secret?: string;
-			notify_events: string;
-			notify_format: string;
-		}) => api.put("/settings", body),
+		mutationFn: async (body: OrgSettingsPatch) => unwrap(await client.PUT("/settings", { body })),
 		onSuccess: () => qc.invalidateQueries({ queryKey: ["settings"] }),
 	});
 	const submit = (e: FormEvent<HTMLFormElement>) => {
@@ -1014,7 +1263,7 @@ function NotifyCard() {
 		save.mutate({
 			notify_url: String(fd.get("url")).trim(),
 			notify_events: String(fd.get("events")).trim(),
-			notify_format: String(fd.get("format")),
+			notify_format: String(fd.get("format")) as "kern" | "slack",
 			...(secret ? { notify_secret: secret } : {}),
 		});
 	};
@@ -1024,58 +1273,67 @@ function NotifyCard() {
 				title="Notifications"
 				sub="POST run.completed to a webhook when a run finishes — retried with backoff, HMAC-signed if a secret is set"
 			/>
-			<form onSubmit={submit} className="flex flex-wrap items-center gap-3 px-4 py-3">
-				<Input
-					name="url"
-					type="url"
-					placeholder="https://hooks.example.com/kern (empty = off)"
-					defaultValue={data?.notify_url ?? ""}
-					className="min-w-0 flex-1"
-				/>
-				<Input
-					name="events"
-					placeholder="conclusions: failure,cancelled (empty = all)"
-					defaultValue={data?.notify_events ?? ""}
-					className="w-56"
-				/>
-				<select
-					name="format"
-					defaultValue={data?.notify_format ?? "kern"}
-					className="h-9 rounded-lg border border-[var(--ctl)] bg-transparent px-2 text-xs"
-				>
-					<option value="kern">kern envelope</option>
-					<option value="slack">slack text</option>
-				</select>
-				<Input
-					name="secret"
-					type="password"
-					placeholder={
-						data?.notify_secret_set ? "secret set — enter to rotate" : "signing secret (optional)"
-					}
-					className="w-56"
-				/>
-				<Button type="submit" variant="primary" size="sm" disabled={save.isPending}>
-					Save
-				</Button>
-				{save.error && <span className="text-xs text-[var(--err)]">{save.error.message}</span>}
-				{save.isSuccess && <span className="text-xs text-[var(--ok)]">saved</span>}
-			</form>
+			<SettingsGate enabled={canAdmin} title={ADMIN_ONLY_TITLE}>
+				<form onSubmit={submit} className="flex flex-wrap items-center gap-3 px-4 py-3">
+					<Input
+						name="url"
+						type="url"
+						placeholder="https://hooks.example.com/kern (empty = off)"
+						defaultValue={data?.notify_url ?? ""}
+						className="min-w-0 flex-1"
+					/>
+					<Input
+						name="events"
+						placeholder="conclusions: failure,cancelled (empty = all)"
+						defaultValue={data?.notify_events ?? ""}
+						className="w-56"
+					/>
+					<select
+						name="format"
+						defaultValue={data?.notify_format ?? "kern"}
+						className="h-9 rounded-lg border border-[var(--ctl)] bg-transparent px-2 text-xs"
+					>
+						<option value="kern">kern envelope</option>
+						<option value="slack">slack text</option>
+					</select>
+					<Input
+						name="secret"
+						type="password"
+						placeholder={
+							data?.notify_secret_set ? "secret set — enter to rotate" : "signing secret (optional)"
+						}
+						className="w-56"
+					/>
+					<Button type="submit" variant="primary" size="sm" disabled={save.isPending}>
+						Save
+					</Button>
+					{save.error && <span className="text-xs text-[var(--err)]">{save.error.message}</span>}
+					{save.isSuccess && <span className="text-xs text-[var(--ok)]">saved</span>}
+				</form>
+			</SettingsGate>
 		</Card>
 	);
 }
 
 function TokensCard() {
+	const { canWrite } = useAuth();
 	const qc = useQueryClient();
 	const { data, isLoading } = useQuery({
 		queryKey: ["tokens"],
-		queryFn: () => api.get<{ tokens: APIToken[] }>("/auth/tokens"),
+		queryFn: async () => unwrap(await client.GET("/auth/tokens")),
 	});
 	const [creating, setCreating] = useState(false);
 	// The plaintext token is returned exactly once — hold it until dismissed.
 	const [minted, setMinted] = useState<string | null>(null);
 	const create = useMutation({
-		mutationFn: (body: { name: string; scopes: string[]; days: number; projects: string[]; labels: string[]; max_concurrent: number }) =>
-			api.post<{ token: string; record: APIToken }>("/auth/tokens", body),
+		mutationFn: async (body: {
+			name: string;
+			scopes: ("read" | "write" | "admin")[];
+			days: number;
+			projects: string[];
+			labels: string[];
+			max_concurrent: number;
+		}) => unwrap(await client.POST("/auth/tokens", { body })),
 		onSuccess: (res) => {
 			setMinted(res.token);
 			setCreating(false);
@@ -1083,14 +1341,15 @@ function TokensCard() {
 		},
 	});
 	const del = useMutation({
-		mutationFn: (id: string) => api.del(`/auth/tokens/${id}`),
+		mutationFn: async (id: string) =>
+			unwrap(await client.DELETE("/auth/tokens/{id}", { params: { path: { id } } })),
 		onSuccess: () => qc.invalidateQueries({ queryKey: ["tokens"] }),
 	});
 
 	const submit = (e: FormEvent<HTMLFormElement>) => {
 		e.preventDefault();
 		const fd = new FormData(e.currentTarget);
-		const scopes = ["read", "write", "admin"].filter((s) => fd.get(`scope_${s}`));
+		const scopes = (["read", "write", "admin"] as const).filter((s) => fd.get(`scope_${s}`));
 		const csv = (name: string) =>
 			String(fd.get(name) ?? "")
 				.split(",")
@@ -1112,7 +1371,13 @@ function TokensCard() {
 				title="API tokens"
 				sub="Bearer auth for the kern CLI and scripts. Projects and labels limit a token to one tenant and one runner pool."
 				actions={
-					<Button size="sm" variant="primary" onClick={() => setCreating((c) => !c)}>
+					<Button
+						size="sm"
+						variant="primary"
+						onClick={() => setCreating((c) => !c)}
+						disabled={!canWrite}
+						title={!canWrite ? WRITE_ONLY_TITLE : "Mint an API token"}
+					>
 						New token
 					</Button>
 				}
@@ -1129,7 +1394,7 @@ function TokensCard() {
 					</Button>
 				</div>
 			)}
-			{creating && (
+			{creating && canWrite && (
 				<form
 					onSubmit={submit}
 					className="flex flex-wrap items-center gap-3 border-b border-[var(--line)] px-4 py-3"
@@ -1183,7 +1448,7 @@ function TokensCard() {
 				/>
 			) : (
 				data.tokens.map((t) => (
-					<Row key={t.id}>
+					<Row key={t.id} className="flex-wrap">
 						<span className="min-w-0 flex-1 truncate font-medium">{t.name}</span>
 						<span className="font-mono text-xs text-[var(--faint)]">{t.prefix}…</span>
 						<span className="text-xs text-[var(--dim)]">
@@ -1201,7 +1466,8 @@ function TokensCard() {
 						<Button
 							size="sm"
 							variant="ghost"
-							disabled={del.isPending}
+							disabled={del.isPending || !canWrite}
+							title={!canWrite ? WRITE_ONLY_TITLE : "Revoke API token"}
 							onClick={() => {
 								if (confirm(`Delete token ${t.name}?`)) del.mutate(t.id);
 							}}
@@ -1215,10 +1481,37 @@ function TokensCard() {
 	);
 }
 
+export function SSOCard() {
+	const { data } = useQuery({
+		queryKey: ["meta"],
+		queryFn: async () => unwrap(await client.GET("/meta")),
+	});
+	const enabled = Boolean(data?.oidc_enabled);
+	return (
+		<Card className="mb-4">
+			<CardHeader
+				title="SSO"
+				sub="Generic OpenID Connect sign-in (read-only; configured on the API host)"
+			/>
+			<div className="grid grid-cols-2 gap-x-8 px-4 pb-3 md:grid-cols-4">
+				<KV k="Status" v={enabled ? "Enabled" : "Disabled"} />
+				<KV k="Issuer" v={enabled ? data?.oidc_issuer || "-" : "-"} mono />
+				<KV k="Default role" v={enabled ? data?.oidc_default_role || "member" : "-"} />
+				<KV k="JIT provisioning" v={enabled ? (data?.oidc_jit ? "On" : "Off") : "-"} />
+			</div>
+			<p className="px-4 pb-4 text-xs text-[var(--dim)]" role="note">
+				{enabled
+					? "Roles sync from the IdP group map at each SSO login. Local password login remains available as break-glass."
+					: "SSO is off. Set KERN_OIDC_ISSUER and the KERN_OIDC_* client settings on the API host to enable it."}
+			</p>
+		</Card>
+	);
+}
+
 function InstanceCard() {
 	const { data } = useQuery({
 		queryKey: ["meta"],
-		queryFn: () => api.get<{ name: string; version: string; env: string }>("/meta"),
+		queryFn: async () => unwrap(await client.GET("/meta")),
 	});
 	return (
 		<Card className="p-4">

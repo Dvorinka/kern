@@ -27,7 +27,7 @@ jobs:
 func TestTagPushSeedsSelfHostedReleaseJob(t *testing.T) {
 	s, ctx := testStore(t)
 	var reported []string
-	o := newOrch(s, &reported)
+	o := newOrch(t, s, &reported)
 
 	org, err := s.FirstOrg(ctx)
 	if err != nil {

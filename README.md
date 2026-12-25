@@ -1,59 +1,121 @@
 <p align="center">
-  <img src="docs/brand/logo-dark-box.svg" width="128" alt="KERN logo">
+  <img src="docs/showcase/hero.png" width="100%" alt="KERN v1.0.0 - Distributed self-hosted CI/CD control plane">
+</p>
+
+<p align="center">
+  <a href="https://github.com/Dvorinka/kern/releases/latest"><img src="https://img.shields.io/badge/release-v1.0.0-0f131b?style=flat-square" alt="Release v1.0.0"></a>
+  <a href="go.mod"><img src="https://img.shields.io/badge/go-1.27-1d4ed8?style=flat-square" alt="Go 1.27"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-364156?style=flat-square" alt="MIT License"></a>
+  <a href="openapi.yaml"><img src="https://img.shields.io/badge/OpenAPI-3.1-0f131b?style=flat-square" alt="OpenAPI 3.1"></a>
+  <a href="docs/connect.md"><img src="https://img.shields.io/badge/MCP-Streamable_HTTP-1d4ed8?style=flat-square" alt="MCP Streamable HTTP"></a>
 </p>
 
 # KERN
 
-Distributed, self-hosted CI/CD that runs GitHub Actions workflow YAML on your
-own infrastructure. GitHub stays your source-code host; KERN owns the control
-plane, scheduler, execution engine, and storage — no cloud account, no
-per-minute billing, no code leaving your machines.
+Distributed, self-hosted CI/CD that runs unmodified GitHub Actions workflow YAML
+on your own infrastructure. GitHub remains your source-code host; KERN owns the
+control plane, scheduler, execution engine, caching, deployments, and console -
+no cloud account, no per-minute billing, and no repository code leaving your
+machines.
 
 ## Why KERN
 
-- **Your workflows, unchanged** — KERN compiles standard
-  `.github/workflows/*.yml`: `needs` DAGs, matrices, `if`/expressions,
-  `concurrency`, `environment` approvals, reusable workflows, service
-  containers, and the popular actions (`checkout`, `cache`, artifacts).
-- **Your machines** — the runner agent enrolls with a one-time token and
-  polls outbound-only. Any Docker host becomes capacity: bare metal, VMs,
-  containers, macOS and Windows hosts via the host executor.
-- **One Go binary + Postgres** — no message queue, no Kubernetes required.
-  Compose file included; the API also serves the dashboard.
-- **Full control plane** — web dashboard, `kern` CLI, REST API, Prometheus
-  metrics, audit log, AES-256-GCM secrets, environment approvals,
-  self-healing retries, signed auto-updates.
+| Capability | KERN | GitHub-hosted Runners | Self-hosted GHA Runners |
+| --- | --- | --- | --- |
+| Existing `.github/workflows/*.yml` | Native static compile + diagnostics | Native | Native |
+| Control plane & queue | Self-hosted Go binary + PostgreSQL | Cloud-managed | Cloud-managed |
+| Secrets & logs | AES-256-GCM at rest, server/runner masked, FS or S3 | GitHub cloud | GitHub cloud |
+| Untrusted fork/PR isolation | Sandboxed container, ro root, no secrets, egress proxy | Ephemeral VM | Shared host risk unless custom infra |
+| Fleet management & updates | Slot matrix, world map, Ed25519 rolling updates | Managed | Manual per host |
+| AI agent integration | Streamable HTTP MCP, `kern exec`, live previews | Third-party | Third-party |
 
-Status: **v0.30.0, running production workloads.** The honest GitHub Actions
-feature matrix is [docs/compatibility.md](docs/compatibility.md).
+## Showcase
 
-## Screenshots
+### Live Fleet Topology
+<p align="center">
+  <img src="docs/showcase/01-overview-topology.png" width="100%" alt="KERN Overview - Live Fleet Topology and Needs-You triage">
+</p>
 
-| Overview | Runs |
+Single-screen operational visibility across active pushes, runner slots, approval
+gates, and recent branch outcomes. Idle runners park on Postgres `LISTEN/NOTIFY`
+(`kern_jobs_ready`) for sub-second claims without tight polling.
+
+### Execution DAG, Phase Gantt & Diagnostics
+<p align="center">
+  <img src="docs/showcase/02-run-detail-gantt.png" width="100%" alt="KERN Run Detail - Execution DAG, Phase Gantt timeline, ANSI logs, and structured diagnosis">
+</p>
+
+Switch between the dependency DAG and per-job phase breakdowns (`checkout`,
+`image pull`, `services`, `cache`, `exec`). Every failure carries a structured
+diagnosis, inline annotations, flaky test signals, and streaming ANSI logs.
+
+### Global Runner Fleet
+<p align="center">
+  <img src="docs/showcase/03-fleet-world-map.png" width="100%" alt="KERN Fleet - Slot matrix and dot-matrix world topology map">
+</p>
+
+Any Docker host, Linux box, macOS host, or Windows machine enrolls outbound-only
+with a single-use token. Monitor live CPU/RAM/disk metrics, bulk drain/undrain
+pools, inspect tool drift, and roll out Ed25519-signed updates with automatic
+quarantine.
+
+### Paper & Ink Themes + Mobile
+<p align="center">
+  <img src="docs/showcase/04-dual-theme-mobile.png" width="100%" alt="KERN Paper and Ink themes with zero-overflow mobile layout">
+</p>
+
+A calm, monochrome-first console where fill patterns carry job identity and color
+is reserved for state: live, failed, held, or selected. Verified at desktop and
+390px mobile viewports in both light (`Paper`) and dark (`Ink`) modes.
+
+### Complete Control Plane
+<p align="center">
+  <img src="docs/showcase/05-control-plane-surfaces.png" width="100%" alt="KERN Sign-in with OIDC SSO, protected environments, usage analytics, and settings">
+</p>
+
+All 15 console routes ship in the same Go binary: generic OIDC SSO with local
+break-glass login, multi-org switching, protected environments with promotion
+and rollback lineage, usage analytics, artifacts with SLSA metadata provenance,
+caches, webhook/notification deliveries, and contributor invites.
+
+## Architecture
+
+<p align="center">
+  <img src="docs/brand/architecture.svg" width="100%" alt="KERN v1.0.0 Architecture Diagram">
+</p>
+
+| Path | Responsibility |
 | --- | --- |
-| ![Overview](docs/screenshots/overview.png) | ![Runs](docs/screenshots/runs.png) |
+| `cmd/api` | Control plane: HTTP API, auth/OIDC, static compiler, scheduler, orchestrator, webhooks, MCP |
+| `cmd/runner` | Outbound-only runner agent: Docker and host executors, egress proxy, GC, self-update |
+| `cmd/kern` | Operator CLI: auth, projects, runs, logs, `diagnose`, `exec`, `ssh`, `optimize`, `invite`, `doctor` |
+| `cmd/migrate` | Standalone goose schema migrator (also runs automatically on `cmd/api` boot) |
+| `internal/` | Core Go packages - see [docs/architecture.md](docs/architecture.md) |
+| `apps/web` | React 19 + Vite + Tailwind v4 Fan console powered by generated OpenAPI 3.1 types |
+| `migrations/` | Forward-only versioned PostgreSQL schema (`goose`) |
+| `deployments/` | Single-node and 2-replica HA Docker Compose, Dockerfiles, updater, scaler, and backup scripts |
 
-| Projects | Fleet |
-| --- | --- |
-| ![Projects](docs/screenshots/projects.png) | ![Fleet](docs/screenshots/runners.png) |
+## Quickstart
 
-| Run detail | Settings |
-| --- | --- |
-| ![Run detail](docs/screenshots/run-detail.png) | ![Settings](docs/screenshots/settings.png) |
+### 1. Deploy with Docker Compose
 
-| Usage | Mobile |
-| --- | --- |
-| ![Usage](docs/screenshots/usage.png) | ![Mobile overview](docs/screenshots/overview-phone.png) |
+```sh
+git clone https://github.com/Dvorinka/kern.git
+cd kern
+cp .env.example .env
+# Set strong KERN_SECRET_KEY, KERN_SESSION_SECRET, and bootstrap credentials in .env
+docker compose -f deployments/docker-compose.yml up -d
+```
 
-## Install the CLI
+For a 2-replica control plane behind a reverse proxy with shared PostgreSQL and
+MinIO, see `deployments/docker-compose.ha.yml` and [docs/deploy.md](docs/deploy.md).
 
-The `kern` CLI talks to a KERN server over HTTP and MCP; it needs no Docker
-or Go. Every release ships a CLI-only archive for Linux, macOS and Windows on
-amd64 and arm64, verified against the release `SHA256SUMS`.
+### 2. Install the `kern` CLI
 
 ```sh
 # Linux / macOS
 curl -fsSL https://raw.githubusercontent.com/Dvorinka/kern/master/install.sh | sh
+
 # Homebrew
 brew install dvorinka/tap/kern
 ```
@@ -63,107 +125,85 @@ brew install dvorinka/tap/kern
 irm https://raw.githubusercontent.com/Dvorinka/kern/master/install.ps1 | iex
 ```
 
-`KERN_VERSION` pins a release and `KERN_INSTALL_DIR` picks the target
-directory. `kern upgrade` updates an installed CLI in place.
+Set `KERN_VERSION` to pin a release or `KERN_INSTALL_DIR` to pick the target
+directory. Use `kern upgrade` to update an existing installation in place.
 
-## Quickstart
+### 3. Local Development
 
-Requires Go 1.27+, Docker, PostgreSQL 16, and [`just`](https://github.com/casey/just).
+Requires Go 1.27+, Docker, PostgreSQL 16+, Node.js 24+/pnpm, and
+[`just`](https://github.com/casey/just).
 
 ```sh
-# 1. Postgres (any reachable instance)
 docker run -d --name kern-pg -p 5432:5432 \
   -e POSTGRES_USER=kern -e POSTGRES_PASSWORD=kern -e POSTGRES_DB=kern \
   postgres:16-alpine
 
-# 2. Control plane — migrations + bootstrap admin run at boot
-just dev          # http://localhost:8080, admin@kern.local / kern-admin-password
-
-# 3. Runner agent on any machine with Docker
-just runner       # enrolls, heartbeats, claims jobs
-
-# 4. Dashboard (optional)
-cd apps/web && pnpm install && pnpm dev   # http://localhost:5173
+just dev                                       # http://localhost:8080 (admin@kern.local / kern-admin-password)
+just runner                                    # enrolls and starts claiming jobs
+cd apps/web && pnpm install && pnpm dev        # http://localhost:5173
 ```
 
-Production-style deployment: `docker compose -f deployments/docker-compose.yml up -d`
-— the full checklist (env vars, GitHub App, ingress, auto-update) is in
-[docs/deploy.md](docs/deploy.md).
+## Key Capabilities
 
-## Components
+- **Workflow engine:** Static YAML compilation, `needs` DAGs, static and dynamic
+  `fromJSON` matrices, `strategy.max-parallel`, `strategy.split`, job-level
+  `concurrency`, reusable workflows with caller matrix/concurrency, service
+  containers with TCP readiness probes, `merge_group` triggers, PR
+  `paths`/`paths-ignore` filters, cron schedules, and explicit diagnostics.
+- **Action runtimes:** `run` steps, local and remote composite actions,
+  hash-verified `node*` JavaScript actions, `docker://` and Dockerfile actions,
+  lifecycle hooks, and native checkout, cache, and artifact actions.
+- **Performance & storage:** Postgres `LISTEN/NOTIFY` claim wakeups, bare mirror
+  checkouts, persistent tool and BuildKit caches, cache-aware runner placement,
+  optional warm standby pool, filesystem and S3/MinIO blob drivers, streaming S3
+  log parts, HA `ghcache` uploads, and zstd archives.
+- **Security & enterprise:** Strict `org_id` tenant isolation (`404` on foreign
+  IDs), `trusted`/`protected`/`deployment`/`pull_request`/`fork` tiers,
+  fork-tier HTTP/S egress allowlist, AES-256-GCM secrets with chunked log
+  masking, job OIDC token issuer (`id-token: write`), generic OIDC SSO with PKCE
+  S256 and JWKS rotation, multi-org switching, distributed login rate limits,
+  native TLS, and optional org quotas.
+- **Deployments & reliability:** Protected environments (approvals, reviewers,
+  wait timers, branch policies), GitHub Deployments sync, promotion and
+  rollback lineage, post-deploy health checks, release ledger, SLSA-style
+  artifact metadata provenance, flaky test ingestion/quarantine, OOM diagnostics
+  with memory-boost retries, and Ed25519-signed rolling runner updates.
+- **CLI & agentic tooling:** `kern exec` remote offload, `kern ssh` admin live
+  shell, shared live previews, `kern diagnose`, `kern optimize --profile`,
+  GitHub device-flow contributor invites, and Streamable HTTP `/api/v1/mcp`.
 
-| Path | What it is |
-| --- | --- |
-| `cmd/api` | Control plane: HTTP API, auth, scheduler, orchestrator, webhooks |
-| `cmd/runner` | Runner agent: enrolls, claims, executes steps in ephemeral containers |
-| `cmd/kern` | `kern` CLI: auth, projects, runs, runners, secrets, settings, `exec` |
-| `cmd/migrate` | Standalone migrator (also runs at api boot) |
-| `internal/` | Platform packages — see [docs/architecture.md](docs/architecture.md) |
-| `apps/web` | Dashboard: React 19 + Vite + Tailwind |
-| `migrations/` | Versioned PostgreSQL schema (goose) |
-| `deployments/` | Compose file, Dockerfiles, updater + scaler scripts |
-
-## Feature highlights
-
-- **Workflow engine** — static plan compile; `needs` DAG, matrix
-  include/exclude/fail-fast, `strategy.split` fan-out, expressions,
-  `concurrency` groups, timeouts, `continue-on-error`.
-- **Action runtimes** — `run` steps, local + remote composite actions,
-  `node*` JavaScript actions (hash-verified), `docker://` and Dockerfile
-  actions, lifecycle hooks, native `checkout`/`cache`/artifact actions.
-- **Reusable workflows** — `jobs.<id>.uses` expansion with inputs/outputs;
-  service containers on per-job networks with health waits.
-- **GitHub App integration** — push/PR webhooks, commit statuses and check
-  runs as the App, manifest "Connect GitHub" flow, fork trust levels and an
-  approval gate.
-- **Runner fleet** — enrollment tokens, live cpu/mem/disk heartbeats,
-  least-loaded placement, hardened job containers (non-root uid, dropped
-  caps, read-only root, resource limits), persistent tool caches, image GC,
-  host executor for macOS/Windows, JIT ephemeral runners, wake-on-demand
-  scaling hooks.
-- **Operations** — AES-256-GCM secrets, server-side log masking, environment
-  approvals, audit log, `/metrics`, retention sweeps, signed-release
-  auto-update, `kern exec` remote offload.
+The full honest GitHub Actions feature matrix lives in
+[docs/compatibility.md](docs/compatibility.md).
 
 ## Documentation
 
-| Doc | Contents |
-| --- | --- |
-| [docs/architecture.md](docs/architecture.md) | Processes, request flow, isolation, scheduler, ADRs |
-| [docs/compatibility.md](docs/compatibility.md) | GitHub Actions feature matrix — what works today |
-| [docs/connect.md](docs/connect.md) | Bind a repo to the fleet; `runs-on` label matching |
-| [docs/deploy.md](docs/deploy.md) | Production checklist, GitHub App, auto-update |
-| [docs/autoscaling.md](docs/autoscaling.md) | Runner scaling options + wake-on-demand controls |
-| [docs/backups.md](docs/backups.md) | Backup + restore runbook |
-| [docs/runbook.md](docs/runbook.md) | Operations runbook — symptom → check → fix |
-| [docs/remote-exec.md](docs/remote-exec.md) | `kern exec` remote execution offload |
-| [docs/contributor-access.md](docs/contributor-access.md) | GitHub-verified invites: scoped CLI/MCP access to one project or PR |
-| [docs/production.md](docs/production.md) | Remaining gaps for enterprise readiness |
-| [plan.md](plan.md) | Milestone ledger |
-| [project.md](project.md) | Product specification |
+Browse the full index at [docs/README.md](docs/README.md). High-traffic guides:
 
-## Agent skills
+- [docs/deploy.md](docs/deploy.md) - production checklist, GitHub App, TLS, HA, auto-update
+- [docs/connect.md](docs/connect.md) - bind repositories and configure `runs-on` labels
+- [docs/compatibility.md](docs/compatibility.md) - GitHub Actions compatibility matrix
+- [docs/security-isolation.md](docs/security-isolation.md) - trust tiers, sandboxing, egress, OIDC, masking
+- [docs/sso-oidc.md](docs/sso-oidc.md) - generic OpenID Connect SSO setup
+- [docs/architecture.md](docs/architecture.md) - processes, request flow, scheduler, storage, ADRs
+- [docs/remote-exec.md](docs/remote-exec.md) - `kern exec` remote offload and live previews
+- [docs/runbook.md](docs/runbook.md) - operational troubleshooting runbook
+- [docs/backups.md](docs/backups.md) - backup script and restore drill records
 
-This repo ships agent skills under `skills/`, installable with the
-[skills CLI](https://skills.sh):
+## Agent Skills
+
+Install the bundled skills using the [skills CLI](https://skills.sh):
 
 ```sh
 npx skills add Dvorinka/kern@kern-ops
 npx skills add Dvorinka/kern@kern-offload
 ```
 
-| Skill | Contents |
-| --- | --- |
-| [skills/kern-ops](skills/kern-ops/SKILL.md) | Fleet operations — runner lifecycle, version stamping, drain discipline, env-file corruption, run triage, release chain |
-| [skills/kern-offload](skills/kern-offload/SKILL.md) | Agent offload workflow — heavy builds on the fleet, artifact return, shared live previews |
+- [skills/kern-ops](skills/kern-ops/SKILL.md) - runner lifecycle, rolling updates, and triage
+- [skills/kern-offload](skills/kern-offload/SKILL.md) - offload builds and live previews to a KERN fleet
 
-## Contributing
+## Contributing, Security & License
 
-Issues and PRs welcome. `just build` / `just test` / `just vet`, and
-`cd apps/web && pnpm lint && pnpm build` before pushing. Store integration
-tests need `KERN_TEST_DATABASE_URL` pointing at a throwaway Postgres
-database whose name contains `kern_test`.
-
-## License
-
-MIT — see [LICENSE](LICENSE).
+- **Contributing:** See [CONTRIBUTING.md](CONTRIBUTING.md) and [AGENTS.md](AGENTS.md).
+- **Code of Conduct:** See [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md).
+- **Security:** Report vulnerabilities privately per [SECURITY.md](SECURITY.md).
+- **License:** MIT - see [LICENSE](LICENSE).

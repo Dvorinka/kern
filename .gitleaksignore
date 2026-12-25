@@ -1,0 +1,4 @@
+.env.example:generic-api-key:25
+674b591f03d3c35a0009fdadc9037453957402a0:.env.example:generic-api-key:20
+acab7e9b98d891dd7cce468c6c33e7ac3d51baf5:internal/api/handlers_cli_auth.go:generic-api-key:21
+29e42002ea32c1f0fed0fa57ff0240b49b8c19c0:internal/api/handlers_cli_auth.go:generic-api-key:21

@@ -1,26 +1,26 @@
 name: Bug report
-description: Something in KERN misbehaved
+description: Report incorrect behavior or a regression in KERN
 labels: [bug]
 body:
   - type: textarea
     attributes:
       label: What happened?
-      description: What you did, what you expected, what actually happened.
+      description: Describe what you did, what you expected, and what actually happened.
     validations:
       required: true
   - type: textarea
     attributes:
       label: Environment
       description: |
-        - KERN version (`kern --version` or /api/v1/meta)
-        - Runner OS/arch and executor (docker or host)
-        - Deployment style (compose, binary, container)
+        - KERN version (`kern version` or `GET /api/v1/meta`)
+        - Runner OS/arch and executor (`docker` or `host`)
+        - Deployment mode (Docker Compose, HA Compose, binary, container)
       placeholder: |
-        v0.5.4, linux/amd64 docker runner, compose deploy
+        v1.0.0, linux/amd64 docker runner, compose deploy
     validations:
       required: true
   - type: textarea
     attributes:
-      label: Logs / evidence
-      description: Relevant api or kern-runner log lines, workflow YAML snippet, job/run ids.
+      label: Logs or reproduction
+      description: Redact any secrets, private hostnames, or tokens before posting.
       render: shell

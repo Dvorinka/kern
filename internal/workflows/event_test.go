@@ -58,3 +58,51 @@ func TestEventPayloadPullRequestHeadRepoFork(t *testing.T) {
 		t.Fatalf("head.repo = %#v", repo)
 	}
 }
+
+func TestEventPayloadMergeGroup(t *testing.T) {
+	source := map[string]any{
+		"action":   "checks_requested",
+		"head_ref": "refs/heads/gh-readonly-queue/main/pr-7-abc",
+		"head_sha": "mgsha123",
+		"base_ref": "refs/heads/main",
+		"base_sha": "basesha456",
+	}
+	p := EventPayload("merge_group", "refs/heads/gh-readonly-queue/main/pr-7-abc", "mgsha123",
+		"octo", "Merge pull request #7", "o/r", "https://github.com/o/r.git", "main", source)
+	if p["action"] != "checks_requested" {
+		t.Fatalf("action = %v", p["action"])
+	}
+	mg, ok := p["merge_group"].(map[string]any)
+	if !ok {
+		t.Fatalf("merge_group missing: %#v", p)
+	}
+	if mg["head_ref"] != "refs/heads/gh-readonly-queue/main/pr-7-abc" || mg["head_sha"] != "mgsha123" ||
+		mg["base_ref"] != "refs/heads/main" || mg["base_sha"] != "basesha456" {
+		t.Fatalf("merge_group = %#v", mg)
+	}
+	hc, ok := mg["head_commit"].(map[string]any)
+	if !ok || hc["id"] != "mgsha123" || hc["message"] != "Merge pull request #7" {
+		t.Fatalf("merge_group.head_commit = %#v", mg["head_commit"])
+	}
+}
+
+func TestCompileMergeGroupTrigger(t *testing.T) {
+	content := `name: Merge Queue
+on:
+  merge_group:
+    types: [checks_requested]
+    branches: [main]
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo queued
+`
+	res, err := Compile(content, Compiler{})
+	if err != nil || !res.Valid {
+		t.Fatalf("compile: %v %+v", err, res.Diagnostics)
+	}
+	if len(res.Events) != 1 || res.Events[0] != "merge_group" {
+		t.Fatalf("events = %v", res.Events)
+	}
+}

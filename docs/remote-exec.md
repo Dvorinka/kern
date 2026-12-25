@@ -81,7 +81,12 @@ to keep streaming anyway.
 - **Files** — `actions/upload-artifact` in the remote workflow → `kern exec --pull`
   or `kern artifacts download` → local directory. Compose can mount it.
 - **Docker images** — remote step `docker build` + `docker save img | gzip` →
-  upload-artifact → laptop `docker load` → `docker compose up` uses the local tag.
+  upload-artifact → laptop `kern compose up --run <id> [--artifact NAME]
+  [--file docker-compose.yml]`. The CLI downloads the image tarball
+  artifact(s), runs `docker load`, and executes `docker compose ... up
+  --pull never` so compose uses the freshly loaded local tags. Pass
+  `--dry-run` to print the exact `docker load` + `docker compose` plan, and
+  `-- ARGS...` to forward extra compose `up` flags (for example `-- -d`).
 - **Caches** — runner dependency caches persist automatically; repeat
   `kern exec` runs get faster without touching the laptop.
 
@@ -124,8 +129,9 @@ capability URL and the runner opens outbound websocket tunnels back to it;
 no inbound firewall hole is needed on the runner. Each browser request is
 assigned one tunnel stream, then proxied to `127.0.0.1:<port>` inside the
 job's network namespace. Binding the app to loopback is enough even when a
-trusted docker job shares the runner host network — do not use `0.0.0.0`
-unless you intentionally want the runner LAN to reach the backend directly.
+legacy host-net (`KERN_RUNNER_HOST_NET=1`) trusted docker job shares the
+runner host network - do not use `0.0.0.0` unless you intentionally want the
+runner LAN to reach the backend directly.
 
 `--serve` uses KERN's provisioned Node runtime. If runner provisioning fails
 (for example because the runner work root is on a full tmpfs), the build can

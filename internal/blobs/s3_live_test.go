@@ -64,6 +64,19 @@ func TestS3LiveRoundTrip(t *testing.T) {
 	if err != nil || string(part) != "world" || total != 11 {
 		t.Fatalf("range: %q %d %v", part, total, err)
 	}
+	if err := st.CompactContext(context.Background(), key); err != nil {
+		t.Fatalf("compact: %v", err)
+	}
+	if n, err := st.Append(key, []byte("!")); err != nil || n != 12 {
+		t.Fatalf("append after compact: %d %v", n, err)
+	}
+	part, total, err = st.ReadFrom(key, 10, 5)
+	if err != nil || string(part) != "d!" || total != 12 {
+		t.Fatalf("post-compact range: %q %d %v", part, total, err)
+	}
+	if keys, err := st.List("logs/live/"); err != nil || len(keys) != 1 || keys[0] != key {
+		t.Fatalf("list after compact: %v %v", keys, err)
+	}
 	if _, sum, err := st.Put("art/x.bin", bytes.NewReader([]byte("artifact"))); err != nil || sum == "" {
 		t.Fatalf("put: %v", err)
 	}

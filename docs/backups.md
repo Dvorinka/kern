@@ -23,29 +23,30 @@ dump. Back it up to somewhere safer than the host, and nowhere public.
 
 ## Nightly script
 
-`deployments/backup.sh`-equivalent — drop in `/etc/cron.d/kern-backup` or a
-systemd timer on the DB host:
+`deployments/backup.sh` (executable, `shellcheck`-clean) implements this
+runbook: custom-format `pg_dump`, optional blob tar, `.env` copy, and
+retention pruning. Drop it in `/etc/cron.d/kern-backup` or a systemd timer on
+the DB host:
 
 ```sh
-#!/bin/sh
-set -eu
-DEST=/var/backups/kern
-mkdir -p "$DEST"
-STAMP=$(date +%Y%m%d-%H%M%S)
-
-# Postgres — custom format, compressed, consistent while live.
-docker exec kern-postgres-1 pg_dump -U kern -Fc kern > "$DEST/kern-$STAMP.dump"
-
-# Blobs — only when the filesystem driver is in use.
-tar -C /var/lib/kern -czf "$DEST/blobs-$STAMP.tar.gz" blobs
-
-cp /opt/kern/.env "$DEST/env-$STAMP"
-
-# Keep 14 days.
-find "$DEST" -name 'kern-*.dump' -mtime +14 -delete
-find "$DEST" -name 'blobs-*.tar.gz' -mtime +14 -delete
-find "$DEST" -name 'env-*' -mtime +14 -delete
+# /etc/cron.d/kern-backup
+15 2 * * * root /opt/kern/deployments/backup.sh >>/var/log/kern-backup.log 2>&1
 ```
+
+| Env | Default | Meaning |
+| --- | --- | --- |
+| `KERN_BACKUP_DIR` | `/var/backups/kern` | Destination directory (created `0700`). |
+| `KERN_BACKUP_RETENTION_DAYS` | `14` | Delete `kern-*.dump`, `blobs-*.tar.gz`, `env-*` older than this. |
+| `KERN_DATABASE_URL` | unset | Dump with local `pg_dump` against this DSN. |
+| `KERN_PG_CONTAINER` | `kern-postgres-1` | When `KERN_DATABASE_URL` is unset, `docker exec` `pg_dump` inside this container. |
+| `KERN_PG_USER` / `KERN_PG_DB` | `kern` / `kern` | Container role / database. |
+| `KERN_BLOB_DIR` | unset | Filesystem blob dir to tar (skip for the S3 driver). |
+| `KERN_ENV_FILE` | `/opt/kern/.env` | Env file to copy (set explicitly to require it; default is copied when present). |
+
+The script never embeds credentials: the container path relies on the
+Postgres container's local trust auth, and the DSN path reads
+`KERN_DATABASE_URL` from the environment. Dumps are written to `.tmp` and
+renamed only when non-empty, so a failed dump never replaces a good archive.
 
 `pg_dump -Fc` inside the container avoids a version-skew fight with the
 host's client. Adjust the container name (`docker ps` will tell you).
@@ -119,6 +120,41 @@ Gaps the drill surfaced:
   exercised; a fresh-database `pg_restore` was used instead. Both are
   standard pg paths, but run the documented variant once before relying
   on it for a same-name restore.
+
+## Drill record — 2026-12-24 (verification stack)
+
+Executed `deployments/backup.sh` against a scratch PostgreSQL 16 container
+(`KERN_PG_CONTAINER`, database `kern_test`, no production data or hosts) with
+a temporary blob directory and placeholder env file:
+
+```text
+backup: wrote 785382 bytes to kern-20261224-232043.dump
+backup: archiving blobs ... wrote 198 bytes to blobs-20261224-232043.tar.gz
+backup: copied env file to env-20261224-232043   (mode 600)
+backup: pruning archives older than 14 days
+backup: complete
+```
+
+Restore into a fresh `postgres:16-alpine` scratch container (waited for
+"ready to accept connections" after first-boot initdb, then):
+
+```text
+pg_restore -U kern -d kern_restore --no-owner --exit-on-error /tmp/restore.dump
+goose_version=67
+tables=39
+orgs=705  runs=229  jobs=55  artifacts=4
+```
+
+Blob tar listing/extraction verified (the sample step-log entry restored
+with exact content) and the env archive copy remained mode `600`. The source
+scratch DB held integration-test leftover rows, so the row counts validate
+fidelity of the restore rather than production volume.
+
+Gaps surfaced:
+
+- `pg_isready` can answer during first-boot initdb before the final restart;
+  wait for the "ready to accept connections" log line (or retry the restore
+  once) on a brand-new container.
 
 ## Failure modes to know
 

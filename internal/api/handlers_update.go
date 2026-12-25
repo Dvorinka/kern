@@ -14,6 +14,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
+	"go.uber.org/zap"
 
 	"github.com/dvorinka/kern/internal/store"
 	"github.com/dvorinka/kern/internal/update"
@@ -52,10 +53,6 @@ var updateCache struct {
 	refreshing bool
 	done       chan struct{}
 }
-
-var runnerOffer update.Lease
-
-const runnerOfferHold = 15 * time.Minute
 
 // updaterStatus is what the host sidecar last posted. It is in-process
 // and resets when the API container is replaced, which is the point of
@@ -436,11 +433,9 @@ func (s *Server) runnerUpdateStatusReport(c *gin.Context) {
 		return
 	}
 	body.Error = tailError(body.Error, 300)
-	switch body.State {
-	case "failed":
-		runnerOffer.Fail(runner.ID.String(), runnerOfferHold)
-	case "applied":
-		runnerOffer.Release(runner.ID.String())
+	if err := s.Store.ReportRunnerUpdate(c.Request.Context(), runner.ID, body.State, body.Version, body.Error); err != nil {
+		s.internalError(c, err)
+		return
 	}
 	s.Store.AuditMeta(c.Request.Context(), runner.OrgID, nil, "runner.update_"+body.State, runner.Name, map[string]any{
 		"runner_id": runner.ID.String(), "version": body.Version, "error": body.Error,
@@ -478,30 +473,33 @@ func autoUpdateEnabled(raw json.RawMessage) bool {
 	return settingsValue(raw, "auto_update", "off") == "on"
 }
 
-// offerRunnerUpdate returns the pinned image when this runner is the one
-// allowed to replace itself. The offer is omitted otherwise.
+// offerRunnerUpdate advances the DB-backed rolling rollout and returns the
+// pinned image when this runner should replace itself now. At most one runner
+// per self-hosted OS/arch label pool is in flight; the pool lock releases on
+// the first healthy heartbeat reporting the target version or a timeout
+// rollback (R5.1).
 func (s *Server) offerRunnerUpdate(ctx context.Context, runner store.Runner, optedIn bool, active int, orgRaw json.RawMessage) (image, ver string, bins map[string]update.Binary, ok bool) {
-	if runner.Draining {
-		return "", "", nil, false
-	}
 	if !autoUpdateEnabled(orgRaw) {
 		return "", "", nil, false
 	}
 	info := s.cachedRelease(ctx, s.releaseRepo(), false)
-	if !info.ManifestOK || info.RunnerImage == "" {
+	if !info.ManifestOK || info.RunnerImage == "" || info.Latest == "" {
 		return "", "", nil, false
 	}
-	if !update.Newer(runner.Version, info.Latest) {
-		// At or past the release: if this runner still holds the lease it
-		// just finished updating — release so the next runner is not stuck
-		// waiting out the hold (#412).
-		runnerOffer.Release(runner.ID.String())
+	allowStart := optedIn && !runner.Draining
+	res, err := s.Store.AdvanceRunnerUpdate(ctx, runner.ID, info.Latest, allowStart, store.RunnerUpdateTimeout)
+	if err != nil {
+		s.Log.Warn("advance runner update", zap.String("runner", runner.Name), zap.Error(err))
 		return "", "", nil, false
 	}
-	if !update.RunnerShouldOffer(optedIn, active, runner.Draining, runner.Version, info.Latest) {
-		return "", "", nil, false
+	for _, ev := range res.Expired {
+		s.Store.AuditMeta(ctx, ev.OrgID, nil, "runner.update_rollback", ev.Name, map[string]any{
+			"runner_id": ev.ID.String(), "version": ev.TargetVersion, "error": ev.Error,
+		})
+		s.Log.Warn("runner update timed out; flagged rollback",
+			zap.String("runner", ev.Name), zap.String("version", ev.TargetVersion))
 	}
-	if !runnerOffer.Allow(runner.ID.String(), runnerOfferHold) {
+	if !res.Offer {
 		return "", "", nil, false
 	}
 	s.Store.AuditMeta(ctx, runner.OrgID, nil, "runner.update_offered", runner.Name, map[string]any{

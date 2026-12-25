@@ -7,14 +7,20 @@ package runner
 // post-job semantics — so later steps can change what gets cached.
 
 import (
+	"archive/tar"
+	"compress/gzip"
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 	"strconv"
 	"strings"
+
+	"github.com/klauspost/compress/zstd"
 )
 
 // pendingCacheSave is a combined actions/cache step that restored something
@@ -34,8 +40,10 @@ func (e *executor) cacheRestoreStep(step StepSpec, combined bool) (string, int) 
 	}
 	tmp := filepath.Join(e.workRoot(), "cache-restore.tar")
 	defer os.Remove(tmp)
+	e.phases.start("cache_restore")
 	matched, found, err := e.c.restoreCache(context.Background(), e.jobID, key,
 		withLines(step, "restore-keys"), tmp)
+	e.phases.stop("cache_restore")
 	if err != nil {
 		e.logStep(step, "KERN: cache restore: "+err.Error())
 		return "failure", 1
@@ -55,12 +63,16 @@ func (e *executor) cacheRestoreStep(step StepSpec, combined bool) (string, int) 
 		return "success", 0
 	}
 	ws := filepath.Join(e.workRoot(), "workspace")
-	if err := untarAuto(tmp, ws); err != nil {
+	home := filepath.Join(e.workRoot(), "home")
+	if err := extractCacheArchive(tmp, ws, home); err != nil {
 		e.logStep(step, "KERN: extract cache: "+err.Error())
 		return "failure", 1
 	}
 	// Extraction ran as the runner user; steps run as execUID (#369).
 	chownTree(ws, e.execUID())
+	if _, err := os.Stat(home); err == nil {
+		chownTree(home, e.execUID())
+	}
 	e.setStepOutput("cache-hit", strconv.FormatBool(matched == key))
 	if matched == key {
 		e.logStep(step, "Cache restored from key: "+matched)
@@ -155,36 +167,292 @@ func (e *executor) setStepOutput(k, v string) {
 	fmt.Fprintf(f, "%s=%s\n", k, v)
 }
 
-// tarPaths packs each workspace-relative path (files or directories, walked
-// recursively) into out. Paths resolving outside the workspace are skipped —
-// host-level caching (e.g. ~/.cache) is not supported yet.
+// cacheHomePrefix marks ~/$HOME-relative entries in a cache archive. Workspace
+// entries stay unprefixed so archives written before home-relative paths were
+// supported keep restoring into the workspace.
+const cacheHomePrefix = ".kern-cache-home/"
+
+// resolveCachePath maps an action cache path to a host path beneath either the
+// job workspace or its isolated home directory. Traversal above either root is
+// rejected; only ~/, $HOME/ and ${HOME}/ prefixes address the home root.
+func resolveCachePath(p, ws, home string) (root, rel string, isHome bool, err error) {
+	raw := strings.TrimSpace(p)
+	if raw == "" {
+		return "", "", false, fmt.Errorf("empty cache path")
+	}
+	rel = raw
+	switch {
+	case raw == "~" || raw == "$HOME" || raw == "${HOME}":
+		isHome = true
+		rel = "."
+	case strings.HasPrefix(raw, "~/") || strings.HasPrefix(raw, `~\`):
+		isHome = true
+		rel = raw[2:]
+	case strings.HasPrefix(raw, "$HOME/") || strings.HasPrefix(raw, `$HOME\`):
+		isHome = true
+		rel = raw[len("$HOME/"):]
+	case strings.HasPrefix(raw, "${HOME}/") || strings.HasPrefix(raw, `${HOME}\`):
+		isHome = true
+		rel = raw[len("${HOME}/"):]
+	case strings.HasPrefix(raw, "~"):
+		return "", "", false, fmt.Errorf("cache path %q uses an unsupported home form; use ~/ or $HOME/", p)
+	}
+	label := "workspace"
+	root = ws
+	if isHome {
+		label = "home"
+		root = home
+	}
+	rel = strings.ReplaceAll(rel, `\`, "/")
+	if path.IsAbs(rel) || (len(rel) >= 2 && rel[1] == ':') {
+		return "", "", false, fmt.Errorf("cache path %q escapes the job %s", p, label)
+	}
+	clean := path.Clean(rel)
+	if clean == ".." || strings.HasPrefix(clean, "../") || path.IsAbs(clean) {
+		return "", "", false, fmt.Errorf("cache path %q escapes the job %s", p, label)
+	}
+	return root, filepath.FromSlash(clean), isHome, nil
+}
+
+func pathWithin(root, p string) bool {
+	rel, err := filepath.Rel(root, p)
+	if err != nil {
+		return false
+	}
+	return rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)))
+}
+
+// tarPaths packs workspace-relative and ~/$HOME-relative paths into out using
+// the job's sibling home directory. Unsafe or traversing paths are rejected.
 func tarPaths(ws string, relPaths []string, out string) (int, error) {
 	ws = filepath.Clean(ws)
+	home := filepath.Join(filepath.Dir(ws), "home")
+	return tarCachePaths(ws, home, relPaths, out)
+}
+
+// tarCachePaths packs workspace-relative and home-relative cache paths into
+// out. Every path must stay beneath its job root, including through symlinks;
+// home entries are written with cacheHomePrefix so restore routes them back
+// into the job HOME rather than the workspace.
+func tarCachePaths(ws, home string, relPaths []string, out string) (int, error) {
+	ws = filepath.Clean(ws)
+	home = filepath.Clean(home)
 	var entries []artifactEntry
 	for _, rp := range relPaths {
-		full := filepath.Join(ws, filepath.Clean(rp))
-		if full != ws && !strings.HasPrefix(full, ws+string(os.PathSeparator)) {
-			continue
+		root, rel, isHome, err := resolveCachePath(rp, ws, home)
+		if err != nil {
+			return 0, err
+		}
+		label := "workspace"
+		if isHome {
+			label = "home"
+		}
+		rootAbs, err := filepath.Abs(root)
+		if err != nil {
+			return 0, err
+		}
+		rootReal, err := filepath.EvalSymlinks(rootAbs)
+		if err != nil {
+			if os.IsNotExist(err) {
+				continue
+			}
+			return 0, err
+		}
+		full := filepath.Join(rootAbs, rel)
+		if !pathWithin(rootAbs, full) {
+			return 0, fmt.Errorf("cache path %q escapes the job %s", rp, label)
 		}
 		info, err := os.Stat(full)
 		if err != nil {
-			continue
+			if os.IsNotExist(err) {
+				continue
+			}
+			return 0, fmt.Errorf("cache path %q: %w", rp, err)
+		}
+		real, err := filepath.EvalSymlinks(full)
+		if err != nil {
+			return 0, fmt.Errorf("cache path %q: %w", rp, err)
+		}
+		if !pathWithin(rootReal, real) {
+			return 0, fmt.Errorf("cache path %q escapes the job %s", rp, label)
+		}
+		prefix := ""
+		if isHome {
+			prefix = cacheHomePrefix
 		}
 		if !info.IsDir() {
-			entries = append(entries, artifactEntry{file: full, root: ws})
+			entries = append(entries, artifactEntry{file: full, root: rootAbs, prefix: prefix})
 			continue
 		}
-		_ = filepath.WalkDir(full, func(path string, d fs.DirEntry, err error) error {
-			if err == nil && (d.Type().IsRegular() || d.Type()&fs.ModeSymlink != 0) {
-				entries = append(entries, artifactEntry{file: path, root: ws})
+		walkErr := filepath.WalkDir(full, func(p string, d fs.DirEntry, err error) error {
+			if err != nil {
+				return nil
 			}
+			if !d.Type().IsRegular() && d.Type()&fs.ModeSymlink == 0 {
+				return nil
+			}
+			if d.Type()&fs.ModeSymlink != 0 && !symlinkWithin(p, rootAbs, rootReal) {
+				return fmt.Errorf("cache path %q contains a symlink escaping the job %s", rp, label)
+			}
+			entries = append(entries, artifactEntry{file: p, root: rootAbs, prefix: prefix})
 			return nil
 		})
+		if walkErr != nil {
+			return 0, walkErr
+		}
 	}
 	if len(entries) == 0 {
 		return 0, nil
 	}
 	return len(entries), tarCompressed(entries, out, cacheCodec())
+}
+
+// symlinkWithin rejects a cached symlink whose target resolves above the job
+// root. Broken links are allowed when their lexical target stays beneath root.
+func symlinkWithin(link, rootAbs, rootReal string) bool {
+	target, err := os.Readlink(link)
+	if err != nil {
+		return false
+	}
+	if !filepath.IsAbs(target) {
+		target = filepath.Join(filepath.Dir(link), target)
+	}
+	target = filepath.Clean(target)
+	absTarget, err := filepath.Abs(target)
+	if err != nil || !pathWithin(rootAbs, absTarget) {
+		return false
+	}
+	if real, err := filepath.EvalSymlinks(absTarget); err == nil {
+		return pathWithin(rootReal, real)
+	}
+	return true
+}
+
+// extractCacheArchive restores workspace entries into ws and home-prefixed
+// entries into home. Each subset is extracted through archivex, keeping its
+// symlink containment checks on top of the split.
+func extractCacheArchive(archive, ws, home string) error {
+	fh, err := os.Open(archive)
+	if err != nil {
+		return err
+	}
+	defer fh.Close()
+	var magic [4]byte
+	if _, err := io.ReadFull(fh, magic[:]); err != nil {
+		return err
+	}
+	if _, err := fh.Seek(0, io.SeekStart); err != nil {
+		return err
+	}
+	var cr io.Reader
+	if magic == [4]byte{0x28, 0xB5, 0x2F, 0xFD} {
+		zr, err := zstd.NewReader(fh)
+		if err != nil {
+			return err
+		}
+		defer zr.Close()
+		cr = zr
+	} else {
+		gr, err := gzip.NewReader(fh)
+		if err != nil {
+			return err
+		}
+		defer gr.Close()
+		cr = gr
+	}
+	base := filepath.Dir(ws)
+	wsFile, err := os.CreateTemp(base, "cache-ws-*.tar.gz")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(wsFile.Name())
+	defer wsFile.Close()
+	homeFile, err := os.CreateTemp(base, "cache-home-*.tar.gz")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(homeFile.Name())
+	defer homeFile.Close()
+	wsGz, homeGz := gzip.NewWriter(wsFile), gzip.NewWriter(homeFile)
+	wsTw, homeTw := tar.NewWriter(wsGz), tar.NewWriter(homeGz)
+	var wsCount, homeCount int
+	fail := func(err error) error {
+		_ = wsTw.Close()
+		_ = homeTw.Close()
+		_ = wsGz.Close()
+		_ = homeGz.Close()
+		return err
+	}
+	tr := tar.NewReader(cr)
+	for {
+		hdr, err := tr.Next()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return fail(err)
+		}
+		h2 := *hdr
+		tw := wsTw
+		count := &wsCount
+		if strings.HasPrefix(h2.Name, cacheHomePrefix) {
+			rest := strings.TrimPrefix(h2.Name, cacheHomePrefix)
+			if rest == "" || rest == "." {
+				continue
+			}
+			if !safeCacheEntryName(rest) {
+				return fail(fmt.Errorf("cache archive entry %q escapes the job home", hdr.Name))
+			}
+			h2.Name = rest
+			tw = homeTw
+			count = &homeCount
+		} else if !safeCacheEntryName(h2.Name) {
+			return fail(fmt.Errorf("cache archive entry %q escapes the job workspace", hdr.Name))
+		}
+		if err := tw.WriteHeader(&h2); err != nil {
+			return fail(err)
+		}
+		if hdr.Typeflag == tar.TypeReg || hdr.Typeflag == tar.TypeRegA {
+			if _, err := io.Copy(tw, tr); err != nil {
+				return fail(err)
+			}
+		}
+		*count++
+	}
+	for _, tw := range []*tar.Writer{wsTw, homeTw} {
+		if err := tw.Close(); err != nil {
+			return fail(err)
+		}
+	}
+	for _, gz := range []*gzip.Writer{wsGz, homeGz} {
+		if err := gz.Close(); err != nil {
+			return err
+		}
+	}
+	for _, f := range []*os.File{wsFile, homeFile} {
+		if err := f.Close(); err != nil {
+			return err
+		}
+	}
+	if wsCount > 0 {
+		if err := untarAuto(wsFile.Name(), ws); err != nil {
+			return err
+		}
+	}
+	if homeCount > 0 {
+		if err := os.MkdirAll(home, 0o755); err != nil {
+			return err
+		}
+		if err := untarAuto(homeFile.Name(), home); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func safeCacheEntryName(name string) bool {
+	n := path.Clean(strings.ReplaceAll(name, `\`, "/"))
+	return n != "." && n != ".." && !strings.HasPrefix(n, "../") && !path.IsAbs(n)
 }
 
 // cacheCodec picks the archive codec for new cache blobs — zstd by

@@ -1,24 +1,49 @@
 # Security Policy
 
-KERN executes untrusted code by design — take security reports seriously.
+KERN executes untrusted workflow code by design. Security reports are treated
+with high priority.
 
-## Reporting
+## Supported Versions
 
-Do **not** open a public issue for vulnerabilities. Email **info@tdvorak.dev**
-with a description, reproduction, and affected component. Expect an
-acknowledgement within 72 hours.
+| Version | Supported |
+| --- | --- |
+| `1.x` | Yes (security fixes and patches) |
+| `< 1.0` | No (upgrade to `v1.0.0` or newer) |
+
+## Reporting a Vulnerability
+
+Do **not** open a public GitHub issue for security vulnerabilities.
+
+Send details privately to **info@tdvorak.dev** including:
+
+- A description of the vulnerability and its impact
+- Steps to reproduce or a minimal workflow/API proof of concept
+- Affected component, version, and deployment mode (Docker vs host executor)
+
+You can expect an acknowledgement within 72 hours.
 
 ## Scope
 
-In scope: container escape, secret exposure (logs, API, claims), auth bypass,
-webhook signature issues, privilege escalation between trust levels,
-artifact/blob path traversal.
+In scope:
 
-By design (not bugs): jobs run untrusted code in containers — that is the
-product; a compromised job container is expected, a compromised host is not.
+- Container escape from sandboxed (`fork`, `pull_request`, `deployment`) jobs
+- Secret or OIDC token exposure in logs, API responses, MCP outputs, or claims
+- Cross-tenant (`org_id`) authorization bypass or existence oracle
+- Authentication, OIDC SSO, session, or RBAC bypass (including `exec` admin gate)
+- Webhook signature verification bypass
+- Artifact, cache, or blob storage path traversal
+- Supply-chain issues in signed release manifests or runner self-update
 
-The authoritative isolation model — trust tiers, executor controls, egress
-policy, credential issuance and the secret-masking audit — lives in
-`docs/security-isolation.md`. Claims there are verified against code; if
-you find a gap between that document and reality, that is a reportable
-bug.
+By design (not vulnerabilities):
+
+- Trusted-tier (`trusted`, `protected`) Docker jobs mount the host Docker
+  socket to support `docker`, `buildx`, and `compose` workflows; isolate
+  untrusted code via `fork`/`pull_request` tiers or dedicated hosts.
+- Host-executor runners run trusted code directly as OS processes without
+  container isolation; `ClaimJob` excludes untrusted trust tiers from host
+  executors.
+
+The authoritative isolation model - trust tiers, executor controls, egress
+allowlisting, job OIDC issuance, SSO verification, and secret masking - lives
+in [docs/security-isolation.md](docs/security-isolation.md). Any gap between
+that document and actual code behavior is a reportable bug.

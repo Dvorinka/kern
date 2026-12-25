@@ -1,6 +1,27 @@
 # KERN — Distributed CI/CD Platform
 ## Product specification and implementation instructions
 
+> **Historical Specification Notice (Updated 2026-12-24, `v1.0.0`)**
+>
+> This document is the original greenfield product specification from early
+> development. Do NOT treat it as an empty-repo prompt. For authoritative
+> current rules, architecture, and documentation, read:
+>
+> - [README.md](README.md) - overview, visual showcase, architecture diagram, and quickstart.
+> - [docs/README.md](docs/README.md) - full documentation index.
+> - [AGENTS.md](AGENTS.md) - mandatory engineering invariants, verification gates, and agent execution protocol.
+> - [ROADMAP.md](ROADMAP.md) - execution backlog (`R1.1`..`R8.4`) from `v0.30.0` to `v1.0.0`.
+> - [plan.md](plan.md) - completed milestone ledger (`M0`..`M8`, `W1`..`W5`).
+> - [docs/architecture.md](docs/architecture.md) - implemented system design and ADRs.
+>
+> **Settled architectural deviations from the text below:**
+>
+> - **Frontend:** React 19 + Vite 8 + TypeScript + Tailwind v4 + TanStack Query + Lucide (Fan console across 15 routes), NOT SolidJS/Ark UI.
+> - **Backend / Queue / DB:** Go 1.27 single-binary modular monolith (`cmd/api`) + `cmd/runner` + `cmd/kern` + `cmd/migrate`, PostgreSQL 16+ (`pgx/v5` hand-written store, `goose` migrations), PostgreSQL-backed queue (`FOR UPDATE SKIP LOCKED` + `LISTEN/NOTIFY`, no Redis/NATS required).
+> - **Auth:** Local argon2id + HMAC-signed HttpOnly cookies + hashed API/runner tokens + generic OIDC SSO (`internal/oidc/client.go`), NOT Better Auth.
+> - **Blobs:** Filesystem and S3/MinIO drivers behind `internal/blobs.Store`.
+> - **Public repo:** `github.com/Dvorinka/kern` (`v1.0.0`); never commit secrets or private infrastructure details.
+
 You are the principal software architect and autonomous full-stack engineer responsible for designing and building **KERN**, a modern, distributed, self-hosted CI/CD platform designed to replace GitHub Actions as the workflow execution infrastructure.
 
 Your task is to build a production-quality product, not a prototype, mockup, landing page or superficial dashboard.

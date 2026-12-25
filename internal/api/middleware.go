@@ -281,20 +281,41 @@ func (s *Server) joinTokenValid(token string) bool {
 	return subtle.ConstantTimeCompare([]byte(token), []byte(want)) == 1
 }
 
-// loginLimiter is a small in-process brute-force guard. A distributed deployment should
-// move this to the shared cache.
+// loginLimiter is a brute-force guard. Production servers back it with
+// Postgres (login_attempts) so every API replica shares the same failure
+// buckets; newLoginLimiter without a store is the in-memory test/fallback path.
 type loginLimiter struct {
 	mu       sync.Mutex
 	attempts map[string][]time.Time
 	limit    int
 	window   time.Duration
+	store    *store.Store
 }
 
 func newLoginLimiter(limit int, window time.Duration) *loginLimiter {
 	return &loginLimiter{attempts: map[string][]time.Time{}, limit: limit, window: window}
 }
 
-func (l *loginLimiter) allow(key string) bool {
+func newLoginLimiterWithStore(st *store.Store, limit int, window time.Duration) *loginLimiter {
+	l := newLoginLimiter(limit, window)
+	l.store = st
+	return l
+}
+
+func (l *loginLimiter) allow(ctx context.Context, key string) bool {
+	if l == nil {
+		return true
+	}
+	if l.store != nil {
+		n, err := l.store.LoginAttempts(ctx, key, l.window)
+		if err == nil {
+			return n < l.limit
+		}
+	}
+	return l.allowMemory(key)
+}
+
+func (l *loginLimiter) allowMemory(key string) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	now := time.Now()
@@ -308,13 +329,31 @@ func (l *loginLimiter) allow(key string) bool {
 	return len(kept) < l.limit
 }
 
-func (l *loginLimiter) record(key string) {
+func (l *loginLimiter) record(ctx context.Context, key string) {
+	if l == nil {
+		return
+	}
+	if l.store != nil {
+		if err := l.store.RecordLoginAttempt(ctx, key, l.window); err == nil {
+			return
+		}
+	}
+	l.recordMemory(key)
+}
+
+func (l *loginLimiter) recordMemory(key string) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.attempts[key] = append(l.attempts[key], time.Now())
 }
 
-func (l *loginLimiter) reset(key string) {
+func (l *loginLimiter) reset(ctx context.Context, key string) {
+	if l == nil {
+		return
+	}
+	if l.store != nil {
+		_ = l.store.ResetLoginAttempts(ctx, key)
+	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	delete(l.attempts, key)

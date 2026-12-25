@@ -210,17 +210,21 @@ jobs:
 	if len(j.RunsOn) != 2 || j.RunsOn[0] != "fleet" || j.RunsOn[1] != "ubuntu-latest" {
 		t.Fatalf("runs-on mapping = %v, want [fleet ubuntu-latest]", j.RunsOn)
 	}
-	// Verify job-level concurrency and strategy.max-parallel produce explicit warnings (never silent).
-	var sawJobConc, sawMaxPar bool
-	for _, d := range res.Diagnostics {
-		if d.Code == "concurrency" && strings.Contains(d.Path, "jobs.build.concurrency") {
-			sawJobConc = true
-		}
-		if d.Code == "strategy" && strings.Contains(d.Path, "max-parallel") {
-			sawMaxPar = true
-		}
+	// Job-level concurrency and strategy.max-parallel are now enforced by the
+	// scheduler: the compiler carries their raw fields without warning.
+	if j.MaxParallel != 2 {
+		t.Fatalf("job MaxParallel = %d, want 2", j.MaxParallel)
 	}
-	if !sawJobConc || !sawMaxPar {
-		t.Fatalf("expected warnings for job concurrency (%v) and max-parallel (%v), diags=%+v", sawJobConc, sawMaxPar, res.Diagnostics)
+	if j.ConcurrencyGroupExpr != "build-${{ github.ref }}" {
+		t.Fatalf("job ConcurrencyGroupExpr = %q", j.ConcurrencyGroupExpr)
+	}
+	if j.CancelInProgressExpr != "${{ !github.ref_protected }}" {
+		t.Fatalf("job CancelInProgressExpr = %q", j.CancelInProgressExpr)
+	}
+	for _, d := range res.Diagnostics {
+		if d.Level == "warning" && (strings.Contains(d.Path, "jobs.build.concurrency") ||
+			strings.Contains(d.Path, "jobs.build.strategy.max-parallel")) {
+			t.Fatalf("unexpected warning for enforced feature: %+v", d)
+		}
 	}
 }

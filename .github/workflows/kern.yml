@@ -37,3 +37,54 @@ jobs:
         run: go vet ./...
       - name: test
         run: go test ./... -count=1
+  web:
+    runs-on: [self-hosted, linux, x64]
+    container:
+      image: node:24
+    env:
+      # Keep the pnpm binary and content-addressable store on the persistent
+      # cache mount so warm frontend jobs skip registry downloads.
+      PNPM_HOME: /kern/cache/pnpm-home
+      pnpm_config_store_dir: /kern/cache/pnpm-store
+    steps:
+      - uses: actions/checkout@v7
+      - name: install pnpm
+        run: |
+          mkdir -p "$PNPM_HOME" "$pnpm_config_store_dir"
+          # The runner prepends its node20 toolset to PATH; this job image is
+          # node:24, so put the image's /usr/local/bin first for pnpm/oxlint.
+          export PATH="/usr/local/bin:$PATH"
+          echo "/usr/local/bin" >> "$GITHUB_PATH"
+          node --version
+          # Always install the pinned pnpm into PNPM_HOME: the runner image's
+          # node toolset ships an older corepack shim on PATH whose key
+          # verification can fail against the npm registry.
+          npm i -g pnpm@12.24.0 --prefix "$PNPM_HOME"
+          echo "$PNPM_HOME/bin" >> "$GITHUB_PATH"
+          export PATH="$PNPM_HOME/bin:$PATH"
+          command -v pnpm && pnpm --version
+      - name: install dependencies
+        working-directory: apps/web
+        run: pnpm install --frozen-lockfile
+      - name: openapi client freshness
+        working-directory: apps/web
+        run: |
+          # openapi-typescript's peer range is TypeScript 5.x; pin TS 5 for codegen.
+          # Run from a clean temp dir so npx does not resolve the workspace's
+          # installed openapi-typescript@7.13.0 with the app's TypeScript 7.
+          root="$(cd ../.. && pwd)"
+          tmpdir="$(mktemp -d)"
+          (cd "$tmpdir" && npx -y -p openapi-typescript@7.13.0 -p typescript@5.9.3 openapi-typescript "$root/openapi.yaml" -o "$tmpdir/api.gen.ts")
+          diff -u src/lib/api.gen.ts "$tmpdir/api.gen.ts"
+      - name: lint
+        working-directory: apps/web
+        run: pnpm lint --threads=1
+      - name: format check
+        working-directory: apps/web
+        run: pnpm format:check
+      - name: unit tests
+        working-directory: apps/web
+        run: pnpm test
+      - name: build
+        working-directory: apps/web
+        run: pnpm build

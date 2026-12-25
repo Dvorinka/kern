@@ -196,7 +196,7 @@ func (cs *cliAuthStore) poll(deviceCode string) (*cliAuthEntry, bool) {
 // cliAuthStart initiates a browser-backed CLI authorization session.
 func (s *Server) cliAuthStart(c *gin.Context) {
 	key := "cli-start|" + c.ClientIP()
-	if !s.limiter.allow(key) {
+	if !s.limiter.allow(c.Request.Context(), key) {
 		fail(c, http.StatusTooManyRequests, "rate_limited", "too many CLI login attempts; try again later")
 		return
 	}

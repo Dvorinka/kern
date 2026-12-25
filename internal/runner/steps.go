@@ -76,6 +76,12 @@ func (e *executor) runStep(ctx context.Context, step StepSpec) (string, error) {
 			errText = stepErr.Error()
 		}
 		diag = diagnose(step, code, e.lastTail, errText, e.jobMemoryLimit(), e.claim.Run.TrustLevel, hostDaemonAlive)
+		// Authoritative kernel/Docker OOM state outranks log heuristics: a
+		// tool can catch SIGKILL, print a benign error, and exit non-zero
+		// while cgroup memory.events records oom_kill > 0.
+		if !e.host && e.authoritativeOOM(ctx) {
+			diag = applyAuthoritativeOOM(diag, true, e.jobMemoryLimit())
+		}
 		// Watchdog kills outrank the log-based rules: a hung or quota-breaching
 		// step's tail is whatever noise preceded the kill.
 		switch {
@@ -162,6 +168,21 @@ func (e *executor) recordStep(step StepSpec, conclusion, outcome string, outputs
 
 func (e *executor) cmdDir() string { return filepath.Join(e.workRoot(), "cmd") }
 
+// resetCmdFiles clears the file-command targets for a new step directly on
+// the host, then re-creates them writable for the container uid. PATH_LINES
+// is repopulated with the accumulated additions rather than emptied, since
+// it is the only channel the wrapper script has for prepending them.
+func (e *executor) resetCmdFiles() {
+	for _, f := range []string{"GITHUB_ENV", "GITHUB_OUTPUT", "STEP_SUMMARY", "GITHUB_STATE"} {
+		p := filepath.Join(e.cmdDir(), f)
+		_ = os.Remove(p)
+		_ = os.WriteFile(p, nil, 0o666)
+		_ = os.Chmod(p, 0o666)
+	}
+	_ = os.WriteFile(filepath.Join(e.cmdDir(), "PATH_LINES"), []byte(e.enc.pathLines()), 0o666)
+	_ = os.Chmod(filepath.Join(e.cmdDir(), "PATH_LINES"), 0o666)
+}
+
 // runStepUnit runs a whole step unit: the script body (empty for uses steps,
 // which also clears the file-command targets) then the action dispatch.
 func (e *executor) runStepUnit(ctx context.Context, step StepSpec) (string, int, error) {
@@ -185,6 +206,9 @@ func (e *executor) runStepUnit(ctx context.Context, step StepSpec) (string, int,
 		return "cancelled", code, nil
 	}
 	if step.Uses != "" {
+		// File-command targets are reset from Go; a uses step has no script
+		// body, so skip the otherwise-empty docker exec wrapper entirely.
+		e.resetCmdFiles()
 		e.logStep(step, usesStepHeader(step))
 		outcome, code = e.runUsesStep(ctx, step)
 	}
@@ -212,20 +236,8 @@ func (e *executor) runStepBody(ctx context.Context, step StepSpec) (string, int,
 		defer stepCancel()
 	}
 
-	// Clear the file-command targets; the step appends fresh content. They are
-	// then re-created and writable: @actions/core refuses to write a file
-	// command that does not already exist, and job containers run as a
-	// different uid than the runner host. PATH_LINES is repopulated with the
-	// accumulated additions rather than emptied, since it is the only channel
-	// the wrapper script has for prepending them.
-	for _, f := range []string{"GITHUB_ENV", "GITHUB_OUTPUT", "STEP_SUMMARY", "GITHUB_STATE"} {
-		p := filepath.Join(e.cmdDir(), f)
-		_ = os.Remove(p)
-		_ = os.WriteFile(p, nil, 0o666)
-		_ = os.Chmod(p, 0o666)
-	}
-	_ = os.WriteFile(filepath.Join(e.cmdDir(), "PATH_LINES"), []byte(e.enc.pathLines()), 0o666)
-	_ = os.Chmod(filepath.Join(e.cmdDir(), "PATH_LINES"), 0o666)
+	// Clear the file-command targets; the step appends fresh content.
+	e.resetCmdFiles()
 
 	if stepEnv := e.writeStepEnv(step); stepEnv == "" {
 		return "failure", 1, fmt.Errorf("write step env file")
@@ -264,7 +276,8 @@ func (e *executor) runStepBody(ctx context.Context, step StepSpec) (string, int,
 		for _, k := range extraKeys {
 			execArgs = append(execArgs, "-e", k+"="+e.stepEnvExtra[k])
 		}
-		execArgs = append(execArgs, e.container, shell, script)
+		execArgs = append(execArgs, e.container)
+		execArgs = append(execArgs, stepShellArgs(shell, script)...)
 		cmd = exec.CommandContext(stepCtx, "docker", execArgs...)
 	}
 	stdout, perr := cmd.StdoutPipe()
@@ -362,11 +375,28 @@ func (e *executor) hostStepCmd(ctx context.Context, step StepSpec, shell, script
 	for _, k := range keys {
 		cmdEnv = append(cmdEnv, k+"="+env[k])
 	}
-	cmd := exec.CommandContext(ctx, shell, script)
+	args := stepShellArgs(shell, script)
+	cmd := exec.CommandContext(ctx, args[0], args[1:]...)
 	cmd.Dir = e.wsPath()
 	cmd.Env = cmdEnv
 	configureHostProcessGroup(cmd)
 	return cmd
+}
+
+// stepShellArgs builds the interpreter arguments for a rendered step script.
+// Script suffixes carry the interpreter kind so renderScript keeps its
+// path/shell return contract for POSIX shells.
+func stepShellArgs(shell, script string) []string {
+	switch strings.ToLower(filepath.Ext(script)) {
+	case ".ps1":
+		return []string{shell, "-NoLogo", "-NoProfile", "-NonInteractive", "-File", script}
+	case ".py":
+		return []string{shell, script}
+	case ".cmd", ".bat":
+		return []string{shell, "/D", "/E:ON", "/V:OFF", "/S", "/C", script}
+	default:
+		return []string{shell, script}
+	}
 }
 
 // runUsesStep dispatches a `uses` step to its runtime: native actions,
@@ -409,15 +439,13 @@ func (e *executor) stepCondition(step StepSpec) (bool, error) {
 	return expressions.EvaluateCondition(step.If, e.runnerContext())
 }
 
-// renderScript writes the bash wrapper and body; returns the wrapper path
-// inside the container (/kern/scripts is mounted read-only) plus the resolved
-// interpreter. Names carry a sequence so composite sub-steps sharing a step
-// number never clobber each other.
+// renderScript writes the step script and returns the path inside the
+// interpreter's filesystem (/kern/scripts is mounted read-only) plus the
+// resolved interpreter. Names carry a sequence so composite sub-steps sharing
+// a step number never clobber each other.
 func (e *executor) renderScript(step StepSpec) (string, string, error) {
 	e.scriptSeq++
 	tag := fmt.Sprintf("step-%d-%d", step.Number, e.scriptSeq)
-	name := tag + ".sh"
-	body := tag + ".body.sh"
 	dir := filepath.Join(e.workRoot(), "scripts")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return "", "", err
@@ -426,15 +454,41 @@ func (e *executor) renderScript(step StepSpec) (string, string, error) {
 	if shell == "" {
 		shell = "/bin/bash"
 	}
-	switch {
-	case step.Shell == "sh":
+	kind := "posix"
+	switch strings.ToLower(step.Shell) {
+	case "":
+	case "bash":
+		// Keep the job shell fallback (bash when present, sh otherwise).
+	case "sh":
 		shell = "/bin/sh"
-	case strings.HasPrefix(step.Shell, "/"):
-		shell = step.Shell // composite steps carry resolved interpreter paths
-	}
-	pipefail := "set -eo pipefail\n"
-	if filepath.Base(shell) != "bash" {
-		pipefail = "set -e\n" // pipefail is a bashism
+	case "pwsh":
+		resolved, err := e.findShellInterpreter("pwsh")
+		if err != nil {
+			return "", "", err
+		}
+		shell, kind = resolved, "pwsh"
+	case "python", "python3":
+		name := strings.ToLower(step.Shell)
+		resolved, err := e.findShellInterpreter(name)
+		if err != nil {
+			return "", "", err
+		}
+		shell, kind = resolved, "python"
+	case "cmd":
+		if !e.host || runtime.GOOS != "windows" {
+			return "", "", fmt.Errorf("shell: cmd is only supported on Windows host executors")
+		}
+		resolved, err := e.findShellInterpreter("cmd.exe")
+		if err != nil {
+			return "", "", err
+		}
+		shell, kind = resolved, "cmd"
+	default:
+		if strings.HasPrefix(step.Shell, "/") {
+			shell = step.Shell // composite steps carry resolved interpreter paths
+		} else {
+			return "", "", fmt.Errorf("shell: %s is not supported by KERN", step.Shell)
+		}
 	}
 	ctx := e.exprCtx
 	if ctx == nil {
@@ -448,6 +502,47 @@ func (e *executor) renderScript(step StepSpec) (string, string, error) {
 		cmdEnv = filepath.ToSlash(cmdEnv)
 		scriptBase = filepath.ToSlash(scriptBase)
 	}
+	bodyText, err := expressions.Interpolate(step.Run, ctx)
+	if err != nil {
+		return "", "", fmt.Errorf("interpolate run script: %w", err)
+	}
+	wd := ""
+	if raw := strings.TrimSpace(step.WorkingDirectory); raw != "" {
+		resolved, err := expressions.Interpolate(raw, ctx)
+		if err != nil {
+			return "", "", fmt.Errorf("interpolate working directory: %w", err)
+		}
+		wd = resolved
+	}
+	switch kind {
+	case "pwsh":
+		name := tag + ".ps1"
+		script := renderPwshScript(cmdEnv, e.wsPath(), wd, bodyText)
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(script), 0o644); err != nil {
+			return "", "", err
+		}
+		return filepath.Join(scriptBase, name), shell, nil
+	case "python":
+		name := tag + ".py"
+		script := renderPythonScript(cmdEnv, e.wsPath(), wd, bodyText)
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(script), 0o644); err != nil {
+			return "", "", err
+		}
+		return filepath.Join(scriptBase, name), shell, nil
+	case "cmd":
+		name := tag + ".cmd"
+		script := renderCmdScript(cmdEnv, e.wsPath(), wd, bodyText)
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(script), 0o644); err != nil {
+			return "", "", err
+		}
+		return filepath.Join(scriptBase, name), shell, nil
+	}
+	name := tag + ".sh"
+	body := tag + ".body.sh"
+	pipefail := "set -eo pipefail\n"
+	if filepath.Base(shell) != "bash" {
+		pipefail = "set -e\n" // pipefail is a bashism
+	}
 	wrapper := "#!" + shell + "\n" +
 		pipefail +
 		"if [ -f " + shellQuote(cmdEnv+"/PATH_LINES") + " ]; then\n" +
@@ -459,12 +554,8 @@ func (e *executor) renderScript(step StepSpec) (string, string, error) {
 		"export GITHUB_STEP_SUMMARY=" + shellQuote(cmdEnv+"/STEP_SUMMARY") + "\n" +
 		"export GITHUB_STATE=" + shellQuote(cmdEnv+"/GITHUB_STATE") + "\n" +
 		"cd " + shellQuote(e.wsPath()) + "\n"
-	if wd := strings.TrimSpace(step.WorkingDirectory); wd != "" {
-		resolved, err := expressions.Interpolate(wd, ctx)
-		if err != nil {
-			return "", "", fmt.Errorf("interpolate working directory: %w", err)
-		}
-		wrapper += "cd " + shellQuote(resolved) + "\n"
+	if wd != "" {
+		wrapper += "cd " + shellQuote(wd) + "\n"
 	}
 	// The body is a new shell, so the wrapper's pipefail does not cover it.
 	// Without it, `gofmt | test` stays green when gofmt is missing.
@@ -476,14 +567,116 @@ func (e *executor) renderScript(step StepSpec) (string, string, error) {
 	if err := os.WriteFile(filepath.Join(dir, name), []byte(wrapper), 0o755); err != nil {
 		return "", "", err
 	}
-	bodyText, err := expressions.Interpolate(step.Run, ctx)
-	if err != nil {
-		return "", "", fmt.Errorf("interpolate run script: %w", err)
-	}
 	if err := os.WriteFile(filepath.Join(dir, body), []byte(bodyText), 0o644); err != nil {
 		return "", "", err
 	}
 	return filepath.Join(scriptBase, name), shell, nil
+}
+
+// findShellInterpreter resolves a named shell in the job container or on the
+// host executor, returning a clear diagnostic when it is absent.
+func (e *executor) findShellInterpreter(name string) (string, error) {
+	if e.host {
+		p, err := exec.LookPath(name)
+		if err != nil {
+			return "", fmt.Errorf("shell: %s requested but %s was not found on PATH on the runner host", name, name)
+		}
+		return p, nil
+	}
+	out, err := exec.Command("docker", "exec", e.container, "sh", "-c",
+		"command -v "+name+" 2>/dev/null").Output()
+	if p := strings.TrimSpace(string(out)); err == nil && p != "" {
+		return p, nil
+	}
+	return "", fmt.Errorf("shell: %s requested but %s was not found on PATH in the job container", name, name)
+}
+
+func pwshQuote(v string) string {
+	return "'" + strings.ReplaceAll(v, "'", "''") + "'"
+}
+
+func renderPwshScript(cmdEnv, ws, wd, body string) string {
+	var b strings.Builder
+	b.WriteString("$ErrorActionPreference = 'Stop'\n")
+	b.WriteString("$env:GITHUB_ENV = " + pwshQuote(cmdEnv+"/GITHUB_ENV") + "\n")
+	b.WriteString("$env:GITHUB_PATH = " + pwshQuote(cmdEnv+"/PATH_LINES") + "\n")
+	b.WriteString("$env:GITHUB_OUTPUT = " + pwshQuote(cmdEnv+"/GITHUB_OUTPUT") + "\n")
+	b.WriteString("$env:GITHUB_STEP_SUMMARY = " + pwshQuote(cmdEnv+"/STEP_SUMMARY") + "\n")
+	b.WriteString("$env:GITHUB_STATE = " + pwshQuote(cmdEnv+"/GITHUB_STATE") + "\n")
+	pathLines := pwshQuote(cmdEnv + "/PATH_LINES")
+	b.WriteString("if (Test-Path -LiteralPath " + pathLines + ") {\n")
+	b.WriteString("  Get-Content -LiteralPath " + pathLines + " | ForEach-Object {\n")
+	b.WriteString("    if ($_ -ne '') { $env:PATH = $_ + [IO.Path]::PathSeparator + $env:PATH }\n")
+	b.WriteString("  }\n}\n")
+	b.WriteString("Set-Location -LiteralPath " + pwshQuote(ws) + "\n")
+	if wd != "" {
+		b.WriteString("Set-Location -LiteralPath " + pwshQuote(wd) + "\n")
+	}
+	b.WriteString(body)
+	if !strings.HasSuffix(body, "\n") {
+		b.WriteString("\n")
+	}
+	b.WriteString("if (Test-Path -LiteralPath variable:\\LASTEXITCODE) { exit $LASTEXITCODE }\n")
+	return b.String()
+}
+
+func renderPythonScript(cmdEnv, ws, wd, body string) string {
+	pyQuote := func(v string) string { return strconv.Quote(v) }
+	var b strings.Builder
+	b.WriteString("import os\n")
+	b.WriteString("os.environ[\"GITHUB_ENV\"] = " + pyQuote(cmdEnv+"/GITHUB_ENV") + "\n")
+	b.WriteString("os.environ[\"GITHUB_PATH\"] = " + pyQuote(cmdEnv+"/PATH_LINES") + "\n")
+	b.WriteString("os.environ[\"GITHUB_OUTPUT\"] = " + pyQuote(cmdEnv+"/GITHUB_OUTPUT") + "\n")
+	b.WriteString("os.environ[\"GITHUB_STEP_SUMMARY\"] = " + pyQuote(cmdEnv+"/STEP_SUMMARY") + "\n")
+	b.WriteString("os.environ[\"GITHUB_STATE\"] = " + pyQuote(cmdEnv+"/GITHUB_STATE") + "\n")
+	b.WriteString("_kern_path_lines = " + pyQuote(cmdEnv+"/PATH_LINES") + "\n")
+	b.WriteString("if os.path.exists(_kern_path_lines):\n")
+	b.WriteString("    with open(_kern_path_lines, encoding=\"utf-8\") as _kern_f:\n")
+	b.WriteString("        _kern_lines = [line.strip() for line in _kern_f if line.strip()]\n")
+	b.WriteString("    if _kern_lines:\n")
+	b.WriteString("        os.environ[\"PATH\"] = os.pathsep.join(reversed(_kern_lines)) + os.pathsep + os.environ.get(\"PATH\", \"\")\n")
+	b.WriteString("os.chdir(" + pyQuote(ws) + ")\n")
+	if wd != "" {
+		b.WriteString("os.chdir(" + pyQuote(wd) + ")\n")
+	}
+	b.WriteString(body)
+	if !strings.HasSuffix(body, "\n") {
+		b.WriteString("\n")
+	}
+	return b.String()
+}
+
+func renderCmdScript(cmdEnv, ws, wd, body string) string {
+	batch := func(v string) string { return strings.ReplaceAll(v, "%", "%%") }
+	setEnv := func(key, path string) string {
+		return `set "` + key + `=` + batch(path) + `"`
+	}
+	lines := []string{
+		"@echo off",
+		setEnv("GITHUB_ENV", cmdEnv+"/GITHUB_ENV"),
+		setEnv("GITHUB_PATH", cmdEnv+"/PATH_LINES"),
+		setEnv("GITHUB_OUTPUT", cmdEnv+"/GITHUB_OUTPUT"),
+		setEnv("GITHUB_STEP_SUMMARY", cmdEnv+"/STEP_SUMMARY"),
+		setEnv("GITHUB_STATE", cmdEnv+"/GITHUB_STATE"),
+	}
+	pathLines := batch(cmdEnv + "/PATH_LINES")
+	lines = append(lines,
+		`if exist "`+pathLines+`" (`,
+		`  for /f "usebackq delims=" %%p in ("`+pathLines+`") do set "PATH=%%p;%PATH%"`,
+		`)`,
+		`cd /d "`+batch(ws)+`"`,
+	)
+	if wd != "" {
+		lines = append(lines, `cd /d "`+batch(wd)+`"`)
+	}
+	body = strings.ReplaceAll(body, "\r\n", "\n")
+	body = strings.ReplaceAll(body, "\n", "\r\n")
+	out := strings.Join(lines, "\r\n") + "\r\n" + body
+	if !strings.HasSuffix(out, "\r\n") {
+		out += "\r\n"
+	}
+	out += "exit /b %ERRORLEVEL%\r\n"
+	return out
 }
 
 // writeStepEnv builds the per-step --env-file with job env, secrets, step env and

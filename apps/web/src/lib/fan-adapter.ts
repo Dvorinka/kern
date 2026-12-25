@@ -92,7 +92,8 @@ export function groupRunsByPush(runs: Run[], jobsByRun?: Map<string, Job[]>): Pu
 				id: key,
 				project: run.project_slug,
 				projectName: run.project_name || run.project_slug,
-				title: run.commit_message?.split("\n")[0]?.trim() || `${run.workflow_name} #${run.run_number}`,
+				title:
+					run.commit_message?.split("\n")[0]?.trim() || `${run.workflow_name} #${run.run_number}`,
 				ref: run.ref,
 				sha: run.sha,
 				actor: run.actor,

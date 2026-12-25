@@ -16,6 +16,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -173,9 +174,21 @@ type executor struct {
 
 	jobID     string
 	container string
+	// warmPool is the agent's optional standby pool; warmWorkRoot/warmWS are
+	// set only when this job borrowed a pre-warmed single-use container.
+	warm         *warmPool
+	warmWorkRoot string
+	warmWS       string
+	// baseWorkRoot is the standard per-job dir created before prepare; when a
+	// warm slot is borrowed cleanup removes it alongside the warm slot root.
+	baseWorkRoot string
 	// metrics accumulates docker stats peaks while the job container runs;
 	// nil on the host executor and before the sampler starts (#134).
 	metrics *jobMetrics
+	// phases records per-phase wall-clock timings (R4.5): image pull,
+	// checkout, services, cache restore, step exec. Always non-nil so host
+	// executors report phases too; merged into jobs.metrics at finish.
+	phases *phaseTimer
 	// shell is the in-container interpreter; bash when present, sh otherwise
 	// (GitHub runners fall back the same way — e.g. alpine images).
 	shell string
@@ -183,7 +196,13 @@ type executor struct {
 	// create. The jobEnv PATH override must preserve it — toolchain images
 	// like golang: add /usr/local/go/bin on top of the base list.
 	imagePath string
-	enc       *envBuilder
+	// imageInspectFn / imageProbeFn stub Docker metadata lookup and the
+	// one-time throwaway metadata probe in tests.
+	imageInspectFn func(context.Context, string) (string, string, error)
+	imageProbeFn   func(context.Context, string) (imageProbeResult, error)
+	// oomInspectFn stubs the authoritative Docker/cgroup OOM probe in tests.
+	oomInspectFn func(context.Context, string) bool
+	enc          *envBuilder
 	// stepEnvExtra holds the multi-line vars docker's env-file cannot carry;
 	// set per step by writeStepEnv and passed as -e args.
 	stepEnvExtra map[string]string
@@ -220,9 +239,11 @@ type executor struct {
 	scriptSeq         int               // unique script filenames across composite sub-steps
 	sumBuf            bytes.Buffer      // composite sub-step summaries, folded into the parent step
 	actionDirs        map[string]string // remote actions fetched this job, keyed by owner__repo__ref
-	actionCachePruned bool              // persistent action cache swept once per job
-	builtActionImages []string          // Dockerfile action images built during this job, removed in cleanup
-	exprCtx           map[string]any    // composite sub-step interpolation context; nil = runnerContext()
+	actionMu          sync.Mutex
+	actionKeyLocks    map[string]*sync.Mutex
+	actionCachePruned atomic.Bool    // persistent action cache swept once per job
+	builtActionImages []string       // Dockerfile action images built during this job, removed in cleanup
+	exprCtx           map[string]any // composite sub-step interpolation context; nil = runnerContext()
 
 	postHooks []*actionHook          // post stack: armed lazily, popped LIFO
 	postByKey map[string]*actionHook // dedup between pre-time and main-time arms
@@ -251,6 +272,9 @@ type executor struct {
 	// host:container service remaps on bridge jobs; stopServices removes
 	// them alongside the service containers.
 	svcForwarders []string
+	svcForwardMu  sync.Mutex
+	// svcSweepMu serializes orphan sweeps during parallel service starts.
+	svcSweepMu sync.Mutex
 
 	// sweepOrphans removes kern-svc-*/kern-job-* containers leaked by dead
 	// jobs before this job binds host ports; wired by the agent so the
@@ -290,27 +314,8 @@ func newJobExecutor(cfg Config, c *client, claim *Claim, secretMap, varMap map[s
 		return nil, fmt.Errorf("job id is empty")
 	}
 	workRoot := filepath.Join(cfg.WorkRoot, id)
-	for _, dir := range []string{"workspace", "cmd", "scripts", "actions", "home", "tmp"} {
-		p := filepath.Join(workRoot, dir)
-		if err := os.MkdirAll(p, 0o755); err != nil {
-			return nil, fmt.Errorf("create %s dir: %w", dir, err)
-		}
-		if dir == "scripts" || dir == "actions" {
-			continue // mounted read-only
-		}
-		// Job containers run as uid 1000; MkdirAll honours umask, so chmod
-		// explicitly. Docker Desktop's uid mapping hid this on dev machines.
-		if err := os.Chmod(p, 0o777); err != nil {
-			return nil, fmt.Errorf("chmod %s dir: %w", dir, err)
-		}
-	}
-	// File-command targets exist before any step runs so non-shell executors
-	// (JavaScript and Docker actions) find them already present; containers
-	// run as uid 1000 so the files must be world-writable.
-	for _, f := range []string{"GITHUB_ENV", "PATH_LINES", "GITHUB_OUTPUT", "STEP_SUMMARY", "GITHUB_STATE"} {
-		p := filepath.Join(workRoot, "cmd", f)
-		_ = os.WriteFile(p, nil, 0o666)
-		_ = os.Chmod(p, 0o666)
+	if err := initExecutorWorkRoot(workRoot); err != nil {
+		return nil, err
 	}
 	// The persistent runner cache survives cleanup(); tool caches pointed at
 	// it (GOMODCACHE, npm, pip) make warm runs skip network fetches entirely.
@@ -342,6 +347,18 @@ func newJobExecutor(cfg Config, c *client, claim *Claim, secretMap, varMap map[s
 	if claim.Job.CacheToken != "" {
 		maskValues = append(maskValues, claim.Job.CacheToken)
 	}
+	// The job-scoped OIDC request credential reaches steps as
+	// ACTIONS_ID_TOKEN_REQUEST_TOKEN; mask it like any other credential.
+	if claim.Job.OIDCToken != "" {
+		maskValues = append(maskValues, claim.Job.OIDCToken)
+	}
+	// Service registry credentials never reach step env, but a failed service
+	// log/command can echo them — mask them in runner-side output too.
+	for _, svc := range claim.Job.Services {
+		if svc.Credentials != nil && svc.Credentials.Password != "" {
+			maskValues = append(maskValues, svc.Credentials.Password)
+		}
+	}
 	var logMask *secrets.Masker
 	if len(maskValues) > 0 {
 		logMask = secrets.NewMasker(maskValues)
@@ -350,17 +367,92 @@ func newJobExecutor(cfg Config, c *client, claim *Claim, secretMap, varMap map[s
 		cfg: cfg, c: c, claim: claim, secrets: secretMap, vars: varMap, log: log, logMask: logMask,
 		jobID:          claim.Job.ID,
 		container:      fmt.Sprintf("kern-job-%s-%d", id, claim.Job.Attempt),
+		baseWorkRoot:   workRoot,
 		enc:            newEnvBuilder(claim, secretMap),
 		stepResults:    map[string]*stepOutcome{},
 		stop:           make(chan struct{}),
 		host:           cfg.Executor == "host",
+		phases:         newPhaseTimer(),
 		previewTunnels: map[string]context.CancelFunc{},
 	}, nil
+}
+
+// initExecutorWorkRoot prepares the standard per-job work-root layout. Warm
+// slots call it too so a borrowed container sees the same directory shape.
+func initExecutorWorkRoot(workRoot string) error {
+	for _, dir := range []string{"workspace", "cmd", "scripts", "actions", "home", "tmp"} {
+		p := filepath.Join(workRoot, dir)
+		if err := os.MkdirAll(p, 0o755); err != nil {
+			return fmt.Errorf("create %s dir: %w", dir, err)
+		}
+		if dir == "scripts" || dir == "actions" {
+			continue // mounted read-only
+		}
+		// Job containers run as uid 1000; MkdirAll honours umask, so chmod
+		// explicitly. Docker Desktop's uid mapping hid this on dev machines.
+		if err := os.Chmod(p, 0o777); err != nil {
+			return fmt.Errorf("chmod %s dir: %w", dir, err)
+		}
+	}
+	// File-command targets exist before any step runs so non-shell executors
+	// (JavaScript and Docker actions) find them already present; containers
+	// run as uid 1000 so the files must be world-writable.
+	for _, f := range []string{"GITHUB_ENV", "PATH_LINES", "GITHUB_OUTPUT", "STEP_SUMMARY", "GITHUB_STATE"} {
+		p := filepath.Join(workRoot, "cmd", f)
+		_ = os.WriteFile(p, nil, 0o666)
+		_ = os.Chmod(p, 0o666)
+	}
+	return nil
+}
+
+// resetExecutorWorkRoot clears a warm slot in place: the container bind
+// mounts point at these directory inodes, so contents are removed without
+// unlinking the mounted roots themselves.
+func resetExecutorWorkRoot(workRoot string) error {
+	for _, dir := range []string{"workspace", "cmd", "scripts", "actions", "home", "tmp"} {
+		p := filepath.Join(workRoot, dir)
+		if err := os.MkdirAll(p, 0o755); err != nil {
+			return err
+		}
+		entries, err := os.ReadDir(p)
+		if err != nil {
+			return err
+		}
+		for _, e := range entries {
+			if err := os.RemoveAll(filepath.Join(p, e.Name())); err != nil {
+				return err
+			}
+		}
+	}
+	entries, err := os.ReadDir(workRoot)
+	if err != nil {
+		return err
+	}
+	keep := map[string]bool{
+		"workspace": true, "cmd": true, "scripts": true,
+		"actions": true, "home": true, "tmp": true, "event.json": true,
+	}
+	for _, e := range entries {
+		if keep[e.Name()] {
+			continue
+		}
+		if err := os.RemoveAll(filepath.Join(workRoot, e.Name())); err != nil {
+			return err
+		}
+	}
+	if err := initExecutorWorkRoot(workRoot); err != nil {
+		return err
+	}
+	// Truncate in place: event.json is also bind-mounted into the container.
+	return os.WriteFile(filepath.Join(workRoot, "event.json"), nil, 0o644)
 }
 
 func sanitizeID(id string) string { return nonIDRe.ReplaceAllString(id, "-") }
 
 func (e *executor) workRoot() string {
+	if e.warmWorkRoot != "" {
+		return e.warmWorkRoot
+	}
 	return filepath.Join(e.cfg.WorkRoot, sanitizeID(e.claim.Job.ID))
 }
 
@@ -372,6 +464,9 @@ func (e *executor) workRoot() string {
 // rewrites it mid-run and the daemon mounts the wrong (or a wiped)
 // workspace.
 func (e *executor) wsContainer() string {
+	if e.warmWS != "" {
+		return e.warmWS
+	}
 	if e.privileged() {
 		return "/github/workspaces/" + sanitizeID(e.claim.Job.ID)
 	}
@@ -443,10 +538,13 @@ func (e *executor) prepare(ctx context.Context) error {
 		defer e.stopped.Done()
 		e.watchCancel()
 	}()
+	e.phases.start("checkout")
 	if err := e.checkout(ctx); err != nil {
+		e.phases.stop("checkout")
 		e.goStop()
 		return fmt.Errorf("checkout: %w", err)
 	}
+	e.phases.stop("checkout")
 	e.ensureGradleMirror()
 	if e.host {
 		return e.prepareHost(ctx)
@@ -454,10 +552,13 @@ func (e *executor) prepare(ctx context.Context) error {
 	// Steps run as jobUID but checkout ran as the runner user; hand the
 	// workspace over so steps can write inside it (node_modules, dist).
 	chownTree(filepath.Join(e.workRoot(), "workspace"), jobUID)
-	if err := e.pull(ctx); err != nil {
+	e.phases.start("image_pull")
+	if err := e.pullImage(ctx); err != nil {
+		e.phases.stop("image_pull")
 		e.goStop()
 		return fmt.Errorf("pull image: %w", err)
 	}
+	e.phases.stop("image_pull")
 	// Baseline toolset: the parity image ships curl/jq/git, and node rides
 	// the provisioned runtime so `node`/`npm` work in plain run steps even
 	// when no JS action runs first (GitHub's ubuntu image ships node on
@@ -474,9 +575,8 @@ func (e *executor) prepare(ctx context.Context) error {
 			return fmt.Errorf("egress policy: %w", err)
 		}
 	}
-	// Privileged jobs with services ride the per-job bridge too
-	// (serviceBridgeJob) — the network must exist before docker create
-	// references it, same as the unprivileged path (#410).
+	// Privileged jobs ride the per-job bridge too (#410) - the network must
+	// exist before docker create references it, same as the unprivileged path.
 	if err := e.ensureServiceNet(ctx); err != nil {
 		e.goStop()
 		return fmt.Errorf("service network: %w", err)
@@ -487,10 +587,13 @@ func (e *executor) prepare(ctx context.Context) error {
 	}
 	e.startMetricsSampler(ctx)
 	e.startDiskSampler(ctx)
+	e.phases.start("services")
 	if err := e.startServices(ctx); err != nil {
+		e.phases.stop("services")
 		e.goStop()
 		return fmt.Errorf("start services: %w", err)
 	}
+	e.phases.stop("services")
 	return nil
 }
 
@@ -622,26 +725,36 @@ func (e *executor) docker(ctx context.Context, args ...string) error {
 }
 
 func (e *executor) pull(ctx context.Context) error {
+	return e.pullImage(ctx)
+}
+
+func (e *executor) pullImage(ctx context.Context) error {
 	if _, err := exec.LookPath("docker"); err != nil {
 		return fmt.Errorf("docker binary not found on runner host")
 	}
-	// Digest-pinned refs are immutable — a local copy is definitionally
-	// fresh, so skip the registry round-trip entirely (#372). Mutable
-	// tags still pull to pick up repushed images.
-	if strings.Contains(e.claim.Job.Image, "@sha256:") && e.imageExists(ctx, e.claim.Job.Image) {
+	image := e.claim.Job.Image
+	policy := NormalizePullPolicy(e.cfg.PullPolicy)
+	exists := false
+	if policy != PullPolicyAlways {
+		exists = e.imageExists(ctx, image)
+	}
+	if !imagePullNeeded(policy, image, exists, lastImagePull(image), time.Now()) {
+		recordImageUse(e.cfg.WorkRoot, image)
 		return nil
 	}
-	if err := e.docker(ctx, "pull", "-q", e.claim.Job.Image); err != nil {
+	if err := e.docker(ctx, "pull", "-q", image); err != nil {
 		// A registry hiccup or an unauthenticated private ref must not kill a
 		// job whose image is already on the host; the daemon resolves the local
 		// tag when create runs. Only a genuinely absent image fails the job.
-		if !e.imageExists(ctx, e.claim.Job.Image) {
+		if !exists && !e.imageExists(ctx, image) {
 			return err
 		}
 		e.log.Warn("image pull failed; using the locally cached image",
-			zap.String("image", e.claim.Job.Image), zap.Error(err))
+			zap.String("image", image), zap.Error(err))
+	} else {
+		markImagePulled(image, time.Now())
 	}
-	recordImageUse(e.cfg.WorkRoot, e.claim.Job.Image)
+	recordImageUse(e.cfg.WorkRoot, image)
 	return nil
 }
 
@@ -649,55 +762,31 @@ func (e *executor) imageExists(ctx context.Context, image string) bool {
 	return exec.CommandContext(ctx, "docker", "image", "inspect", image).Run() == nil
 }
 
-// imageEnvPath reads the PATH baked into the job image's config env.
-// "" when the image declares none or the probe fails — callers fall back
-// to the standard list.
-func (e *executor) imageEnvPath(ctx context.Context) string {
-	out, err := exec.CommandContext(ctx, "docker", "image", "inspect",
-		"--format", "{{range .Config.Env}}{{println .}}{{end}}",
-		e.claim.Job.Image).Output()
-	if err != nil {
-		return ""
+// containerNetworkArgs returns the docker create network flags for the job
+// container and whether it shares the host network namespace. Privileged
+// docker jobs default to a per-job bridge with the daemon host reachable as
+// host.docker.internal; KERN_RUNNER_HOST_NET=1 restores legacy --network
+// host. Sandboxed tiers never receive host networking or the host-gateway
+// alias.
+func (e *executor) containerNetworkArgs() ([]string, bool) {
+	if e.privilegedBridgeJob() {
+		// Per-job bridge so ported services share this container's netns
+		// instead of serializing on hostPortLocks (#372). host-gateway keeps
+		// step-level `docker run -p` (which binds the daemon's host netns)
+		// reachable as host.docker.internal:port.
+		return []string{"--network", e.serviceNet(),
+			"--add-host", "host.docker.internal:host-gateway"}, false
 	}
-	for _, kv := range strings.Split(string(out), "\n") {
-		if v, ok := strings.CutPrefix(kv, "PATH="); ok {
-			return v
-		}
+	if e.privilegedHostNetJob() {
+		return []string{"--network", "host"}, true
 	}
-	return ""
-}
-
-// imageHomeCache memoizes imageUserHome across jobs on this runner —
-// an image's uid-1000 home is fixed per tag fetch, and the throwaway
-// `docker run --rm` probe cost a container lifecycle on every job (#372).
-// Keyed by image ref; a repushed tag re-probes on runner restart, an
-// acceptable staleness bound.
-var imageHomeCache sync.Map // image ref -> uid-1000 home ("" = none)
-
-// imageUserHome reports the home directory of uid 1000 in the job image's
-// /etc/passwd — what getpwuid(3) returns inside the container. JVM tools
-// (Gradle, Maven, Java itself) resolve user.home this way and ignore $HOME.
-// Returns "" when the image has no uid-1000 entry or the probe fails; the
-// caller then skips the extra home mount.
-func (e *executor) imageUserHome(ctx context.Context) string {
-	if home, ok := imageHomeCache.Load(e.claim.Job.Image); ok {
-		return home.(string)
+	if e.egressRestricted() {
+		return []string{"--network", e.egressNet()}, false
 	}
-	out, err := exec.CommandContext(ctx, "docker", "run", "--rm", "--network", "none",
-		"--entrypoint", "sh", e.claim.Job.Image, "-c",
-		`awk -F: '$3==1000 {print $6; exit}' /etc/passwd 2>/dev/null || true`).Output()
-	if err != nil {
-		return ""
+	if len(e.networkedServices()) > 0 {
+		return []string{"--network", e.serviceNet()}, false
 	}
-	home := strings.TrimSpace(string(out))
-	// Only /home/<name> paths are mount targets — anything else (/, /etc,
-	// a missing entry) skips the extra mount rather than shadowing system
-	// directories in the job container.
-	if !strings.HasPrefix(home, "/home/") || strings.ContainsAny(home, " \t\n\r") {
-		home = ""
-	}
-	imageHomeCache.Store(e.claim.Job.Image, home)
-	return home
+	return nil, false
 }
 
 // startContainer creates and starts the idle job container.
@@ -708,6 +797,10 @@ func (e *executor) startContainer(ctx context.Context) error {
 	if e.privileged() {
 		e.ensureBuildxBuilder(ctx)
 	}
+	if e.tryStartWarm(ctx) {
+		return nil
+	}
+	meta := e.imageMetadata(ctx)
 	workRoot := e.workRoot()
 	// GITHUB_EVENT_PATH: third-party actions read github.event.* from this
 	// file. A write failure degrades to today's behaviour (no payload), so
@@ -724,29 +817,15 @@ func (e *executor) startContainer(ctx context.Context) error {
 	args := []string{
 		"create", "--rm", "--name", e.container,
 	}
-	// Trusted jobs run with GitHub parity: the job container shares the host
-	// network namespace, so `docker run -p` inside steps publishes where the
-	// job's localhost can reach it — the VM-runner model GitHub-hosted jobs
-	// get for free. Untrusted jobs keep the isolated bridge.
-	hostNet := e.privileged()
-	if e.serviceBridgeJob() {
-		// Privileged + services: per-job bridge so ported services share
-		// the job netns instead of serializing on hostPortLocks (#372).
-		// host-gateway keeps step-level `docker run -p` (which binds the
-		// daemon's host netns) reachable as host.docker.internal:port.
-		hostNet = false
-		args = append(args, "--network", e.serviceNet(),
-			"--add-host", "host.docker.internal:host-gateway")
-	} else if hostNet {
-		args = append(args, "--network", "host")
-	} else if e.egressRestricted() {
-		args = append(args, "--network", e.egressNet())
-	} else if len(e.networkedServices()) > 0 {
-		args = append(args, "--network", e.serviceNet())
-	}
+	// Privileged docker jobs run on a per-job bridge by default (see
+	// containerNetworkArgs); KERN_RUNNER_HOST_NET=1 restores host networking
+	// for workflows that need true host-net compatibility. Sandboxed jobs
+	// keep the isolated bridge/egress network.
+	netArgs, hostNet := e.containerNetworkArgs()
+	args = append(args, netArgs...)
 	for _, svc := range e.claim.Job.Services {
 		// On host networking every service shares the job netns, so the name
-		// always maps to localhost; on the bridge only ported services do.
+		// always maps to localhost; on a bridge only ported services do.
 		if len(svc.Ports) > 0 || hostNet {
 			args = append(args, "--add-host", svc.Name+":127.0.0.1")
 		}
@@ -801,8 +880,8 @@ func (e *executor) startContainer(ctx context.Context) error {
 		// via getpwuid — not $HOME — so they would write into the image's
 		// own home (e.g. ~/.gradle) and fail. Give uid 1000's passwd home
 		// the same writable per-job home volume.
-		if home := e.imageUserHome(ctx); home != "" && home != containerActionHome {
-			args = append(args, "-v", filepath.Join(workRoot, "home")+":"+home)
+		if meta.Home != "" && meta.Home != containerActionHome {
+			args = append(args, "-v", filepath.Join(workRoot, "home")+":"+meta.Home)
 		}
 	}
 	// Pre-provisioned Android SDK (ops-installed under WorkRoot/_android-sdk
@@ -820,7 +899,7 @@ func (e *executor) startContainer(ctx context.Context) error {
 	if eventPath != "" {
 		args = append(args, "-v", eventPath+":"+containerEventPath+":ro")
 	}
-	e.imagePath = e.imageEnvPath(ctx)
+	e.imagePath = meta.Path
 	args = append(args, e.dockerEnvArgs()...)
 	if e.egressRestricted() {
 		for k, v := range e.egressEnv() {
@@ -856,17 +935,23 @@ func (e *executor) startContainer(ctx context.Context) error {
 	if err := e.docker(ctx, "start", e.container); err != nil {
 		return err
 	}
+	e.finishContainerStart(ctx, meta, strings.TrimSpace(string(out)))
+	return nil
+}
+
+// finishContainerStart publishes container identity, picks the shell and
+// applies privileged post-start setup. Shared by fresh and warm containers.
+func (e *executor) finishContainerStart(ctx context.Context, meta imageMetadata, containerID string) {
 	// The container ID is the only handle a step has for docker-network
 	// fixtures that must join the job netns — persist it like a
 	// $GITHUB_ENV write so every later step and `env.` expression sees it.
-	if id := strings.TrimSpace(string(out)); id != "" {
-		e.enc.persistKV("KERN_JOB_CONTAINER_ID", id)
+	if containerID != "" {
+		e.enc.persistKV("KERN_JOB_CONTAINER_ID", containerID)
 		e.enc.persistKV("KERN_JOB_CONTAINER", e.container)
 	}
-	e.shell = "/bin/bash"
-	if exec.CommandContext(ctx, "docker", "exec", e.container,
-		"sh", "-c", "command -v bash >/dev/null").Run() != nil {
-		e.shell = "/bin/sh"
+	e.shell = "/bin/sh"
+	if meta.HasBash {
+		e.shell = "/bin/bash"
 	}
 	if e.privileged() {
 		// Steps run as root; `sudo` only needs to pass the command through.
@@ -890,7 +975,47 @@ func (e *executor) startContainer(ctx context.Context) error {
 			}
 		}
 	}
-	return nil
+}
+
+// tryStartWarm borrows a pre-warmed single-use container for an eligible
+// trusted job. It resets the slot work root, attaches the per-job bridge and
+// refreshes the event payload. Failures fall back to a fresh container.
+func (e *executor) tryStartWarm(ctx context.Context) bool {
+	if e.warm == nil || e.host || e.cfg.Local || e.cfg.HostNet || !e.privileged() {
+		return false
+	}
+	if !warmClaimEligible(e.claim) || e.claim.Job.Image != e.warm.image {
+		return false
+	}
+	wc := e.warm.borrow(ctx, e.claim)
+	if wc == nil {
+		return false
+	}
+	if e.privilegedBridgeJob() {
+		if err := e.docker(ctx, "network", "connect", e.serviceNet(), wc.name); err != nil {
+			e.log.Warn("warm container network attach failed; using fresh container",
+				zap.String("container", wc.name), zap.Error(err))
+			e.warm.destroy(wc)
+			return false
+		}
+	}
+	oldContainer, oldWS := e.container, e.warmWS
+	e.container = wc.name
+	e.warmWorkRoot = wc.workRoot
+	e.warmWS = wc.ws
+	e.eventPayload = e.eventPayloadMap()
+	if _, err := e.writeEventPayload(); err != nil {
+		e.log.Warn("warm container event payload failed; using fresh container", zap.Error(err))
+		e.warm.destroy(wc)
+		e.container = oldContainer
+		e.warmWorkRoot = ""
+		e.warmWS = oldWS
+		return false
+	}
+	meta := e.imageMetadata(ctx)
+	e.imagePath = meta.Path
+	e.finishContainerStart(ctx, meta, wc.id)
+	return true
 }
 
 // jobEnv is the environment every step sees, expressed mode-aware: container
@@ -1049,7 +1174,63 @@ func (e *executor) jobEnv() map[string]string {
 	if p := e.eventPath(); p != "" {
 		env["GITHUB_EVENT_PATH"] = p
 	}
+	// GitHub-compatible job OIDC: only when the control plane enabled the
+	// issuer, minted a job-scoped request token, the run is on an eligible
+	// trust tier, and the job explicitly declares id-token: write.
+	if tok := e.claim.Job.OIDCToken; tok != "" && oidcTrustAllowed(e.claim.Run.TrustLevel) &&
+		e.claim.Job.Permissions["id-token"] == "write" {
+		base := strings.TrimRight(e.c.base, "/")
+		env["ACTIONS_ID_TOKEN_REQUEST_URL"] = base + "/api/v1/runners/jobs/" + e.jobID + "/oidc-token?api-version=2.0"
+		env["ACTIONS_ID_TOKEN_REQUEST_TOKEN"] = tok
+	}
+	// Flaky-test quarantine is opt-in per project; only trusted/CI tiers get
+	// the comma-separated flaky test names.
+	if e.claim.Job.FlakyQuarantine && quarantineEnvAllowed(e.claim.Run.TrustLevel) {
+		env["KERN_QUARANTINED_TESTS"] = strings.Join(e.claim.Job.QuarantinedTests, ",")
+	}
 	return env
+}
+
+// quarantineEnvAllowed is the trusted/CI trust gate for test quarantine env.
+func quarantineEnvAllowed(level string) bool {
+	switch level {
+	case "trusted", "protected", "deployment":
+		return true
+	default:
+		return false
+	}
+}
+
+// ingestTestReports best-effort posts recognized workspace test reports for
+// the active job; failures never change the job conclusion.
+func (e *executor) ingestTestReports(ctx context.Context) error {
+	if e.c == nil || e.claim == nil || e.claim.Job.ID == "" {
+		return nil
+	}
+	tests := CollectTestResults(e.wsPath())
+	if len(tests) == 0 {
+		return nil
+	}
+	pctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+	defer cancel()
+	if err := e.c.postTests(pctx, e.claim.Job.ID, tests); err != nil {
+		return err
+	}
+	if e.log != nil {
+		e.log.Info("ingested test results", zap.Int("tests", len(tests)))
+	}
+	return nil
+}
+
+// oidcTrustAllowed mirrors the control plane's id-token trust gate: fork and
+// pull_request runs are hostile and never receive an OIDC request credential.
+func oidcTrustAllowed(level string) bool {
+	switch level {
+	case "trusted", "protected", "deployment":
+		return true
+	default:
+		return false
+	}
 }
 
 // repoOwner is the owner half of a full repository name ("" when absent).
@@ -1089,11 +1270,135 @@ func (e *executor) dockerEnvArgs() []string {
 // jobMemoryLimit / jobCPUsLimit honor per-job resource hints declared in
 // the workflow env (KERN_JOB_MEMORY / KERN_JOB_CPUS). Trusted runs only —
 // a fork could otherwise pin the host's cgroup ceilings.
+//
+// An automatic OOM retry may carry a bounded memory multiplier
+// (mem_boost_factor). It is honored only for non-untrusted tiers (never
+// fork/pull_request), never pushes a request above the runner/host memory
+// ceiling, and falls back to the base limit when the multiplier or ceiling
+// cannot be established.
 func (e *executor) jobMemoryLimit() string {
+	limit := valueOr(e.cfg.JobMemory, "1g")
 	if v := e.claim.Job.Env["KERN_JOB_MEMORY"]; e.privileged() && v != "" {
-		return v
+		limit = v
 	}
-	return valueOr(e.cfg.JobMemory, "1g")
+	factor := e.memBoostFactor()
+	if factor <= 1 {
+		return limit
+	}
+	base := parseHumanBytes(limit)
+	if base <= 0 {
+		return limit
+	}
+	boosted := boostedMemoryBytes(base, factor, e.hostMemoryCeilingBytes())
+	if boosted <= base {
+		return limit
+	}
+	return fmt.Sprintf("%d", boosted)
+}
+
+const maxMemBoostFactor = 2.0
+
+func clampMemBoostFactor(f float64) float64 {
+	if !(f > 1) { // false for NaN and sub-1 values
+		return 1
+	}
+	if f > maxMemBoostFactor {
+		return maxMemBoostFactor
+	}
+	return f
+}
+
+// boostedMemoryBytes applies the multiplier and clamps to the host ceiling.
+// An unknown ceiling (<= 0) refuses the boost entirely so the factor can
+// never bypass an unmeasured host memory cap.
+func boostedMemoryBytes(base int64, factor float64, ceiling int64) int64 {
+	f := clampMemBoostFactor(factor)
+	if base <= 0 || f <= 1 || ceiling <= 0 {
+		return base
+	}
+	boosted := int64(float64(base) * f)
+	if boosted > ceiling {
+		boosted = ceiling
+	}
+	if boosted < base {
+		boosted = base
+	}
+	return boosted
+}
+
+// hostMemoryCeilingBytes is the maximum job-container memory this runner may
+// grant: the operator-declared runner budget (KERN_RUNNER_MEM_LIMIT_BYTES)
+// when set, otherwise the host's total RAM probe.
+func (e *executor) hostMemoryCeilingBytes() int64 {
+	if e.cfg.MemLimitBytes > 0 {
+		return e.cfg.MemLimitBytes
+	}
+	total, _, ok := memInfo()
+	if ok && total > 0 {
+		return total
+	}
+	return 0
+}
+
+func (e *executor) memBoostFactor() float64 {
+	if e.host || e.claim == nil || !memBoostTrustAllowed(e.claim.Run.TrustLevel) {
+		return 1
+	}
+	return clampMemBoostFactor(e.claim.Job.MemBoostFactor)
+}
+
+// memBoostTrustAllowed mirrors the secrets trust boundary: fork and
+// pull_request runs are untrusted and never receive the OOM memory bump.
+func memBoostTrustAllowed(level string) bool {
+	return level != "fork" && level != "pull_request"
+}
+
+// authoritativeOOM probes authoritative Docker/cgroup state after a non-zero
+// step exit in Docker mode. The cgroup oom_kill counter catches process-level
+// kills inside the still-running job container, where .State.OOMKilled stays
+// false because the container's init is alive.
+func (e *executor) authoritativeOOM(ctx context.Context) bool {
+	if e.host || e.container == "" {
+		return false
+	}
+	fn := e.oomInspectFn
+	if fn == nil {
+		fn = inspectContainerOOM
+	}
+	return fn(ctx, e.container)
+}
+
+func inspectContainerOOM(ctx context.Context, container string) bool {
+	cctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(cctx, "docker", "inspect",
+		"--format", "{{.State.OOMKilled}}", container).Output()
+	if err == nil && strings.EqualFold(strings.TrimSpace(string(out)), "true") {
+		return true
+	}
+	events, err := exec.CommandContext(cctx, "docker", "exec", "--user", "0:0", container,
+		"sh", "-c", "cat /sys/fs/cgroup/memory.events 2>/dev/null || cat /sys/fs/cgroup/memory/memory.oom_control 2>/dev/null").Output()
+	if err != nil {
+		return false
+	}
+	return parseOOMKillCount(string(events)) > 0
+}
+
+// parseOOMKillCount reads cgroup v2 memory.events / v1 memory.oom_control
+// and returns the oom_kill counter, 0 when absent or unreadable.
+func parseOOMKillCount(out string) int64 {
+	var n int64
+	for _, line := range strings.Split(out, "\n") {
+		fields := strings.Fields(line)
+		if len(fields) != 2 || fields[0] != "oom_kill" {
+			continue
+		}
+		var v int64
+		if _, err := fmt.Sscanf(fields[1], "%d", &v); err == nil && v > n {
+			n = v
+		}
+	}
+	return n
 }
 
 func (e *executor) jobCPUsLimit() string {
@@ -1405,6 +1710,15 @@ func cloneArgs(run ClaimRun, ws string) []string {
 // host load gate shut.
 const leaseRenewGiveUp = 5
 
+// Timings are vars so tests can shorten them without waiting on real ticks.
+var (
+	leaseHeartbeatInterval = 20 * time.Second
+	leaseRenewTimeout      = 20 * time.Second // per-request cap, well inside the 90s default lease
+	leaseRenewRetryDelay   = time.Second      // one immediate retry on timeout/network errors
+	watchCancelInterval    = 5 * time.Second
+	cancelCheckTimeout     = 10 * time.Second
+)
+
 // leaseRenewAbort decides whether the local job must die. A 404/409 means
 // this runner no longer holds the lease (reaped, requeued, or finished) —
 // the container is an orphan and has to stop now. Other errors, including
@@ -1422,9 +1736,74 @@ func leaseRenewAbort(err error, cancelled bool, failures int) (abort bool, next 
 	return next >= leaseRenewGiveUp, next
 }
 
+// stopCtx returns a context canceled as soon as this executor's stop channel
+// closes, so in-flight watcher HTTP calls do not outlive the job.
+func (e *executor) stopCtx() (context.Context, context.CancelFunc) {
+	ctx, cancel := context.WithCancel(context.Background())
+	if e.stop == nil {
+		return ctx, cancel
+	}
+	go func() {
+		select {
+		case <-e.stop:
+			cancel()
+		case <-ctx.Done():
+		}
+	}()
+	return ctx, cancel
+}
+
+func leaseRenewRetryable(err error) bool {
+	if err == nil {
+		return false
+	}
+	var api *APIError
+	if errors.As(err, &api) {
+		return api.Status >= 500 || api.Status == http.StatusTooManyRequests
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return true
+	}
+	if errors.Is(err, context.Canceled) {
+		return false
+	}
+	var ne net.Error
+	return errors.As(err, &ne)
+}
+
+func (e *executor) renewOnce(ctx context.Context) (bool, error) {
+	rctx, cancel := context.WithTimeout(ctx, leaseRenewTimeout)
+	defer cancel()
+	return e.c.renew(rctx, e.jobID)
+}
+
+// renewLease performs one renewal, retrying once after a short delay when the
+// first attempt fails with a timeout/network/transient server error.
+func (e *executor) renewLease(ctx context.Context) (bool, error) {
+	cancelled, err := e.renewOnce(ctx)
+	if err == nil || !leaseRenewRetryable(err) {
+		return cancelled, err
+	}
+	if leaseRenewRetryDelay > 0 {
+		timer := time.NewTimer(leaseRenewRetryDelay)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return cancelled, err
+		case <-timer.C:
+		}
+	}
+	if ctx.Err() != nil {
+		return cancelled, err
+	}
+	return e.renewOnce(ctx)
+}
+
 // leaseHeartbeat renews the job lease while the job runs.
 func (e *executor) leaseHeartbeat() {
-	t := time.NewTicker(20 * time.Second)
+	ctx, cancel := e.stopCtx()
+	defer cancel()
+	t := time.NewTicker(leaseHeartbeatInterval)
 	defer t.Stop()
 	failures := 0
 	for {
@@ -1432,9 +1811,10 @@ func (e *executor) leaseHeartbeat() {
 		case <-e.stop:
 			return
 		case <-t.C:
-			hctx, hcancel := context.WithTimeout(context.Background(), 10*time.Second)
-			cancelled, err := e.c.renew(hctx, e.jobID)
-			hcancel()
+			cancelled, err := e.renewLease(ctx)
+			if ctx.Err() != nil {
+				return
+			}
 			// Assign, don't := — a new name here would shadow the streak.
 			var abort bool
 			abort, failures = leaseRenewAbort(err, cancelled, failures)
@@ -1454,16 +1834,23 @@ func (e *executor) leaseHeartbeat() {
 
 // watchCancel polls the control plane for a run-level cancel request.
 func (e *executor) watchCancel() {
-	t := time.NewTicker(5 * time.Second)
+	ctx, cancel := e.stopCtx()
+	defer cancel()
+	t := time.NewTicker(watchCancelInterval)
 	defer t.Stop()
 	for {
 		select {
 		case <-e.stop:
 			return
+		case <-ctx.Done():
+			return
 		case <-t.C:
-			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-			cancelled, previews, err := e.c.cancelCheck(ctx, e.jobID)
-			cancel()
+			rctx, rcancel := context.WithTimeout(ctx, cancelCheckTimeout)
+			cancelled, previews, err := e.c.cancelCheck(rctx, e.jobID)
+			rcancel()
+			if ctx.Err() != nil {
+				return
+			}
 			if err == nil {
 				e.syncPreviewTunnels(previews)
 			}
@@ -1512,6 +1899,9 @@ func (e *executor) cleanup() {
 		e.stopServices(ctx)
 	}
 	_ = os.RemoveAll(e.workRoot())
+	if e.baseWorkRoot != "" && e.baseWorkRoot != e.workRoot() {
+		_ = os.RemoveAll(e.baseWorkRoot)
+	}
 	if !e.cfg.Local && !e.host && e.privileged() && dirExists("/github") {
 		_ = os.Remove(filepath.Join("/github", "workspaces", sanitizeID(e.claim.Job.ID)))
 	}

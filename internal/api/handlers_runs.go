@@ -377,6 +377,7 @@ func (s *Server) cancelRun(c *gin.Context) {
 		s.internalError(c, err)
 		return
 	}
+	s.reportRunDeployments(c.Request.Context(), id)
 	s.auditAs(c.Request.Context(), c, user, "run.cancel", run.ID.String())
 	c.JSON(http.StatusOK, gin.H{"run": run})
 }
@@ -501,7 +502,7 @@ func (s *Server) stepLogs(c *gin.Context) {
 			"status": step.Status, "conclusion": step.Conclusion})
 		return
 	}
-	data, size, err := s.Blobs.ReadFrom(step.LogRef, offset, max)
+	data, size, err := s.blobStore(c.Request.Context()).ReadFrom(step.LogRef, offset, max)
 	if err != nil {
 		s.internalError(c, err)
 		return
@@ -525,7 +526,7 @@ func (s *Server) stepSummary(c *gin.Context) {
 		c.JSON(http.StatusOK, gin.H{"text": ""})
 		return
 	}
-	data, _, err := s.Blobs.ReadFrom(step.SummaryRef, 0, 1<<20)
+	data, _, err := s.blobStore(c.Request.Context()).ReadFrom(step.SummaryRef, 0, 1<<20)
 	if err != nil {
 		s.internalError(c, err)
 		return
@@ -569,7 +570,7 @@ func (s *Server) stepLogStream(c *gin.Context) {
 	deadline := time.Now().Add(2 * time.Hour)
 	for {
 		if step.LogRef != "" {
-			data, size, err := s.Blobs.ReadFrom(step.LogRef, offset, 64<<10)
+			data, size, err := s.blobStore(c.Request.Context()).ReadFrom(step.LogRef, offset, 64<<10)
 			if err != nil {
 				send("error", gin.H{"message": "log read failed"})
 				return
@@ -614,14 +615,13 @@ func (s *Server) runDiagnose(c *gin.Context) {
 	if !ok {
 		return
 	}
+	run, ok := s.runForOrg(c, id)
+	if !ok {
+		return
+	}
 	tail := int64(parseInt(c.DefaultQuery("tail", "65536"), 65536))
 	if tail <= 0 || tail > 1<<20 {
 		tail = 64 << 10
-	}
-	run, err := s.Store.Run(c.Request.Context(), id)
-	if err != nil {
-		s.internalError(c, err)
-		return
 	}
 	jobs, err := s.Store.JobsForRun(c.Request.Context(), run.ID)
 	if err != nil {
@@ -660,14 +660,14 @@ func (s *Server) runDiagnose(c *gin.Context) {
 		for _, st := range steps {
 			ds := diagStep{Step: st}
 			if failed(st) && st.LogRef != "" {
-				size, err := s.Blobs.Size(st.LogRef)
+				size, err := s.blobStore(c.Request.Context()).Size(st.LogRef)
 				if err == nil {
 					ds.LogSize = size
 					off := size - tail
 					if off < 0 {
 						off = 0
 					}
-					data, _, err := s.Blobs.ReadFrom(st.LogRef, off, int(tail))
+					data, _, err := s.blobStore(c.Request.Context()).ReadFrom(st.LogRef, off, int(tail))
 					if err == nil {
 						ds.LogTail = string(data)
 					}
@@ -697,6 +697,9 @@ func (s *Server) runStream(c *gin.Context) {
 	user, _ := currentUser(c)
 	id, ok := s.runIDParam(c, user.OrgID)
 	if !ok {
+		return
+	}
+	if _, ok := s.runForOrg(c, id); !ok {
 		return
 	}
 	follow := c.Query("follow") != "0"
@@ -761,7 +764,7 @@ func (s *Server) runStream(c *gin.Context) {
 				if st.LogRef == "" {
 					continue
 				}
-				data, _, err := s.Blobs.ReadFrom(st.LogRef, offsets[st.ID], 64<<10)
+				data, _, err := s.blobStore(c.Request.Context()).ReadFrom(st.LogRef, offsets[st.ID], 64<<10)
 				if err == nil && len(data) > 0 {
 					if !send("log", gin.H{"job_id": j.ID, "step": st.Number,
 						"step_id": st.ID, "offset": offsets[st.ID],

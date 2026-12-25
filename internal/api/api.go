@@ -6,9 +6,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"path"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -23,11 +25,13 @@ import (
 	"github.com/dvorinka/kern/internal/config"
 	"github.com/dvorinka/kern/internal/geoip"
 	"github.com/dvorinka/kern/internal/github"
+	"github.com/dvorinka/kern/internal/oidc"
 	"github.com/dvorinka/kern/internal/orchestrator"
 	"github.com/dvorinka/kern/internal/secrets"
 	"github.com/dvorinka/kern/internal/store"
 	"github.com/dvorinka/kern/internal/telemetry"
 	"github.com/dvorinka/kern/internal/version"
+	"github.com/dvorinka/kern/internal/workflows"
 )
 
 type Server struct {
@@ -41,6 +45,12 @@ type Server struct {
 	Engine  *gin.Engine
 	GH      *github.Resolver
 	Geo     *geoip.Resolver
+	// OIDCIssuer signs job id-token JWTs; nil when KERN_OIDC_ISSUER_KEY_FILE
+	// is unset or invalid, in which case the feature is off.
+	OIDCIssuer *oidc.Issuer
+	// OIDCSSO is the generic OIDC SSO client; nil when KERN_OIDC_ISSUER is
+	// empty (SSO off, local password login unaffected).
+	OIDCSSO *oidc.Client
 	limiter *loginLimiter
 	// inviteFlow overrides the GitHub device flow in tests.
 	inviteFlow *github.DeviceFlow
@@ -53,6 +63,8 @@ type Server struct {
 	ghAppStates map[uuid.UUID]ghAppState // user id -> pending manifest state
 	geoSelfMu   sync.Mutex               // serializes the control-plane self-lookup
 	metrics     *kernMetrics
+	agentHubMu  sync.Mutex
+	agentEvents *eventHub
 	// maskers caches each running job's log masker — building one costs 4-6
 	// queries plus AES-GCM per secret, and log chunks arrive every second
 	// (#374). Entries expire in 60s and are evicted on job finish.
@@ -60,8 +72,9 @@ type Server struct {
 	// logMasks holds a chunked masking stream per "jobID/stepN" so a secret
 	// split across log POSTs cannot leak; claimMasks holds the clone,
 	// GitHub and cache tokens minted at claim so they mask like secrets.
-	logMasks   sync.Map
-	claimMasks sync.Map
+	logMasks    sync.Map
+	claimMasks  sync.Map
+	claimMaskMu sync.Mutex
 
 	// webhookQueue feeds the background delivery worker. Persisted rows are
 	// processed off-request so GitHub's 10s ack deadline cannot cancel a
@@ -70,6 +83,10 @@ type Server struct {
 
 	// stepLogBus fans kern_step_log notifications out to SSE followers (#374).
 	stepLogBus *logBus
+
+	// jobWakeBus fans kern_jobs_ready notifications out to parked claim
+	// long-polls keyed by org ID.
+	jobWakeBus *logBus
 
 	// mcpSessions holds live streamable-HTTP sessions minted at initialize:
 	// session id -> *mcpSession. In-process by design — a restart ends
@@ -94,6 +111,197 @@ type Server struct {
 	// GitHub's 1000-status cap) so repeat ticks/steps stop spamming warnings.
 	ghSkipMu  sync.Mutex
 	ghSkipSHA map[string]time.Time
+
+	// ghFailMu throttles repeated GitHub failure warnings to once per minute
+	// per repo+error so an outage does not log once per job or tick.
+	ghFailMu  sync.Mutex
+	ghFailLog map[string]time.Time
+
+	// orgSettingsCache keeps org settings for a short TTL so 10s runner
+	// heartbeats do not reread the same row each time; settings writes
+	// invalidate the org's entry.
+	orgSettingsMu    sync.Mutex
+	orgSettingsCache map[uuid.UUID]orgSettingsCacheEntry
+
+	// quarantineAudit throttles the runner.quarantined_excluded audit event
+	// to once per runner per hour while a version policy excludes its claims.
+	quarantineAuditMu sync.Mutex
+	quarantineAudit   map[uuid.UUID]time.Time
+
+	// deployHealthSem bounds post-deploy HTTP health checks outside scheduler
+	// ticks and job-finish requests. deployHealthOnce initializes it for test
+	// servers built as struct literals as well as New.
+	deployHealthSem  chan struct{}
+	deployHealthOnce sync.Once
+}
+
+type orgSettingsCacheEntry struct {
+	raw     json.RawMessage
+	expires time.Time
+}
+
+var orgSettingsCacheTTL = 15 * time.Second
+
+// blobStore binds a request context to context-aware blob drivers so S3
+// network operations honor caller cancellation and deadlines.
+func (s *Server) blobStore(ctx context.Context) blobs.Store {
+	return blobs.WithContext(ctx, s.Blobs)
+}
+
+func (s *Server) cachedOrgSettings(ctx context.Context, orgID uuid.UUID) (json.RawMessage, error) {
+	now := time.Now()
+	s.orgSettingsMu.Lock()
+	if entry, ok := s.orgSettingsCache[orgID]; ok && now.Before(entry.expires) {
+		raw := entry.raw
+		s.orgSettingsMu.Unlock()
+		return raw, nil
+	}
+	s.orgSettingsMu.Unlock()
+	raw, err := s.Store.OrgSettings(ctx, orgID)
+	if err != nil {
+		return nil, err
+	}
+	rawCopy := append(json.RawMessage(nil), raw...)
+	s.orgSettingsMu.Lock()
+	if s.orgSettingsCache == nil {
+		s.orgSettingsCache = map[uuid.UUID]orgSettingsCacheEntry{}
+	}
+	if len(s.orgSettingsCache) >= 256 {
+		for id, entry := range s.orgSettingsCache {
+			if now.After(entry.expires) {
+				delete(s.orgSettingsCache, id)
+			}
+		}
+		if len(s.orgSettingsCache) >= 256 {
+			for id := range s.orgSettingsCache {
+				delete(s.orgSettingsCache, id)
+				break
+			}
+		}
+	}
+	s.orgSettingsCache[orgID] = orgSettingsCacheEntry{raw: rawCopy, expires: now.Add(orgSettingsCacheTTL)}
+	s.orgSettingsMu.Unlock()
+	return rawCopy, nil
+}
+
+func (s *Server) invalidateOrgSettings(orgID uuid.UUID) {
+	s.orgSettingsMu.Lock()
+	delete(s.orgSettingsCache, orgID)
+	s.orgSettingsMu.Unlock()
+}
+
+const (
+	githubCallTimeout  = 15 * time.Second
+	githubFailCooldown = time.Minute
+	githubFailMaxKeys  = 512
+)
+
+// githubRetryDelays bounds transient failure retries (3 attempts total,
+// 250ms then 1s backoff). A var so tests can shorten the delays.
+var githubRetryDelays = []time.Duration{250 * time.Millisecond, time.Second}
+
+// githubCall runs one GitHub API call under a per-call 15s context and
+// retries transient network/5xx/429 failures with bounded backoff.
+func (s *Server) githubCall(ctx context.Context, fn func(context.Context) error) error {
+	var err error
+	for attempt := 0; attempt <= len(githubRetryDelays); attempt++ {
+		if attempt > 0 {
+			timer := time.NewTimer(githubRetryDelays[attempt-1])
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return ctx.Err()
+			case <-timer.C:
+			}
+		}
+		callCtx, cancel := context.WithTimeout(ctx, githubCallTimeout)
+		err = fn(callCtx)
+		cancel()
+		if err == nil || !transientGitHubError(err) {
+			return err
+		}
+	}
+	return err
+}
+
+func transientGitHubError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return true
+	}
+	if errors.Is(err, context.Canceled) {
+		return false
+	}
+	var ne net.Error
+	if errors.As(err, &ne) && (ne.Timeout() || ne.Temporary()) {
+		return true
+	}
+	if code := githubErrorStatus(err); code == http.StatusTooManyRequests || code >= 500 {
+		return true
+	}
+	msg := strings.ToLower(err.Error())
+	for _, sig := range []string{
+		"connection reset", "connection refused", "broken pipe",
+		"no such host", "i/o timeout", "server misbehaving",
+		"unexpected eof", "connection closed",
+	} {
+		if strings.Contains(msg, sig) {
+			return true
+		}
+	}
+	return false
+}
+
+func githubErrorStatus(err error) int {
+	msg := err.Error()
+	if !strings.HasPrefix(msg, "github ") {
+		return 0
+	}
+	i := strings.Index(msg, ": ")
+	if i < 0 {
+		return 0
+	}
+	code := msg[i+2:]
+	if j := strings.IndexByte(code, ' '); j >= 0 {
+		code = code[:j]
+	}
+	n, _ := strconv.Atoi(code)
+	return n
+}
+
+// noteGHFailure reports whether a warning should be logged for this repo and
+// error. Repeats within the cooldown window are suppressed.
+func (s *Server) noteGHFailure(kind, repo string, err error) bool {
+	if err == nil {
+		return false
+	}
+	now := time.Now()
+	key := kind + "|" + repo + "|" + err.Error()
+	s.ghFailMu.Lock()
+	defer s.ghFailMu.Unlock()
+	if s.ghFailLog == nil {
+		s.ghFailLog = map[string]time.Time{}
+	}
+	if until, ok := s.ghFailLog[key]; ok && now.Before(until) {
+		return false
+	}
+	if len(s.ghFailLog) >= githubFailMaxKeys {
+		for k, until := range s.ghFailLog {
+			if now.After(until) {
+				delete(s.ghFailLog, k)
+			}
+		}
+		if len(s.ghFailLog) >= githubFailMaxKeys {
+			for k := range s.ghFailLog {
+				delete(s.ghFailLog, k)
+				break
+			}
+		}
+	}
+	s.ghFailLog[key] = now.Add(githubFailCooldown)
+	return true
 }
 
 type jobCheckLock struct {
@@ -249,26 +457,37 @@ func New(cfg *config.Config, st *store.Store, orch *orchestrator.Orchestrator, b
 	}
 	s := &Server{
 		Cfg: cfg, Store: st, Orch: orch, Blobs: blobStore, Cipher: cipher,
-		Log: log, Started: time.Now(), limiter: newLoginLimiter(8, time.Minute),
+		Log: log, Started: time.Now(), limiter: newLoginLimiterWithStore(st, 8, time.Minute),
 		GH:     &github.Resolver{App: app, PAT: github.New(cfg.GitHub.APIBaseURL, cfg.GitHub.StatusToken)},
 		Geo:    geoip.New(cfg.GeoIPURL),
 		ghApps: make(map[uuid.UUID]*github.App), ghRepoApp: make(map[string]uuid.UUID),
-		ghAppStates:  make(map[uuid.UUID]ghAppState),
-		metrics:      newKernMetrics(),
-		webhookQueue:  make(chan webhookTask, 128),
-		stepLogBus:    newLogBus(),
-		cliAuth:       newCLIAuthStore(),
-		previews:      newPreviewHub(),
-		jobCheckSem:   make(chan struct{}, 8),
-		jobCheckLocks: make(map[uuid.UUID]*jobCheckLock),
-		ghSkipSHA:     make(map[string]time.Time),
+		ghAppStates:     make(map[uuid.UUID]ghAppState),
+		metrics:         newKernMetrics(),
+		webhookQueue:    make(chan webhookTask, 128),
+		stepLogBus:      newLogBus(),
+		jobWakeBus:      newLogBus(),
+		cliAuth:         newCLIAuthStore(),
+		previews:        newPreviewHub(),
+		jobCheckSem:     make(chan struct{}, 8),
+		jobCheckLocks:   make(map[uuid.UUID]*jobCheckLock),
+		ghSkipSHA:       make(map[string]time.Time),
+		deployHealthSem: make(chan struct{}, 4),
 	}
 	s.wireCommitStatus()
+	s.wireDeployments()
+	if s.Orch != nil {
+		s.Orch.JobsReady = func(orgID uuid.UUID) {
+			s.jobWakeBus.publish(orgID.String())
+		}
+	}
 	s.Engine = s.buildRouter()
 	s.sweepGHCacheUploads()
 	go s.webhookWorker()
 	go s.sweepStaleWebhooks()
 	go s.listenStepLog()
+	go s.listenJobsReady()
+
+	go s.startMetricsCollector()
 	go func() {
 		// Running only at startup leaked handles and /tmp dirs for every
 		// abandoned upload in long-lived processes (#369).
@@ -287,6 +506,9 @@ func (s *Server) wireCommitStatus() {
 	s.Orch.PostStatus = func(ctx context.Context, run store.Run, state string) {
 		if state != "pending" {
 			s.notifyRunCompleted(ctx, run)
+			if run.Conclusion == "failure" || state == "failure" {
+				s.dispatchActionableFailure(ctx, run, state)
+			}
 		}
 		var src map[string]any
 		_ = json.Unmarshal(run.Source, &src)
@@ -296,7 +518,9 @@ func (s *Server) wireCommitStatus() {
 		}
 		cl, err := s.githubClientForOrg(ctx, run.OrgID, repo)
 		if err != nil {
-			s.Log.Warn("github client", zap.String("repo", repo), zap.Error(err))
+			if s.noteGHFailure("github-client", repo, err) {
+				s.Log.Warn("github client", zap.String("repo", repo), zap.Error(err))
+			}
 			return
 		}
 		jobs, jerr := s.Store.JobsForRun(ctx, run.ID)
@@ -314,11 +538,15 @@ func (s *Server) wireCommitStatus() {
 			if ghState == "cancelled" {
 				ghState = "error"
 			}
-			if err := cl.PostCommitStatus(ctx, repo, run.SHA, ghState,
-				"kern/"+run.WorkflowName, target, statusDescription(run, state, jobs)); err != nil {
+			desc := statusDescription(run, state, jobs)
+			err := s.githubCall(ctx, func(callCtx context.Context) error {
+				return cl.PostCommitStatus(callCtx, repo, run.SHA, ghState,
+					"kern/"+run.WorkflowName, target, desc)
+			})
+			if err != nil {
 				if s.noteGHError("status", repo, run.SHA, err) {
 					s.Log.Info("commit status suppressed for 15m after GitHub 422", zap.String("repo", repo), zap.String("sha", run.SHA), zap.Error(err))
-				} else {
+				} else if s.noteGHFailure("commit-status", repo, err) {
 					s.Log.Warn("commit status failed", zap.String("repo", repo), zap.Error(err))
 				}
 			}
@@ -342,15 +570,19 @@ func (s *Server) wireCommitStatus() {
 			text = s.checkLogExcerpt(ctx, jobs)
 		}
 		if !s.isGHSkipped("check", repo, run.SHA) {
-			if err := cl.UpsertCheckRun(ctx, repo, github.CheckRun{
+			check := github.CheckRun{
 				Name: "kern/" + run.WorkflowName, HeadSHA: run.SHA,
 				Status: status, Conclusion: conclusion, DetailsURL: target,
 				ExternalID: run.ID.String(), Title: checkTitle(run, state),
 				Summary: checkSummary(run, jobs), Text: text, Annotations: anns,
-			}); err != nil {
+			}
+			err := s.githubCall(ctx, func(callCtx context.Context) error {
+				return cl.UpsertCheckRun(callCtx, repo, check)
+			})
+			if err != nil {
 				if s.noteGHError("check", repo, run.SHA, err) {
 					s.Log.Info("check run suppressed for 15m after GitHub 422", zap.String("repo", repo), zap.String("sha", run.SHA), zap.Error(err))
-				} else {
+				} else if s.noteGHFailure("run-check", repo, err) {
 					s.Log.Warn("check run failed", zap.String("repo", repo), zap.Error(err))
 				}
 			}
@@ -397,6 +629,8 @@ func (s *Server) httpMetrics() gin.HandlerFunc {
 }
 
 func (s *Server) buildRouter() *gin.Engine {
+	s.initOIDCIssuer()
+	s.initOIDCSSO()
 	if s.Cfg.Env == "production" {
 		gin.SetMode(gin.ReleaseMode)
 	}
@@ -406,8 +640,14 @@ func (s *Server) buildRouter() *gin.Engine {
 
 	r.GET("/healthz", s.health)
 	r.GET("/readyz", s.ready)
+	// Job OIDC issuer documents: unauthenticated standard discovery/JWKS,
+	// available only when KERN_OIDC_ISSUER_KEY_FILE is configured.
+	r.GET("/.well-known/openid-configuration", s.oidcDiscovery)
+	r.GET("/.well-known/jwks.json", s.oidcJWKS)
 	r.GET("/api/v1/meta", s.meta)
 	r.POST("/api/v1/auth/login", s.login)
+	r.GET("/api/v1/auth/oidc/login", s.oidcLogin)
+	r.GET("/api/v1/auth/oidc/callback", s.oidcCallback)
 	r.POST("/api/v1/auth/token", s.cliToken)
 	r.POST("/api/v1/auth/cli/start", s.cliAuthStart)
 	r.POST("/api/v1/auth/cli/poll", s.cliAuthPoll)
@@ -430,6 +670,9 @@ func (s *Server) buildRouter() *gin.Engine {
 	{
 		auth.POST("/auth/logout", s.logout)
 		auth.GET("/auth/me", s.me)
+		auth.GET("/orgs", s.listOrgs)
+		write.POST("/orgs", s.createOrg)
+		write.POST("/auth/switch-org", s.switchOrg)
 		auth.GET("/auth/cli/lookup", s.cliAuthLookup)
 		auth.POST("/auth/cli/approve", s.cliAuthApprove)
 		write.PUT("/auth/me/prefs", s.putPrefs)
@@ -500,6 +743,8 @@ func (s *Server) buildRouter() *gin.Engine {
 		auth.GET("/deployments", s.listDeployments)
 		write.POST("/jobs/:id/approve", s.approveDeployment)
 		write.POST("/jobs/:id/reject", s.rejectDeployment)
+		write.POST("/deployments/:id/rollback", s.rollbackDeployment)
+		write.POST("/projects/:project/environments/:name/promote", s.promoteDeployment)
 
 		admin.GET("/members", s.listMembers)
 		admin.POST("/members", s.createMember)
@@ -510,11 +755,13 @@ func (s *Server) buildRouter() *gin.Engine {
 		admin.PUT("/settings", s.putOrgSettings)
 		auth.GET("/usage", s.usage)
 		auth.GET("/notifications", s.notifications)
+		auth.GET("/notifications/deliveries", s.listNotificationDeliveries)
 		admin.GET("/audit", s.listAudit)
 		admin.GET("/audit/export", s.exportAudit)
 		auth.GET("/instance/update", s.updateCheck)
 		auth.GET("/geo/reverse", s.geoReverse)
 		auth.GET("/metrics", s.prometheus)
+		auth.GET("/events/stream", s.eventsStream)
 		auth.POST("/mcp", s.mcp)
 		// Streamable-HTTP session mounts (#377): GET opens the session's
 		// server->client SSE channel, DELETE tears the session down.
@@ -522,6 +769,8 @@ func (s *Server) buildRouter() *gin.Engine {
 		auth.DELETE("/mcp", s.mcpCloseSession)
 		auth.GET("/projects/:project/settings", s.getProjectSettings)
 		admin.PUT("/projects/:project/settings", s.putProjectSettings)
+		auth.GET("/projects/:project/flakes", s.listProjectFlakes)
+		auth.GET("/runs/:id/tests", s.listRunTests)
 		auth.GET("/projects/:project/icon", s.projectIcon)
 		auth.GET("/projects/:project/icons", s.listProjectIcons)
 		write.POST("/jobs/:id/previews", s.createPreview)
@@ -531,8 +780,9 @@ func (s *Server) buildRouter() *gin.Engine {
 		write.POST("/jobs/:id/remediate-dismiss", s.dismissRemediation)
 
 		admin.POST("/jobs/:id/exec", s.createExec)
-		auth.GET("/exec/:id", s.getExec)
+		admin.GET("/exec/:id", s.getExec)
 		admin.POST("/exec/:id/stdin", s.postExecStdin)
+		admin.POST("/exec/:id/resize", s.resizeExec)
 		admin.DELETE("/exec/:id", s.cancelExec)
 
 		auth.GET("/secrets", s.listSecrets)
@@ -558,6 +808,7 @@ func (s *Server) buildRouter() *gin.Engine {
 		runner.POST("/runners/jobs/:jobID/steps/:n/finish", s.finishStep)
 		runner.PUT("/runners/jobs/:jobID/steps/:n/summary", s.uploadStepSummary)
 		runner.POST("/runners/jobs/:jobID/finish", s.finishJob)
+		runner.POST("/runners/jobs/:jobID/tests", s.ingestJobTests)
 		runner.GET("/runners/jobs/:jobID/cancel-check", s.cancelCheck)
 		runner.GET("/runners/jobs/:jobID/previews/:previewID/tunnel", s.previewTunnel)
 		runner.GET("/runners/jobs/:jobID/secrets", s.jobSecrets)
@@ -577,6 +828,11 @@ func (s *Server) buildRouter() *gin.Engine {
 		runner.POST("/runners/exec/:execID/finish", s.execFinish)
 	}
 
+	// Job OIDC token endpoint - accepts the job-scoped request token exposed
+	// as ACTIONS_ID_TOKEN_REQUEST_TOKEN or the leased runner token.
+	oidcAPI := api.Group("", s.requireOIDCClient())
+	oidcAPI.GET("/runners/jobs/:jobID/oidc-token", s.issueJobOIDCToken)
+
 	// GitHub cache-service v1 protocol — what @actions/cache (and the
 	// cache: option of setup-node/setup-go) speaks when ACTIONS_CACHE_URL
 	// points here. Auth accepts the runner token or the per-job kc1 token
@@ -594,7 +850,10 @@ func (s *Server) buildRouter() *gin.Engine {
 
 	auth.GET("/artifacts", s.listArtifacts)
 	auth.GET("/artifacts/:id/download", s.getArtifact)
+	auth.GET("/artifacts/:id/provenance", s.getArtifactProvenance)
 	write.DELETE("/artifacts/:id", s.deleteArtifact)
+	auth.GET("/releases", s.listReleases)
+	auth.GET("/projects/:project/releases", s.listProjectReleases)
 	r.NoRoute(s.previewOrStatic())
 	return r
 }
@@ -745,6 +1004,15 @@ func (s *Server) internalError(c *gin.Context, err error) {
 		fail(c, http.StatusConflict, "workflow_disabled", err.Error())
 		return
 	}
+	if errors.Is(err, store.ErrOrgRunQuota) {
+		fail(c, http.StatusTooManyRequests, "org_run_quota_exceeded", "organization hourly run quota exceeded")
+		return
+	}
+	var inputErr *workflows.DispatchInputError
+	if errors.As(err, &inputErr) {
+		fail(c, http.StatusBadRequest, "missing_input", err.Error())
+		return
+	}
 	// A canceled or timed-out request context means the caller went away —
 	// routine for runner long-polls and heartbeat clients on a 5s budget.
 	// Nothing to report to and nothing broken; log at debug, not error.
@@ -771,12 +1039,25 @@ func (s *Server) ready(c *gin.Context) {
 }
 
 func (s *Server) meta(c *gin.Context) {
+	ssoEnabled := s.OIDCSSO != nil && s.Cfg != nil && strings.TrimSpace(s.Cfg.OIDCSSOIssuer) != ""
+	oidcIssuer, oidcDefaultRole := "", ""
+	oidcJIT := false
+	if ssoEnabled {
+		oidcIssuer = s.Cfg.OIDCSSOIssuer
+		oidcDefaultRole = s.Cfg.OIDCSSODefaultRole
+		oidcJIT = s.Cfg.OIDCSSOJIT
+	}
 	c.JSON(http.StatusOK, gin.H{
 		"name":             "KERN",
 		"version":          version.Version,
 		"env":              s.Cfg.Env,
 		"source_max_bytes": s.Cfg.SourceMaxBytes,
 		// previews=false tells exec clients to fall back to quick tunnels.
-		"previews": s.Cfg.PreviewBaseURL != "",
+		"previews":          s.Cfg.PreviewBaseURL != "",
+		"oidc_enabled":      ssoEnabled,
+		"oidc_issuer":       oidcIssuer,
+		"oidc_default_role": oidcDefaultRole,
+		"oidc_jit":          oidcJIT,
+		"allow_org_create":  s.Cfg != nil && s.Cfg.AllowOrgCreate,
 	})
 }

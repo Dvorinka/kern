@@ -18,12 +18,70 @@
 }
 
 .fan-loading {
-	display: grid;
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	justify-content: center;
+	gap: 14px;
 	min-height: 100dvh;
-	place-items: center;
 	background: var(--page);
 	color: var(--dim);
 	font-size: 13px;
+}
+.fan-loading-mark {
+	display: inline-grid;
+	place-items: center;
+	width: 64px;
+	height: 64px;
+	border-radius: 18px;
+	background: var(--ink);
+	color: var(--sheet);
+	animation: fan-loading-pulse 2s ease-in-out infinite;
+}
+.fan-loading-word {
+	font-size: 20px;
+	font-weight: 800;
+	letter-spacing: 0.08em;
+	color: var(--ink);
+}
+.fan-loading-hint {
+	font-size: 12.5px;
+	color: var(--faint);
+}
+@keyframes fan-loading-pulse {
+	0%,
+	100% {
+		opacity: 1;
+		transform: scale(1);
+	}
+	50% {
+		opacity: 0.75;
+		transform: scale(0.96);
+	}
+}
+
+/* Skip-to-content link: visually hidden until focused, then slides in. */
+.fan-skip-link {
+	position: fixed;
+	top: -48px;
+	left: 16px;
+	z-index: 100;
+	display: inline-flex;
+	align-items: center;
+	height: 36px;
+	padding: 0 16px;
+	border-radius: 999px;
+	background: var(--ink);
+	color: var(--sheet);
+	font-size: 13px;
+	font-weight: 600;
+	text-decoration: none;
+	transition: top 160ms var(--ease-out);
+}
+.fan-skip-link:focus-visible {
+	top: 12px;
+	outline: 2px solid var(--live);
+	outline-offset: 2px;
 }
 
 .fan-back {
@@ -57,7 +115,10 @@
 	white-space: nowrap;
 	text-decoration: none;
 	cursor: pointer;
-	transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
+	transition:
+		background-color 140ms ease,
+		border-color 140ms ease,
+		color 140ms ease;
 }
 .btn:hover:not(:disabled) {
 	border-color: var(--ink);
@@ -116,7 +177,10 @@
 	background: transparent;
 	color: var(--dim);
 	cursor: pointer;
-	transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease;
+	transition:
+		background-color 140ms ease,
+		color 140ms ease,
+		border-color 140ms ease;
 }
 .icon-btn:hover {
 	border-color: var(--line);
@@ -483,7 +547,9 @@
 	font-size: 13px;
 	font-weight: 600;
 	text-decoration: none;
-	transition: background-color 140ms ease, color 140ms ease;
+	transition:
+		background-color 140ms ease,
+		color 140ms ease;
 }
 .fan-tabs a:hover {
 	color: var(--ink);
@@ -530,6 +596,37 @@
 	flex: none;
 }
 
+.fan-org-switch {
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+	height: 34px;
+	padding: 0 10px;
+	border: 1px solid var(--line);
+	border-radius: 999px;
+	background: var(--sheet);
+	color: var(--dim);
+}
+.fan-org-switch:focus-within {
+	border-color: var(--edge);
+}
+.fan-org-switch select {
+	max-width: 150px;
+	border: 0;
+	background: transparent;
+	color: var(--ink);
+	font: inherit;
+	font-size: 12.5px;
+	font-weight: 600;
+	outline: none;
+	cursor: pointer;
+	text-overflow: ellipsis;
+}
+.fan-org-switch select:disabled {
+	opacity: 0.6;
+	cursor: wait;
+}
+
 .fan-search-btn {
 	display: inline-flex;
 	align-items: center;
@@ -542,7 +639,9 @@
 	color: var(--dim);
 	font-size: 12.5px;
 	cursor: pointer;
-	transition: border-color 140ms ease, color 140ms ease;
+	transition:
+		border-color 140ms ease,
+		color 140ms ease;
 }
 .fan-search-btn:hover {
 	border-color: var(--edge);
@@ -1429,6 +1528,11 @@
 .fan-push.compact:hover {
 	background: var(--well);
 }
+.fan-push.compact:focus-visible {
+	outline: 2px solid var(--live);
+	outline-offset: -2px;
+	background: var(--well);
+}
 .fan-push.compact .two {
 	flex: 1;
 }
@@ -1659,6 +1763,11 @@
 .dispatch-marks button[aria-pressed="true"] {
 	border-color: var(--stage-live-soft);
 	background: rgba(96, 165, 250, 0.12);
+}
+.dispatch-marks button:focus-visible {
+	outline: 2px solid var(--stage-live-soft);
+	outline-offset: 2px;
+	border-color: var(--stage-live-soft);
 }
 .dispatch-signal {
 	display: flex;
@@ -2192,6 +2301,41 @@
 .recorder-title .legend {
 	color: var(--stage-dim);
 }
+.recorder-view-toggle {
+	display: inline-flex;
+	align-items: center;
+	gap: 2px;
+	padding: 2px;
+	border: 1px solid var(--stage-line);
+	border-radius: 999px;
+	background: var(--stage);
+}
+.recorder-view-toggle button {
+	appearance: none;
+	border: 0;
+	border-radius: 999px;
+	padding: 3px 10px;
+	background: transparent;
+	color: var(--stage-dim);
+	font: inherit;
+	font-size: 11px;
+	font-weight: 600;
+	cursor: pointer;
+	transition:
+		background 140ms var(--ease-out),
+		color 140ms var(--ease-out);
+}
+.recorder-view-toggle button:hover {
+	color: var(--stage-text);
+}
+.recorder-view-toggle button.on {
+	background: var(--stage-line);
+	color: var(--stage-text);
+}
+.recorder-view-toggle button:focus-visible {
+	outline: 2px solid var(--live);
+	outline-offset: 1px;
+}
 .recorder-head-acts {
 	display: flex;
 	align-items: center;
@@ -2553,6 +2697,64 @@
 	padding: 18px 8px;
 	color: var(--stage-dim);
 	font-size: 12.5px;
+}
+.tests-summary {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 6px;
+}
+.tests-list {
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+	margin: 0;
+	padding: 0;
+	list-style: none;
+}
+.tests-row {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 6px 10px;
+	padding: 8px 10px;
+	border: 1px solid var(--stage-line);
+	border-radius: 10px;
+	background: rgba(255, 255, 255, 0.02);
+	min-width: 0;
+}
+.tests-name {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: baseline;
+	gap: 6px;
+	min-width: 0;
+	flex: 1 1 180px;
+}
+.tests-name code {
+	color: var(--stage-dim);
+	font-size: 11px;
+}
+.tests-name span {
+	overflow-wrap: anywhere;
+	font-size: 12px;
+}
+.tests-row small {
+	color: var(--stage-dim);
+	font-family: var(--mono);
+	font-size: 11px;
+}
+.tests-message {
+	flex-basis: 100%;
+	margin: 2px 0 0;
+	padding: 6px 8px;
+	border-radius: 8px;
+	background: rgba(248, 113, 113, 0.08);
+	color: var(--stage-fail);
+	font-family: var(--mono);
+	font-size: 11px;
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
 }
 .recorder-stack {
 	display: flex;
@@ -3334,6 +3536,10 @@
 	border-color: var(--stage-live-soft);
 	background: rgba(96, 165, 250, 0.14);
 }
+.frail:focus-visible {
+	outline: 2px solid var(--live);
+	outline-offset: 2px;
+}
 .frail-dot {
 	width: 8px;
 	height: 8px;
@@ -3605,7 +3811,9 @@
 }
 .rack-row.selected {
 	border-color: var(--live);
-	box-shadow: 0 0 0 1px var(--live), var(--lift);
+	box-shadow:
+		0 0 0 1px var(--live),
+		var(--lift);
 }
 .rack-top {
 	display: flex;
@@ -3624,6 +3832,11 @@
 	color: var(--ink);
 	text-align: left;
 	cursor: pointer;
+}
+.rack-id:focus-visible {
+	outline: 2px solid var(--live);
+	outline-offset: 2px;
+	border-radius: 6px;
 }
 .rack-id .rricon.rrname:not(.rrimg),
 .finsp-head .rricon.rrname:not(.rrimg) {
@@ -3832,15 +4045,298 @@
 	color: var(--ink);
 }
 .fan-signin-stage {
-	display: grid;
-	place-items: center;
-	padding: 48px;
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	justify-content: center;
+	gap: 28px;
+	padding: 48px 40px;
 	background: var(--stage);
+	color: var(--stage-text);
+	overflow: hidden;
+	position: relative;
 }
-.fan-signin-stage svg {
-	width: min(360px, 75%);
+.fan-signin-stage::before {
+	content: "";
+	position: absolute;
+	inset: 0;
+	background: radial-gradient(
+		ellipse 80% 60% at 50% 40%,
+		color-mix(in srgb, var(--stage-live-soft) 7%, transparent),
+		transparent 70%
+	);
+	pointer-events: none;
+}
+.fan-signin-hero {
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	gap: 20px;
+	position: relative;
+}
+
+/* Animated hero fan mark */
+.hero-fan {
+	width: min(340px, 78%);
 	height: auto;
+	overflow: visible;
 }
+.hero-cord {
+	fill: none;
+	stroke: var(--stage-rail);
+	stroke-width: 16;
+	stroke-linecap: round;
+	stroke-dasharray: 1;
+	stroke-dashoffset: 1;
+	animation: hero-draw 900ms var(--ease-out) forwards;
+	animation-delay: calc(var(--i, 0) * 140ms + 200ms);
+	transition:
+		stroke 180ms ease,
+		opacity 180ms ease;
+}
+.hero-cord-hub {
+	animation-delay: 0ms;
+}
+.hero-flow {
+	fill: none;
+	stroke: var(--stage-live-soft);
+	stroke-width: 16;
+	stroke-linecap: round;
+	stroke-dasharray: 0.08 0.92;
+	stroke-dashoffset: 0;
+	opacity: 0;
+	animation: hero-flow 2.8s linear infinite;
+	animation-delay: calc(var(--i, 0) * 140ms + 1100ms);
+	transition: opacity 180ms ease;
+}
+.hero-branch {
+	transition: opacity 180ms ease;
+}
+.hero-branch.dim {
+	opacity: 0.28;
+}
+.hero-branch.on .hero-cord {
+	stroke: var(--stage-live-soft);
+}
+.hero-branch.on .hero-flow {
+	opacity: 0.9;
+}
+.hero-hub {
+	fill: var(--stage-text);
+	opacity: 0;
+	animation: hero-pop 500ms var(--ease-out) forwards;
+	animation-delay: 500ms;
+}
+.hero-hub + .hero-hub {
+	animation-delay: 650ms;
+}
+.hero-out {
+	cursor: pointer;
+	outline: none;
+	opacity: 0;
+	animation: hero-pop 500ms var(--ease-out) forwards;
+	animation-delay: calc(var(--i, 0) * 140ms + 800ms);
+	transition: opacity 180ms ease;
+}
+.hero-out.dim {
+	opacity: 0.28 !important;
+}
+.hero-out .hero-disc {
+	stroke: var(--stage-text);
+	stroke-width: 3;
+	transition: stroke 180ms ease;
+}
+.hero-out.on .hero-disc,
+.hero-out:focus-visible .hero-disc {
+	stroke: var(--stage-live-soft);
+}
+.hero-out:focus-visible .hero-ring {
+	opacity: 1;
+}
+.hero-ring {
+	fill: none;
+	stroke: var(--stage-live-soft);
+	stroke-width: 2;
+	opacity: 0;
+	transition: opacity 180ms ease;
+}
+.hero-out.on .hero-ring {
+	opacity: 0.8;
+}
+.hero-halo {
+	fill: var(--stage-live-soft);
+	opacity: 0;
+	transform-origin: center;
+	transform-box: fill-box;
+	animation: hero-halo 2.4s ease-out infinite;
+	animation-delay: calc(var(--i, 0) * 400ms + 1600ms);
+	pointer-events: none;
+}
+.hero-out.dim .hero-halo,
+.hero-out.on .hero-halo {
+	animation-play-state: paused;
+	opacity: 0;
+}
+.hero-check {
+	opacity: 0;
+	animation: hero-pop 400ms var(--ease-out) forwards;
+	animation-delay: 1400ms;
+}
+
+@keyframes hero-draw {
+	to {
+		stroke-dashoffset: 0;
+	}
+}
+@keyframes hero-flow {
+	from {
+		stroke-dashoffset: 1;
+		opacity: 0;
+	}
+	8% {
+		opacity: 0.85;
+	}
+	92% {
+		opacity: 0.85;
+	}
+	to {
+		stroke-dashoffset: -1;
+		opacity: 0;
+	}
+}
+@keyframes hero-pop {
+	from {
+		opacity: 0;
+		transform: scale(0.6);
+		transform-origin: center;
+		transform-box: fill-box;
+	}
+	to {
+		opacity: 1;
+		transform: scale(1);
+	}
+}
+@keyframes hero-halo {
+	0% {
+		transform: scale(0.7);
+		opacity: 0.35;
+	}
+	70% {
+		opacity: 0;
+	}
+	100% {
+		transform: scale(1.5);
+		opacity: 0;
+	}
+}
+
+/* Interactive kind legend on the stage */
+.hero-legend {
+	color: var(--stage-dim);
+}
+.hero-legend-btn {
+	display: inline-flex;
+	align-items: center;
+	gap: 7px;
+	padding: 5px 12px;
+	border: 1px solid var(--stage-line);
+	border-radius: 999px;
+	background: rgba(255, 255, 255, 0.04);
+	color: var(--stage-dim);
+	font-size: 12px;
+	font-weight: 600;
+	cursor: pointer;
+	transition:
+		border-color 140ms ease,
+		color 140ms ease,
+		background-color 140ms ease;
+}
+.hero-legend-btn:hover,
+.hero-legend-btn.on {
+	border-color: var(--stage-live-soft);
+	color: var(--stage-text);
+	background: rgba(96, 165, 250, 0.1);
+}
+.hero-legend-btn:focus-visible {
+	outline: 2px solid var(--stage-live-soft);
+	outline-offset: 2px;
+}
+.hero-swatch {
+	width: 12px;
+	height: 12px;
+	border-radius: 50%;
+	flex: none;
+	border: 1.5px solid var(--stage-text);
+}
+.hero-swatch-check {
+	background: var(--stage-text);
+}
+.hero-swatch-test {
+	background:
+		radial-gradient(circle, var(--stage-text) 1.2px, transparent 1.7px) 0 0 / 4px 4px,
+		var(--stage);
+}
+.hero-swatch-build {
+	background: repeating-linear-gradient(135deg, var(--stage-text) 0 1.5px, var(--stage) 1.5px 4px);
+}
+.hero-swatch-ship {
+	background: repeating-linear-gradient(0deg, var(--stage-text) 0 1.5px, var(--stage) 1.5px 4px);
+}
+
+/* Feature highlights on the stage */
+.fan-signin-features {
+	display: grid;
+	grid-template-columns: repeat(3, minmax(0, 1fr));
+	gap: 14px;
+	width: min(560px, 100%);
+	position: relative;
+}
+.fan-signin-feature {
+	padding: 14px 16px;
+	border: 1px solid var(--stage-line);
+	border-radius: 16px;
+	background: rgba(255, 255, 255, 0.03);
+}
+.fan-signin-feature b {
+	display: block;
+	font-size: 12.5px;
+	font-weight: 700;
+	color: var(--stage-text);
+	margin-bottom: 4px;
+}
+.fan-signin-feature p {
+	margin: 0;
+	font-size: 11.5px;
+	line-height: 1.5;
+	color: var(--stage-dim);
+}
+
+/* Meta badges on the stage */
+.fan-signin-meta {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	justify-content: center;
+	gap: 8px;
+	position: relative;
+}
+.fan-signin-badge {
+	display: inline-flex;
+	align-items: center;
+	padding: 4px 12px;
+	border: 1px solid var(--stage-line);
+	border-radius: 999px;
+	background: rgba(255, 255, 255, 0.04);
+	color: var(--stage-dim);
+	font-size: 11.5px;
+	font-weight: 600;
+}
+.fan-signin-badge.mono {
+	font-family: var(--mono);
+	font-size: 11px;
+}
+
+/* Form side */
 .fan-signin-form {
 	display: flex;
 	flex-direction: column;
@@ -3851,20 +4347,98 @@
 	margin: 0 auto;
 	padding: 40px 28px;
 }
+.fan-signin-brandrow {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	margin-bottom: 8px;
+}
+.fan-signin-brand {
+	display: inline-flex;
+	align-items: center;
+	gap: 9px;
+	color: var(--ink);
+}
+.fan-signin-brand b {
+	font-size: 15px;
+	font-weight: 800;
+	letter-spacing: 0.06em;
+}
+.fan-signin-theme {
+	flex: none;
+}
 .fan-signin-head h1 {
 	margin: 0;
-	font-size: 36px;
+	font-size: 32px;
 	font-weight: 800;
-	letter-spacing: 0.08em;
+	letter-spacing: -0.02em;
 }
 .fan-signin-head p {
 	margin: 6px 0 0;
 	color: var(--dim);
 	font-size: 14px;
 }
+.fan-signin-pwwrap {
+	position: relative;
+	display: block;
+}
+.fan-signin-pwwrap input {
+	width: 100%;
+	padding-right: 44px;
+}
+.fan-signin-pwtoggle {
+	position: absolute;
+	right: 6px;
+	top: 50%;
+	transform: translateY(-50%);
+	display: grid;
+	place-items: center;
+	width: 30px;
+	height: 30px;
+	border: 0;
+	border-radius: 8px;
+	background: transparent;
+	color: var(--faint);
+	cursor: pointer;
+	transition:
+		color 140ms ease,
+		background-color 140ms ease;
+}
+.fan-signin-pwtoggle:hover {
+	color: var(--ink);
+	background: var(--well);
+}
+.fan-signin-pwtoggle:focus-visible {
+	outline: 2px solid var(--live);
+	outline-offset: 1px;
+}
+.fan-signin-caps {
+	margin: -8px 0 0;
+	color: var(--hold);
+	font-size: 12px;
+	font-weight: 500;
+}
 .fan-signin-submit {
 	width: 100%;
 	min-height: 42px;
+}
+.fan-signin-sso {
+	box-sizing: border-box;
+}
+.fan-signin-divider {
+	display: flex;
+	align-items: center;
+	gap: 12px;
+	color: var(--faint);
+	font-size: 11px;
+	letter-spacing: 0.04em;
+}
+.fan-signin-divider::before,
+.fan-signin-divider::after {
+	content: "";
+	flex: 1;
+	height: 1px;
+	background: var(--edge);
 }
 .fan-signin-foot {
 	display: flex;
@@ -3875,6 +4449,80 @@
 }
 .fan-signin-foot code {
 	font-family: var(--mono);
+}
+
+/* Sign-in responsive: stage collapses to a compact band on narrow screens */
+@media (max-width: 900px) {
+	.fan-signin {
+		grid-template-columns: minmax(0, 1fr);
+	}
+	.fan-signin-stage {
+		gap: 18px;
+		padding: 28px 20px;
+	}
+	.hero-fan {
+		width: min(200px, 60%);
+	}
+	.fan-signin-features {
+		grid-template-columns: minmax(0, 1fr);
+		gap: 8px;
+		width: min(420px, 100%);
+	}
+	.fan-signin-feature {
+		padding: 10px 14px;
+	}
+	.fan-signin-feature p {
+		display: none;
+	}
+}
+@media (max-width: 560px) {
+	.fan-signin-stage {
+		padding: 20px 16px;
+		gap: 14px;
+	}
+	.hero-fan {
+		width: 150px;
+	}
+	.fan-signin-form {
+		padding: 28px 20px 40px;
+	}
+	.fan-signin-head h1 {
+		font-size: 26px;
+	}
+}
+
+/* Reduced motion: hero assembles instantly, no flow or halo */
+@media (prefers-reduced-motion: reduce) {
+	.hero-cord,
+	.hero-flow,
+	.hero-hub,
+	.hero-out,
+	.hero-check,
+	.hero-halo {
+		animation: none !important;
+		opacity: 1;
+		stroke-dashoffset: 0;
+		transform: none;
+	}
+	.hero-flow,
+	.hero-halo {
+		display: none;
+	}
+}
+[data-reduce-motion] .hero-cord,
+[data-reduce-motion] .hero-flow,
+[data-reduce-motion] .hero-hub,
+[data-reduce-motion] .hero-out,
+[data-reduce-motion] .hero-check,
+[data-reduce-motion] .hero-halo {
+	animation: none !important;
+	opacity: 1;
+	stroke-dashoffset: 0;
+	transform: none;
+}
+[data-reduce-motion] .hero-flow,
+[data-reduce-motion] .hero-halo {
+	display: none;
 }
 
 /* ---------- Stage live/paused button ---------- */
@@ -3947,6 +4595,20 @@
 	.node.live .halo,
 	.cord .flow {
 		animation: none !important;
+	}
+	.fan-loading-mark {
+		animation: none;
+	}
+	.fan-skip-link {
+		transition: none;
+	}
+	.recorder-view-toggle button {
+		transition: none;
+	}
+	/* Meter width transitions in runners.tsx use Tailwind classes;
+	   target the rendered element under reduced motion. */
+	.meter-fill {
+		transition: none;
 	}
 }
 
@@ -4069,21 +4731,19 @@
 		top: 6px;
 		right: 16px;
 	}
-	.fan-signin {
-		grid-template-columns: minmax(0, 1fr);
-	}
-	.fan-signin-stage {
-		padding: 28px;
-	}
-	.fan-signin-stage svg {
-		width: 140px;
-	}
 	.create-grid {
 		grid-template-columns: minmax(0, 1fr);
 	}
 }
 
 @media (max-width: 560px) {
+	.recorder-title {
+		gap: 6px 8px;
+	}
+	.recorder-view-toggle button {
+		padding: 3px 8px;
+		font-size: 10.5px;
+	}
 	.dispatch-marks {
 		gap: 3px;
 		height: 92px;
@@ -4115,7 +4775,7 @@
 	.project-hero-kpis > div:nth-child(even) {
 		border-right: 0;
 	}
-	.project-hero-kpis > div:nth-last-child(-n+2) {
+	.project-hero-kpis > div:nth-last-child(-n + 2) {
 		border-bottom: 0;
 	}
 	.portfolio-cards {

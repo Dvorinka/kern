@@ -151,6 +151,9 @@ func (s *Server) DeliverNotifyBatch(ctx context.Context) {
 		return
 	}
 	for _, d := range due {
+		if ctx.Err() != nil {
+			return
+		}
 		s.deliverNotify(ctx, d)
 	}
 }
@@ -372,6 +375,55 @@ func (b *logBus) publish(key string) {
 		select {
 		case ch <- struct{}{}:
 		default: // coalesce: one pending wake is enough
+		}
+	}
+}
+
+// Job wake fan-out: one dedicated connection LISTENs on kern_jobs_ready and
+// republishes org IDs to parked claim long-polls. Best-effort only; a missed
+// notification degrades to the 15s claim fallback timer.
+
+const jobsReadyChannel = store.JobsReadyChannel
+
+func (s *Server) runJobListener(ctx context.Context, retry time.Duration, listen func(context.Context) error) {
+	for {
+		err := listen(ctx)
+		if ctx.Err() != nil {
+			return
+		}
+		if err != nil && s.Log != nil {
+			s.Log.Warn("job wake listener dropped; retrying", zap.Error(err))
+		}
+		t := time.NewTimer(retry)
+		select {
+		case <-ctx.Done():
+			t.Stop()
+			return
+		case <-t.C:
+		}
+	}
+}
+
+func (s *Server) listenJobsReady() {
+	s.runJobListener(context.Background(), 5*time.Second, s.listenJobsReadyOnce)
+}
+
+func (s *Server) listenJobsReadyOnce(ctx context.Context) error {
+	conn, err := s.Store.Pool().Acquire(ctx)
+	if err != nil {
+		return err
+	}
+	defer conn.Release()
+	if _, err := conn.Exec(ctx, "LISTEN "+jobsReadyChannel); err != nil {
+		return err
+	}
+	for {
+		n, err := conn.Conn().WaitForNotification(ctx)
+		if err != nil {
+			return err
+		}
+		if s.jobWakeBus != nil {
+			s.jobWakeBus.publish(n.Payload)
 		}
 	}
 }

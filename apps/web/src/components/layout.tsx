@@ -1,6 +1,7 @@
 import { Link, NavLink, Outlet, useNavigate } from "react-router-dom";
 import {
 	Activity,
+	Building2,
 	FolderGit2,
 	House,
 	LogOut,
@@ -11,18 +12,10 @@ import {
 	Sun,
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { api } from "../lib/api";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { client, unwrap } from "../lib/client";
 import { useAuth } from "../lib/auth";
 import { runFanState } from "../lib/fan-adapter";
-import type {
-	Notification,
-	OverviewResponse,
-	Project,
-	Run,
-	Runner,
-	UpdateInfo,
-} from "../lib/types";
 import { NotificationsBell } from "./notifications";
 import { Mark, ProjectTile, StateNode, TextureDefs } from "./fan/marks";
 import { Dialog } from "./fan/dialog";
@@ -120,8 +113,9 @@ export function Layout() {
 		else localStorage.setItem("kern-theme", next);
 		setTheme(next);
 		if (next === "ink" || next === "paper") {
-			void api
-				.put("/auth/me/prefs", { prefs: { ...prefs, theme: next } })
+			void client
+				.PUT("/auth/me/prefs", { body: { prefs: { ...prefs, theme: next } } })
+				.then(unwrap)
 				.then(() => qc.invalidateQueries({ queryKey: ["me"] }))
 				.catch(() => {});
 		}
@@ -153,25 +147,39 @@ export function Layout() {
 
 	const { data: runners } = useQuery({
 		queryKey: ["runners"],
-		queryFn: () => api.get<{ runners: Runner[] }>("/runners"),
+		queryFn: async () => unwrap(await client.GET("/runners")),
 		refetchInterval: pollMs(10000),
 	});
 	const { data: overview } = useQuery({
 		queryKey: ["overview"],
-		queryFn: () => api.get<OverviewResponse>("/overview"),
+		queryFn: async () => unwrap(await client.GET("/overview")),
 		refetchInterval: pollMs(15000),
 	});
 	const { data: notifications } = useQuery({
 		queryKey: ["notifications"],
-		queryFn: () => api.get<{ notifications: Notification[] }>("/notifications"),
+		queryFn: async () => unwrap(await client.GET("/notifications")),
 		refetchInterval: pollMs(15000),
 	});
 	const { data: update } = useQuery({
 		queryKey: ["update"],
-		queryFn: () => api.get<UpdateInfo>("/instance/update"),
+		queryFn: async () => unwrap(await client.GET("/instance/update")),
 		staleTime: 30 * 60_000,
 		retry: 0,
 	});
+	const { data: orgsData } = useQuery({
+		queryKey: ["orgs"],
+		queryFn: async () => unwrap(await client.GET("/orgs")),
+		staleTime: 60_000,
+	});
+	const switchOrg = useMutation({
+		mutationFn: async (orgId: string) =>
+			unwrap(await client.POST("/auth/switch-org", { body: { org_id: orgId } })),
+		onSuccess: () => {
+			nav("/");
+			void qc.resetQueries();
+		},
+	});
+	const orgs = orgsData?.orgs ?? [];
 
 	useEffect(() => {
 		if (!loading && !user) nav("/login", { replace: true });
@@ -188,7 +196,6 @@ export function Layout() {
 		return () => window.removeEventListener("keydown", onKey);
 	}, []);
 
-	const queuedCount = overview?.overview.jobs_queued ?? 0;
 	const runningCount = overview?.overview.jobs_running ?? 0;
 	const offlineCount = useMemo(() => {
 		const rs = runners?.runners ?? [];
@@ -206,7 +213,15 @@ export function Layout() {
 	}, [notifications]);
 
 	if (loading || !user) {
-		return <div className="fan-loading">Loading KERN...</div>;
+		return (
+			<div className="fan-loading" role="status" aria-label="Loading KERN">
+				<span className="fan-loading-mark">
+					<Mark size={36} />
+				</span>
+				<span className="fan-loading-word">KERN</span>
+				<span className="fan-loading-hint">Loading your console...</span>
+			</div>
+		);
 	}
 
 	const links = PRIMARY_NAV.map(({ to, label, icon: Icon, end }) => {
@@ -216,7 +231,11 @@ export function Layout() {
 				<Icon size={17} aria-hidden="true" />
 				<span>{label}</span>
 				{to === "/" && needsCount > 0 && (
-					<em className="fan-badge" aria-label={`${needsCount} items need attention`}>
+					<em
+						className="fan-badge"
+						aria-label={`${needsCount} items need attention`}
+						aria-live="polite"
+					>
 						{needsCount}
 					</em>
 				)}
@@ -224,7 +243,11 @@ export function Layout() {
 					<i className="fan-live-dot" title={`${runningCount} running`} aria-hidden="true" />
 				)}
 				{to === "/runners" && offlineCount > 0 && (
-					<em className="fan-badge warn" aria-label={`${offlineCount} runners need attention`}>
+					<em
+						className="fan-badge warn"
+						aria-label={`${offlineCount} runners need attention`}
+						aria-live="polite"
+					>
 						{offlineCount}
 					</em>
 				)}
@@ -253,17 +276,45 @@ export function Layout() {
 	return (
 		<div className="fan-shell">
 			<TextureDefs />
+			<a href="#fan-main" className="fan-skip-link">
+				Skip to content
+			</a>
 			<header className="fan-top">
 				<Link to="/" className="fan-brand" aria-label="KERN overview">
 					<span className="fan-brand-mark">
 						<Mark size={20} />
 					</span>
-					<b style={{ letterSpacing: `${Math.min(0.28, queuedCount * 0.045)}em` }}>KERN</b>
+					<b>KERN</b>
 				</Link>
 				<nav className="fan-tabs" aria-label="Main">
 					{links}
 				</nav>
 				<div className="fan-tools">
+					{orgs.length > 1 && (
+						<label className="fan-org-switch" title="Switch organization">
+							<Building2 size={14} aria-hidden="true" />
+							<select
+								aria-label="Active organization"
+								value={user.org_id}
+								disabled={switchOrg.isPending}
+								onChange={(e) => {
+									const next = e.target.value;
+									if (next && next !== user.org_id) switchOrg.mutate(next);
+								}}
+							>
+								{orgs.map((o) => (
+									<option key={o.id} value={o.id}>
+										{o.name}
+									</option>
+								))}
+							</select>
+						</label>
+					)}
+					{switchOrg.isError && (
+						<span className="sr-only" role="alert">
+							Could not switch organization: {switchOrg.error?.message}
+						</span>
+					)}
 					<button
 						type="button"
 						className="fan-search-btn"
@@ -298,7 +349,7 @@ export function Layout() {
 					</button>
 				</div>
 			</header>
-			<main className="fan-main">
+			<main className="fan-main" id="fan-main">
 				<div className="fan-container">
 					<Outlet context={shell} />
 				</div>
@@ -343,15 +394,15 @@ function CommandK({ onClose }: { onClose: () => void }) {
 	const listRef = useRef<HTMLUListElement>(null);
 	const { data: projects } = useQuery({
 		queryKey: ["projects"],
-		queryFn: () => api.get<{ projects: Project[] }>("/projects"),
+		queryFn: async () => unwrap(await client.GET("/projects")),
 	});
 	const { data: runs } = useQuery({
 		queryKey: ["runs", "all"],
-		queryFn: () => api.get<{ runs: Run[]; total: number }>("/runs?limit=50"),
+		queryFn: async () => unwrap(await client.GET("/runs", { params: { query: { limit: 50 } } })),
 	});
 	const { data: runners } = useQuery({
 		queryKey: ["runners"],
-		queryFn: () => api.get<{ runners: Runner[] }>("/runners"),
+		queryFn: async () => unwrap(await client.GET("/runners")),
 	});
 
 	const items = useMemo(() => {
@@ -393,7 +444,9 @@ function CommandK({ onClose }: { onClose: () => void }) {
 			}
 		}
 		for (const r of runs?.runs ?? []) {
-			if (match(`${r.workflow_name} #${r.run_number} ${r.project_slug} ${r.commit_message} ${r.sha}`)) {
+			if (
+				match(`${r.workflow_name} #${r.run_number} ${r.project_slug} ${r.commit_message} ${r.sha}`)
+			) {
 				out.push({
 					key: `run:${r.id}`,
 					to: `/runs/${r.id}`,

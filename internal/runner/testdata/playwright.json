@@ -1,0 +1,41 @@
+{
+  "suites": [
+    {
+      "title": "chromium",
+      "file": "e2e/app.spec.ts",
+      "specs": [],
+      "suites": [
+        {
+          "title": "login",
+          "file": "e2e/app.spec.ts",
+          "specs": [
+            {
+              "title": "logs in",
+              "file": "e2e/app.spec.ts",
+              "tests": [
+                {
+                  "status": "expected",
+                  "results": [
+                    {"status": "passed", "duration": 1200}
+                  ]
+                }
+              ]
+            },
+            {
+              "title": "rejects bad password",
+              "file": "e2e/app.spec.ts",
+              "tests": [
+                {
+                  "status": "unexpected",
+                  "results": [
+                    {"status": "failed", "duration": 800, "error": {"message": "Timed out waiting for banner"}}
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

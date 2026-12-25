@@ -1,6 +1,7 @@
 package workflows
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 )
@@ -137,6 +138,165 @@ func TestReusableWorkflowCallerIfGatesSubgraph(t *testing.T) {
 		if j.JobID == "call_say" && !strings.Contains(j.If, "github.ref") {
 			t.Fatalf("caller if must reach called jobs: %q", j.If)
 		}
+	}
+}
+
+const calledMatrixWorkflowYAML = `on:
+  workflow_call:
+    inputs:
+      env:
+        required: true
+    outputs:
+      greeting:
+        value: ${{ jobs.say.outputs.greet }}
+jobs:
+  say:
+    runs-on: self-hosted
+    outputs:
+      greet: ${{ steps.s.outputs.greet }}
+    steps:
+      - id: s
+        run: echo "greet=hello ${{ inputs.env }}" >> "$GITHUB_OUTPUT"
+`
+
+func TestReusableWorkflowCallerMatrixExpansion(t *testing.T) {
+	src := `on: push
+jobs:
+  call:
+    name: call ${{ matrix.env }}
+    strategy:
+      matrix:
+        env: [dev, prod]
+    uses: ./.github/workflows/called.yml
+    with:
+      env: ${{ matrix.env }}
+    concurrency:
+      group: deploy-${{ matrix.env }}
+      cancel-in-progress: true
+  after:
+    runs-on: self-hosted
+    needs: call
+    steps:
+      - run: echo ${{ needs.call.result }}
+`
+	res := compileWith(t, src, map[string]string{
+		"./.github/workflows/called.yml": calledMatrixWorkflowYAML,
+	})
+	if !res.Valid {
+		t.Fatalf("caller matrix must compile: %+v", res.Diagnostics)
+	}
+	byKey := map[string]*JobPlan{}
+	for i := range res.Plan.Jobs {
+		byKey[res.Plan.Jobs[i].Key] = &res.Plan.Jobs[i]
+	}
+	for i, want := range []struct{ env, group, name string }{
+		{"dev", "deploy-dev", "call dev"},
+		{"prod", "deploy-prod", "call prod"},
+	} {
+		calledKey := fmt.Sprintf("call_%d/say", i)
+		called := byKey[calledKey]
+		if called == nil {
+			t.Fatalf("missing matrix subgraph job %s; keys: %v", calledKey, keysOf(byKey))
+		}
+		if called.JobID != fmt.Sprintf("call_%d_say", i) {
+			t.Fatalf("%s JobID = %q", calledKey, called.JobID)
+		}
+		if called.Inputs["env"] != want.env {
+			t.Fatalf("%s inputs = %#v, want env=%s", calledKey, called.Inputs, want.env)
+		}
+		if called.ConcurrencyGroupExpr != want.group || !called.CancelInProgress {
+			t.Fatalf("%s concurrency = %q/%v, want %s/true", calledKey,
+				called.ConcurrencyGroupExpr, called.CancelInProgress, want.group)
+		}
+		boundary := byKey[fmt.Sprintf("call (env: %s)", want.env)]
+		if boundary == nil {
+			t.Fatalf("missing matrix boundary for %s; keys: %v", want.env, keysOf(byKey))
+		}
+		if !boundary.Boundary || boundary.JobID != "call" || boundary.Name != want.name {
+			t.Fatalf("boundary for %s = id=%q name=%q boundary=%v", want.env,
+				boundary.JobID, boundary.Name, boundary.Boundary)
+		}
+		if boundary.ConcurrencyGroupExpr != want.group || !boundary.CancelInProgress {
+			t.Fatalf("boundary concurrency = %q/%v, want %s/true", boundary.ConcurrencyGroupExpr,
+				boundary.CancelInProgress, want.group)
+		}
+		if len(boundary.Matrix) != 1 || boundary.Matrix["env"] != want.env {
+			t.Fatalf("boundary matrix = %#v, want env=%s", boundary.Matrix, want.env)
+		}
+		if len(boundary.Needs) != 1 || boundary.Needs[0] != fmt.Sprintf("call_%d_say", i) {
+			t.Fatalf("boundary needs = %v, want call_%d_say", boundary.Needs, i)
+		}
+		if boundary.Outputs["greeting"] != fmt.Sprintf("${{ needs.call_%d_say.outputs.greet }}", i) {
+			t.Fatalf("boundary outputs = %#v", boundary.Outputs)
+		}
+	}
+	after := byKey["after"]
+	if after == nil || len(after.Needs) != 1 || after.Needs[0] != "call" {
+		t.Fatalf("after needs = %+v, want call", after)
+	}
+}
+
+func keysOf[V any](m map[string]V) []string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	return keys
+}
+
+func TestReusableWorkflowCallerConcurrency(t *testing.T) {
+	src := strings.Replace(callerWorkflowYAML, "    uses:", `    concurrency:
+      group: deploy-${{ github.ref }}
+      cancel-in-progress: true
+    uses:`, 1)
+	res := compileWith(t, src, map[string]string{
+		"./.github/workflows/called.yml": calledWorkflowYAML,
+	})
+	if !res.Valid {
+		t.Fatalf("caller concurrency must compile: %+v", res.Diagnostics)
+	}
+	for _, j := range res.Plan.Jobs {
+		switch j.JobID {
+		case "call_say", "call_late", "call":
+			if j.ConcurrencyGroupExpr != "deploy-${{ github.ref }}" || !j.CancelInProgress {
+				t.Fatalf("%s concurrency not wired: group=%q cancel=%v", j.JobID,
+					j.ConcurrencyGroupExpr, j.CancelInProgress)
+			}
+		}
+	}
+}
+
+func TestReusableWorkflowCallerMatrixCallCapBeforeResolve(t *testing.T) {
+	var axis []string
+	for i := 0; i < maxCalls+1; i++ {
+		axis = append(axis, fmt.Sprintf("v%d", i))
+	}
+	src := fmt.Sprintf(`on: push
+jobs:
+  call:
+    strategy:
+      matrix:
+        env: [%s]
+    uses: ./.github/workflows/called.yml
+    with:
+      env: ${{ matrix.env }}
+`, strings.Join(axis, ", "))
+	resolves := 0
+	res, err := Compile(src, Compiler{
+		DefaultImage: "ubuntu:24.04",
+		Resolve: func(string) (string, error) {
+			resolves++
+			return calledMatrixWorkflowYAML, nil
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Valid || !hasDiagnostic(res, "reusable-call-cap") {
+		t.Fatalf("matrix over maxCalls must fail with reusable-call-cap: valid=%v diags=%+v", res.Valid, res.Diagnostics)
+	}
+	if resolves != 0 {
+		t.Fatalf("resolver called %d times, want 0 before call-cap check", resolves)
 	}
 }
 

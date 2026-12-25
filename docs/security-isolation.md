@@ -5,9 +5,11 @@ What KERN actually guarantees when it runs code, verified against
 Every row below names the code that enforces it. Where a guarantee does not
 exist, this document says so.
 
-Scope: single KERN control plane, jobs executed by `kern-runner` agents on
-Docker hosts. Multi-org tenant isolation is a separate audit (see
-`docs/production.md` roadmap).
+Scope: single or multi-replica KERN control plane, jobs executed by
+`kern-runner` agents on Docker or host executors. Multi-org `org_id` tenant
+isolation is enforced across store, API, MCP, exec, and artifacts (`#368`);
+`GET /api/v1/exec/:id` is restricted to `admin` (`R1.7`), and the exhaustive
+two-org REST + MCP isolation suite (`R7.2`) protects every route and tool.
 
 ## Trust tiers
 
@@ -15,11 +17,11 @@ Trust is assigned when a run is created and stored on `runs.trust_level`.
 
 | Tier | Assigned when | Executor profile |
 | --- | --- | --- |
-| `trusted` | `push`, `schedule`, `release`-class triggers, `pull_request_target`, manual/API runs (default), same-repo `pull_request` when the project's `pr_trust` setting is on | **privileged** — see below |
+| `trusted` | `push`, `schedule`, `release`-class triggers, `pull_request_target`, `merge_group`, manual/API runs (default), same-repo `pull_request` when the project's `pr_trust` setting is on | **privileged** - see below |
 | `protected` | manual/API opt-in only | **privileged** |
 | `deployment` | manual/API opt-in only | sandboxed, but secrets-eligible |
-| `pull_request` | `pull_request` event, same-repo head, `pr_trust` off | sandboxed, no secrets, no token, full egress |
-| `fork` | `pull_request` event, fork head (`head.repo.fork` or different full name) | sandboxed, no secrets, no token, **allowlisted egress** |
+| `pull_request` | `pull_request` event, same-repo head, `pr_trust` off | sandboxed, no repo secrets, forced read-only `GITHUB_TOKEN`, full egress |
+| `fork` | `pull_request` event, fork head (`head.repo.fork` or different full name) | sandboxed, no repo secrets, forced read-only `GITHUB_TOKEN`, **allowlisted egress** |
 
 `pull_request_target` cannot be subscribed as a GitHub App event; a
 `pull_request` delivery synthesizes it and the run executes the base repo's
@@ -43,14 +45,14 @@ approved via `POST /runs/:id/approve`.
 | `/tmp`, `/run` | image defaults | tmpfs `noexec,nosuid`, 512m/64m |
 | CPU / memory | `KERN_JOB_CPUS`/`KERN_JOB_MEMORY` or host share | same limits, default 1 cpu / 1g |
 | `/var/run/docker.sock` | **mounted** — `docker`, `buildx`, `compose` work | **never mounted** |
-| Network | `--network host` (GitHub VM-runner parity: `docker run -p` publishes on localhost) | per-job bridge; `fork` additionally confined — see egress |
+| Network | per-job bridge `kern-svc-<job>` with `--add-host=host.docker.internal:host-gateway` by default; `--network host` only with `KERN_RUNNER_HOST_NET=1` | per-job bridge; `fork` additionally confined - see egress |
 | Workspace/actions/cache mounts | rw | actions dir mounted `:ro`; cache shared per scope |
 | Checkout | host-side `git clone` with a claim-time installation token (never enters the container) | same |
 
 Job containers are created with `docker create --rm` and removed on cleanup;
 the workspace lives under the runner work root and is deleted per job.
 Docker-action and lifecycle-hook sibling containers
-(`internal/runner/dockeraction.go`, `lifecycle.go`) receive the same
+(`internal/runner/dockeraction.go`, `internal/runner/lifecycle.go`) receive the same
 hardening flags as the job container.
 
 Operator-managed runner environment overrides are withheld from
@@ -63,7 +65,42 @@ behavior.
 **Residual, by design:** the privileged tier mounts the host Docker socket.
 That is root-equivalent on the runner host — it is the documented price of
 `docker`/`compose` step parity and is why `fork`/`pull_request`/`deployment`
-can never reach it. Do not add trust tiers casually.
+can never reach it. Do not add trust tiers casually. Default bridge-mode
+privileged docker jobs still receive `host.docker.internal` (host-gateway) to
+reach the daemon host; `fork` and `pull_request` jobs never receive that alias
+or host networking. `KERN_RUNNER_HOST_NET=1` restores legacy `--network host`
+for privileged docker jobs only; service ports then publish on the host
+loopback and serialize through `hostPortLocks` (see
+[docs/runner-contract.md](runner-contract.md)).
+
+## Job OIDC tokens (`id-token: write`)
+
+Job OIDC is off unless `KERN_OIDC_ISSUER_KEY_FILE` points at an explicit PEM
+RSA (>=2048-bit, RS256) or P-256 EC (ES256) private key. The control plane
+never generates an ephemeral key; when the file is empty it logs that the
+feature is disabled and the discovery/JWKS routes return 404.
+
+When enabled, the issuer URL is `KERN_OIDC_ISSUER_URL` or `KERN_PUBLIC_URL`,
+and `/.well-known/openid-configuration` plus `/.well-known/jwks.json` are
+served unauthenticated. A job receives `ACTIONS_ID_TOKEN_REQUEST_URL` and
+`ACTIONS_ID_TOKEN_REQUEST_TOKEN` only when all three hold:
+
+1. the issuer is configured;
+2. `runs.trust_level` is `trusted`, `protected`, or `deployment` - `fork` and
+   `pull_request` never receive an id-token request credential;
+3. the job's effective `permissions:` map has `id-token: write`.
+
+The request token is an HMAC-signed, job-bound, short-lived credential
+(`oidc1.<jobID>.<exp>.<sig>`), masked in job logs alongside clone, GitHub,
+and cache tokens. `GET /api/v1/runners/jobs/{jobID}/oidc-token?audience=...`
+requires either that request token (bound to the exact job) or the claimed
+runner's token; it refuses non-`in_progress` jobs, foreign/unknown jobs,
+ineligible trust tiers or permissions, and missing audiences. Issued tokens
+are 5-minute JWTs signed with the configured key, carry the standard claims
+(`iss`, `sub`, `aud`, `iat`, `exp`, `jti`, `repository`, `ref`, `sha`,
+`actor`, `workflow`, `environment`, `run_id`, `run_number`), and are added
+to the job's server-side masker immediately so echoed tokens cannot land in
+stored logs, summaries, or annotations.
 
 ## Host executor (bare metal / macOS)
 
@@ -89,7 +126,9 @@ provisioned per-platform (`linux`/`darwin` tarballs).
 
 Default (non-privileged, non-fork): the job container sits on the default
 Docker bridge or a per-job `kern-svc-<job>` bridge when portless services
-exist — ordinary NAT egress, same as a GitHub-hosted runner.
+exist - ordinary NAT egress, same as a GitHub-hosted runner. Privileged
+docker jobs sit on their own per-job bridge by default with ordinary NAT
+egress; `KERN_RUNNER_HOST_NET=1` puts them back on the host network.
 
 `fork` trust is stricter (`internal/runner/egress.go`):
 
@@ -168,9 +207,9 @@ Previews are an explicit outbound-access feature, not a silent port publish:
 
 The generated `kern exec --serve` static server binds `127.0.0.1`. This is
 sufficient because the tunnel target dial joins the job network namespace, and
-it avoids accidentally publishing on the runner LAN when trusted docker jobs
-share the host network namespace. The same guidance applies to custom
-`--expose` servers.
+it avoids accidentally publishing on the runner LAN when legacy host-net
+(`KERN_RUNNER_HOST_NET=1`) privileged jobs share the host network namespace.
+The same guidance applies to custom `--expose` servers.
 
 ## Credentials
 
@@ -196,10 +235,21 @@ For trust levels where `secretsEligibleTrust` holds (everything except
   downward (`admin`→`write`→`read`). A workflow can narrow, never widen.
   A ceiling granting nothing the installation holds fails the mint; the
   job then runs without `GITHUB_TOKEN` (logged, not faked).
-- No `permissions:` block → the token carries the installation's default
+- No `permissions:` block -> the token carries the installation's default
   grants for that repository (GitHub's permissive-default parity).
-- `fork`/`pull_request` runs receive no token and no secrets —
-  `jobSecrets` returns `blocked: true`.
+- `fork`/`pull_request` runs receive NO repository secrets (`jobSecrets`
+  returns `blocked: true`), while they DO receive a forced **read-only**
+  `GITHUB_TOKEN` (`permissions:` block ignored, GitHub parity so API-backed
+  actions such as `paths-filter` or `github-script` work).
+
+Additional hardening shipped since `v0.18`:
+- `workflow_versions.trusted` isolates untrusted PR and ad-hoc `kern exec`
+  YAML from `LatestWorkflowVersion`, cron schedules, and runner prime runs.
+- `::add-mask::` and chunked boundary masking prevent split-chunk secret leaks.
+- `KERN_RUNNER_MEM_LIMIT_BYTES` bounds memory claim gates inside memory-capped
+  containers/VMs.
+- `KERN_GIT_MOUNT` exposes the bare-mirror cache read-only to sibling scanner
+  containers (`#459`).
 
 The runner injects `GITHUB_TOKEN` through the same env-file path as
 secrets, so shell steps, JS actions and docker-action containers all see
@@ -292,7 +342,7 @@ matrix above; they would deepen the sandbox column.
 
 Executed against a real runner (`dev-verify`, work root on `$HOME`,
 `KERN_JOB_CPUS=2` for the 4-CPU Docker VM) and the local API on :8180,
-project `egress-demo` (`/home/tdvorak/kern-egress-demo`,
+project `egress-demo` (`/tmp/kern-egress-demo`,
 `container: golang:1.26`). Trust tier driven through the first-class
 `triggerRun` `trust_level` parameter — same code path the webhook takes
 after classification.
@@ -355,4 +405,7 @@ deregister.
 - Egress allowlist covers HTTP/S through the proxy only; non-HTTP
   protocols are denied by topology, not filtered.
 - `pull_request` egress is unrestricted (see above).
-- Multi-tenant (multi-org) isolation is not audited here.
+- Multi-tenant (multi-org) isolation is covered by automated tests
+  (`internal/store/tenant_isolation_test.go` and
+  `internal/api/tenant_isolation_full_test.go` across every REST route, all MCP
+  tools, and MCP resources), not by an external penetration test.

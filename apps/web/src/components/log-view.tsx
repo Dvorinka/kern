@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { cn } from "./ui";
+import { client } from "../lib/client";
 
 // Live step log viewer. Streams via SSE while the step runs; falls back to a
 // single read for finished steps. ANSI codes are stripped for display.
@@ -17,7 +18,8 @@ interface LogChunk {
 // Strip CSI, OSC (hyperlinks, clipboard writes), charset/single escapes and
 // stray C0 controls — runner logs are attacker-adjacent text, not a terminal.
 // oxlint-disable-next-line no-control-regex -- stripping ANSI escapes is the point
-const ANSI = /\x1b\[[0-9;?]*[A-Za-z]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[()][0-2]?|\x1b[=>M78DHc]|[\x00-\x08\x0b-\x1f\x7f]/g;
+const ANSI =
+	/\x1b\[[0-9;?]*[A-Za-z]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[()][0-2]?|\x1b[=>M78DHc]|[\x00-\x08\x0b-\x1f\x7f]/g;
 
 // jarvis: token scan is O(lines × one regex pass); fine to ~10k lines, beyond
 // that the viewer stays usable but highlighting costs a frame on big pastes.
@@ -43,7 +45,8 @@ function classify(raw: string): { text: string; lvl: Lvl } | null {
 		if (kind === "group") return { text, lvl: "grp" };
 		if (kind === "error") return { text, lvl: "err" };
 		if (kind === "warning" || kind === "notice") return { text, lvl: "warn" };
-		if (kind === "debug" || kind === "command") return { text, lvl: kind === "command" ? "cmd" : "dim" };
+		if (kind === "debug" || kind === "command")
+			return { text, lvl: kind === "command" ? "cmd" : "dim" };
 		return { text, lvl: "" };
 	}
 	if (RE_ERR.test(raw)) return { text: raw, lvl: "err" };
@@ -188,20 +191,22 @@ export function LogView({
 
 		const load = async () => {
 			if (!active) {
-				const res = await fetch(`/api/v1/steps/${stepId}/logs`, { credentials: "same-origin" });
+				const res = await client.GET("/steps/{stepID}/logs", {
+					params: { path: { stepID: stepId } },
+				});
 				if (cancelled) return;
-				if (res.ok) {
-					const d = await res.json();
-					setText(d.text ?? "");
-					appendText(d.text ?? "");
-					flushPending();
-					// The endpoint caps at 256 KiB — flag truncation and offer
-					// paged continuation instead of silently dropping the rest.
-					if ((d.size ?? 0) > (d.next_offset ?? 0)) {
-						setTrunc({ next: d.next_offset, size: d.size });
-					}
-				} else {
-					setErr(`log load failed (${res.status})`);
+				if (res.error !== undefined || !res.response.ok || !res.data) {
+					setErr(`log load failed (${res.response.status})`);
+					return;
+				}
+				const d = res.data;
+				setText(d.text ?? "");
+				appendText(d.text ?? "");
+				flushPending();
+				// The endpoint caps at 256 KiB — flag truncation and offer
+				// paged continuation instead of silently dropping the rest.
+				if ((d.size ?? 0) > (d.next_offset ?? 0)) {
+					setTrunc({ next: d.next_offset, size: d.size });
 				}
 				return;
 			}
@@ -287,9 +292,7 @@ export function LogView({
 		};
 		return parsed.filter(
 			(l) =>
-				!hidden(l) &&
-				(!lvl || l.lvl === lvl) &&
-				(!needle || l.text.toLowerCase().includes(needle)),
+				!hidden(l) && (!lvl || l.lvl === lvl) && (!needle || l.text.toLowerCase().includes(needle)),
 		);
 	}, [parsed, q, lvl, collapsed]);
 
@@ -366,21 +369,17 @@ export function LogView({
 	// appends the next server-side window until the log is complete.
 	const loadMore = async () => {
 		if (!trunc) return;
-		const res = await fetch(`/api/v1/steps/${stepId}/logs?offset=${trunc.next}`, {
-			credentials: "same-origin",
+		const res = await client.GET("/steps/{stepID}/logs", {
+			params: { path: { stepID: stepId }, query: { offset: trunc.next } },
 		});
-		if (!res.ok) {
-			setErr(`log load failed (${res.status})`);
+		if (res.error !== undefined || !res.response.ok || !res.data) {
+			setErr(`log load failed (${res.response.status})`);
 			return;
 		}
-		const d = await res.json();
+		const d = res.data;
 		setText((t) => t + (d.text ?? ""));
 		appendText(d.text ?? "");
-		setTrunc(
-			(d.size ?? 0) > (d.next_offset ?? 0)
-				? { next: d.next_offset, size: d.size }
-				: null,
-		);
+		setTrunc((d.size ?? 0) > (d.next_offset ?? 0) ? { next: d.next_offset, size: d.size } : null);
 	};
 
 	return (
@@ -395,63 +394,145 @@ export function LogView({
 				<span style={{ color: "#555" }}>
 					{parsed.length} lines{counts.err ? ` · ${counts.err} errors` : ""}
 				</span>
-				<span className="r" style={{ display: "flex", gap: 6, alignItems: "center", flexWrap: "wrap" }}>
-					<button className={cn("lchip", lvl === "" && "on")} onClick={() => setLvl("")}>
+				<span
+					className="r"
+					style={{ display: "flex", gap: 6, alignItems: "center", flexWrap: "wrap" }}
+				>
+					<button
+						type="button"
+						className={cn("lchip", lvl === "" && "on")}
+						aria-pressed={lvl === ""}
+						onClick={() => setLvl("")}
+					>
 						All
 					</button>
 					{counts.err > 0 && (
-						<button className={cn("lchip", lvl === "err" && "on")} onClick={() => setLvl(lvl === "err" ? "" : "err")}>
-							<i className="e-dot" />
+						<button
+							type="button"
+							className={cn("lchip", lvl === "err" && "on")}
+							aria-pressed={lvl === "err"}
+							onClick={() => setLvl(lvl === "err" ? "" : "err")}
+						>
+							<i className="e-dot" aria-hidden="true" />
 							Errors <span className="c">{counts.err}</span>
 						</button>
 					)}
 					{counts.warn > 0 && (
-						<button className={cn("lchip", lvl === "warn" && "on")} onClick={() => setLvl(lvl === "warn" ? "" : "warn")}>
-							<i className="w-dot" />
+						<button
+							type="button"
+							className={cn("lchip", lvl === "warn" && "on")}
+							aria-pressed={lvl === "warn"}
+							onClick={() => setLvl(lvl === "warn" ? "" : "warn")}
+						>
+							<i className="w-dot" aria-hidden="true" />
 							Warn <span className="c">{counts.warn}</span>
 						</button>
 					)}
 					{counts.cmd > 0 && (
-						<button className={cn("lchip", lvl === "cmd" && "on")} onClick={() => setLvl(lvl === "cmd" ? "" : "cmd")}>
-							<i className="c-dot" />
+						<button
+							type="button"
+							className={cn("lchip", lvl === "cmd" && "on")}
+							aria-pressed={lvl === "cmd"}
+							onClick={() => setLvl(lvl === "cmd" ? "" : "cmd")}
+						>
+							<i className="c-dot" aria-hidden="true" />
 							Cmds <span className="c">{counts.cmd}</span>
 						</button>
 					)}
 					<label className="lsrch">
-						<svg width="10" height="10" fill="none" stroke="currentColor" strokeWidth="2" viewBox="0 0 24 24">
+						<svg
+							width="10"
+							height="10"
+							fill="none"
+							stroke="currentColor"
+							strokeWidth="2"
+							viewBox="0 0 24 24"
+							aria-hidden="true"
+						>
 							<circle cx="11" cy="11" r="7" />
 							<path d="M21 21l-4-4" />
 						</svg>
 						<input
 							value={q}
 							onChange={(e) => setQ(e.target.value)}
-							placeholder="filter…"
+							placeholder="filter..."
 							aria-label="Filter log lines"
+							type="search"
 						/>
-						{q && <span className="n">{shown.length}</span>}
+						{q && (
+							<span className="n" aria-label={`${shown.length} matching lines`}>
+								{shown.length}
+							</span>
+						)}
 					</label>
-					<button onClick={copyAll}>{copied ? "Copied" : "Copy"}</button>
-					<button onClick={download}>Save</button>
-					<button className={cn(wrap && "on")} onClick={() => setWrap((w) => !w)}>
+					<button type="button" onClick={copyAll} title="Copy entire log">
+						{copied ? "Copied" : "Copy"}
+					</button>
+					<button type="button" onClick={download} title="Download log as file">
+						Save
+					</button>
+					<button
+						type="button"
+						className={cn(wrap && "on")}
+						aria-pressed={wrap}
+						title="Toggle line wrapping"
+						onClick={() => setWrap((w) => !w)}
+					>
 						Wrap
 					</button>
-					<button className={cn(follow && !filtering && "on")} onClick={() => setFollow((f) => !f)}>
+					<button
+						type="button"
+						className={cn(follow && !filtering && "on")}
+						aria-pressed={follow && !filtering}
+						title="Toggle auto-scroll to latest"
+						onClick={() => setFollow((f) => !f)}
+					>
 						Follow
 					</button>
 				</span>
 			</div>
 			{trunc && (
 				<div className="ltrunc" style={{ padding: "4px 10px", color: "#a80", fontSize: 12 }}>
-					log truncated — showing {trunc.next.toLocaleString()} of{" "}
-					{trunc.size.toLocaleString()} bytes{" "}
-					<button onClick={loadMore} style={{ marginLeft: 8 }}>
+					log truncated - showing {trunc.next.toLocaleString()} of {trunc.size.toLocaleString()}{" "}
+					bytes{" "}
+					<button
+						type="button"
+						onClick={loadMore}
+						style={{ marginLeft: 8 }}
+						title="Load next page of log output"
+					>
 						load more
 					</button>
 				</div>
 			)}
+			<p className="sr-only" aria-live="polite">
+				{copied
+					? "Log copied to clipboard"
+					: filtering
+						? `${shown.length} of ${parsed.length} lines shown`
+						: `Log loaded: ${parsed.length} lines${counts.err ? `, ${counts.err} errors` : ""}`}
+			</p>
 			<div
 				className={cn("log", !wrap && "raw")}
 				ref={logRef}
+				role="log"
+				aria-label={`Log output for ${header ?? "step"}`}
+				tabIndex={0}
+				onKeyDown={(e) => {
+					if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+						e.preventDefault();
+						const dir = e.key === "ArrowDown" ? 1 : -1;
+						const cur = selLine ?? (dir > 0 ? 0 : parsed.length + 1);
+						const next = Math.max(1, Math.min(parsed.length, cur + dir));
+						setSelLine(next);
+						setFollow(false);
+						requestAnimationFrame(() => {
+							logRef.current
+								?.querySelector(`#L${CSS.escape(String(next))}`)
+								?.scrollIntoView({ block: "center" });
+						});
+					}
+				}}
 				onScroll={(e) => {
 					const el = e.currentTarget;
 					const d = el.scrollHeight - el.scrollTop - el.clientHeight;
@@ -476,7 +557,13 @@ export function LogView({
 					return (
 						<div
 							id={`L${l.n}`}
-							className={cn("l", l.lvl && `l-l${l.lvl === "grp" ? "g" : l.lvl === "err" ? "e" : l.lvl === "warn" ? "w" : l.lvl === "cmd" ? "c" : "d"}`, active && l.n === parsed[parsed.length - 1]?.n && "l-lv", selLine === l.n && "l-sel")}
+							className={cn(
+								"l",
+								l.lvl &&
+									`l-l${l.lvl === "grp" ? "g" : l.lvl === "err" ? "e" : l.lvl === "warn" ? "w" : l.lvl === "cmd" ? "c" : "d"}`,
+								active && l.n === parsed[parsed.length - 1]?.n && "l-lv",
+								selLine === l.n && "l-sel",
+							)}
 							key={l.n}
 						>
 							<span
@@ -496,7 +583,8 @@ export function LogView({
 										? () =>
 												setCollapsed((s) => {
 													const n = new Set(s);
-													if (n.has(l.n)) n.delete(l.n); else n.add(l.n);
+													if (n.has(l.n)) n.delete(l.n);
+													else n.add(l.n);
 													return n;
 												})
 										: undefined
@@ -509,23 +597,33 @@ export function LogView({
 						</div>
 					);
 				})}
-				{partial && (() => {
-					const c = classify(partial);
-					if (!c) return null;
-					const n = parsed.length + 1;
-					if (filtering && !partial.toLowerCase().includes(q.trim().toLowerCase()) && q.trim()) return null;
-					return (
-						<div className={cn("l", c.lvl && `l-l${c.lvl === "grp" ? "g" : c.lvl === "err" ? "e" : c.lvl === "warn" ? "w" : c.lvl === "cmd" ? "c" : "d"}`, active && "l-lv", selLine === n && "l-sel")}>
-							<span className="lnum" onClick={() => setSelLine(selLine === n ? null : n)}>
-								{n}
-							</span>
-							<span className="lm">
-								{withHits(c.text, toks(c.text), q.trim())}
-								{active && <span className="cursor" />}
-							</span>
-						</div>
-					);
-				})()}
+				{partial &&
+					(() => {
+						const c = classify(partial);
+						if (!c) return null;
+						const n = parsed.length + 1;
+						if (filtering && !partial.toLowerCase().includes(q.trim().toLowerCase()) && q.trim())
+							return null;
+						return (
+							<div
+								className={cn(
+									"l",
+									c.lvl &&
+										`l-l${c.lvl === "grp" ? "g" : c.lvl === "err" ? "e" : c.lvl === "warn" ? "w" : c.lvl === "cmd" ? "c" : "d"}`,
+									active && "l-lv",
+									selLine === n && "l-sel",
+								)}
+							>
+								<span className="lnum" onClick={() => setSelLine(selLine === n ? null : n)}>
+									{n}
+								</span>
+								<span className="lm">
+									{withHits(c.text, toks(c.text), q.trim())}
+									{active && <span className="cursor" />}
+								</span>
+							</div>
+						);
+					})()}
 				{err && (
 					<div className="l">
 						<span className="lnum">!</span>
@@ -536,7 +634,9 @@ export function LogView({
 				)}
 				{away && !filtering && (
 					<button
+						type="button"
 						className="jump"
+						title="Scroll to latest log output"
 						onClick={() => {
 							setFollow(true);
 							const el = logRef.current;

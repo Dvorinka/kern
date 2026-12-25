@@ -154,6 +154,75 @@ type artifact struct {
 	ProjectSlug string     `json:"project_slug"`
 }
 
+type release struct {
+	ID          string     `json:"id"`
+	OrgID       string     `json:"org_id"`
+	ProjectID   string     `json:"project_id"`
+	ProjectSlug string     `json:"project_slug"`
+	Tag         string     `json:"tag"`
+	Name        string     `json:"name"`
+	SHA         string     `json:"sha"`
+	RunID       *string    `json:"run_id"`
+	RunNumber   int        `json:"run_number"`
+	Prerelease  bool       `json:"prerelease"`
+	Draft       bool       `json:"draft"`
+	Notes       string     `json:"notes"`
+	PublishedAt *time.Time `json:"published_at"`
+	CreatedAt   time.Time  `json:"created_at"`
+	UpdatedAt   time.Time  `json:"updated_at"`
+}
+
+type provenanceBuilder struct {
+	ID       string `json:"id"`
+	Name     string `json:"name"`
+	RunnerID string `json:"runner_id"`
+	Version  string `json:"version"`
+}
+
+type provenanceExternal struct {
+	Artifact          string    `json:"artifact"`
+	ArtifactSizeBytes int64     `json:"artifact_size_bytes"`
+	ArtifactCreatedAt time.Time `json:"artifact_created_at"`
+	Repo              string    `json:"repo"`
+	Ref               string    `json:"ref"`
+	SHA               string    `json:"sha"`
+	WorkflowName      string    `json:"workflow_name"`
+	WorkflowPath      string    `json:"workflow_path"`
+	RunID             string    `json:"run_id"`
+	RunNumber         int       `json:"run_number"`
+	Actor             string    `json:"actor"`
+	Event             string    `json:"event"`
+}
+
+type provenanceDoc struct {
+	Type          string `json:"_type"`
+	PredicateType string `json:"predicateType"`
+	Attestation   string `json:"attestation"`
+	Signed        bool   `json:"signed"`
+	Subject       []struct {
+		Name   string `json:"name"`
+		Digest struct {
+			SHA256 string `json:"sha256"`
+		} `json:"digest"`
+	} `json:"subject"`
+	Predicate struct {
+		BuildDefinition struct {
+			BuildType          string             `json:"buildType"`
+			ExternalParameters provenanceExternal `json:"externalParameters"`
+		} `json:"buildDefinition"`
+		RunDetails struct {
+			Builder  provenanceBuilder `json:"builder"`
+			Metadata struct {
+				InvocationID      string     `json:"invocationId"`
+				RunCreatedAt      time.Time  `json:"run_created_at"`
+				StartedOn         *time.Time `json:"startedOn"`
+				FinishedOn        *time.Time `json:"finishedOn"`
+				ArtifactCreatedAt time.Time  `json:"artifact_created_at"`
+			} `json:"metadata"`
+		} `json:"runDetails"`
+	} `json:"predicate"`
+}
+
 type cacheEntry struct {
 	ID         string     `json:"id"`
 	ProjectID  string     `json:"project_id"`

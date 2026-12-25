@@ -16,7 +16,12 @@ import { refName } from "../../lib/format";
 import type { ActiveJobSummary, Job, QueuedJob, Runner } from "../../lib/types";
 import { KindLegend, ProjectTile, Swatch, texture, useWidth } from "./marks";
 
-const OS_NAMES: Record<string, string> = { linux: "Linux", darwin: "macOS", macos: "macOS", windows: "Windows" };
+const OS_NAMES: Record<string, string> = {
+	linux: "Linux",
+	darwin: "macOS",
+	macos: "macOS",
+	windows: "Windows",
+};
 
 interface DisplaySlot {
 	key: string;
@@ -66,16 +71,23 @@ export function LiveFan({
 
 	const active = pushes.filter((p) => isFanActive(pushFanState(p)));
 	const visible = active.slice(0, 6);
-	const running = runners.reduce((n, r) => n + (r.active_jobs ?? r.active_job_list?.length ?? 0), 0);
+	const running = runners.reduce(
+		(n, r) => n + (r.active_jobs ?? r.active_job_list?.length ?? 0),
+		0,
+	);
 	const free = runners.reduce(
 		(n, r) =>
-			n + (r.status === "online" && !r.draining ? Math.max(0, (r.concurrency ?? 1) - (r.active_jobs ?? 0)) : 0),
+			n +
+			(r.status === "online" && !r.draining
+				? Math.max(0, (r.concurrency ?? 1) - (r.active_jobs ?? 0))
+				: 0),
 		0,
 	);
 	const quiet = active.length === 0 && queued.length === 0;
 
 	const selected = params.get("inspect");
-	const selectedPush = active.find((p) => p.id === selected) ?? pushes.find((p) => p.id === selected);
+	const selectedPush =
+		active.find((p) => p.id === selected) ?? pushes.find((p) => p.id === selected);
 	const selectedRunner = runners.find((r) => r.id === selected);
 	const isQueue = selected === "queue";
 	const focus = hover ?? (selectedPush || selectedRunner || isQueue ? selected : null);
@@ -95,7 +107,10 @@ export function LiveFan({
 	const nodeX = width - rightW + 9;
 	const bead = narrow ? 8 : width < 960 ? 8.5 : 10;
 	const pitch = bead * 2 + 5;
-	const maxSlots = Math.max(1, ...runners.map((r) => Math.max(1, r.concurrency ?? 1, r.active_job_list?.length ?? 0)));
+	const maxSlots = Math.max(
+		1,
+		...runners.map((r) => Math.max(1, r.concurrency ?? 1, r.active_job_list?.length ?? 0)),
+	);
 	const rack = (maxSlots - 1) * pitch + bead;
 	const rowY = (i: number, n: number) =>
 		narrow ? 76 + i * row + row / 2 : height / 2 + (i - (n - 1) / 2) * row;
@@ -112,7 +127,8 @@ export function LiveFan({
 		if (focusPush) {
 			if ((r.active_job_list ?? []).some((aj) => focusJobIds.has(aj.id))) return true;
 			if (focusJobs.some((j) => j.runner_id === r.id)) return true;
-			if (focusJobs.some((j) => j.status === "queued" && runnerMatchesLabels(r, j.runs_on))) return true;
+			if (focusJobs.some((j) => j.status === "queued" && runnerMatchesLabels(r, j.runs_on)))
+				return true;
 		}
 		return false;
 	};
@@ -172,7 +188,10 @@ export function LiveFan({
 			: `${queued.length} waiting for a runner`;
 
 	return (
-		<section className={paused ? "fan-panel paused" : quiet ? "fan-panel quiet" : "fan-panel"} aria-labelledby="fan-title">
+		<section
+			className={paused ? "fan-panel paused" : quiet ? "fan-panel quiet" : "fan-panel"}
+			aria-labelledby="fan-title"
+		>
 			<div className="fan-top">
 				<h2 id="fan-title">Fleet topology</h2>
 				<div className="fan-top-controls">
@@ -181,7 +200,11 @@ export function LiveFan({
 						{paused ? "Paused" : "Live"}
 					</span>
 					<button type="button" className="fan-play" onClick={togglePlayback}>
-						{paused ? <Play size={14} aria-hidden="true" /> : <Pause size={14} aria-hidden="true" />}
+						{paused ? (
+							<Play size={14} aria-hidden="true" />
+						) : (
+							<Pause size={14} aria-hidden="true" />
+						)}
 						{paused ? "Resume" : "Pause"}
 					</button>
 				</div>
@@ -227,7 +250,14 @@ export function LiveFan({
 									<stop offset="0.5" stopColor="#000" />
 									<stop offset="1" stopColor="#fff" />
 								</radialGradient>
-								<mask id="flowmask" maskUnits="userSpaceOnUse" x="0" y="0" width={width} height={height}>
+								<mask
+									id="flowmask"
+									maskUnits="userSpaceOnUse"
+									x="0"
+									y="0"
+									width={width}
+									height={height}
+								>
 									<rect width={width} height={height} fill="url(#pasthub)" />
 								</mask>
 							</defs>
@@ -357,7 +387,9 @@ export function LiveFan({
 								</button>
 							);
 						})}
-					{!narrow && !visible.length && <p className="fan-empty">No active pushes. {free} slots ready.</p>}
+					{!narrow && !visible.length && (
+						<p className="fan-empty">No active pushes. {free} slots ready.</p>
+					)}
 					{runners.map((r, i) => {
 						const busy = r.active_job_list ?? [];
 						const label = busy.length
@@ -425,7 +457,9 @@ export function LiveFan({
 												<b>{aj.name}</b>
 												<small>
 													{aj.project_slug} / {aj.workflow_name}
-													{aj.started_at ? ` / ${fmtSecs((now - Date.parse(aj.started_at)) / 1000)}` : ""}
+													{aj.started_at
+														? ` / ${fmtSecs((now - Date.parse(aj.started_at)) / 1000)}`
+														: ""}
 												</small>
 											</span>
 											<ArrowUpRight size={15} aria-hidden="true" />
@@ -494,7 +528,9 @@ export function LiveFan({
 							</ul>
 						)}
 						{isQueue && queued.length === 0 && (
-							<p className="fan-dock-empty">The queue is clear. New jobs appear here when waiting.</p>
+							<p className="fan-dock-empty">
+								The queue is clear. New jobs appear here when waiting.
+							</p>
 						)}
 					</>
 				) : (
@@ -502,7 +538,8 @@ export function LiveFan({
 						<KindLegend />
 						<p>Select a push or runner to inspect its jobs.</p>
 						<Link to="/runners">
-							{free} free {free === 1 ? "slot" : "slots"} <ArrowUpRight size={14} aria-hidden="true" />
+							{free} free {free === 1 ? "slot" : "slots"}{" "}
+							<ArrowUpRight size={14} aria-hidden="true" />
 						</Link>
 					</div>
 				)}

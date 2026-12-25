@@ -14,8 +14,8 @@ specification see `project.md`; for milestone status see `plan.md`.
 | Updater | `deployments/kern-updater.sh` | Compose-profile sidecar that polls `GET /update/plan` and applies signed releases (git fast-forward + rebuild). External runners self-update via `KERN_RUNNER_UPDATE=1` |
 
 The scheduler and orchestrator run in-process inside `cmd/api`. They move to a
-separate `cmd/scheduler` only when multi-instance control planes are tested; the
-store layer uses `FOR UPDATE SKIP LOCKED` claiming so a split is safe later.
+separate scheduler process only when multi-instance control planes are tested;
+the store layer uses `FOR UPDATE SKIP LOCKED` claiming so a split is safe later.
 
 ## Request flow
 
@@ -99,8 +99,8 @@ with `--network container:<job>`. That works uniformly for bridge and
 host-network jobs even when the runner itself is containerized, and avoids any
 inbound runner firewall rule. Host executor jobs are direct loopback dials.
 Previewed servers can therefore bind `127.0.0.1`; they do not need `0.0.0.0`,
-which matters because trusted docker jobs may share the runner host network
-namespace.
+which matters because legacy host-net (`KERN_RUNNER_HOST_NET=1`) trusted
+docker jobs share the runner host network namespace.
 
 The proxy strips inbound cookies/authorization and outbound `Set-Cookie`, adds
 no-referrer/nosniff/noindex headers. Application websocket upgrades are
@@ -132,11 +132,57 @@ count stays in the jobs table — the payload field only corroborates it.
 - Lease: `KERN_JOB_LEASE` (default 90s), renewed every 20s by the runner,
   including during prepare (checkout/pull) since the first implementation let
   long image pulls expire the lease mid-job.
-- Reaper: expired lease → requeue, or `completed/failure` at max attempts.
-- Concurrency groups: `PromoteQueuedRuns` serialises runs sharing a group;
-  `cancel-in-progress` is not implemented yet (see compatibility.md).
+- Placement extensions: `runners.concurrency` enables slot-aware yield
+  (`load / concurrency`), `est_seconds` enables longest-pole-first ordering
+  with a 600s FIFO starvation guard, and `not_before` provides jittered backoff
+  on transient retries. `claimJob` makes one immediate `ClaimJob` attempt, then
+  parks on Postgres `LISTEN/NOTIFY` (`kern_jobs_ready`, fanned out per org by
+  `jobWakeBus` in `internal/api/notify.go`) with a 15s fallback timer and
+  0-50ms wake jitter; enqueue, finish, requeue, drain-resume, heartbeat gate
+  clear, and run promotion paths notify on commit, and `Orchestrator.Tick`
+  wakes due `not_before` retries via `DueRetryOrgs`.
+- Tick phases: leader-gated critical DB work (15s cap), cron minting (15s cap
+  every 15s), async single-flight maintenance/retention sweeps (60s cap),
+  and async single-flight outbound notifications (20s cap), each under its own
+  context instead of one shared tick deadline. GitHub status/check posting
+  runs on a bounded async worker pool (8 concurrent workers) outside `Tick`
+  and `AdvanceRun`, with a 15s per-call HTTP context, bounded retry/backoff on
+  transient network/5xx/429 failures, and failure warnings throttled to once
+  per minute per repo and error message.
+- Reaper: expired lease -> requeue, or `completed/failure` at max attempts.
+- Concurrency groups: `PromoteQueuedRunsDetail` serialises runs sharing a
+  group, honours `cancel-in-progress`, and applies platform auto-concurrency
+  defaults unless `auto_concurrency: "off"`. Job-level concurrency and
+  `strategy.max-parallel` are enforced in the `ClaimJob` CTE (`R3.2`).
 - Cancellation: run/job cancel flips status; the runner's `cancel-check` and
   lease renewal both observe it and kill the in-flight step.
+
+## Real-time logs, remote exec, MCP, invites, and dashboard
+
+- **Live step logs:** Appended chunks publish on Postgres `LISTEN/NOTIFY`
+  (`stepLogBus` in `internal/api/notify.go`) and stream to dashboard SSE
+  clients without tight DB polling.
+- **MCP server:** `/api/v1/mcp` implements Streamable HTTP (`2025-06-18` /
+  `2025-03-26`) with `POST`/`GET`/`DELETE`, sessions (`Mcp-Session-Id`),
+  resources, prompts, tool annotations, and 28+ tools covering projects, runs,
+  diagnosis, logs, test flakes, artifacts, provenance, previews, runners,
+  remediation, deployments, secrets metadata, live exec, and scoped agent token
+  minting.
+- **Remote offload (`kern exec`) and live exec (`kern ssh`):** Content-addressed
+  workspace tarballs replace `git clone` for ad-hoc or registered workflows;
+  live exec runs `docker exec -i` inside trusted running Docker jobs via
+  heartbeat-delivered `exec_requests` rows.
+- **Contributor invites:** GitHub device-flow bound invites mint PR- or
+  project-scoped API tokens (`docs/contributor-access.md`).
+- **Workflow version trust:** `workflow_versions.trusted` isolates untrusted
+  PR and ad-hoc `kern exec` YAML from `LatestWorkflowVersion`, cron schedules,
+  and runner prime runs.
+- **Dashboard (`apps/web`):** React 19 + Vite 8 + Tailwind v4 + TanStack
+  Query SPA adopting the unified Fan console design across 15 routes.
+- **Observability:** `zap` JSON logs, Prometheus `/api/v1/metrics` (behind
+  auth), opt-in Sentry/Rustrak error reporting (`SENTRY_DSN`), and opt-in
+  OTLP/HTTP tracing (`OTEL_EXPORTER_OTLP_ENDPOINT`), plus per-job phase timing
+  (`metrics.phases`) and `kern optimize --profile` flamegraph output.
 
 ## Secrets
 
@@ -150,7 +196,10 @@ against every secret value for the run's project + org.
 
 - Users: argon2id passwords; sessions are random tokens stored SHA-256 hashed,
   carried in an HttpOnly cookie (`kern_session`, 14d). Cookie writes are origin
-  checked (CSRF). Login is rate limited in-process.
+  checked (CSRF). Generic OIDC SSO (`internal/oidc/client.go`, `R7.1`) adds
+  PKCE S256 login, JWKS rotation, verified-email linking, role mapping, and
+  optional JIT provisioning alongside local break-glass login. Multi-org
+  membership switching (`R7.2`) updates the session's active `org_id`.
 - API tokens (`kern_…`) and runner tokens (`kernr_…`): random, stored hashed.
 - Authorization has two axes. Token scopes (`read`/`write`/`admin`) constrain
   API tokens only — sessions are full-power. Org roles (`member`/`admin`/`owner`)
@@ -171,8 +220,18 @@ against every secret value for the run's project + org.
 
 PostgreSQL is the single source of truth for run/job state. Logs and artifacts
 live in the blob store (`blobs.Store` interface); steps reference them by
-`log_ref`. The filesystem driver writes under `KERN_BLOB_DIR`; an S3/MinIO
-driver belongs behind the same interface when needed.
+`log_ref`. Two drivers exist: filesystem (`KERN_BLOB_DIR`) and S3/MinIO
+(`internal/blobs/s3.go`, selected by `KERN_BLOB_S3_BUCKET`, with streaming
+multipart `Put` and optional presigned transfers). `S3.Append` writes
+immutable part objects under `<key>.parts/<seq>-<uuid>` (per-key
+serialization uses a fixed 256-shard striped lock array) and `ReadFrom`/`Open`
+merge the compacted base object with the sorted prefix listing; FinishStep and
+part/size thresholds compact the parts back into `<key>` and delete them.
+`blobs.WithContext` propagates caller deadlines and cancellation into S3
+operations. `ghcache` chunked upload sessions and chunk inventory live in
+Postgres (`gh_cache_uploads`, `gh_cache_upload_chunks`, migration `0056`) with
+immutable per-offset chunk objects in the blob store, so PATCH and commit work
+across API replicas.
 
 ## ADR-001: pgx with hand-written scans instead of sqlc
 

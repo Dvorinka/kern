@@ -11,17 +11,50 @@ import (
 
 // Config is the full control-plane configuration.
 type Config struct {
-	Env             string
-	HTTPAddr        string
-	DatabaseURL     string
-	BlobDir         string
-	SessionSecret   string
-	SecretKey       []byte
-	BootstrapEmail  string
-	BootstrapPass   string
-	BootstrapOrg    string
-	PublicBaseURL   string
-	PreviewBaseURL  string
+	Env            string
+	HTTPAddr       string
+	TLSCert        string
+	TLSKey         string
+	DatabaseURL    string
+	BlobDir        string
+	SessionSecret  string
+	SecretKey      []byte
+	BootstrapEmail string
+	BootstrapPass  string
+	BootstrapOrg   string
+	PublicBaseURL  string
+	PreviewBaseURL string
+
+	// OIDCIssuerKeyFile is a PEM RSA/P-256 private key enabling job OIDC
+	// token issuance. Empty disables the feature cleanly.
+	OIDCIssuerKeyFile string
+	// OIDCIssuerURL overrides the issuer value in discovery/JWTs. Empty uses
+	// PublicBaseURL.
+	OIDCIssuerURL string
+
+	// Generic OIDC SSO sign-in (R7.1). OIDCSSOIssuer empty disables SSO;
+	// local password login stays enabled as break-glass.
+	OIDCSSOIssuer       string
+	OIDCSSOClientID     string
+	OIDCSSOClientSecret string
+	OIDCSSORedirectURL  string
+	OIDCSSOScopes       []string
+	OIDCSSORoleClaim    string
+	OIDCSSORoleMap      map[string]string
+	OIDCSSODefaultRole  string
+	OIDCSSOJIT          bool
+
+	// AllowOrgCreate gates POST /orgs (existing org owners create a new org
+	// and become its owner). Default true; KERN_ALLOW_ORG_CREATE=false hides
+	// and refuses it for single-tenant deployments.
+	AllowOrgCreate bool
+	// OrgBlobQuotaMB caps total live artifact bytes per organization
+	// (KERN_ORG_BLOB_QUOTA_MB, 0 = unlimited).
+	OrgBlobQuotaMB int64
+	// OrgMaxRunsPerHour caps new runs per organization per rolling hour
+	// (KERN_ORG_MAX_RUNS_PER_HOUR, 0 = unlimited).
+	OrgMaxRunsPerHour int
+
 	GitHub          GitHubConfig
 	RunnerJoinToken string
 	RunnerTokenTTL  time.Duration
@@ -51,10 +84,23 @@ type Config struct {
 	// ceiling; 0 disables the server-side cap.
 	SourceMaxBytes   int64
 	WebhookRetention time.Duration
-	AuditRetention   time.Duration
-	NotifyRetention  time.Duration
-	AllowedOrigins   []string
-	DefaultImage     string
+	// WebhookIgnoredRetention drops ignored webhook_deliveries rows
+	// (KERN_WEBHOOK_IGNORED_RETENTION). 0 disables it.
+	WebhookIgnoredRetention time.Duration
+	AuditRetention          time.Duration
+	NotifyRetention         time.Duration
+	// WorkflowVersionRetention prunes unreferenced old workflow_versions rows
+	// (KERN_WORKFLOW_VERSION_RETENTION). 0 disables pruning.
+	WorkflowVersionRetention time.Duration
+	// TestResultsRetention prunes test_results rows older than this
+	// (KERN_TEST_RESULTS_RETENTION). 0 disables pruning.
+	TestResultsRetention time.Duration
+	// DeployAllowPrivate allows post-deploy health-check URLs to target
+	// private, loopback or metadata addresses (KERN_DEPLOY_ALLOW_PRIVATE).
+	// Default false keeps the notify_url-style SSRF guard active.
+	DeployAllowPrivate bool
+	AllowedOrigins     []string
+	DefaultImage       string
 	// Arm64Image substitutes DefaultImage for jobs claimed by arm64 runners
 	// (KERN_ARM64_IMAGE). Empty disables substitution.
 	Arm64Image string
@@ -97,17 +143,32 @@ type GitHubConfig struct {
 // Load reads configuration and validates the required values.
 func Load() (*Config, error) {
 	cfg := &Config{
-		Env:            env("KERN_ENV", "development"),
-		HTTPAddr:       env("KERN_HTTP_ADDR", ":8080"),
-		DatabaseURL:    env("KERN_DATABASE_URL", "postgres://kern:kern@localhost:5432/kern?sslmode=disable"),
-		BlobDir:        env("KERN_BLOB_DIR", "/var/lib/kern/blobs"),
-		SessionSecret:  env("KERN_SESSION_SECRET", ""),
-		SecretKey:      []byte(env("KERN_SECRET_KEY", "")),
-		BootstrapEmail: env("KERN_BOOTSTRAP_EMAIL", ""),
-		BootstrapPass:  env("KERN_BOOTSTRAP_PASSWORD", ""),
-		BootstrapOrg:   env("KERN_BOOTSTRAP_ORG", "kern"),
-		PublicBaseURL:  strings.TrimRight(env("KERN_PUBLIC_URL", "http://localhost:8080"), "/"),
-		PreviewBaseURL: strings.TrimRight(env("KERN_PREVIEW_URL", ""), "/"),
+		Env:                 env("KERN_ENV", "development"),
+		HTTPAddr:            env("KERN_HTTP_ADDR", ":8080"),
+		TLSCert:             env("KERN_TLS_CERT", ""),
+		TLSKey:              env("KERN_TLS_KEY", ""),
+		DatabaseURL:         env("KERN_DATABASE_URL", "postgres://kern:kern@localhost:5432/kern?sslmode=disable"),
+		BlobDir:             env("KERN_BLOB_DIR", "/var/lib/kern/blobs"),
+		SessionSecret:       env("KERN_SESSION_SECRET", ""),
+		SecretKey:           []byte(env("KERN_SECRET_KEY", "")),
+		BootstrapEmail:      env("KERN_BOOTSTRAP_EMAIL", ""),
+		BootstrapPass:       env("KERN_BOOTSTRAP_PASSWORD", ""),
+		BootstrapOrg:        env("KERN_BOOTSTRAP_ORG", "kern"),
+		PublicBaseURL:       strings.TrimRight(env("KERN_PUBLIC_URL", "http://localhost:8080"), "/"),
+		PreviewBaseURL:      strings.TrimRight(env("KERN_PREVIEW_URL", ""), "/"),
+		OIDCIssuerKeyFile:   env("KERN_OIDC_ISSUER_KEY_FILE", ""),
+		OIDCIssuerURL:       strings.TrimRight(env("KERN_OIDC_ISSUER_URL", ""), "/"),
+		OIDCSSOIssuer:       strings.TrimRight(env("KERN_OIDC_ISSUER", ""), "/"),
+		OIDCSSOClientID:     env("KERN_OIDC_CLIENT_ID", ""),
+		OIDCSSOClientSecret: env("KERN_OIDC_CLIENT_SECRET", ""),
+		OIDCSSORedirectURL:  env("KERN_OIDC_REDIRECT_URL", ""),
+		OIDCSSOScopes:       splitScopes(env("KERN_OIDC_SCOPES", "openid profile email")),
+		OIDCSSORoleClaim:    env("KERN_OIDC_ROLE_CLAIM", "groups"),
+		OIDCSSODefaultRole:  strings.ToLower(env("KERN_OIDC_DEFAULT_ROLE", "member")),
+		OIDCSSOJIT:          boolEnv("KERN_OIDC_JIT", false),
+		AllowOrgCreate:      boolEnv("KERN_ALLOW_ORG_CREATE", true),
+		OrgBlobQuotaMB:      int64Env("KERN_ORG_BLOB_QUOTA_MB", 0),
+		OrgMaxRunsPerHour:   integer("KERN_ORG_MAX_RUNS_PER_HOUR", 0),
 		GitHub: GitHubConfig{
 			AppID:         env("KERN_GITHUB_APP_ID", ""),
 			PrivateKeyPEM: strings.ReplaceAll(env("KERN_GITHUB_APP_PRIVATE_KEY", ""), `\n`, "\n"),
@@ -116,28 +177,32 @@ func Load() (*Config, error) {
 			StatusToken:   env("KERN_GITHUB_TOKEN", ""),
 			ClientID:      env("KERN_GITHUB_CLIENT_ID", ""),
 		},
-		RunnerJoinToken:      env("KERN_RUNNER_JOIN_TOKEN", "kern-runner-join"),
-		RunnerTokenTTL:       duration("KERN_RUNNER_TOKEN_TTL", 24*time.Hour),
-		SessionTTL:           duration("KERN_SESSION_TTL", 14*24*time.Hour),
-		SchedulerTick:        duration("KERN_SCHEDULER_TICK", 2*time.Second),
-		JobLease:             duration("KERN_JOB_LEASE", 90*time.Second),
-		MaxJobAttempts:       integer("KERN_MAX_JOB_ATTEMPTS", 3),
-		LogRetention:         duration("KERN_LOG_RETENTION", 30*24*time.Hour),
-		SourceRetention:      duration("KERN_SOURCE_RETENTION", 30*24*time.Hour),
-		CacheMaxAge:          duration("KERN_CACHE_MAX_AGE", 7*24*time.Hour),
-		CacheProjectMaxBytes: int64Env("KERN_CACHE_PROJECT_MAX_BYTES", 10<<30),
-		CacheMaxBytes:        int64Env("KERN_CACHE_MAX_BYTES", 10<<30),
-		BlobMinFreePercent:   integer("KERN_BLOB_MIN_FREE_PERCENT", 15),
-		SourceMaxBytes:       int64Env("KERN_SOURCE_MAX_BYTES", 100_000_000),
-		WebhookRetention:     duration("KERN_WEBHOOK_RETENTION", 30*24*time.Hour),
-		AuditRetention:       duration("KERN_AUDIT_RETENTION", 365*24*time.Hour),
-		NotifyRetention:      duration("KERN_NOTIFY_RETENTION", 30*24*time.Hour),
-		AllowedOrigins:       splitList(env("KERN_ALLOWED_ORIGINS", "http://localhost:5173,http://localhost:8081")),
-		DefaultImage:         env("KERN_DEFAULT_IMAGE", "ubuntu:24.04"),
-		Arm64Image:           env("KERN_ARM64_IMAGE", ""),
-		WebDir:               env("KERN_WEB_DIR", ""),
-		ReleaseRepo:          env("KERN_RELEASE_REPO", "Dvorinka/kern"),
-		GeoIPURL:             env("KERN_GEOIP_URL", "https://ipwho.is/{ip}"),
+		RunnerJoinToken:          env("KERN_RUNNER_JOIN_TOKEN", "kern-runner-join"),
+		RunnerTokenTTL:           duration("KERN_RUNNER_TOKEN_TTL", 24*time.Hour),
+		SessionTTL:               duration("KERN_SESSION_TTL", 14*24*time.Hour),
+		SchedulerTick:            duration("KERN_SCHEDULER_TICK", 2*time.Second),
+		JobLease:                 duration("KERN_JOB_LEASE", 90*time.Second),
+		MaxJobAttempts:           integer("KERN_MAX_JOB_ATTEMPTS", 3),
+		LogRetention:             duration("KERN_LOG_RETENTION", 30*24*time.Hour),
+		SourceRetention:          duration("KERN_SOURCE_RETENTION", 30*24*time.Hour),
+		CacheMaxAge:              duration("KERN_CACHE_MAX_AGE", 7*24*time.Hour),
+		CacheProjectMaxBytes:     int64Env("KERN_CACHE_PROJECT_MAX_BYTES", 10<<30),
+		CacheMaxBytes:            int64Env("KERN_CACHE_MAX_BYTES", 10<<30),
+		BlobMinFreePercent:       integer("KERN_BLOB_MIN_FREE_PERCENT", 15),
+		SourceMaxBytes:           int64Env("KERN_SOURCE_MAX_BYTES", 100_000_000),
+		WebhookRetention:         duration("KERN_WEBHOOK_RETENTION", 30*24*time.Hour),
+		WebhookIgnoredRetention:  duration("KERN_WEBHOOK_IGNORED_RETENTION", 72*time.Hour),
+		AuditRetention:           duration("KERN_AUDIT_RETENTION", 365*24*time.Hour),
+		NotifyRetention:          duration("KERN_NOTIFY_RETENTION", 30*24*time.Hour),
+		WorkflowVersionRetention: duration("KERN_WORKFLOW_VERSION_RETENTION", 90*24*time.Hour),
+		TestResultsRetention:     duration("KERN_TEST_RESULTS_RETENTION", 30*24*time.Hour),
+		DeployAllowPrivate:       boolEnv("KERN_DEPLOY_ALLOW_PRIVATE", false),
+		AllowedOrigins:           splitList(env("KERN_ALLOWED_ORIGINS", "http://localhost:5173,http://localhost:8081")),
+		DefaultImage:             env("KERN_DEFAULT_IMAGE", "ubuntu:24.04"),
+		Arm64Image:               env("KERN_ARM64_IMAGE", ""),
+		WebDir:                   env("KERN_WEB_DIR", ""),
+		ReleaseRepo:              env("KERN_RELEASE_REPO", "Dvorinka/kern"),
+		GeoIPURL:                 env("KERN_GEOIP_URL", "https://ipwho.is/{ip}"),
 	}
 	cfg.BlobS3.Endpoint = env("KERN_BLOB_S3_ENDPOINT", "")
 	cfg.BlobS3.Region = env("KERN_BLOB_S3_REGION", "us-east-1")
@@ -173,13 +238,91 @@ func Load() (*Config, error) {
 			return nil, fmt.Errorf("KERN_SECRET_KEY must be exactly 32 bytes (AES-256)")
 		}
 	}
+	if (cfg.TLSCert == "") != (cfg.TLSKey == "") {
+		return nil, fmt.Errorf("KERN_TLS_CERT and KERN_TLS_KEY must be set together")
+	}
+	if cfg.TLSCert != "" {
+		for key, path := range map[string]string{"KERN_TLS_CERT": cfg.TLSCert, "KERN_TLS_KEY": cfg.TLSKey} {
+			if _, err := os.Stat(path); err != nil {
+				return nil, fmt.Errorf("%s: %w", key, err)
+			}
+		}
+	}
+	if cfg.OrgBlobQuotaMB < 0 {
+		return nil, fmt.Errorf("KERN_ORG_BLOB_QUOTA_MB must be >= 0")
+	}
+	if cfg.OrgMaxRunsPerHour < 0 {
+		return nil, fmt.Errorf("KERN_ORG_MAX_RUNS_PER_HOUR must be >= 0")
+	}
 	if cfg.BootstrapEmail == "" {
 		cfg.BootstrapEmail = "admin@kern.local"
 	}
 	if cfg.BootstrapPass == "" {
 		cfg.BootstrapPass = "kern-admin-password"
 	}
+	if err := validateOIDCSSO(cfg); err != nil {
+		return nil, err
+	}
 	return cfg, nil
+}
+
+func validRole(role string) bool {
+	switch role {
+	case "owner", "admin", "member":
+		return true
+	}
+	return false
+}
+
+// validateOIDCSSO validates generic OIDC SSO settings. An empty issuer keeps
+// the feature off and skips validation; a configured issuer requires the
+// client, redirect URL, a valid default role and a valid group:role map.
+func validateOIDCSSO(cfg *Config) error {
+	if strings.TrimSpace(cfg.OIDCSSOIssuer) == "" {
+		return nil
+	}
+	if strings.TrimSpace(cfg.OIDCSSOClientID) == "" {
+		return fmt.Errorf("KERN_OIDC_CLIENT_ID is required when KERN_OIDC_ISSUER is set")
+	}
+	if strings.TrimSpace(cfg.OIDCSSORedirectURL) == "" {
+		return fmt.Errorf("KERN_OIDC_REDIRECT_URL is required when KERN_OIDC_ISSUER is set")
+	}
+	if !validRole(cfg.OIDCSSODefaultRole) {
+		return fmt.Errorf("KERN_OIDC_DEFAULT_ROLE must be owner, admin or member")
+	}
+	roleMap, err := parseRoleMap(os.Getenv("KERN_OIDC_ROLE_MAP"))
+	if err != nil {
+		return fmt.Errorf("KERN_OIDC_ROLE_MAP: %w", err)
+	}
+	cfg.OIDCSSORoleMap = roleMap
+	if strings.TrimSpace(cfg.OIDCSSORoleClaim) == "" {
+		cfg.OIDCSSORoleClaim = "groups"
+	}
+	return nil
+}
+
+func parseRoleMap(raw string) (map[string]string, error) {
+	out := map[string]string{}
+	for _, entry := range strings.Split(raw, ",") {
+		entry = strings.TrimSpace(entry)
+		if entry == "" {
+			continue
+		}
+		i := strings.LastIndex(entry, ":")
+		if i <= 0 || i == len(entry)-1 {
+			return nil, fmt.Errorf("entry %q must be group:role", entry)
+		}
+		group := strings.TrimSpace(entry[:i])
+		role := strings.ToLower(strings.TrimSpace(entry[i+1:]))
+		if group == "" {
+			return nil, fmt.Errorf("entry %q has an empty group", entry)
+		}
+		if !validRole(role) {
+			return nil, fmt.Errorf("entry %q has invalid role %q (want owner, admin or member)", entry, role)
+		}
+		out[group] = role
+	}
+	return out, nil
 }
 
 func env(key, def string) string {
@@ -207,6 +350,20 @@ func int64Env(key string, def int64) int64 {
 	return def
 }
 
+func boolEnv(key string, def bool) bool {
+	if v, ok := os.LookupEnv(key); !ok || v == "" {
+		return def
+	} else {
+		switch strings.ToLower(strings.TrimSpace(v)) {
+		case "1", "true", "yes", "on":
+			return true
+		case "0", "false", "no", "off":
+			return false
+		}
+	}
+	return def
+}
+
 func integer(key string, def int) int {
 	if v, ok := os.LookupEnv(key); ok && v != "" {
 		if n, err := strconv.Atoi(v); err == nil {
@@ -226,6 +383,24 @@ func splitList(v string) []string {
 		if p = strings.TrimSpace(p); p != "" {
 			out = append(out, p)
 		}
+	}
+	return out
+}
+
+// splitScopes accepts OIDC scope strings in the standard space-separated
+// form (also tolerating commas) and deduplicates entries in order.
+func splitScopes(v string) []string {
+	fields := strings.FieldsFunc(v, func(r rune) bool {
+		return r == ' ' || r == '\t' || r == '\n' || r == '\r' || r == ','
+	})
+	seen := map[string]bool{}
+	out := make([]string, 0, len(fields))
+	for _, f := range fields {
+		if f == "" || seen[f] {
+			continue
+		}
+		seen[f] = true
+		out = append(out, f)
 	}
 	return out
 }

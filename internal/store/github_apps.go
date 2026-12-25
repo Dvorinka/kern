@@ -79,9 +79,15 @@ func (s *Store) GitHubApps(ctx context.Context, orgID uuid.UUID) ([]GitHubApp, e
 
 // DeleteGitHubApp disconnects a registered app from an org.
 func (s *Store) DeleteGitHubApp(ctx context.Context, orgID, id uuid.UUID) error {
-	_, err := s.pool.Exec(ctx,
+	tag, err := s.pool.Exec(ctx,
 		`DELETE FROM github_apps WHERE id = $1 AND org_id = $2`, id, orgID)
-	return err
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrNotFound
+	}
+	return nil
 }
 
 // AllGitHubApps lists every registered app across orgs — used for webhook

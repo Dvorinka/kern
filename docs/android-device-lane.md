@@ -18,15 +18,20 @@ Attach the `android` label only to runners that satisfy all of this:
 - host executor or equivalent host access (hardware emulators and USB devices
   do not belong inside the normal job container);
 - Android SDK with `platform-tools` and `emulator`;
-- `ANDROID_HOME` or `ANDROID_SDK_ROOT` exported in the runner environment;
+- `ANDROID_HOME` or `ANDROID_SDK_ROOT` exported in the runner environment, or
+  an SDK at one of the probed roots: `/c/Android` (Git Bash view of `C:\Android`),
+  `%LOCALAPPDATA%/Android/Sdk`, `$HOME/Android/Sdk`, `/opt/android-sdk`, or
+  `/opt/kern/work/_android-sdk`;
 - hardware virtualization enabled for emulator use;
 - for automatic AVD creation, Android cmdline-tools plus the requested system
-  image installed. Pre-creating the input `avd_name` is also valid.
+  image installed. Pre-creating an AVD is also valid.
 
 The workflow checks these prerequisites and fails with the missing piece rather
-than guessing. On `hp-win11-kern`, Git Bash supplies the POSIX shell layer;
-set `ANDROID_HOME` in the runner service environment because KERN gives every
-job an isolated HOME.
+than guessing. On Windows host runners, Git Bash supplies the POSIX shell layer;
+KERN gives every job an isolated HOME, so either set `ANDROID_HOME` in the runner
+service environment or keep the SDK under one of the probed roots. Windows
+cmdline-tools batch files are invoked with `cygpath -w` and `cmd.exe //c` so Git
+Bash path conversion does not mangle the `/c` switch.
 
 ## Serialization
 
@@ -36,7 +41,9 @@ workflow takes `$GITHUB_WORKSPACE/../../_android-device.lock` (or
 the single emulator/device resource even when two projects call the lane at
 the same time. A background heartbeat keeps the owner marked alive while the job
 runs; if the heartbeat stops for one hour, the lock is treated as stale.
-Cleanup always stops the heartbeat and releases the lock.
+The heartbeat runs detached from the step's stdout/stderr so the acquire step
+can close its output pipe and return immediately. Cleanup always stops the
+heartbeat and releases the lock.
 
 Set `device_serial` to target an attached physical device or an already
 running emulator instead of cold-booting the AVD. The default is deliberately
@@ -52,8 +59,8 @@ separate `ANDROID_DEVICE_LOCK_DIR` per device.
 | `apk_path` | required | APK path in the caller workspace, or an absolute host path |
 | `package_name` | required | Android application id |
 | `activity` | empty | fully qualified activity; empty uses launcher activity |
-| `avd_name` | `kern-ci` | AVD to reuse or create |
-| `system_image` | `system-images;android-35;google_apis;x86_64` | image for AVD creation |
+| `avd_name` | empty | AVD to reuse or create; empty reuses the first existing AVD, else creates `kern-ci` |
+| `system_image` | `system-images;android-35;google_apis;x86_64` | image for AVD creation; the device profile is probed from `avdmanager list device -c` instead of hardcoding `pixel_6` |
 | `boot_timeout_seconds` | `180` | emulator boot timeout |
 | `verify_command` | empty | optional bash command after launch; `adb` is on `PATH` |
 | `artifact_prefix` | `android-device-verify` | artifact name |

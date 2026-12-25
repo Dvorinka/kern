@@ -7,12 +7,52 @@ intention.
 
 | Trust tier | Job container network | Meaning |
 | --- | --- | --- |
-| trusted / protected (same-repo pushes, PRs, dispatches) | `--network host` | Shares the runner host's netns. `localhost` in a step is the host's loopback; `docker run -p` inside steps publishes where the job can reach it (GitHub VM-runner parity). The job container itself cannot be `docker network connect`ed into a user network — it has no bridge interface — so DinD-style fixtures must publish on loopback and be reached via `127.0.0.1:<port>`; the container ID is in `$KERN_JOB_CONTAINER_ID` (name in `$KERN_JOB_CONTAINER`) for `docker inspect`/`exec` calls. |
-| pull_request (untrusted, same-repo PRs) | default docker bridge | No daemon socket, no host loopback. Read-only `GITHUB_TOKEN`; secrets withheld. |
+| trusted / protected (same-repo pushes, PRs, dispatches) | per-job bridge `kern-svc-<job>` (default) or `--network host` with `KERN_RUNNER_HOST_NET=1` | Default bridge mode gives each privileged docker job its own bridge network with `--add-host=host.docker.internal:host-gateway` and `/var/run/docker.sock` still mounted. `localhost` in a step is the job container's loopback; port-declaring services share that netns (`--network container:<job>`), so `localhost:<port>` works and concurrent jobs on one runner can all declare `:5432` without colliding. The daemon host is reachable as `host.docker.internal`; a step's `docker run -p` publishes on the daemon host and is reached through that name. Legacy `KERN_RUNNER_HOST_NET=1` restores `--network host` (see below). |
+| pull_request (untrusted, same-repo PRs) | default docker bridge | No daemon socket, no host loopback, no `host.docker.internal`. Read-only `GITHUB_TOKEN`; secrets withheld. |
 | fork (untrusted fork PRs) | `--network kern-ego-<job>` | Internal-only bridge plus an allowlist egress proxy. No daemon socket, no inbound reach, read-only token, no secrets. |
 
 `pull_request` runs against a fork gate / `pull_request_target` semantics
 as documented in `docs/compatibility.md`.
+
+## Privileged job networking modes
+
+Both modes apply to docker-executor `trusted`/`protected` runs only. Fork
+and `pull_request` jobs never mount the docker socket, never get
+`host.docker.internal`, and never use host networking.
+
+### Bridge mode (default, `KERN_RUNNER_HOST_NET=0`)
+
+- Each privileged docker job runs on its own `kern-svc-<job>` bridge network
+  with `--add-host=host.docker.internal:host-gateway`; the docker socket stays
+  mounted for `docker`/`buildx`/`compose` steps.
+- `localhost:<port>` inside a step is the job container's own netns.
+  Services with `ports:` join that netns with `--network container:<job>`, so
+  every concurrent slot can declare the same host service port (for example
+  `5432:5432`) without touching the runner host loopback or serializing.
+- Services without `ports:` join the same per-job bridge with
+  `--network-alias <name>`, reachable as `<servicename>:<containerport>`.
+- Host-side `host:container` remaps run a loopback forwarder container inside
+  the job netns; no `docker run -p` mapping is created on the host.
+- `hostPortLocks` is not used: services never publish on the host loopback.
+
+### Legacy host-net mode (`KERN_RUNNER_HOST_NET=1`)
+
+- Privileged docker jobs run with `--network host`, sharing the runner host's
+  netns exactly like the old VM-runner model. `localhost` in a step is the
+  host's loopback; `docker run -p` inside steps publishes where the job can
+  reach it.
+- Port-declaring services publish real `-p 127.0.0.1:<host>:<container>`
+  mappings on the host loopback; host:container remaps are applied directly by
+  that publish. Services without `ports:` share the job/host netns.
+- `hostPortLocks` serializes jobs requesting the same host-published port on
+  the same runner: a second job waits instead of failing at bind time.
+- Use this opt-out only for legacy workflows that need true host networking.
+
+Host executors (`KERN_RUNNER_EXECUTOR=host`) have no job container; their
+services publish on host loopback and still take `hostPortLocks`. The job
+container itself cannot be `docker network connect`ed into a user network on
+legacy host-net jobs - the container ID is in `$KERN_JOB_CONTAINER_ID` (name in
+`$KERN_JOB_CONTAINER`) for `docker inspect`/`exec` calls.
 
 ## Services (`jobs.<id>.services`)
 
@@ -24,24 +64,46 @@ Two access models, same as GitHub's:
 - **With `ports:`** — the service shares the job container's netns, and
   its name also maps to `127.0.0.1` in the job's `/etc/hosts` (the
   VM-runner model). `localhost:<port>` works.
+  - On default bridge-mode privileged jobs and unprivileged docker jobs that
+    netns is the job container's per-job/bridge netns, so concurrent jobs do
+    not collide on host ports.
+  - On legacy host-net privileged jobs (`KERN_RUNNER_HOST_NET=1`) and host
+    executors the netns is the host loopback; the service publishes a real
+    `-p 127.0.0.1:<host>:<container>` mapping and `hostPortLocks` serialize
+    conflicting host ports.
   - `host:container` remaps are honoured. On bridge jobs a loopback
     forwarder container (`kern-svc-<job>-<svc>-fwd-<hostport>`, built
     from the kern-egress image) binds the host port inside the shared
-    netns and splices to the container port. On host-net jobs the
-    mapping is a real `docker run -p 127.0.0.1:host:container` publish.
+    netns and splices to the container port. On legacy host-net jobs and
+    host executors the mapping is applied directly as a real `-p` publish.
   - TCP only: `/udp` remaps warn and are skipped.
-  - On host-net jobs the published ports are serialized per runner via
-    an in-process lock — a second job wanting the same port waits, it
-    does not fail.
+  - On legacy host-net jobs and host executors the published ports are
+    serialized per runner via an in-process lock - a second job wanting the
+    same port waits, it does not fail.
 
 ### Health
 
 `options:` accepts only docker `--health-*` flags
 (`--health-cmd/--health-interval/--health-timeout/--health-retries/--health-start-period`);
 anything else warns and is dropped. Steps wait for every service to
-report `healthy` (or simply `running` when no healthcheck is defined),
-bounded at 2 minutes — so `pg_isready`-style options are honoured and
-manual probe loops are unnecessary.
+report `healthy`, bounded at 2 minutes — so `pg_isready`-style options are
+honoured and manual probe loops are unnecessary. When no Docker
+`HEALTHCHECK` exists and the service declares `ports:`, the runner also
+polls active TCP connections to every declared published port (IPv4/IPv6
+loopback for host executors/legacy host-net, or the job container's bridge
+addresses for netns-shared services) and only declares readiness once all
+accept connections; the wait and dials respect context cancellation.
+
+A service that goes `unhealthy` or exits during startup retains its
+container state until cleanup and records masked `State.Health.Log`,
+`State.OOMKilled`, `State.ExitCode`, and the last 30 lines of container
+logs in the first step's log and structured diagnosis (`service_oom` for
+OOM/exit 137, `service_crashed` otherwise, marked retryable when the exit
+is a transient non-zero startup crash). A transient startup crash before
+step 1 gets one bounded recreate-and-retry; persistent crashes fail with
+the verdict and never recreate indefinitely. Service logs and captured
+details pass through the runner secret masker and server-side stored-secret
+masker.
 
 `credentials:` authenticates the service image pull via a throwaway
 `docker --config` login, deleted after pull. `volumes:` warns and is
@@ -59,9 +121,11 @@ publish these on hosts that also run jobs:
 | `55432` | control-plane postgres, operator access only (`psql -h 127.0.0.1 -p 55432`). The api reaches postgres internally; `:5432` is deliberately left free so job services can have it |
 
 Everything else on the host's loopback/interface space is fair game for
-`ports:` publishes on host-net jobs; orchestrated conflicts between
-kern-managed jobs are serialized by the runner's port lock, and
-non-kern containers squatting a port are an operator concern.
+`ports:` publishes on legacy host-net jobs (`KERN_RUNNER_HOST_NET=1`) and
+host-executor services; orchestrated conflicts between kern-managed jobs are
+serialized by the runner's port lock, and non-kern containers squatting a port
+are an operator concern. Default bridge-mode privileged jobs and unprivileged
+bridge jobs keep their services inside per-job netns and never publish there.
 
 ## Claim ordering
 
@@ -89,6 +153,19 @@ An explicit `KERN_JOB_*` value in `env:` wins over the block. Limits only
 apply on trusted tiers (trusted/protected runs); a fork pull_request job
 declaring `resources:` keeps the runner defaults. GitHub ignores the key.
 
+An automatic `oom` retry records `mem_boost_factor` (1.5x, capped at 2x and
+at the runner's reported memory ceiling) on the job row, keeps the last-host
+anti-affinity, and `ClaimJob` prefers eligible peers with more free RAM
+(`memory_bytes - mem_used_bytes`). The runner clamps the boosted `--memory`
+to `KERN_RUNNER_MEM_LIMIT_BYTES` (or host total RAM when unset), ignores the
+factor for untrusted `fork`/`pull_request` runs, and skips the warm pool for
+boosted jobs. After any non-zero Docker step exit the runner also checks
+`docker inspect .State.OOMKilled` and the container cgroup's `oom_kill`
+counter so a swallowed SIGKILL still yields an `oom` diagnosis. A loopback
+`ERR_CONNECTION_REFUSED`/`ECONNREFUSED` (`localhost`, `127.0.0.1`, `::1`)
+is diagnosed as `local_connection_refused` (app server did not start, not
+retryable); only external network failures stay transient `network`.
+
 With no `KERN_JOB_DISK` on the job or runner, the disk budget defaults to
 half the free space on the work-root filesystem at job start — a runaway
 job dies on `disk_quota` instead of pushing the host to mid-write ENOSPC
@@ -103,3 +180,46 @@ uid 1000, `--cap-drop ALL`, `no-new-privileges`, `--read-only`, `/tmp` and
 `/run` as small noexec tmpfs. No docker socket — `runs.image: Dockerfile`
 builds and sock mounts are trusted-tier features. Steps run under
 `bash -eo pipefail`.
+
+## Cache-aware placement and warm standby pool
+
+`ClaimJob` uses each runner's most recent completed job per project as a soft
+placement tiebreak. `FinishJob` upserts `(runner_id, project_id, last_job_at)`
+into `runner_project_affinity`; among eligible peers at the same free-slot
+ratio, within the CPU margin and with no memory-headroom winner, the peer
+that ran the same project most recently wins the claim so its local
+`_cache/_repos` mirrors and BuildKit layers stay warm. A busy, draining or
+paused warm peer never suppresses another runner's claim.
+
+`KERN_RUNNER_WARM_POOL=N` (default `0`, off) keeps up to `N` idle containers
+of `KERN_DEFAULT_IMAGE` pre-created with `sleep infinity` for `trusted` and
+`protected` docker jobs. On borrow, the per-slot `/github/cmd`, workspace and
+work-root files are reset in place and the container joins the job's bridge
+network. Pre-warmed containers are single-use: cleanup destroys the container
+after job completion and it is never returned to the pool or reused across
+jobs. `fork` and `pull_request` runs never borrow a warm container. Jobs with
+services, per-job `KERN_JOB_MEMORY`/`KERN_JOB_CPUS` overrides,
+`KERN_RUNNER_HOST_NET=1`, host execution or a non-matching image fall back to
+a fresh container. Runner shutdown removes every idle warm container and its
+slot work directory.
+
+## Image pulls and metadata cache
+
+`KERN_RUNNER_PULL_POLICY` controls job and service image pulls:
+
+| Policy | Behaviour |
+| --- | --- |
+| `always` | Always run `docker pull` before use. |
+| `if-not-present` | Pull only when no local copy exists. |
+| `smart` (default) | Digest-pinned (`@sha256:`) refs and semver tags (`v1.2.3`, `1.2.3-alpine`) are treated as immutable and pulled only when missing; mutable tags pull when missing or when the runner's last pull is at least 15 minutes old. |
+
+Image metadata is resolved by image ID (`docker image inspect`), so a
+repushed tag invalidates it automatically. PATH, the uid-1000 home and bash
+presence are memoized in memory and in a bounded JSON cache file under the
+runner work root; only one throwaway `docker run --rm` probe runs
+per new image ID instead of one per unprivileged job. Services still log in
+with throwaway `--config` credential directories and pull/start/health-wait
+in bounded parallel phases, reporting failures in service declaration order.
+Remote action refs are cached for 10 minutes before `git ls-remote` is
+re-run, and job-setup pre-hook fetches run with bounded concurrency 4 before
+pre hooks fire in declaration order.

@@ -86,6 +86,7 @@ func RunLocalJob(ctx context.Context, cfg Config, claim *Claim, secrets, vars ma
 		}
 		exec.saveCaches()
 	}
+	exec.goStop()
 	return jobStatus, nil
 }
 

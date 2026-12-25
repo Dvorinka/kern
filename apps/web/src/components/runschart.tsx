@@ -55,6 +55,8 @@ export function runsPerDay(runs: Run[]): DayPoint[] {
 
 // The mockup's .bars — a flex row of rounded columns, today in live blue.
 // A failed segment caps the column in red; hover shows the day breakdown.
+// Bars are real buttons so keyboard users can tab through days and activate
+// with Enter/Space, matching the mouse click behavior.
 export function RunsChart({ days, version }: { days: DayPoint[]; version?: string }) {
 	const nav = useNavigate();
 	const wrapRef = useRef<HTMLDivElement>(null);
@@ -76,20 +78,23 @@ export function RunsChart({ days, version }: { days: DayPoint[]; version?: strin
 				setHover(Math.max(0, Math.min(days.length - 1, i)));
 			}}
 		>
-			<div className="bars">
+			<div className="bars" role="group" aria-label="Runs per day, last 14 days">
 				{days.map((d, i) => (
-					<i
+					<button
 						key={d.dayISO}
+						type="button"
 						className={d.today ? "tdy" : ""}
 						style={{ height: `${Math.max(2, (d.total / max) * 100)}%` }}
 						onMouseEnter={() => setHover(i)}
+						onFocus={() => setHover(i)}
+						onBlur={() => setHover(null)}
 						onClick={() => nav(`/runs?day=${encodeURIComponent(d.dayISO)}`)}
-						title={`${d.label} · ${d.total} run${d.total === 1 ? "" : "s"}${d.failed ? `, ${d.failed} failed` : ""} — click for runs`}
+						aria-label={`${d.label}: ${d.total} run${d.total === 1 ? "" : "s"}${d.failed ? `, ${d.failed} failed` : ""}. Activate to filter runs for this day.`}
 					>
 						{d.failed > 0 && (
 							<em style={{ height: `${Math.min(100, (d.failed / d.total) * 100)}%` }} />
 						)}
-					</i>
+					</button>
 				))}
 			</div>
 			<div className="bax">
@@ -100,6 +105,7 @@ export function RunsChart({ days, version }: { days: DayPoint[]; version?: strin
 			{h && (
 				<div
 					className="rc-tip"
+					role="tooltip"
 					style={{
 						left: `${Math.min(88, Math.max(8, ((hover! + 0.5) / days.length) * 100))}%`,
 					}}
@@ -114,7 +120,7 @@ export function RunsChart({ days, version }: { days: DayPoint[]; version?: strin
 					</div>
 					{h.projects.slice(0, 5).map((p) => (
 						<div className="rc-tip-row" key={p.slug}>
-							<i style={{ background: projectColor(p.slug) }} />
+							<i style={{ background: projectColor(p.slug) }} aria-hidden="true" />
 							<span className="rc-tip-slug">{p.slug}</span>
 							<span className="mono">{p.count}</span>
 						</div>

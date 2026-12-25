@@ -61,6 +61,7 @@ func TestResolveInputsRequiredMissing(t *testing.T) {
 func TestCompositeShell(t *testing.T) {
 	for name, want := range map[string]string{
 		"sh": "/bin/sh", "bash": "/bin/bash", "/bin/zsh": "/bin/zsh",
+		"pwsh": "pwsh", "python": "python", "python3": "python3", "cmd": "cmd",
 	} {
 		got, err := compositeShell(name, "/bin/bash")
 		if err != nil || got != want {
@@ -70,7 +71,7 @@ func TestCompositeShell(t *testing.T) {
 	if got, err := compositeShell("bash", "/bin/sh"); err != nil || got != "/bin/sh" {
 		t.Errorf("bash should fall back to the job shell: %q %v", got, err)
 	}
-	for _, name := range []string{"pwsh", "python", "cmd", "zsh"} {
+	for _, name := range []string{"powershell", "zsh"} {
 		if _, err := compositeShell(name, "/bin/bash"); err == nil {
 			t.Errorf("compositeShell(%q) should fail", name)
 		}

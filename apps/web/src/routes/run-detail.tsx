@@ -16,26 +16,37 @@ import {
 	Wrench,
 	X,
 } from "lucide-react";
-import { api } from "../lib/api";
-import { fmtSecs, inferJobKind, jobElapsedSeconds, jobFanState, runFanState } from "../lib/fan-adapter";
-import type { Annotation, Artifact, Deployment, Job, Preview, Run, RunDetail, Runner, Step } from "../lib/types";
+import { ADMIN_ONLY_TITLE, WRITE_ONLY_TITLE } from "../lib/access";
+import { client, unwrap } from "../lib/client";
+import {
+	fmtSecs,
+	inferJobKind,
+	jobElapsedSeconds,
+	jobFanState,
+	runFanState,
+} from "../lib/fan-adapter";
+import type { Annotation, Deployment, Job, Step } from "../lib/types";
 import { useAuth } from "../lib/auth";
 import { LogView } from "../components/log-view";
 import { FanTrace } from "../components/fan/trace";
+import { RunGantt } from "../components/gantt";
 import { KindLegend, ProjectTile, RunGlyph, StateNode, Swatch } from "../components/fan/marks";
 import { CopyButton } from "../components/fan/dialog";
+import { TestsPanel } from "../components/tests-panel";
 import { Button, Spinner, cn } from "../components/ui";
 import { bytes, duration, refName, relTime, shortSha } from "../lib/format";
 
-type ConsoleTab = "logs" | "summary" | "annotations" | "artifacts" | "details";
+type ConsoleTab = "logs" | "summary" | "annotations" | "tests" | "artifacts" | "details";
 
 export function RunDetailPage() {
 	const { id } = useParams<{ id: string }>();
+	const { canAdmin, canWrite } = useAuth();
 	const qc = useQueryClient();
 	const nav = useNavigate();
 	const [params, setParams] = useSearchParams();
 	const logRef = useRef<HTMLHeadingElement>(null);
 	const [consoleTab, setConsoleTab] = useState<ConsoleTab>("logs");
+	const [traceView, setTraceView] = useState<"trace" | "gantt">("trace");
 	const [share, setShare] = useState<number | null>(null);
 	const [focusErrorSeq, setFocusErrorSeq] = useState(0);
 	const [diagCopied, setDiagCopied] = useState(false);
@@ -52,7 +63,8 @@ export function RunDetailPage() {
 
 	const { data, isLoading } = useQuery({
 		queryKey: ["run", id],
-		queryFn: () => api.get<RunDetail>(`/runs/${id}`),
+		queryFn: async () =>
+			unwrap(await client.GET("/runs/{id}", { params: { path: { id: id ?? "" } } })),
 		refetchInterval: (q) => {
 			const s = q.state.data?.run.status;
 			return s === "completed" || s === "cancelled" ? false : 2000;
@@ -60,18 +72,20 @@ export function RunDetailPage() {
 	});
 	const { data: runnersData } = useQuery({
 		queryKey: ["runners"],
-		queryFn: () => api.get<{ runners: Runner[] }>("/runners"),
+		queryFn: async () => unwrap(await client.GET("/runners")),
 	});
 	const { data: settings } = useQuery({
 		queryKey: ["settings"],
-		queryFn: () => api.get<{ public_ci: string }>("/settings"),
+		queryFn: async () => unwrap(await client.GET("/settings")),
 		staleTime: 60_000,
 	});
 	const { data: siblingsData } = useQuery({
 		queryKey: ["runs", "siblings", data?.run.project_slug],
-		queryFn: () =>
-			api.get<{ runs: Run[] }>(
-				`/runs?project=${encodeURIComponent(data!.run.project_slug)}&limit=25`,
+		queryFn: async () =>
+			unwrap(
+				await client.GET("/runs", {
+					params: { query: { project: data!.run.project_slug, limit: 25 } },
+				}),
 			),
 		enabled: Boolean(data?.run.project_slug && data?.run.sha),
 		staleTime: 15_000,
@@ -90,16 +104,23 @@ export function RunDetailPage() {
 	void tick;
 
 	const cancel = useMutation({
-		mutationFn: () => api.post(`/runs/${id}/cancel`),
+		mutationFn: async () =>
+			unwrap(await client.POST("/runs/{id}/cancel", { params: { path: { id: id ?? "" } } })),
 		onSuccess: () => qc.invalidateQueries({ queryKey: ["run", id] }),
 	});
 	const approve = useMutation({
-		mutationFn: () => api.post(`/runs/${id}/approve`),
+		mutationFn: async () =>
+			unwrap(await client.POST("/runs/{id}/approve", { params: { path: { id: id ?? "" } } })),
 		onSuccess: () => qc.invalidateQueries({ queryKey: ["run", id] }),
 	});
 	const rerun = useMutation({
-		mutationFn: (body?: { failed?: boolean; jobs?: string[] }) =>
-			api.post<{ run: { id: string } }>(`/runs/${id}/rerun`, body),
+		mutationFn: async (body?: { failed?: boolean; jobs?: string[] }) =>
+			unwrap(
+				await client.POST("/runs/{id}/rerun", {
+					params: { path: { id: id ?? "" } },
+					...(body ? { body } : {}),
+				}),
+			),
 		onSuccess: (res, body) => {
 			qc.invalidateQueries({ queryKey: ["run", id] });
 			qc.invalidateQueries({ queryKey: ["runs"] });
@@ -115,7 +136,9 @@ export function RunDetailPage() {
 	const selectedJob: Job | undefined = useMemo(() => {
 		if (!jobs.length) return undefined;
 		if (wantJob) {
-			const hit = jobs.find((j) => j.job_key === wantJob || j.id === wantJob || j.key === wantJob || j.name === wantJob);
+			const hit = jobs.find(
+				(j) => j.job_key === wantJob || j.id === wantJob || j.key === wantJob || j.name === wantJob,
+			);
 			if (hit) return hit;
 		}
 		return (
@@ -189,7 +212,9 @@ export function RunDetailPage() {
 			} else if (e.key === "e") {
 				jumpToError();
 			} else if (e.key === "/") {
-				const filterInput = document.querySelector<HTMLInputElement>('.recorder-console input[aria-label="Filter log lines"]');
+				const filterInput = document.querySelector<HTMLInputElement>(
+					'.recorder-console input[aria-label="Filter log lines"]',
+				);
 				if (filterInput) {
 					e.preventDefault();
 					filterInput.focus();
@@ -202,7 +227,7 @@ export function RunDetailPage() {
 
 	const loadDiagnose = async () => {
 		if (!id) return "";
-		const d = await api.get(`/runs/${id}/diagnose`);
+		const d = unwrap(await client.GET("/runs/{id}/diagnose", { params: { path: { id } } }));
 		const text = JSON.stringify(d, null, 2);
 		setBundleText(text);
 		return text;
@@ -258,7 +283,9 @@ export function RunDetailPage() {
 			? runnersData?.runners.find((r) => r.id === selectedJob.runner_id)
 			: runnersData?.runners.find((r) => r.name === selectedJob?.runner_name);
 	const canRerunJob =
-		Boolean(selectedJob) && !live && (selectedJob!.status === "completed" || selectedJob!.status === "cancelled");
+		Boolean(selectedJob) &&
+		!live &&
+		(selectedJob!.status === "completed" || selectedJob!.status === "cancelled");
 	const allAnnotations = selectedStep?.annotations ?? [];
 
 	return (
@@ -302,17 +329,35 @@ export function RunDetailPage() {
 				</div>
 				<div className="acts">
 					{run.status === "awaiting_approval" && (
-						<button type="button" className="btn solid" onClick={() => approve.mutate()} disabled={approve.isPending}>
+						<button
+							type="button"
+							className="btn solid"
+							onClick={() => approve.mutate()}
+							disabled={approve.isPending || !canAdmin}
+							title={!canAdmin ? ADMIN_ONLY_TITLE : "Approve this fork-held run"}
+						>
 							Approve run
 						</button>
 					)}
 					{live && (
-						<button type="button" className="btn" onClick={() => cancel.mutate()} disabled={cancel.isPending}>
+						<button
+							type="button"
+							className="btn"
+							onClick={() => cancel.mutate()}
+							disabled={cancel.isPending || !canWrite}
+							title={!canWrite ? WRITE_ONLY_TITLE : "Cancel run"}
+						>
 							Cancel run
 						</button>
 					)}
 					{failedJob && (
-						<button type="button" className="btn" onClick={() => rerun.mutate({ failed: true })} disabled={rerun.isPending}>
+						<button
+							type="button"
+							className="btn"
+							onClick={() => rerun.mutate({ failed: true })}
+							disabled={rerun.isPending || !canWrite}
+							title={!canWrite ? WRITE_ONLY_TITLE : "Re-run failed jobs"}
+						>
 							<RotateCw size={14} aria-hidden="true" /> Re-run failed
 						</button>
 					)}
@@ -320,7 +365,8 @@ export function RunDetailPage() {
 						type="button"
 						className={failedJob ? "btn" : "btn solid"}
 						onClick={() => rerun.mutate(undefined)}
-						disabled={rerun.isPending}
+						disabled={rerun.isPending || !canWrite}
+						title={!canWrite ? WRITE_ONLY_TITLE : "Re-run every job"}
 					>
 						<RotateCw size={14} aria-hidden="true" /> Re-run all jobs
 					</button>
@@ -396,7 +442,11 @@ export function RunDetailPage() {
 								<ArrowDown size={14} aria-hidden="true" /> Jump to error
 							</button>
 							<button type="button" className="btn" onClick={() => void copyDiagnosis()}>
-								{diagCopied ? <Check size={14} aria-hidden="true" /> : <Copy size={14} aria-hidden="true" />}{" "}
+								{diagCopied ? (
+									<Check size={14} aria-hidden="true" />
+								) : (
+									<Copy size={14} aria-hidden="true" />
+								)}{" "}
 								<span aria-live="polite">{diagCopied ? "Copied" : "Copy diagnosis"}</span>
 							</button>
 						</div>
@@ -410,20 +460,58 @@ export function RunDetailPage() {
 						<div className="recorder-trace">
 							<div className="recorder-title">
 								<h2>Timeline</h2>
+								<div className="recorder-view-toggle" role="group" aria-label="Timeline view">
+									<button
+										type="button"
+										className={traceView === "trace" ? "on" : ""}
+										aria-pressed={traceView === "trace"}
+										onClick={() => setTraceView("trace")}
+									>
+										Trace
+									</button>
+									<button
+										type="button"
+										className={traceView === "gantt" ? "on" : ""}
+										aria-pressed={traceView === "gantt"}
+										onClick={() => setTraceView("gantt")}
+										title="Phase timing and critical path view"
+									>
+										Gantt
+									</button>
+								</div>
 								<KindLegend tone="stage" />
 							</div>
-							<FanTrace
-								key={run.id}
-								run={run}
-								jobs={jobs}
-								selectedJob={selectedJob}
-								runners={runnerNames}
-								pickTime={share}
-								onPick={(j, s, stepNum) => {
-									pick(j, s, stepNum);
-									setConsoleTab("logs");
-								}}
-							/>
+							{traceView === "trace" ? (
+								<FanTrace
+									key={run.id}
+									run={run}
+									jobs={jobs}
+									selectedJob={selectedJob}
+									runners={runnerNames}
+									pickTime={share}
+									onPick={(j, s, stepNum) => {
+										pick(j, s, stepNum);
+										setConsoleTab("logs");
+									}}
+								/>
+							) : (
+								<RunGantt
+									key={run.id}
+									run={run}
+									jobs={jobs}
+									runners={runnerNames}
+									showHeader={false}
+									onPickJob={(jobID) => {
+										const j = jobs.find(
+											(x) => x.id === jobID || x.job_key === jobID || x.key === jobID,
+										);
+										if (j) {
+											pick(j, null, null);
+											setConsoleTab("logs");
+										}
+									}}
+								/>
+							)}
 							<button type="button" className="recorder-jump" onClick={focusLog}>
 								Open {selectedJob.name} log <ArrowDown size={14} aria-hidden="true" />
 							</button>
@@ -502,6 +590,7 @@ export function RunDetailPage() {
 										["logs", "Logs"],
 										["summary", "Summary"],
 										["annotations", `Annotations (${allAnnotations.length})`],
+										["tests", "Tests"],
 										["artifacts", "Artifacts & Previews"],
 										["details", "Details"],
 									] as const
@@ -559,6 +648,7 @@ export function RunDetailPage() {
 									) : (
 										<p className="recorder-empty">No annotations emitted by this step.</p>
 									))}
+								{consoleTab === "tests" && <TestsPanel runId={run.id} />}
 								{consoleTab === "artifacts" && (
 									<div className="recorder-stack">
 										<RunArtifacts runId={run.id} />
@@ -620,7 +710,11 @@ export function RunDetailPage() {
 											<dd>
 												<CopyButton text={bundleText} label="Copy JSON" />
 												{!bundleText && (
-													<button type="button" className="btn ghost-stage tiny" onClick={() => void loadDiagnose()}>
+													<button
+														type="button"
+														className="btn ghost-stage tiny"
+														onClick={() => void loadDiagnose()}
+													>
 														Load bundle
 													</button>
 												)}
@@ -638,16 +732,29 @@ export function RunDetailPage() {
 }
 
 function RemediationBar({ job, step }: { job: Job; step: Step }) {
+	const { canWrite } = useAuth();
 	const qc = useQueryClient();
 	const approve = useMutation({
-		mutationFn: () => api.post(`/jobs/${job.id}/remediate`, { step: step.number }),
+		mutationFn: async () =>
+			unwrap(
+				await client.POST("/jobs/{id}/remediate", {
+					params: { path: { id: job.id } },
+					body: { step: step.number },
+				}),
+			),
 		onSuccess: () => {
 			qc.invalidateQueries({ queryKey: ["run"] });
 			qc.invalidateQueries({ queryKey: ["notifications"] });
 		},
 	});
 	const dismiss = useMutation({
-		mutationFn: () => api.post(`/jobs/${job.id}/remediate-dismiss`, { step: step.number }),
+		mutationFn: async () =>
+			unwrap(
+				await client.POST("/jobs/{id}/remediate-dismiss", {
+					params: { path: { id: job.id } },
+					body: { step: step.number },
+				}),
+			),
 		onSuccess: () => {
 			qc.invalidateQueries({ queryKey: ["run"] });
 			qc.invalidateQueries({ queryKey: ["notifications"] });
@@ -655,22 +762,42 @@ function RemediationBar({ job, step }: { job: Job; step: Step }) {
 	});
 	const rem = step.diagnosis?.remediation;
 	if (!rem) return null;
-	const pending = Boolean(step.diagnosis?.fixable && !rem.approved && !rem.applied && !rem.dismissed);
+	const pending = Boolean(
+		step.diagnosis?.fixable && !rem.approved && !rem.applied && !rem.dismissed,
+	);
 	return (
 		<div className="rem-bar">
 			{rem.fix?.length > 0 && <code>{rem.fix.join(" && ")}</code>}
 			{pending ? (
 				<div className="acts">
-					<Button size="sm" variant="primary" disabled={approve.isPending} onClick={() => approve.mutate()}>
+					<Button
+						size="sm"
+						variant="primary"
+						disabled={approve.isPending || !canWrite}
+						title={!canWrite ? WRITE_ONLY_TITLE : "Approve and retry"}
+						onClick={() => approve.mutate()}
+					>
 						<Wrench size={12} /> Approve and retry
 					</Button>
-					<Button size="sm" variant="ghost" disabled={dismiss.isPending} onClick={() => dismiss.mutate()}>
+					<Button
+						size="sm"
+						variant="ghost"
+						disabled={dismiss.isPending || !canWrite}
+						title={!canWrite ? WRITE_ONLY_TITLE : "Dismiss remediation"}
+						onClick={() => dismiss.mutate()}
+					>
 						<X size={12} /> Dismiss
 					</Button>
 				</div>
 			) : (
 				<span className="rem-state">
-					{rem.applied ? "applied" : rem.approved ? "approved" : rem.dismissed ? "dismissed" : rem.result || "proposed"}
+					{rem.applied
+						? "applied"
+						: rem.approved
+							? "approved"
+							: rem.dismissed
+								? "dismissed"
+								: rem.result || "proposed"}
 				</span>
 			)}
 		</div>
@@ -679,7 +806,11 @@ function RemediationBar({ job, step }: { job: Job; step: Step }) {
 
 function AnnotationList({ annotations }: { annotations: Annotation[] }) {
 	const color = (l: string) =>
-		l === "error" ? "var(--stage-fail)" : l === "warning" ? "var(--stage-hold)" : "var(--stage-dim)";
+		l === "error"
+			? "var(--stage-fail)"
+			: l === "warning"
+				? "var(--stage-hold)"
+				: "var(--stage-dim)";
 	return (
 		<div className="ann-list">
 			{annotations.map((a, i) => (
@@ -709,19 +840,26 @@ function JobPreviews({ job, active }: { job: Job; active: boolean }) {
 	const key = ["previews", job.id];
 	const { data, error } = useQuery({
 		queryKey: key,
-		queryFn: () => api.get<{ previews: Preview[] }>(`/jobs/${job.id}/previews`),
+		queryFn: async () =>
+			unwrap(await client.GET("/jobs/{id}/previews", { params: { path: { id: job.id } } })),
 		refetchInterval: active ? 3000 : false,
 	});
 	const create = useMutation({
-		mutationFn: (portN: number) =>
-			api.post<{ preview: Preview; url: string }>(`/jobs/${job.id}/previews`, { port: portN }),
+		mutationFn: async (portN: number) =>
+			unwrap(
+				await client.POST("/jobs/{id}/previews", {
+					params: { path: { id: job.id } },
+					body: { port: portN },
+				}),
+			),
 		onSuccess: (res) => {
 			setCreatedURL(res.url);
 			qc.invalidateQueries({ queryKey: key });
 		},
 	});
 	const revoke = useMutation({
-		mutationFn: (previewID: string) => api.del(`/previews/${previewID}`),
+		mutationFn: async (previewID: string) =>
+			unwrap(await client.DELETE("/previews/{id}", { params: { path: { id: previewID } } })),
 		onSuccess: () => qc.invalidateQueries({ queryKey: key }),
 	});
 	const visible = (data?.previews ?? []).filter((p) => p.state !== "revoked");
@@ -745,7 +883,12 @@ function JobPreviews({ job, active }: { job: Job; active: boolean }) {
 							aria-label="Preview port"
 							className="port-input"
 						/>
-						<button type="button" className="btn stage-btn" disabled={!canCreate || create.isPending} onClick={() => create.mutate(portN)}>
+						<button
+							type="button"
+							className="btn stage-btn"
+							disabled={!canCreate || create.isPending}
+							onClick={() => create.mutate(portN)}
+						>
 							<Link2 size={12} aria-hidden="true" /> Expose port
 						</button>
 					</div>
@@ -768,11 +911,22 @@ function JobPreviews({ job, active }: { job: Job; active: boolean }) {
 			) : (
 				visible.map((p) => (
 					<div key={p.id} className="preview-row">
-						<span className={cn("rpill", p.state === "live" ? "ok" : p.state === "pending" ? "warn" : "")}>{p.state}</span>
+						<span
+							className={cn(
+								"rpill",
+								p.state === "live" ? "ok" : p.state === "pending" ? "warn" : "",
+							)}
+						>
+							{p.state}
+						</span>
 						<code>port {p.port}</code>
 						<small>created {relTime(p.created_at)}</small>
 						{p.state !== "revoked" && p.state !== "ended" && (
-							<button type="button" className="btn ghost-stage tiny" onClick={() => revoke.mutate(p.id)}>
+							<button
+								type="button"
+								className="btn ghost-stage tiny"
+								onClick={() => revoke.mutate(p.id)}
+							>
 								Revoke
 							</button>
 						)}
@@ -786,7 +940,8 @@ function JobPreviews({ job, active }: { job: Job; active: boolean }) {
 function RunArtifacts({ runId }: { runId: string }) {
 	const { data } = useQuery({
 		queryKey: ["artifacts", runId],
-		queryFn: () => api.get<{ artifacts: Artifact[] }>(`/artifacts?run_id=${runId}`),
+		queryFn: async () =>
+			unwrap(await client.GET("/artifacts", { params: { query: { run_id: runId } } })),
 	});
 	const list = data?.artifacts ?? [];
 	return (
@@ -801,7 +956,11 @@ function RunArtifacts({ runId }: { runId: string }) {
 					<div key={a.id} className="preview-row">
 						<code className="truncate">{a.name}</code>
 						<small>{bytes(a.size_bytes)}</small>
-						<a href={`/api/v1/artifacts/${a.id}/download`} download className="btn ghost-stage tiny">
+						<a
+							href={`/api/v1/artifacts/${a.id}/download`}
+							download
+							className="btn ghost-stage tiny"
+						>
 							<Download size={12} aria-hidden="true" /> Download
 						</a>
 					</div>
@@ -814,7 +973,8 @@ function RunArtifacts({ runId }: { runId: string }) {
 function StepSummary({ stepId }: { stepId: string }) {
 	const { data } = useQuery({
 		queryKey: ["step-summary", stepId],
-		queryFn: () => api.get<{ text: string }>(`/steps/${stepId}/summary`),
+		queryFn: async () =>
+			unwrap(await client.GET("/steps/{stepID}/summary", { params: { path: { stepID: stepId } } })),
 	});
 	if (!data?.text) return <p className="recorder-empty">Summary is empty.</p>;
 	return (
@@ -849,7 +1009,13 @@ function ApprovalGate({
 				<h2>Deployment approval ({pending.length})</h2>
 			</div>
 			{pending.map((d) => (
-				<ApprovalRow key={d.id} d={d} email={user?.email ?? ""} role={user?.role ?? ""} onDone={onDone} />
+				<ApprovalRow
+					key={d.id}
+					d={d}
+					email={user?.email ?? ""}
+					role={user?.role ?? ""}
+					onDone={onDone}
+				/>
 			))}
 		</section>
 	);
@@ -866,13 +1032,27 @@ function ApprovalRow({
 	role: string;
 	onDone: () => void;
 }) {
+	const { canWrite } = useAuth();
 	const qc = useQueryClient();
 	const approvals = d.approvals ?? [];
 	const mine = approvals.some((a) => a.email === email);
 	const list = d.reviewer_emails ?? [];
 	const allowed = role === "owner" || role === "admin" || list.length === 0 || list.includes(email);
 	const act = useMutation({
-		mutationFn: (op: "approve" | "reject") => api.post(`/jobs/${d.job_id}/${op}`),
+		mutationFn: async (op: "approve" | "reject") => {
+			if (op === "approve") {
+				return unwrap(
+					await client.POST("/jobs/{id}/approve", {
+						params: { path: { id: d.job_id } },
+					}),
+				);
+			}
+			return unwrap(
+				await client.POST("/jobs/{id}/reject", {
+					params: { path: { id: d.job_id } },
+				}),
+			);
+		},
 		onSuccess: () => {
 			onDone();
 			qc.invalidateQueries({ queryKey: ["deployments"] });
@@ -889,10 +1069,22 @@ function ApprovalRow({
 			<div className="acts">
 				{allowed ? (
 					<>
-						<Button size="sm" variant="primary" disabled={act.isPending || mine} onClick={() => act.mutate("approve")}>
+						<Button
+							size="sm"
+							variant="primary"
+							disabled={act.isPending || mine || !canWrite}
+							title={!canWrite ? WRITE_ONLY_TITLE : "Approve deployment"}
+							onClick={() => act.mutate("approve")}
+						>
 							{mine ? "Approved" : "Approve"}
 						</Button>
-						<Button size="sm" variant="danger" disabled={act.isPending} onClick={() => act.mutate("reject")}>
+						<Button
+							size="sm"
+							variant="danger"
+							disabled={act.isPending || !canWrite}
+							title={!canWrite ? WRITE_ONLY_TITLE : "Reject deployment"}
+							onClick={() => act.mutate("reject")}
+						>
 							Reject
 						</Button>
 					</>

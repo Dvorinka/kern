@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"math/rand/v2"
 	"net/http"
 	"regexp"
 	"slices"
@@ -26,6 +27,7 @@ import (
 	"github.com/dvorinka/kern/internal/orchestrator"
 	"github.com/dvorinka/kern/internal/secrets"
 	"github.com/dvorinka/kern/internal/store"
+	"github.com/dvorinka/kern/internal/telemetry"
 	"github.com/dvorinka/kern/internal/workflows"
 )
 
@@ -207,7 +209,7 @@ func (s *Server) runnerHeartbeat(c *gin.Context) {
 		s.Store.AuditMeta(c.Request.Context(), runner.OrgID, nil, "runner.toolset_drift", runner.Name,
 			map[string]any{"missing": *body.MissingTools, "was": runner.MissingTools})
 	}
-	orgSettings, orgSettingsErr := s.Store.OrgSettings(c.Request.Context(), runner.OrgID)
+	orgSettings, orgSettingsErr := s.cachedOrgSettings(c.Request.Context(), runner.OrgID)
 	if body.DiskFreeBytes != nil && orgSettingsErr == nil {
 		s.maybeAlertRunnerDisk(c.Request.Context(), runner, *body.DiskFreeBytes, orgSettings)
 	}
@@ -215,28 +217,32 @@ func (s *Server) runnerHeartbeat(c *gin.Context) {
 		go s.resolveRunnerGeo(runner.ID, ip)
 	}
 	resp := gin.H{"ok": true, "draining": runner.Draining}
-	jobs, err := s.Store.RunnerActiveJobs(c.Request.Context(), runner.ID)
-	if err != nil {
-		c.JSON(http.StatusOK, resp)
-		return
-	}
-	if body.Deregister {
-		if len(jobs) == 0 {
-			if err := s.Store.DeleteRunner(c.Request.Context(), runner.OrgID, runner.ID); err == nil {
-				s.Store.Audit(c.Request.Context(), runner.OrgID, nil, "runner.deregister", runner.Name)
-				s.Log.Info("ephemeral runner deregistered", zap.String("runner", runner.Name))
-				c.JSON(http.StatusOK, gin.H{"ok": true, "deregistered": true})
-				return
-			}
+	optedIn := body.SelfUpdate || runner.AutoUpdate
+	canOffer := orgSettingsErr == nil && optedIn && autoUpdateEnabled(orgSettings)
+	active := body.ActiveJobs
+	if body.Deregister || canOffer {
+		jobs, err := s.Store.RunnerActiveJobs(c.Request.Context(), runner.ID)
+		if err != nil {
+			c.JSON(http.StatusOK, resp)
+			return
 		}
-		resp["deregistered"] = false
+		if body.Deregister {
+			if len(jobs) == 0 {
+				if err := s.Store.DeleteRunner(c.Request.Context(), runner.OrgID, runner.ID); err == nil {
+					s.Store.Audit(c.Request.Context(), runner.OrgID, nil, "runner.deregister", runner.Name)
+					s.Log.Info("ephemeral runner deregistered", zap.String("runner", runner.Name))
+					c.JSON(http.StatusOK, gin.H{"ok": true, "deregistered": true})
+					return
+				}
+			}
+			resp["deregistered"] = false
+		}
+		if len(jobs) > active {
+			active = len(jobs)
+		}
 	}
-	active := len(jobs)
-	if body.ActiveJobs > active {
-		active = body.ActiveJobs
-	}
-	if orgSettingsErr == nil {
-		if image, ver, bins, ok := s.offerRunnerUpdate(c.Request.Context(), runner, body.SelfUpdate || runner.AutoUpdate, active, orgSettings); ok {
+	if canOffer {
+		if image, ver, bins, ok := s.offerRunnerUpdate(c.Request.Context(), runner, optedIn, active, orgSettings); ok {
 			resp["update"] = gin.H{"version": ver, "image": image, "binaries": bins}
 		}
 	}
@@ -309,6 +315,14 @@ func diskAlertEval(free, total int64, pct float64, alerted bool) (alert, clear b
 	return false, false, freePct
 }
 
+// claimWakeFallback bounds how long a parked claim long-poll sleeps between
+// claim attempts when no kern_jobs_ready notification arrives. It also
+// covers notifications missed while the listener reconnects.
+var claimWakeFallback = 15 * time.Second
+
+// claimWakeJitter spreads a herd of runners woken by one notification.
+var claimWakeJitter = 50 * time.Millisecond
+
 // claimJob long-polls for compatible work; it returns 204 when the wait expires.
 func (s *Server) claimJob(c *gin.Context) {
 	runner, _ := currentRunner(c)
@@ -319,29 +333,126 @@ func (s *Server) claimJob(c *gin.Context) {
 	if wait > 30 {
 		wait = 30
 	}
-	deadline := time.Now().Add(time.Duration(wait) * time.Second)
-	for {
-		claimStart := time.Now()
-		claimed, err := s.Store.ClaimJob(c.Request.Context(), runner.ID, s.Cfg.JobLease)
-		if s.metrics != nil {
-			s.metrics.observeClaimQuery(time.Since(claimStart))
+	claimed, timedOut, err := s.longPollClaim(c.Request.Context(), runner.OrgID,
+		time.Duration(wait)*time.Second,
+		func(ctx context.Context) (*store.ClaimedJob, error) {
+			claimStart := time.Now()
+			claimed, err := s.Store.ClaimJob(ctx, runner.ID, s.Cfg.JobLease)
+			if s.metrics != nil {
+				s.metrics.observeClaimQuery(time.Since(claimStart))
+			}
+			return claimed, err
+		})
+	if err != nil {
+		s.internalError(c, err)
+		return
+	}
+	if claimed != nil {
+		s.respondWithClaim(c, claimed, runner)
+		return
+	}
+	s.noteQuarantinedClaimExclusion(c.Request.Context(), runner)
+	if timedOut {
+		c.Status(http.StatusNoContent)
+	}
+}
+
+// noteQuarantinedClaimExclusion records one throttled audit event when a
+// runner under min_runner_version / quarantine_dev_runners is left without
+// a claim because compliant peers own the matching work (R5.1).
+func (s *Server) noteQuarantinedClaimExclusion(ctx context.Context, runner store.Runner) {
+	raw, err := s.cachedOrgSettings(ctx, runner.OrgID)
+	if err != nil {
+		return
+	}
+	minVersion := settingsValue(raw, "min_runner_version", "")
+	quarantineDev := settingsValue(raw, "quarantine_dev_runners", "off") == "on"
+	if minVersion == "" && !quarantineDev {
+		return
+	}
+	if store.RunnerVersionCompliant(runner.Version, minVersion, quarantineDev) {
+		return
+	}
+	now := time.Now()
+	s.quarantineAuditMu.Lock()
+	if s.quarantineAudit == nil {
+		s.quarantineAudit = map[uuid.UUID]time.Time{}
+	}
+	if until, ok := s.quarantineAudit[runner.ID]; ok && now.Before(until) {
+		s.quarantineAuditMu.Unlock()
+		return
+	}
+	if len(s.quarantineAudit) >= 1024 {
+		for id, until := range s.quarantineAudit {
+			if now.After(until) {
+				delete(s.quarantineAudit, id)
+			}
 		}
+		if len(s.quarantineAudit) >= 1024 {
+			for id := range s.quarantineAudit {
+				delete(s.quarantineAudit, id)
+				break
+			}
+		}
+	}
+	s.quarantineAudit[runner.ID] = now.Add(time.Hour)
+	s.quarantineAuditMu.Unlock()
+	s.Store.AuditMeta(ctx, runner.OrgID, nil, "runner.quarantined_excluded", runner.Name, map[string]any{
+		"runner_id": runner.ID.String(), "version": runner.Version,
+		"min_runner_version": minVersion, "quarantine_dev_runners": quarantineDev,
+	})
+}
+
+// longPollClaim makes one immediate claim attempt, then parks on the org wake
+// channel until notified, the wait deadline, or the fallback timer. Returns
+// timedOut=true when the wait expired without claiming; context cancellation
+// returns (nil, false, nil).
+func (s *Server) longPollClaim(ctx context.Context, orgID uuid.UUID, wait time.Duration,
+	attempt func(context.Context) (*store.ClaimedJob, error),
+) (*store.ClaimedJob, bool, error) {
+	deadline := time.Now().Add(wait)
+	var wake <-chan struct{}
+	unsubscribe := func() {}
+	if s.jobWakeBus != nil {
+		wake, unsubscribe = s.jobWakeBus.subscribe(orgID.String())
+	}
+	defer unsubscribe()
+	for {
+		claimed, err := attempt(ctx)
 		if err != nil {
-			s.internalError(c, err)
-			return
+			return nil, false, err
 		}
 		if claimed != nil {
-			s.respondWithClaim(c, claimed, runner)
-			return
+			return claimed, false, nil
 		}
-		if time.Now().After(deadline) {
-			c.Status(http.StatusNoContent)
-			return
+		remaining := time.Until(deadline)
+		if remaining <= 0 {
+			return nil, true, nil
 		}
+		sleep := claimWakeFallback
+		if remaining < sleep {
+			sleep = remaining
+		}
+		timer := time.NewTimer(sleep)
 		select {
-		case <-c.Request.Context().Done():
-			return
-		case <-time.After(500 * time.Millisecond):
+		case <-ctx.Done():
+			timer.Stop()
+			return nil, false, nil
+		case <-wake:
+			timer.Stop()
+			if claimWakeJitter > 0 {
+				d := time.Duration(rand.Int64N(int64(claimWakeJitter)))
+				if d > 0 {
+					jitter := time.NewTimer(d)
+					select {
+					case <-ctx.Done():
+						jitter.Stop()
+						return nil, false, nil
+					case <-jitter.C:
+					}
+				}
+			}
+		case <-timer.C:
 		}
 	}
 }
@@ -374,6 +485,8 @@ func (s *Server) respondWithClaim(c *gin.Context, claimed *store.ClaimedJob, run
 	secretNames := []string{}
 	definedSecrets := map[string]bool{}
 	definedVars := map[string]bool{}
+	flakyQuarantine := false
+	quarantinedTests := []string{}
 	if project, err := s.Store.ProjectByID(c.Request.Context(), claimed.Run.ProjectID); err == nil {
 		if secretRows, err := s.Store.SecretsForProject(c.Request.Context(), project.OrgID, project.ID); err == nil {
 			for _, sec := range secretRows {
@@ -392,6 +505,17 @@ func (s *Server) respondWithClaim(c *gin.Context, claimed *store.ClaimedJob, run
 		if varRows, err := s.Store.VarsForProject(c.Request.Context(), project.ID); err == nil {
 			for _, v := range varRows {
 				definedVars[v.Name] = true
+			}
+		}
+		if secretsEligibleTrust(claimed.Run.TrustLevel) {
+			if raw, serr := s.Store.ProjectSettings(c.Request.Context(), project.ID); serr == nil &&
+				settingsValue(raw, "flaky_quarantine", "off") == "on" {
+				flakyQuarantine = true
+				if names, nerr := s.Store.QuarantinedTestNames(c.Request.Context(), project.OrgID, project.ID); nerr == nil {
+					quarantinedTests = names
+				} else if s.Log != nil {
+					s.Log.Warn("quarantine flakes lookup", zap.Error(nerr))
+				}
 			}
 		}
 	}
@@ -426,6 +550,7 @@ func (s *Server) respondWithClaim(c *gin.Context, claimed *store.ClaimedJob, run
 	remediations, _ := s.Store.ApprovedFixes(c.Request.Context(), claimed.Job.ID)
 	policy, _ := s.Store.SelfHealPolicy(c.Request.Context(), claimed.Run.ID)
 	s.scheduleJobCheck(claimed.Run, claimed.Job, "in_progress")
+	s.reportDeployment(c.Request.Context(), claimed.Job.ID)
 	// Private repos clone with a short-lived installation token minted at
 	// claim time, scoped to the clone target repo with contents:read only.
 	// GITHUB_TOKEN is a per-run token scoped to the base repo and narrowed by
@@ -473,9 +598,17 @@ func (s *Server) respondWithClaim(c *gin.Context, claimed *store.ClaimedJob, run
 		}
 	}
 	cacheToken := s.cacheJobToken(claimed.Job.ID)
+	var oidcToken string
+	if s.OIDCIssuer != nil && oidcEligible(claimed.Run.TrustLevel, claimed.Job.Permissions) {
+		oidcToken = s.oidcRequestToken(claimed.Job.ID, claimed.Job.TimeoutSeconds)
+	}
 	// The claim-time credentials are secrets for masking purposes: any
 	// later echo in logs, errors, outputs or summaries must be hidden.
-	s.claimMasks.Store(claimed.Job.ID, []string{cloneToken, githubToken, cacheToken})
+	maskValues := []string{cloneToken, githubToken, cacheToken}
+	if oidcToken != "" {
+		maskValues = append(maskValues, oidcToken)
+	}
+	s.setClaimMasks(claimed.Job.ID, maskValues...)
 	s.maskers.Delete(claimed.Job.ID) // rebuilt masker must include the tokens
 	c.JSON(http.StatusOK, gin.H{
 		"job": gin.H{
@@ -484,13 +617,20 @@ func (s *Server) respondWithClaim(c *gin.Context, claimed *store.ClaimedJob, run
 			// ACTIONS_RUNTIME_TOKEN so @actions/cache works without ever
 			// exposing the runner's broad token to job code.
 			"cache_token": cacheToken,
+			// Job-scoped OIDC request credential: steps receive it as
+			// ACTIONS_ID_TOKEN_REQUEST_TOKEN when id-token: write is granted.
+			"oidc_token":  oidcToken,
+			"permissions": claimed.Job.Permissions,
 			"name":        claimed.Job.Name, "attempt": claimed.Attempt, "image": s.jobImageFor(runner, claimed.Job.Image),
-			"env": claimed.Job.Env, "matrix": claimed.Job.Matrix, "runs_on": claimed.Job.RunsOn,
+			"mem_boost_factor": claimMemBoostFactor(claimed),
+			"env":              claimed.Job.Env, "matrix": claimed.Job.Matrix, "runs_on": claimed.Job.RunsOn,
 			"timeout_seconds": claimed.Job.TimeoutSeconds, "continue_on_error": claimed.Job.ContinueOnError,
-			"outputs_spec": claimed.Job.OutputsSpec,
-			"inputs":       claimed.Job.Inputs,
-			"services":     claimed.Job.Services,
-			"needs":        needsCtx,
+			"outputs_spec":      claimed.Job.OutputsSpec,
+			"inputs":            claimed.Job.Inputs,
+			"services":          claimed.Job.Services,
+			"needs":             needsCtx,
+			"flaky_quarantine":  flakyQuarantine,
+			"quarantined_tests": quarantinedTests,
 		},
 		"run": gin.H{
 			"id": claimed.Run.ID, "number": claimed.Run.RunNumber, "event": claimed.Run.Event,
@@ -514,6 +654,7 @@ func (s *Server) respondWithClaim(c *gin.Context, claimed *store.ClaimedJob, run
 		"lease_expires_at": claimed.LeaseExpiresAt,
 		"remediations":     remediations,
 		"self_heal":        policy,
+		"traceparent":      claimed.Traceparent,
 	})
 }
 
@@ -550,6 +691,7 @@ func missingConfigRefs(content string, definedSecrets, definedVars map[string]bo
 }
 
 func (s *Server) renewJobLease(c *gin.Context) {
+	start := time.Now()
 	job, runner, ok := s.runnerJob(c)
 	if !ok {
 		return
@@ -560,6 +702,11 @@ func (s *Server) renewJobLease(c *gin.Context) {
 		return
 	}
 	runStatus, _, _ := s.Store.RunStatus(c.Request.Context(), job.RunID)
+	if !alive && s.Log != nil {
+		s.Log.Debug("lease renewal after job transition",
+			zap.String("job", job.ID.String()), zap.String("run_status", runStatus),
+			zap.Duration("latency", time.Since(start)))
+	}
 	c.JSON(http.StatusOK, gin.H{"ok": alive, "cancelled": !alive || runStatus == "cancelled"})
 }
 
@@ -593,7 +740,7 @@ func (s *Server) appendLog(c *gin.Context) {
 	// boundary and masked once complete (#368).
 	data := s.logStreamFor(c, job, n).Write(body)
 	key := blobs.LogKey(job.RunID.String(), job.ID.String(), n)
-	size, err := s.Blobs.Append(key, data)
+	size, err := s.blobStore(c.Request.Context()).Append(key, data)
 	if err != nil {
 		s.internalError(c, err)
 		return
@@ -625,7 +772,7 @@ func (s *Server) uploadStepSummary(c *gin.Context) {
 	}
 	masker := s.maskerForJob(c, job)
 	ref := blobs.SummaryKey(job.ID.String(), n)
-	if _, _, err := s.Blobs.Put(ref, bytes.NewReader(masker.MaskBytes(body))); err != nil {
+	if _, _, err := s.blobStore(c.Request.Context()).Put(ref, bytes.NewReader(masker.MaskBytes(body))); err != nil {
 		s.internalError(c, err)
 		return
 	}
@@ -634,6 +781,49 @@ func (s *Server) uploadStepSummary(c *gin.Context) {
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{"ok": true})
+}
+
+func (s *Server) setClaimMasks(jobID uuid.UUID, values ...string) {
+	cleaned := make([]string, 0, len(values))
+	for _, v := range values {
+		if v != "" {
+			cleaned = append(cleaned, v)
+		}
+	}
+	s.claimMaskMu.Lock()
+	s.claimMasks.Store(jobID, cleaned)
+	s.claimMaskMu.Unlock()
+}
+
+// addClaimMasks appends runtime-minted credentials (for example each issued
+// OIDC JWT) to the job's mask set and updates any cached masker in place.
+func (s *Server) addClaimMasks(jobID uuid.UUID, values ...string) {
+	keep := make([]string, 0, len(values))
+	for _, v := range values {
+		if v != "" {
+			keep = append(keep, v)
+		}
+	}
+	if len(keep) == 0 {
+		return
+	}
+	s.claimMaskMu.Lock()
+	var existing []string
+	if v, ok := s.claimMasks.Load(jobID); ok {
+		existing, _ = v.([]string)
+	}
+	merged := make([]string, 0, len(existing)+len(keep))
+	merged = append(merged, existing...)
+	merged = append(merged, keep...)
+	s.claimMasks.Store(jobID, merged)
+	s.claimMaskMu.Unlock()
+	if v, ok := s.maskers.Load(jobID); ok {
+		if e, ok := v.(maskerCacheEntry); ok {
+			for _, val := range keep {
+				e.m.Add(val)
+			}
+		}
+	}
 }
 
 // maskerForJob collects every secret value that could appear in this job's
@@ -717,6 +907,7 @@ func (s *Server) flushJobLogStreams(ctx context.Context, job store.Job) {
 		s.logMasks.Delete(key)
 		if n, err := strconv.Atoi(strings.TrimPrefix(key, prefix)); err == nil {
 			s.emitLogTail(ctx, job, n, v.(*secrets.Stream))
+			s.compactStepLog(ctx, job, n)
 		}
 		return true
 	})
@@ -728,10 +919,19 @@ func (s *Server) emitLogTail(ctx context.Context, job store.Job, n int, st *secr
 		return
 	}
 	logKey := blobs.LogKey(job.RunID.String(), job.ID.String(), n)
-	if _, err := s.Blobs.Append(logKey, tail); err != nil {
+	if _, err := s.blobStore(ctx).Append(logKey, tail); err != nil {
 		return
 	}
 	_ = s.Store.AppendStepLog(ctx, job.ID, n, logKey, len(tail))
+}
+
+// compactStepLog merges any S3 part objects for a finished step log into its
+// base object. No-op on the filesystem driver.
+func (s *Server) compactStepLog(ctx context.Context, job store.Job, n int) {
+	logKey := blobs.LogKey(job.RunID.String(), job.ID.String(), n)
+	if err := blobs.Compact(ctx, s.Blobs, logKey); err != nil && s.Log != nil {
+		s.Log.Warn("compact step log", zap.String("key", logKey), zap.Error(err))
+	}
 }
 
 type finishStepRequest struct {
@@ -776,8 +976,10 @@ func (s *Server) finishStep(c *gin.Context) {
 		s.internalError(c, err)
 		return
 	}
-	// The step's log stream is done — release any masked tail it held.
+	// The step's log stream is done — release any masked tail it held, then
+	// compact any S3 log parts into the final base object.
 	s.flushLogStream(c.Request.Context(), job, n)
+	s.compactStepLog(c.Request.Context(), job, n)
 	// Refresh the per-job check so the GitHub UI narrates the step that
 	// just finished and the one now running (#331).
 	run, rerr := s.Store.Run(c.Request.Context(), job.RunID)
@@ -810,6 +1012,7 @@ type finishJobRequest struct {
 }
 
 func (s *Server) finishJob(c *gin.Context) {
+	start := time.Now()
 	job, runner, ok := s.runnerJob(c)
 	if !ok {
 		return
@@ -844,6 +1047,7 @@ func (s *Server) finishJob(c *gin.Context) {
 		// A transient requeue is the same logical job, not a terminal state.
 		// Its preview rows stay usable for the next attempt; the dying runner's
 		// tunnel connections close with its executor cleanup.
+		s.reportDeployment(c.Request.Context(), job.ID)
 		c.JSON(http.StatusOK, gin.H{"ok": true, "requeued": true})
 		return
 	}
@@ -860,6 +1064,11 @@ func (s *Server) finishJob(c *gin.Context) {
 		return
 	}
 	if !updated {
+		if s.Log != nil {
+			s.Log.Debug("finish job lease lost",
+				zap.String("job", job.ID.String()), zap.String("runner", runner.Name),
+				zap.Duration("latency", time.Since(start)))
+		}
 		fail(c, http.StatusConflict, "lease_lost", "job is no longer leased to this runner")
 		return
 	}
@@ -871,10 +1080,18 @@ func (s *Server) finishJob(c *gin.Context) {
 	// HTTP request context and run GitHub check-run upserts + run advancement
 	// asynchronously so slow GitHub calls never stall /finish or trip runner timeouts.
 	postCtx, postCancel := context.WithTimeout(context.WithoutCancel(c.Request.Context()), 60*time.Second)
+	s.reportDeployment(postCtx, job.ID)
+	if req.Conclusion == "success" && job.Environment != "" {
+		s.scheduleDeploymentHealthCheck(postCtx, job.ID)
+	}
 	job.Conclusion = req.Conclusion
 	if s.metrics != nil {
 		s.metrics.observeJobFinish(req.Conclusion, classification)
 	}
+	// Export per-phase durations to Prometheus (R4.5). Phases ride inside
+	// the metrics JSON the runner submitted; additive keys, absent on old
+	// runners or host executors that recorded none.
+	observeJobPhases(req.Metrics)
 	// A finished job's container is going away; no exec session or preview may outlive it.
 	_ = s.Store.FailExecsForJob(postCtx, job.ID, "job finished")
 	endedPreviews, _ := s.Store.EndPreviewsForJob(postCtx, job.ID)
@@ -895,12 +1112,35 @@ func (s *Server) finishJob(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"ok": true})
 }
 
+// observeJobPhases parses the phases object from a finishJob metrics payload
+// and exports each non-zero phase to the Prometheus histogram (R4.5). Invalid
+// or absent phases are silently ignored — metrics are additive and must never
+// fail the finish request.
+func observeJobPhases(metrics json.RawMessage) {
+	if len(metrics) == 0 {
+		return
+	}
+	var doc struct {
+		Phases map[string]int64 `json:"phases"`
+	}
+	if err := json.Unmarshal(metrics, &doc); err != nil {
+		return
+	}
+	for phase, ms := range doc.Phases {
+		if ms <= 0 {
+			continue
+		}
+		telemetry.ObserveJobPhase(phase, float64(ms)/1000)
+	}
+}
+
 // transientRetryKinds are diagnosis classes that flake on infrastructure
 // rather than code — a registry 429, a reset connection, a cgroup OOM, an
 // ENOSPC on the runner host. disk_full/disk_quota retry too: the requeue
 // lands on a different runner (claim anti-affinity) or on the same host
 // after its GC pass. script_failure-class results are deterministic;
-// retrying them only doubles the bill.
+// retrying them only doubles the bill. local_connection_refused (the step's
+// own app server never listened on loopback) stays out: it is an app bug.
 var transientRetryKinds = map[string]bool{
 	"network": true, "oom": true, "daemon_gone": true,
 	"disk_full": true, "disk_quota": true,
@@ -909,6 +1149,83 @@ var transientRetryKinds = map[string]bool{
 	"build_killed": true,
 	// Windows AV/search-indexer archive locks are the same class of flake.
 	"windows_file_lock": true,
+	// Service containers crashing/OOM-killed during startup are transient
+	// infra failures (bounded by max_transient_retries).
+	"service_oom": true, "service_crashed": true,
+}
+
+// claimMemBoostFactor is the memory multiplier sent to the runner in a claim
+// payload. Fork/pull_request runs never receive a boost even if a stale row
+// carries one.
+func claimMemBoostFactor(claimed *store.ClaimedJob) float64 {
+	if claimed == nil || !secretsEligibleTrust(claimed.Run.TrustLevel) {
+		return 1
+	}
+	return store.ClampMemBoostFactor(claimed.Job.MemBoostFactor)
+}
+
+// retryMemBoostFactor decides the memory multiplier recorded for an automatic
+// oom retry: a one-step 1.5x bump capped at 2x and at the runner's reported
+// memory_bytes ceiling when the job's requested memory is known. Untrusted
+// runs and fork/pull_request tiers are refused.
+func retryMemBoostFactor(job store.Job, runner store.Runner, trust string) float64 {
+	if !secretsEligibleTrust(trust) {
+		return 1
+	}
+	ceiling := float64(store.MaxMemBoostFactor)
+	if base := jobRequestedMemoryBytes(job); base > 0 && runner.MemoryBytes > 0 {
+		if runnerCap := float64(runner.MemoryBytes) / float64(base); runnerCap < ceiling {
+			ceiling = runnerCap
+		}
+	}
+	if ceiling < 1 {
+		ceiling = 1
+	}
+	requested := job.MemBoostFactor
+	if requested < store.OOMRetryMemBoostFactor {
+		requested = store.OOMRetryMemBoostFactor
+	}
+	factor := store.ClampMemBoostFactor(requested)
+	if factor > ceiling {
+		factor = ceiling
+	}
+	if factor < 1 {
+		factor = 1
+	}
+	return factor
+}
+
+// jobRequestedMemoryBytes parses the job's KERN_JOB_MEMORY override, if any.
+func jobRequestedMemoryBytes(job store.Job) int64 {
+	env, err := job.EnvMap()
+	if err != nil {
+		return 0
+	}
+	s := strings.TrimSpace(strings.ToLower(env["KERN_JOB_MEMORY"]))
+	i := 0
+	for i < len(s) && (s[i] == '.' || (s[i] >= '0' && s[i] <= '9')) {
+		i++
+	}
+	n, err := strconv.ParseFloat(s[:i], 64)
+	if err != nil {
+		return 0
+	}
+	var mult float64
+	switch strings.TrimSpace(s[i:]) {
+	case "", "b":
+		mult = 1
+	case "k", "kb", "kib":
+		mult = 1 << 10
+	case "m", "mb", "mib":
+		mult = 1 << 20
+	case "g", "gb", "gib":
+		mult = 1 << 30
+	case "t", "tb", "tib":
+		mult = 1 << 40
+	default:
+		return 0
+	}
+	return int64(n * mult)
 }
 
 // maybeRequeueTransient puts a failed job back on the queue when every
@@ -926,9 +1243,12 @@ func (s *Server) maybeRequeueTransient(c *gin.Context, job store.Job, runner sto
 		return false
 	}
 	disk := false
+	oomRetry := false
 	if len(kinds) == 0 {
-		if class := classifyJobError(jobErr); transientRetryKinds[class] {
+		class := classifyJobError(jobErr)
+		if transientRetryKinds[class] {
 			disk = class == "disk_full" || class == "disk_quota"
+			oomRetry = class == "oom"
 		} else if !looksTransientError(jobErr) {
 			return false
 		}
@@ -938,13 +1258,25 @@ func (s *Server) maybeRequeueTransient(c *gin.Context, job store.Job, runner sto
 				return false
 			}
 			disk = disk || k == "disk_full" || k == "disk_quota"
+			oomRetry = oomRetry || k == "oom"
 		}
 	}
 	reason := "transient failure (" + strings.Join(kinds, ",") + "): auto-requeued"
 	if len(kinds) == 0 {
 		reason = "transient failure: auto-requeued"
 	}
-	ok, err := s.Store.RequeueJob(c.Request.Context(), runner.ID, job.ID, reason)
+	memBoost := 1.0
+	if oomRetry {
+		if run, rerr := s.Store.Run(c.Request.Context(), job.RunID); rerr == nil {
+			memBoost = retryMemBoostFactor(job, runner, run.TrustLevel)
+		}
+	}
+	var ok bool
+	if memBoost > 1 {
+		ok, err = s.Store.RequeueJobWithMemBoost(c.Request.Context(), runner.ID, job.ID, reason, memBoost)
+	} else {
+		ok, err = s.Store.RequeueJob(c.Request.Context(), runner.ID, job.ID, reason)
+	}
 	if err != nil {
 		s.Log.Warn("transient requeue failed", zap.String("job", job.ID.String()), zap.Error(err))
 		return false
@@ -958,9 +1290,14 @@ func (s *Server) maybeRequeueTransient(c *gin.Context, job store.Job, runner sto
 			s.Store.AuditMeta(c.Request.Context(), runner.OrgID, nil, "runner.disk_requeue", runner.Name,
 				map[string]any{"job_id": job.ID.String(), "kinds": kinds, "attempt": job.Attempt})
 		}
-		log("job requeued after transient failure",
+		fields := []zap.Field{
 			zap.String("job", job.ID.String()), zap.Strings("kinds", kinds),
-			zap.String("runner", runner.Name), zap.Int("attempt", job.Attempt))
+			zap.String("runner", runner.Name), zap.Int("attempt", job.Attempt),
+		}
+		if memBoost > 1 {
+			fields = append(fields, zap.Float64("mem_boost_factor", memBoost))
+		}
+		log("job requeued after transient failure", fields...)
 		_ = s.Store.FailExecsForJob(c.Request.Context(), job.ID, "job requeued")
 	}
 	return ok
@@ -987,6 +1324,13 @@ func classifyJobError(msg string) string {
 	case strings.Contains(m, "no space left on device"), strings.Contains(m, "disk full"),
 		strings.Contains(m, "disk_quota"):
 		return "disk_full"
+	case strings.Contains(m, "service_oom"), strings.Contains(m, "oomkilled=true"):
+		return "service_oom"
+	case strings.Contains(m, "service_crashed"), strings.Contains(m, "service exited during startup"):
+		return "service_crashed"
+	case strings.Contains(m, "out of memory"), strings.Contains(m, "oomkilled"),
+		strings.Contains(m, "signal: killed"):
+		return "oom"
 	case strings.Contains(m, "docker daemon"), strings.Contains(m, "error during connect"),
 		strings.Contains(m, "docker.sock: connect:"):
 		return "daemon_gone"

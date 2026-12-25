@@ -305,7 +305,9 @@ func (s *Server) postJobCheck(ctx context.Context, run store.Run, job store.Job,
 	}
 	cl, err := s.githubClientForOrg(ctx, run.OrgID, repo)
 	if err != nil {
-		s.Log.Warn("github client", zap.String("repo", repo), zap.Error(err))
+		if s.noteGHFailure("github-client", repo, err) {
+			s.Log.Warn("github client", zap.String("repo", repo), zap.Error(err))
+		}
 		return
 	}
 	status, conclusion := jobCheck(state, job)
@@ -318,21 +320,28 @@ func (s *Server) postJobCheck(ctx context.Context, run store.Run, job store.Job,
 		text = s.checkLogExcerpt(ctx, []store.Job{job})
 	}
 	summary, title := jobCheckNarrative(ctx, s, run, job, name, status, conclusion)
-	if err := cl.UpsertCheckRun(ctx, repo, github.CheckRun{
+	detailsURL := s.runPageURL(ctx, run)
+	check := github.CheckRun{
 		Name: "kern/" + run.WorkflowName + " / " + name, HeadSHA: run.SHA,
 		Status: status, Conclusion: conclusion,
-		DetailsURL: s.runPageURL(ctx, run),
+		DetailsURL: detailsURL,
 		ExternalID: run.ID.String() + "/" + job.Key,
 		Title:      title, Summary: summary, Text: text,
 		StartedAt: job.StartedAt, CompletedAt: job.CompletedAt,
-	}); err != nil {
+	}
+	err = s.githubCall(ctx, func(callCtx context.Context) error {
+		return cl.UpsertCheckRun(callCtx, repo, check)
+	})
+	if err != nil {
 		if s.noteGHError("check", repo, run.SHA, err) {
 			s.Log.Info("job check run suppressed for 15m after GitHub 422",
 				zap.String("repo", repo), zap.String("sha", run.SHA), zap.String("job", job.Key), zap.Error(err))
 			return
 		}
-		s.Log.Warn("job check run failed",
-			zap.String("repo", repo), zap.String("job", job.Key), zap.Error(err))
+		if s.noteGHFailure("job-check", repo, err) {
+			s.Log.Warn("job check run failed",
+				zap.String("repo", repo), zap.String("job", job.Key), zap.Error(err))
+		}
 	}
 }
 
@@ -414,7 +423,7 @@ func (s *Server) checkLogExcerpt(ctx context.Context, jobs []store.Job) string {
 			if line := stepDiagnosisLine(st); line != "" {
 				b.WriteString(line + "\n\n")
 			}
-			if tail := s.logTail(st.LogRef, 4096); tail != "" {
+			if tail := s.logTail(ctx, st.LogRef, 4096); tail != "" {
 				fmt.Fprintf(&b, "```\n%s\n```\n\n", tail)
 			}
 		}
@@ -444,11 +453,11 @@ func stepDiagnosisLine(st store.Step) string {
 
 // logTail returns the last max bytes of a stored log, starting on a line
 // boundary so the excerpt does not open mid-line.
-func (s *Server) logTail(ref string, max int64) string {
+func (s *Server) logTail(ctx context.Context, ref string, max int64) string {
 	if ref == "" || s.Blobs == nil {
 		return ""
 	}
-	size, err := s.Blobs.Size(ref)
+	size, err := s.blobStore(ctx).Size(ref)
 	if err != nil || size == 0 {
 		return ""
 	}
@@ -456,7 +465,7 @@ func (s *Server) logTail(ref string, max int64) string {
 	if size > max {
 		off = size - max
 	}
-	data, _, err := s.Blobs.ReadFrom(ref, off, int(max))
+	data, _, err := s.blobStore(ctx).ReadFrom(ref, off, int(max))
 	if err != nil {
 		return ""
 	}

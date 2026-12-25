@@ -51,6 +51,10 @@ Environment only:
                             cgroup v2; replaces the loadavg gate, falls back to
                             it when PSI is unreadable, 0=off)
   KERN_RUNNER_IMAGE_MAX_AGE GC pulled job images unused this long (default 168h, 0=off)
+  KERN_RUNNER_PULL_POLICY   always | if-not-present | smart (default: digest/semver cached, 15m TTL for mutable tags)
+  KERN_RUNNER_HOST_NET=1    run privileged docker jobs on --network host (default: per-job bridge with host.docker.internal)
+  KERN_RUNNER_WARM_POOL=N   keep up to N idle containers of KERN_DEFAULT_IMAGE pre-created for trusted jobs (default 0=off; single-use, destroyed after each job)
+  KERN_DEFAULT_IMAGE        image pre-warmed when KERN_RUNNER_WARM_POOL > 0 (default ubuntu:24.04)
   KERN_RUNNER_PREPULL       comma-separated images to keep pulled (job pulls hit local cache)
   KERN_RUNNER_DISK_MIN_FREE_PCT  prune docker + pause claims when work-root fs free drops below % (default 10, 0=off)
   KERN_RUNNER_DISK_CRITICAL_FREE_PCT  escalate reclaim under critical pressure (default 5, 0=off)
@@ -363,6 +367,15 @@ func agentConfig(o options) runner.Config {
 			}
 		}
 	}
+	cfg.PullPolicy = runner.NormalizePullPolicy(os.Getenv("KERN_RUNNER_PULL_POLICY"))
+	cfg.HostNet = os.Getenv("KERN_RUNNER_HOST_NET") == "1"
+	if v := os.Getenv("KERN_RUNNER_WARM_POOL"); v != "" {
+		cfg.WarmPool, _ = strconv.Atoi(v)
+		if cfg.WarmPool < 0 {
+			cfg.WarmPool = 0
+		}
+	}
+	cfg.WarmPoolImage = os.Getenv("KERN_DEFAULT_IMAGE")
 	// Unset seeds the built-in fleet set; an explicit list replaces it;
 	// "off" disables warming entirely.
 	if v := os.Getenv("KERN_ACTIONS_PRESEED"); v == "" {
@@ -453,6 +466,16 @@ func run(o options) int {
 
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
+
+	if shutdown, err := telemetry.InitTracing(ctx, "kern-runner"); err != nil {
+		log.Error("otel init failed", zap.Error(err))
+	} else if shutdown != nil {
+		defer func() {
+			shCtx, shCancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer shCancel()
+			_ = shutdown(shCtx)
+		}()
+	}
 
 	agent := runner.New(agentConfig(o), log)
 	if o.token != "" {

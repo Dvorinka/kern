@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -23,8 +24,98 @@ import (
 
 	"github.com/dvorinka/kern/internal/blobs"
 	"github.com/dvorinka/kern/internal/store"
-	"github.com/dvorinka/kern/internal/telemetry"
+	"github.com/dvorinka/kern/internal/update"
 )
+
+// notificationDeliveryView is the operator-facing dead-letter log row. The
+// destination URL is masked server-side so webhook tokens never leave the API.
+type notificationDeliveryView struct {
+	ID            uuid.UUID  `json:"id"`
+	ProjectID     *uuid.UUID `json:"project_id"`
+	RunID         *uuid.UUID `json:"run_id"`
+	Event         string     `json:"event"`
+	TargetURL     string     `json:"target_url"`
+	Attempts      int        `json:"attempts"`
+	NextAttemptAt time.Time  `json:"next_attempt_at"`
+	LastError     string     `json:"last_error"`
+	CreatedAt     time.Time  `json:"created_at"`
+	DeliveredAt   *time.Time `json:"delivered_at"`
+	DeadAt        *time.Time `json:"dead_at"`
+}
+
+func notifyURLSegmentSensitive(seg string) bool {
+	if len(seg) >= 24 {
+		return true
+	}
+	if len(seg) < 8 {
+		return false
+	}
+	letters, digits := false, false
+	for _, r := range seg {
+		switch {
+		case r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z':
+			letters = true
+		case r >= '0' && r <= '9':
+			digits = true
+		default:
+			return false
+		}
+	}
+	return (letters && digits) || len(seg) >= 16
+}
+
+// maskNotifyTargetURL shows enough of the configured target to recognize it
+// while masking credentials, query values and token-like path segments.
+func maskNotifyTargetURL(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme == "" || u.Host == "" {
+		return "(invalid url)"
+	}
+	u.Fragment = ""
+	if u.User != nil {
+		u.User = url.UserPassword("***", "***")
+	}
+	if u.RawQuery != "" {
+		q := u.Query()
+		for k := range q {
+			q.Set(k, "***")
+		}
+		u.RawQuery = q.Encode()
+	}
+	trimmed := strings.Trim(u.Path, "/")
+	if trimmed != "" {
+		segs := strings.Split(trimmed, "/")
+		for i, seg := range segs {
+			if notifyURLSegmentSensitive(seg) {
+				segs[i] = "***"
+			}
+		}
+		u.Path = "/" + strings.Join(segs, "/")
+	}
+	return strings.ReplaceAll(u.String(), "%2A%2A%2A", "***")
+}
+
+// listNotificationDeliveries exposes the org's outbound notification queue
+// (including dead letters) for inspection; payloads are never returned.
+func (s *Server) listNotificationDeliveries(c *gin.Context) {
+	user, _ := currentUser(c)
+	rows, err := s.Store.NotifyDeliveries(c.Request.Context(), user.OrgID,
+		parseInt(c.DefaultQuery("limit", "100"), 100))
+	if err != nil {
+		s.internalError(c, err)
+		return
+	}
+	out := make([]notificationDeliveryView, 0, len(rows))
+	for _, d := range rows {
+		out = append(out, notificationDeliveryView{
+			ID: d.ID, ProjectID: d.ProjectID, RunID: d.RunID, Event: d.Event,
+			TargetURL: maskNotifyTargetURL(d.URL), Attempts: d.Attempts,
+			NextAttemptAt: d.NextAttempt, LastError: d.LastError, CreatedAt: d.CreatedAt,
+			DeliveredAt: d.DeliveredAt, DeadAt: d.DeadAt,
+		})
+	}
+	c.JSON(http.StatusOK, gin.H{"deliveries": out})
+}
 
 func (s *Server) overview(c *gin.Context) {
 	user, _ := currentUser(c)
@@ -65,102 +156,11 @@ func (s *Server) blobDisk() (free, total uint64, ok bool) {
 	return free, total, err == nil && total > 0
 }
 
-// prometheus exposes a minimal text exposition format for scraping.
+// prometheus renders Prometheus text 0.0.4 via client_golang, combining
+// process-local metrics, telemetry.Default and the org's cached DB snapshot.
 func (s *Server) prometheus(c *gin.Context) {
 	user, _ := currentUser(c)
-	ctx, cancel := contextWithTimeout(c, 3*time.Second)
-	defer cancel()
-	o, err := s.Store.Overview(ctx, user.OrgID)
-	if err != nil {
-		fail(c, http.StatusServiceUnavailable, "metrics_unavailable", "could not read metrics")
-		return
-	}
-	var b strings.Builder
-	writeMetric := func(name, help, kind string, value float64) {
-		fmt.Fprintf(&b, "# HELP %s %s\n# TYPE %s %s\n%s %g\n", name, help, name, kind, name, value)
-	}
-	writeMetric("kern_runs_total", "Total workflow runs", "counter", float64(o.RunsTotal))
-	writeMetric("kern_runs_success_total", "Successful workflow runs", "counter", float64(o.RunsSuccess))
-	writeMetric("kern_runs_failure_total", "Failed workflow runs", "counter", float64(o.RunsFailure))
-	writeMetric("kern_runs_active", "Runs currently queued or running", "gauge", float64(o.RunsActive))
-	writeMetric("kern_jobs_queued", "Jobs waiting for a runner", "gauge", float64(o.JobsQueued))
-	writeMetric("kern_jobs_running", "Jobs currently executing", "gauge", float64(o.JobsRunning))
-	writeMetric("kern_runners_online", "Runners with a recent heartbeat", "gauge", float64(o.RunnersOnline))
-	writeMetric("kern_job_queue_seconds_avg", "Average queue wait over 24h", "gauge", o.AvgQueueSeconds)
-	writeMetric("kern_job_queue_seconds_p95", "p95 queue wait over 24h", "gauge", o.P95QueueSeconds)
-	writeMetric("kern_run_seconds_avg", "Average run duration", "gauge", o.AvgRunSeconds)
-	if unmatched, err := s.Store.UnmatchedQueuedJobs(ctx, user.OrgID); err == nil {
-		writeMetric("kern_jobs_unmatched", "Queued jobs no online runner can claim", "gauge", float64(len(unmatched)))
-	}
-	if free, total, ok := s.blobDisk(); ok {
-		writeMetric("kern_blob_disk_free_bytes", "Free bytes on the blob filesystem", "gauge", float64(free))
-		writeMetric("kern_blob_disk_total_bytes", "Size of the blob filesystem", "gauge", float64(total))
-	}
-
-	// Store-backed series. A failure on an optional query degrades to the
-	// series being absent rather than failing the whole scrape.
-	if h, err := s.Store.QueueWaitHistogram(ctx, user.OrgID); err != nil {
-		s.Log.Warn("metrics: queue wait histogram", zap.Error(err))
-	} else {
-		writeDurationHistogram(&b, "kern_job_queue_wait_seconds",
-			"Job queue wait (queued to claimed), last 24h", h)
-	}
-	if h, err := s.Store.StepDurationHistogram(ctx, user.OrgID); err != nil {
-		s.Log.Warn("metrics: step duration histogram", zap.Error(err))
-	} else {
-		writeDurationHistogram(&b, "kern_step_duration_seconds",
-			"Step execution duration, last 24h", h)
-	}
-	if runners, err := s.Store.RunnerUtilization(ctx, user.OrgID); err != nil {
-		s.Log.Warn("metrics: runner utilization", zap.Error(err))
-	} else {
-		b.WriteString("# HELP kern_runner_active_jobs Jobs in progress on the runner\n" +
-			"# TYPE kern_runner_active_jobs gauge\n" +
-			"# HELP kern_runner_cpu_percent Runner host CPU utilization\n" +
-			"# TYPE kern_runner_cpu_percent gauge\n" +
-			"# HELP kern_runner_mem_used_bytes Runner host memory in use\n" +
-			"# TYPE kern_runner_mem_used_bytes gauge\n" +
-			"# HELP kern_runner_disk_free_bytes Runner host free disk bytes\n" +
-			"# TYPE kern_runner_disk_free_bytes gauge\n")
-		for _, r := range runners {
-			org, name := labelValue(r.OrgSlug), labelValue(r.Name)
-			labels := fmt.Sprintf("{org=\"%s\",runner=\"%s\"}", org, name)
-			fmt.Fprintf(&b, "kern_runner_active_jobs%s %d\n", labels, r.ActiveJobs)
-			if r.CPUPercent != nil {
-				fmt.Fprintf(&b, "kern_runner_cpu_percent%s %g\n", labels, *r.CPUPercent)
-			}
-			if r.MemUsedBytes != nil {
-				fmt.Fprintf(&b, "kern_runner_mem_used_bytes%s %d\n", labels, *r.MemUsedBytes)
-			}
-			if r.DiskFree != nil {
-				fmt.Fprintf(&b, "kern_runner_disk_free_bytes%s %d\n", labels, *r.DiskFree)
-			}
-		}
-	}
-
-	// Process-local series.
-	if s.metrics != nil {
-		lookups, finishes, claim, webhook := s.metrics.snapshot()
-		b.WriteString("# HELP kern_cache_lookups_total Cache restore lookups by result\n" +
-			"# TYPE kern_cache_lookups_total counter\n")
-		for _, result := range []string{"exact", "prefix", "miss"} {
-			fmt.Fprintf(&b, "kern_cache_lookups_total{result=\"%s\"} %d\n", result, lookups[result])
-		}
-		if len(finishes) > 0 {
-			b.WriteString("# HELP kern_jobs_finished_total Finished jobs by conclusion and failure classification\n" +
-				"# TYPE kern_jobs_finished_total counter\n")
-			for k, n := range finishes {
-				concl, class, _ := strings.Cut(k, "|")
-				fmt.Fprintf(&b, "kern_jobs_finished_total{conclusion=\"%s\",classification=\"%s\"} %d\n",
-					labelValue(concl), labelValue(class), n)
-			}
-		}
-		claim.write(&b, "kern_claim_query_seconds", "Job claim query duration")
-		webhook.write(&b, "kern_webhook_process_seconds", "Webhook delivery processing time")
-	}
-	b.WriteString(telemetry.Default.Exposition())
-	c.Header("Content-Type", "text/plain; version=0.0.4")
-	c.String(http.StatusOK, b.String())
+	s.prometheusHandler(user.OrgID).ServeHTTP(c.Writer, c.Request)
 }
 
 // githubWebhook verifies the HMAC, persists the delivery and acknowledges duplicates.
@@ -364,20 +364,26 @@ func (s *Server) getOrgSettings(c *gin.Context) {
 	var settingsMap map[string]string
 	_ = json.Unmarshal(raw, &settingsMap)
 	delete(settingsMap, "notify_secret")
+	delete(settingsMap, "agent_webhook_secret")
 	c.JSON(http.StatusOK, gin.H{
-		"settings":              settingsMap,
-		"self_heal":             settingsValue(raw, "self_heal", "off"),
-		"public_ci":             settingsValue(raw, "public_ci", "off"),
-		"auto_update":           settingsValue(raw, "auto_update", "off"),
-		"auto_concurrency":      settingsValue(raw, "auto_concurrency", "on"),
-		"runner_autostart":      settingsValue(raw, "runner_autostart", "on"),
-		"notify_url":            settingsValue(raw, "notify_url", ""),
-		"notify_secret_set":     settingsValue(raw, "notify_secret", "") != "",
-		"notify_events":         settingsValue(raw, "notify_events", ""),
-		"toolset":               settingsValue(raw, "toolset", ""),
-		"notify_format":         settingsValue(raw, "notify_format", "kern"),
-		"disk_alert_pct":        settingsValue(raw, "disk_alert_pct", "10"),
-		"max_transient_retries": settingsValue(raw, "max_transient_retries", "1"),
+		"settings":                 settingsMap,
+		"self_heal":                settingsValue(raw, "self_heal", "off"),
+		"public_ci":                settingsValue(raw, "public_ci", "off"),
+		"auto_update":              settingsValue(raw, "auto_update", "off"),
+		"auto_concurrency":         settingsValue(raw, "auto_concurrency", "on"),
+		"runner_autostart":         settingsValue(raw, "runner_autostart", "on"),
+		"notify_url":               settingsValue(raw, "notify_url", ""),
+		"notify_secret_set":        settingsValue(raw, "notify_secret", "") != "",
+		"notify_events":            settingsValue(raw, "notify_events", ""),
+		"toolset":                  settingsValue(raw, "toolset", ""),
+		"notify_format":            settingsValue(raw, "notify_format", "kern"),
+		"disk_alert_pct":           settingsValue(raw, "disk_alert_pct", "10"),
+		"max_transient_retries":    settingsValue(raw, "max_transient_retries", "1"),
+		"min_runner_version":       settingsValue(raw, "min_runner_version", ""),
+		"quarantine_dev_runners":   settingsValue(raw, "quarantine_dev_runners", "off"),
+		"agent_webhook_url":        settingsValue(raw, "agent_webhook_url", ""),
+		"agent_webhook_secret_set": settingsValue(raw, "agent_webhook_secret", "") != "",
+		"agent_auto_token":         settingsValue(raw, "agent_auto_token", "off"),
 	})
 }
 
@@ -385,6 +391,7 @@ type settingsRequest struct {
 	SelfHeal            string  `json:"self_heal"`
 	ForkGate            string  `json:"fork_gate"`
 	PrTrust             string  `json:"pr_trust"`
+	FlakyQuarantine     string  `json:"flaky_quarantine"`
 	AutoConcurrency     string  `json:"auto_concurrency"`
 	IconPath            *string `json:"icon_path"`
 	NotifyURL           *string `json:"notify_url"`
@@ -393,23 +400,32 @@ type settingsRequest struct {
 	MaxTransientRetries *string `json:"max_transient_retries"`
 	PrimeWorkflow       *string `json:"prime_workflow"`
 	PrimeAuto           string  `json:"prime_auto"`
+	OnPRClose           *string `json:"on_pr_close"`
+	AgentWebhookURL     *string `json:"agent_webhook_url"`
+	AgentWebhookSecret  *string `json:"agent_webhook_secret"`
 }
 
 // orgSettingsRequest accepts either key. A self_heal-only body, which the
 // runners page sends, must keep working.
 type orgSettingsRequest struct {
-	SelfHeal            *string `json:"self_heal"`
-	PublicCI            *string `json:"public_ci"`
-	AutoUpdate          *string `json:"auto_update"`
-	AutoConcurrency     *string `json:"auto_concurrency"`
-	RunnerAutostart     *string `json:"runner_autostart"`
-	NotifyURL           *string `json:"notify_url"`
-	NotifySecret        *string `json:"notify_secret"`
-	NotifyEvents        *string `json:"notify_events"`
-	NotifyFormat        *string `json:"notify_format"`
-	DiskAlertPct        *string `json:"disk_alert_pct"`
-	MaxTransientRetries *string `json:"max_transient_retries"`
-	Toolset             *string `json:"toolset"`
+	SelfHeal             *string `json:"self_heal"`
+	PublicCI             *string `json:"public_ci"`
+	AutoUpdate           *string `json:"auto_update"`
+	AutoConcurrency      *string `json:"auto_concurrency"`
+	RunnerAutostart      *string `json:"runner_autostart"`
+	NotifyURL            *string `json:"notify_url"`
+	NotifySecret         *string `json:"notify_secret"`
+	NotifyEvents         *string `json:"notify_events"`
+	NotifyFormat         *string `json:"notify_format"`
+	DiskAlertPct         *string `json:"disk_alert_pct"`
+	MaxTransientRetries  *string `json:"max_transient_retries"`
+	Toolset              *string `json:"toolset"`
+	MinRunnerVersion     *string `json:"min_runner_version"`
+	QuarantineDevRunners *string `json:"quarantine_dev_runners"`
+	AgentWebhookURL      *string `json:"agent_webhook_url"`
+	AgentWebhookSecret   *string `json:"agent_webhook_secret"`
+	AgentAutoToken       *string `json:"agent_auto_token"`
+	AutoConnectRepos     *string `json:"auto_connect_repos"`
 }
 
 var notifyConclusions = map[string]bool{
@@ -432,9 +448,9 @@ func validMaxTransientRetries(v string) bool {
 	return err == nil && n >= 0 && n <= 10
 }
 
-func orgSettingWrites(selfHeal, publicCI, autoUpdate, autoConcurrency, runnerAutostart, notifyURL, notifySecret, notifyEvents, notifyFormat, diskAlertPct, maxTransientRetries, toolset *string) (map[string]string, string) {
-	if selfHeal == nil && publicCI == nil && autoUpdate == nil && autoConcurrency == nil && runnerAutostart == nil && notifyURL == nil && notifySecret == nil && notifyEvents == nil && notifyFormat == nil && diskAlertPct == nil && maxTransientRetries == nil && toolset == nil {
-		return nil, "self_heal, public_ci, auto_update, auto_concurrency, runner_autostart, notify_url, notify_secret, notify_events, notify_format, disk_alert_pct, max_transient_retries or toolset is required"
+func orgSettingWrites(selfHeal, publicCI, autoUpdate, autoConcurrency, runnerAutostart, notifyURL, notifySecret, notifyEvents, notifyFormat, diskAlertPct, maxTransientRetries, toolset, minRunnerVersion, quarantineDevRunners, agentWebhookURL, agentWebhookSecret, agentAutoToken, autoConnectRepos *string) (map[string]string, string) {
+	if selfHeal == nil && publicCI == nil && autoUpdate == nil && autoConcurrency == nil && runnerAutostart == nil && notifyURL == nil && notifySecret == nil && notifyEvents == nil && notifyFormat == nil && diskAlertPct == nil && maxTransientRetries == nil && toolset == nil && minRunnerVersion == nil && quarantineDevRunners == nil && agentWebhookURL == nil && agentWebhookSecret == nil && agentAutoToken == nil && autoConnectRepos == nil {
+		return nil, "self_heal, public_ci, auto_update, auto_concurrency, runner_autostart, notify_url, notify_secret, notify_events, notify_format, disk_alert_pct, max_transient_retries, toolset, min_runner_version, quarantine_dev_runners, agent_webhook_url, agent_webhook_secret, agent_auto_token or auto_connect_repos is required"
 	}
 	out := map[string]string{}
 	if selfHeal != nil {
@@ -513,6 +529,44 @@ func orgSettingWrites(selfHeal, publicCI, autoUpdate, autoConcurrency, runnerAut
 		}
 		out["toolset"] = v
 	}
+	if minRunnerVersion != nil {
+		v := strings.TrimSpace(*minRunnerVersion)
+		if v != "" && !update.Comparable(v) {
+			return nil, "min_runner_version must be a dotted triple (e.g. v0.40.0) or empty to disable"
+		}
+		out["min_runner_version"] = v
+	}
+	if quarantineDevRunners != nil {
+		if *quarantineDevRunners != "on" && *quarantineDevRunners != "off" {
+			return nil, "quarantine_dev_runners must be on or off"
+		}
+		out["quarantine_dev_runners"] = *quarantineDevRunners
+	}
+	if agentWebhookURL != nil {
+		v := strings.TrimSpace(*agentWebhookURL)
+		if v != "" && !strings.HasPrefix(v, "https://") && !strings.HasPrefix(v, "http://") {
+			return nil, "agent_webhook_url must be an http(s) URL or empty to disable"
+		}
+		if v != "" && !notifyURLHostSafe(v) {
+			return nil, "agent_webhook_url must not target a private or loopback address"
+		}
+		out["agent_webhook_url"] = v
+	}
+	if agentWebhookSecret != nil {
+		out["agent_webhook_secret"] = *agentWebhookSecret
+	}
+	if agentAutoToken != nil {
+		if *agentAutoToken != "on" && *agentAutoToken != "off" {
+			return nil, "agent_auto_token must be on or off"
+		}
+		out["agent_auto_token"] = *agentAutoToken
+	}
+	if autoConnectRepos != nil {
+		if *autoConnectRepos != "on" && *autoConnectRepos != "off" {
+			return nil, "auto_connect_repos must be on or off"
+		}
+		out["auto_connect_repos"] = *autoConnectRepos
+	}
 	return out, ""
 }
 
@@ -553,16 +607,17 @@ func (s *Server) putOrgSettings(c *gin.Context) {
 		fail(c, http.StatusBadRequest, "invalid_body", "at least one org setting field is required")
 		return
 	}
-	writes, msg := orgSettingWrites(req.SelfHeal, req.PublicCI, req.AutoUpdate, req.AutoConcurrency, req.RunnerAutostart, req.NotifyURL, req.NotifySecret, req.NotifyEvents, req.NotifyFormat, req.DiskAlertPct, req.MaxTransientRetries, req.Toolset)
+	writes, msg := orgSettingWrites(req.SelfHeal, req.PublicCI, req.AutoUpdate, req.AutoConcurrency, req.RunnerAutostart, req.NotifyURL, req.NotifySecret, req.NotifyEvents, req.NotifyFormat, req.DiskAlertPct, req.MaxTransientRetries, req.Toolset, req.MinRunnerVersion, req.QuarantineDevRunners, req.AgentWebhookURL, req.AgentWebhookSecret, req.AgentAutoToken, req.AutoConnectRepos)
 	if msg != "" {
 		fail(c, http.StatusBadRequest, "invalid_body", msg)
 		return
 	}
+	s.invalidateOrgSettings(user.OrgID)
 	for k, v := range writes {
-		if k == "notify_secret" && v != "" {
+		if (k == "notify_secret" || k == "agent_webhook_secret") && v != "" {
 			// Encrypt at rest, bound to the org; the plaintext never
 			// touches the settings table or the API response (#368).
-			ct, nonce, err := s.Cipher.EncryptAAD(v, "notify_secret|"+user.OrgID.String())
+			ct, nonce, err := s.Cipher.EncryptAAD(v, k+"|"+user.OrgID.String())
 			if err != nil {
 				s.internalError(c, err)
 				return
@@ -577,6 +632,7 @@ func (s *Server) putOrgSettings(c *gin.Context) {
 		s.Store.Audit(c.Request.Context(), user.OrgID, &user.ID, "settings."+k, v)
 	}
 	delete(writes, "notify_secret") // never echo the credential back
+	delete(writes, "agent_webhook_secret")
 	c.JSON(http.StatusOK, writes)
 }
 
@@ -604,19 +660,23 @@ func (s *Server) getProjectSettings(c *gin.Context) {
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{
-		"settings":              raw,
-		"self_heal":             settingsValue(raw, "self_heal", "inherit"),
-		"fork_gate":             settingsValue(raw, "fork_gate", "off"),
-		"pr_trust":              settingsValue(raw, "pr_trust", "off"),
-		"auto_concurrency":      settingsValue(raw, "auto_concurrency", "inherit"),
-		"icon_path":             settingsValue(raw, "icon_path", ""),
-		"notify_url":            settingsValue(raw, "notify_url", ""),
-		"artifact_quota_mb":     settingsValue(raw, "artifact_quota_mb", "0"),
-		"artifact_bytes":        s.projectArtifactBytes(c, p.ID),
-		"max_concurrent_jobs":   settingsValue(raw, "max_concurrent_jobs", "0"),
-		"max_transient_retries": settingsValue(raw, "max_transient_retries", "inherit"),
-		"prime_workflow":        settingsValue(raw, "prime_workflow", ""),
-		"prime_auto":            settingsValue(raw, "prime_auto", "off"),
+		"settings":                 raw,
+		"self_heal":                settingsValue(raw, "self_heal", "inherit"),
+		"fork_gate":                settingsValue(raw, "fork_gate", "off"),
+		"pr_trust":                 settingsValue(raw, "pr_trust", "off"),
+		"flaky_quarantine":         settingsValue(raw, "flaky_quarantine", "off"),
+		"auto_concurrency":         settingsValue(raw, "auto_concurrency", "inherit"),
+		"icon_path":                settingsValue(raw, "icon_path", ""),
+		"notify_url":               settingsValue(raw, "notify_url", ""),
+		"artifact_quota_mb":        settingsValue(raw, "artifact_quota_mb", "0"),
+		"artifact_bytes":           s.projectArtifactBytes(c, p.ID),
+		"max_concurrent_jobs":      settingsValue(raw, "max_concurrent_jobs", "0"),
+		"max_transient_retries":    settingsValue(raw, "max_transient_retries", "inherit"),
+		"prime_workflow":           settingsValue(raw, "prime_workflow", ""),
+		"prime_auto":               settingsValue(raw, "prime_auto", "off"),
+		"on_pr_close":              settingsValue(raw, "on_pr_close", ""),
+		"agent_webhook_url":        settingsValue(raw, "agent_webhook_url", ""),
+		"agent_webhook_secret_set": settingsValue(raw, "agent_webhook_secret", "") != "",
 	})
 }
 
@@ -683,8 +743,8 @@ func (s *Server) putProjectSettings(c *gin.Context) {
 		fail(c, http.StatusBadRequest, "invalid_body", "invalid JSON body")
 		return
 	}
-	if req.SelfHeal == "" && req.ForkGate == "" && req.PrTrust == "" && req.AutoConcurrency == "" && req.IconPath == nil && req.NotifyURL == nil && req.ArtifactQuotaMB == nil && req.MaxConcurrentJobs == nil && req.MaxTransientRetries == nil && req.PrimeWorkflow == nil && req.PrimeAuto == "" {
-		fail(c, http.StatusBadRequest, "invalid_body", "self_heal, fork_gate, pr_trust, auto_concurrency, icon_path, notify_url, artifact_quota_mb, max_concurrent_jobs, max_transient_retries, prime_workflow or prime_auto is required")
+	if req.SelfHeal == "" && req.ForkGate == "" && req.PrTrust == "" && req.FlakyQuarantine == "" && req.AutoConcurrency == "" && req.IconPath == nil && req.NotifyURL == nil && req.ArtifactQuotaMB == nil && req.MaxConcurrentJobs == nil && req.MaxTransientRetries == nil && req.PrimeWorkflow == nil && req.PrimeAuto == "" && req.OnPRClose == nil && req.AgentWebhookURL == nil && req.AgentWebhookSecret == nil {
+		fail(c, http.StatusBadRequest, "invalid_body", "self_heal, fork_gate, pr_trust, flaky_quarantine, auto_concurrency, icon_path, notify_url, artifact_quota_mb, max_concurrent_jobs, max_transient_retries, prime_workflow, prime_auto or on_pr_close is required")
 		return
 	}
 	writes := map[string]string{}
@@ -717,6 +777,17 @@ func (s *Server) putProjectSettings(c *gin.Context) {
 		}
 		writes["pr_trust"] = req.PrTrust // "off" restores the sandboxed default
 	}
+	if req.FlakyQuarantine != "" {
+		if req.FlakyQuarantine != "off" && req.FlakyQuarantine != "on" {
+			fail(c, http.StatusBadRequest, "invalid_body", "flaky_quarantine must be off or on")
+			return
+		}
+		if req.FlakyQuarantine == "off" {
+			writes["flaky_quarantine"] = "" // opt-in default is off; clear the key
+		} else {
+			writes["flaky_quarantine"] = "on"
+		}
+	}
 	if req.AutoConcurrency != "" {
 		if req.AutoConcurrency != "inherit" && req.AutoConcurrency != "on" && req.AutoConcurrency != "off" {
 			fail(c, http.StatusBadRequest, "invalid_body", "auto_concurrency must be inherit, on or off")
@@ -747,6 +818,21 @@ func (s *Server) putProjectSettings(c *gin.Context) {
 			return
 		}
 		writes["notify_url"] = v
+	}
+	if req.AgentWebhookURL != nil {
+		v := strings.TrimSpace(*req.AgentWebhookURL)
+		if v != "" && v != "off" && !strings.HasPrefix(v, "https://") && !strings.HasPrefix(v, "http://") {
+			fail(c, http.StatusBadRequest, "invalid_body", "agent_webhook_url must be an http(s) URL, off, or empty to inherit the org webhook")
+			return
+		}
+		if v != "" && v != "off" && !notifyURLHostSafe(v) {
+			fail(c, http.StatusBadRequest, "invalid_body", "agent_webhook_url must not target a private or loopback address")
+			return
+		}
+		writes["agent_webhook_url"] = v
+	}
+	if req.AgentWebhookSecret != nil {
+		writes["agent_webhook_secret"] = *req.AgentWebhookSecret
 	}
 	if req.ArtifactQuotaMB != nil {
 		if *req.ArtifactQuotaMB < 0 {
@@ -802,7 +888,37 @@ func (s *Server) putProjectSettings(c *gin.Context) {
 		}
 		writes["prime_auto"] = req.PrimeAuto
 	}
+	if req.OnPRClose != nil {
+		v := strings.TrimSpace(*req.OnPRClose)
+		if v != "" {
+			wfs, werr := s.Store.Workflows(c.Request.Context(), p.ID)
+			if werr != nil {
+				s.internalError(c, werr)
+				return
+			}
+			found := false
+			for _, w := range wfs {
+				if w.Path == v || w.Name == v {
+					found = true
+					break
+				}
+			}
+			if !found {
+				fail(c, http.StatusBadRequest, "invalid_body", "on_pr_close must be a synced workflow path or name in this project")
+				return
+			}
+		}
+		writes["on_pr_close"] = v
+	}
 	for k, v := range writes {
+		if k == "agent_webhook_secret" && v != "" {
+			ct, nonce, err := s.Cipher.EncryptAAD(v, "agent_webhook_secret|project|"+p.ID.String())
+			if err != nil {
+				s.internalError(c, err)
+				return
+			}
+			v = "enc1:" + base64.StdEncoding.EncodeToString(ct) + ":" + base64.StdEncoding.EncodeToString(nonce)
+		}
 		if err := s.Store.PutProjectSetting(c.Request.Context(), p.ID, k, v); err != nil {
 			s.internalError(c, err)
 			return
@@ -820,6 +936,9 @@ func (s *Server) putProjectSettings(c *gin.Context) {
 	if _, ok := writes["pr_trust"]; ok {
 		resp["pr_trust"] = req.PrTrust
 	}
+	if _, ok := writes["flaky_quarantine"]; ok {
+		resp["flaky_quarantine"] = req.FlakyQuarantine
+	}
 	if _, ok := writes["auto_concurrency"]; ok {
 		resp["auto_concurrency"] = req.AutoConcurrency
 	}
@@ -834,6 +953,9 @@ func (s *Server) putProjectSettings(c *gin.Context) {
 	}
 	if _, ok := writes["prime_auto"]; ok {
 		resp["prime_auto"] = req.PrimeAuto
+	}
+	if _, ok := writes["on_pr_close"]; ok {
+		resp["on_pr_close"] = strings.TrimSpace(*req.OnPRClose)
 	}
 	c.JSON(http.StatusOK, resp)
 }

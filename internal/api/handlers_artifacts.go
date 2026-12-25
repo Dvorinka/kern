@@ -37,15 +37,24 @@ func (s *Server) uploadArtifact(c *gin.Context) {
 		}
 	}
 	key := fmt.Sprintf("artifacts/%s/%s.tar.gz", job.RunID.String(), name)
-	size, sha, err := s.Blobs.Put(key, io.LimitReader(c.Request.Body, 4<<30))
+	size, sha, err := s.blobStore(c.Request.Context()).Put(key, io.LimitReader(c.Request.Body, 4<<30))
 	if err != nil {
 		s.internalError(c, err)
 		return
 	}
-	a, err := s.Store.CreateArtifactIfQuota(c.Request.Context(), job.RunID, job.ID,
-		name, key, size, sha, s.artifactQuotaBytes(c, job.RunID), retention)
+	var orgQuota int64
+	if s.Cfg != nil && s.Cfg.OrgBlobQuotaMB > 0 {
+		orgQuota = s.Cfg.OrgBlobQuotaMB << 20
+	}
+	a, err := s.Store.CreateArtifactIfQuotas(c.Request.Context(), job.RunID, job.ID,
+		name, key, size, sha, s.artifactQuotaBytes(c, job.RunID), orgQuota, retention)
+	if errors.Is(err, store.ErrOrgBlobQuota) {
+		_ = s.blobStore(c.Request.Context()).Delete(key)
+		fail(c, http.StatusRequestEntityTooLarge, "org_blob_quota_exceeded", "organization blob quota exceeded")
+		return
+	}
 	if errors.Is(err, store.ErrArtifactQuota) {
-		_ = s.Blobs.Delete(key)
+		_ = s.blobStore(c.Request.Context()).Delete(key)
 		fail(c, http.StatusRequestEntityTooLarge, "quota_exceeded", "artifact quota exceeded")
 		return
 	}
@@ -86,7 +95,7 @@ func (s *Server) downloadArtifact(c *gin.Context) {
 		s.internalError(c, err)
 		return
 	}
-	rc, size, err := s.Blobs.Open(a.BlobRef)
+	rc, size, err := s.blobStore(c.Request.Context()).Open(a.BlobRef)
 	if err != nil {
 		s.internalError(c, err)
 		return
@@ -164,7 +173,7 @@ func (s *Server) deleteArtifact(c *gin.Context) {
 		s.internalError(c, err)
 		return
 	}
-	if err := s.Blobs.Delete(ref); err != nil {
+	if err := s.blobStore(c.Request.Context()).Delete(ref); err != nil {
 		s.Log.Error("delete artifact blob", zap.String("ref", ref), zap.Error(err))
 	}
 	s.Store.Audit(c.Request.Context(), user.OrgID, &user.ID, "artifact.delete", id.String())
@@ -182,7 +191,7 @@ func (s *Server) getArtifact(c *gin.Context) {
 		s.internalError(c, err)
 		return
 	}
-	rc, size, err := s.Blobs.Open(a.BlobRef)
+	rc, size, err := s.blobStore(c.Request.Context()).Open(a.BlobRef)
 	if err != nil {
 		s.internalError(c, err)
 		return
@@ -194,4 +203,21 @@ func (s *Server) getArtifact(c *gin.Context) {
 	defer rc.Close()
 	c.Header("Content-Disposition", `attachment; filename="`+strings.ReplaceAll(a.Name, `"`, "")+`.tar.gz"`)
 	c.DataFromReader(http.StatusOK, size, "application/gzip", rc, nil)
+}
+
+// getArtifactProvenance returns the in-toto/SLSA-style metadata attestation
+// for one artifact in the caller's org. It is explicitly labeled unsigned
+// metadata — KERN has no configured cosign/Sigstore signing key.
+func (s *Server) getArtifactProvenance(c *gin.Context) {
+	user, _ := currentUser(c)
+	id, ok := s.artifactIDParam(c)
+	if !ok {
+		return
+	}
+	prov, err := s.Store.ArtifactProvenance(c.Request.Context(), user.OrgID, id)
+	if err != nil {
+		s.internalError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, prov)
 }

@@ -39,35 +39,43 @@ func expandMatrix(job *Job) ([]map[string]any, error) {
 			dims[key] = vals
 		}
 	}
+	return expandMatrixParts(dims, includes, excludes)
+}
 
-	const maxMatrixCartesian = 4096
-
+// expandMatrixParts expands axes plus include/exclude mappings into concrete
+// combinations, enforcing maxMatrixJobs before allocating any Cartesian product.
+func expandMatrixParts(dims map[string][]any, includes, excludes []map[string]any) ([]map[string]any, error) {
 	dimKeys := sortedKeys(dims)
+	total := int64(1)
+	for _, key := range dimKeys {
+		n := len(dims[key])
+		if n == 0 {
+			return nil, fmt.Errorf("matrix expands to zero jobs")
+		}
+		if total > int64(maxMatrixJobs)/int64(n) {
+			return nil, fmt.Errorf("matrix expands to more than %d jobs", maxMatrixJobs)
+		}
+		total *= int64(n)
+	}
+
 	var combos []map[string]any
 	if len(dimKeys) > 0 {
 		combos = []map[string]any{{}}
-	}
-	for _, key := range dimKeys {
-		vals := dims[key]
-		if len(vals) == 0 {
-			combos = nil
-			break
-		}
-		if len(combos) > maxMatrixCartesian/len(vals) {
-			return nil, fmt.Errorf("matrix Cartesian product exceeds limit (%d)", maxMatrixCartesian)
-		}
-		next := make([]map[string]any, 0, len(combos)*len(vals))
-		for _, combo := range combos {
-			for _, val := range vals {
-				clone := make(map[string]any, len(combo)+1)
-				for k, v := range combo {
-					clone[k] = v
+		for _, key := range dimKeys {
+			vals := dims[key]
+			next := make([]map[string]any, 0, len(combos)*len(vals))
+			for _, combo := range combos {
+				for _, val := range vals {
+					clone := make(map[string]any, len(combo)+1)
+					for k, v := range combo {
+						clone[k] = v
+					}
+					clone[key] = val
+					next = append(next, clone)
 				}
-				clone[key] = val
-				next = append(next, clone)
 			}
+			combos = next
 		}
-		combos = next
 	}
 
 	// Apply excludes: a combination is dropped when every key in the exclude matches.
@@ -106,6 +114,9 @@ func expandMatrix(job *Job) ([]map[string]any, error) {
 			}
 		}
 		if !matched {
+			if len(combos) >= maxMatrixJobs {
+				return nil, fmt.Errorf("matrix expands to more than %d jobs", maxMatrixJobs)
+			}
 			extra := make(map[string]any, len(inc))
 			for k, v := range inc {
 				extra[k] = v
@@ -116,6 +127,9 @@ func expandMatrix(job *Job) ([]map[string]any, error) {
 
 	if len(combos) == 0 {
 		return nil, fmt.Errorf("matrix expands to zero jobs")
+	}
+	if len(combos) > maxMatrixJobs {
+		return nil, fmt.Errorf("matrix expands to %d jobs; the limit is %d", len(combos), maxMatrixJobs)
 	}
 	return combos, nil
 }

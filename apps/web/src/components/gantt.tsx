@@ -9,12 +9,54 @@ import { jobHue, jobTint } from "./fingerprint";
 
 const LH = 56;
 
+// Phase timings submitted by the runner inside job.metrics (R4.5). The
+// generated API types predate the phases key, so read it defensively.
+interface JobPhases {
+	queue_ms?: number;
+	image_pull_ms?: number;
+	checkout_ms?: number;
+	services_ms?: number;
+	cache_restore_ms?: number;
+	exec_ms?: number;
+	total_ms?: number;
+}
+
+function phasesOf(j: Job): JobPhases | null {
+	const m = j.metrics as unknown as { phases?: JobPhases } | null;
+	if (!m || typeof m !== "object" || !m.phases || typeof m.phases !== "object") return null;
+	const p = m.phases;
+	// Require at least one non-zero phase to avoid rendering empty segments.
+	if (!p.exec_ms && !p.total_ms && !p.image_pull_ms && !p.checkout_ms) return null;
+	return p;
+}
+
+// Phase segments within a job's exec span, ordered as they occur. Each entry
+// is [key, label, ms]. Zero-ms phases are omitted.
+function phaseSegments(p: JobPhases): [string, string, number][] {
+	const segs: [string, string, number][] = [];
+	if (p.checkout_ms) segs.push(["checkout", "checkout", p.checkout_ms]);
+	if (p.image_pull_ms) segs.push(["pull", "image pull", p.image_pull_ms]);
+	if (p.services_ms) segs.push(["services", "services", p.services_ms]);
+	if (p.cache_restore_ms) segs.push(["cache", "cache", p.cache_restore_ms]);
+	if (p.exec_ms) segs.push(["exec", "exec", p.exec_ms]);
+	return segs;
+}
+
 // niceTicks picks a readable axis: ~7 divisions at a round interval.
 function niceTicks(spanMs: number): { tickMs: number; count: number; totalMs: number } {
 	const cands = [
-		5_000, 10_000, 15_000, 30_000, 60_000,
-		2 * 60_000, 5 * 60_000, 10 * 60_000, 15 * 60_000, 30 * 60_000,
-		60 * 60_000, 2 * 60 * 60_000,
+		5_000,
+		10_000,
+		15_000,
+		30_000,
+		60_000,
+		2 * 60_000,
+		5 * 60_000,
+		10 * 60_000,
+		15 * 60_000,
+		30 * 60_000,
+		60 * 60_000,
+		2 * 60 * 60_000,
 	];
 	const tick = cands.find((c) => spanMs / c <= 7) ?? 4 * 60 * 60_000;
 	const count = Math.max(1, Math.ceil(spanMs / tick));
@@ -49,11 +91,13 @@ export function RunGantt({
 	jobs,
 	runners,
 	onPickJob,
+	showHeader = true,
 }: {
 	run: Run;
 	jobs: Job[];
 	runners: Map<string, string>;
 	onPickJob?: (jobID: string) => void;
+	showHeader?: boolean;
 }) {
 	const t0 = Date.parse(run.started_at ?? run.created_at);
 	const live = run.status === "in_progress" || run.status === "queued";
@@ -124,7 +168,8 @@ export function RunGantt({
 	const laneDur = ({ j, st, running, failed, skipped, waiting, cancelled }: Lane) => {
 		if (skipped) return <b className="mute">skipped</b>;
 		if (cancelled) return <b className="mute">cancelled</b>;
-		if (waiting) return <b className="mute">{j.status === "waiting_approval" ? "approval" : "waiting"}</b>;
+		if (waiting)
+			return <b className="mute">{j.status === "waiting_approval" ? "approval" : "waiting"}</b>;
 		if (running) return <b className="live">{mmss(now - st!)}</b>;
 		if (failed)
 			return (
@@ -140,7 +185,11 @@ export function RunGantt({
 		.map((l, i) => {
 			if (l.skipped) return null;
 			const best = (l.j.needs ?? [])
-				.map((k) => laneData.findIndex((x) => !x.skipped && (x.j.job_key === k || x.j.name === k || x.j.key === k)))
+				.map((k) =>
+					laneData.findIndex(
+						(x) => !x.skipped && (x.j.job_key === k || x.j.name === k || x.j.key === k),
+					),
+				)
 				.filter((x) => x >= 0)
 				.sort((a, b) => (laneData[b]!.en ?? now) - (laneData[a]!.en ?? now))[0];
 			if (best == null) return null;
@@ -154,12 +203,14 @@ export function RunGantt({
 
 	return (
 		<div className="tsec">
-			<div className="sec2">
-				<h3>Trace</h3>
-				<span>
-					{jobs.length} job{jobs.length === 1 ? "" : "s"} · one clock for every job
-				</span>
-			</div>
+			{showHeader && (
+				<div className="sec2">
+					<h3>Trace</h3>
+					<span>
+						{jobs.length} job{jobs.length === 1 ? "" : "s"} · one clock for every job
+					</span>
+				</div>
+			)}
 			<div className="plate">
 				<div className="tw">
 					{/* lane labels */}
@@ -194,7 +245,13 @@ export function RunGantt({
 								const t = i * tickMs;
 								const hide = live && Math.abs(t - elapsed) < flagHide && i !== 0;
 								return (
-									<i key={i} style={{ left: `${(t / totalMs) * 100}%`, visibility: hide ? "hidden" : undefined }}>
+									<i
+										key={i}
+										style={{
+											left: `${(t / totalMs) * 100}%`,
+											visibility: hide ? "hidden" : undefined,
+										}}
+									>
 										{tickLabel(t)}
 									</i>
 								);
@@ -247,7 +304,10 @@ export function RunGantt({
 									) : l.st == null ? (
 										<i
 											className="bar q"
-											style={{ left: `${pct(l.qs)}%`, width: `${Math.max(1.5, pct(now) - pct(l.qs))}%` }}
+											style={{
+												left: `${pct(l.qs)}%`,
+												width: `${Math.max(1.5, pct(now) - pct(l.qs))}%`,
+											}}
 										/>
 									) : (
 										<>
@@ -273,8 +333,37 @@ export function RunGantt({
 												}
 												title={`${l.j.name} · ${duration(l.j.started_at, l.j.completed_at)}`}
 											/>
+											{/* Phase boundary ticks within the exec bar (R4.5). */}
+											{(() => {
+												const ph = phasesOf(l.j);
+												if (!ph || l.st == null) return null;
+												const segs = phaseSegments(ph);
+												if (segs.length < 2) return null;
+												const totalMs = segs.reduce((n, [, , ms]) => n + ms, 0);
+												if (totalMs <= 0) return null;
+												const barStart = l.st;
+												const barEnd = l.en ?? now;
+												const barSpan = barEnd - barStart;
+												if (barSpan <= 0) return null;
+												let acc = 0;
+												return segs.slice(0, -1).map(([key, label, ms], si) => {
+													acc += ms;
+													const frac = acc / totalMs;
+													const tickAt = barStart + frac * barSpan;
+													return (
+														<i
+															key={`ph-${key}-${si}`}
+															className="bar phase-tick"
+															style={{ left: `${pct(tickAt)}%` }}
+															title={`${l.j.name} · ${label} ${mmss(ms)}`}
+														/>
+													);
+												});
+											})()}
 											{l.running && <i className="head" style={{ left: `${pct(now)}%` }} />}
-											{l.failed && l.en != null && <i className="stopx" style={{ left: `${pct(l.en)}%` }} />}
+											{l.failed && l.en != null && (
+												<i className="stopx" style={{ left: `${pct(l.en)}%` }} />
+											)}
 										</>
 									)}
 								</div>

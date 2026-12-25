@@ -378,6 +378,88 @@ func TestGHCacheLookupAndReserveHealMissingBlob(t *testing.T) {
 	}
 }
 
+// TestGHCacheHAUploadsAcrossReplicas proves a cache upload reserved on one
+// API instance can be PATCHed and committed on another: session/chunk metadata
+// live in Postgres and chunk bytes live in the shared blob store.
+func TestGHCacheHAUploadsAcrossReplicas(t *testing.T) {
+	s1, st, p, job, r1, base := setupGHCacheTest(t, 0)
+	s2 := &Server{Cfg: s1.Cfg, Store: s1.Store, Blobs: s1.Blobs, Log: zap.NewNop()}
+	r2 := gin.New()
+	g2 := r2.Group("", s2.requireCacheClient())
+	g2.GET("/runners/jobs/:jobID/ghcache/_apis/artifactcache/cache", s2.ghCacheLookup)
+	g2.POST("/runners/jobs/:jobID/ghcache/_apis/artifactcache/caches", s2.ghCacheReserve)
+	g2.PATCH("/runners/jobs/:jobID/ghcache/_apis/artifactcache/caches/:cacheID", s2.ghCacheUpload)
+	g2.POST("/runners/jobs/:jobID/ghcache/_apis/artifactcache/caches/:cacheID", s2.ghCacheCommit)
+
+	tok := s1.cacheJobToken(job.ID)
+	do := func(r *gin.Engine, method, url, body string, headers map[string]string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, url, strings.NewReader(body))
+		req.Header.Set("Authorization", "Bearer "+tok)
+		for k, v := range headers {
+			req.Header.Set(k, v)
+		}
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+		return w
+	}
+
+	w := do(r1, http.MethodPost, base,
+		`{"key":"ha-key","version":"v1","cacheSize":11}`,
+		map[string]string{"Content-Type": "application/json"})
+	if w.Code != http.StatusOK {
+		t.Fatalf("reserve on replica 1: %d %s", w.Code, w.Body)
+	}
+	var res struct {
+		CacheID int64 `json:"cacheId"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &res); err != nil || res.CacheID == 0 {
+		t.Fatalf("reserve body %s: %v", w.Body, err)
+	}
+	upload := base + "/" + fmt.Sprint(res.CacheID)
+
+	if _, err := st.Pool().Exec(context.Background(),
+		`UPDATE gh_cache_uploads SET updated_at = now() - interval '2 hours' WHERE id = $1`, res.CacheID); err != nil {
+		t.Fatalf("backdate updated_at: %v", err)
+	}
+	if w := do(r2, http.MethodPatch, upload, "hello",
+		map[string]string{"Content-Range": "bytes 0-4/*"}); w.Code != http.StatusOK {
+		t.Fatalf("patch chunk 1 on replica 2: %d %s", w.Code, w.Body)
+	}
+	if w := do(r1, http.MethodPatch, upload, " world",
+		map[string]string{"Content-Range": "bytes 5-10/*"}); w.Code != http.StatusOK {
+		t.Fatalf("patch chunk 2 on replica 1: %d %s", w.Code, w.Body)
+	}
+	var updated time.Time
+	if err := st.Pool().QueryRow(context.Background(),
+		`SELECT updated_at FROM gh_cache_uploads WHERE id = $1`, res.CacheID).Scan(&updated); err != nil {
+		t.Fatalf("read updated_at: %v", err)
+	}
+	if time.Since(updated) > time.Minute {
+		t.Fatalf("chunk insert did not refresh updated_at: %v", updated)
+	}
+	if w := do(r2, http.MethodPost, upload, `{"size":11}`,
+		map[string]string{"Content-Type": "application/json"}); w.Code != http.StatusOK {
+		t.Fatalf("commit on replica 2: %d %s", w.Code, w.Body)
+	}
+
+	entry, err := st.CacheLookup(context.Background(), p.ID, "ha-key", "v1", nil, []string{"trusted"})
+	if err != nil {
+		t.Fatalf("lookup after HA commit: %v", err)
+	}
+	rc, _, err := s2.Blobs.Open(entry.BlobRef)
+	if err != nil || rc == nil {
+		t.Fatalf("open committed blob: rc=%v err=%v", rc, err)
+	}
+	got, _ := io.ReadAll(rc)
+	rc.Close()
+	if string(got) != "hello world" {
+		t.Fatalf("committed content %q", got)
+	}
+	if keys, err := s1.Blobs.List("gh-incoming/"); err != nil || len(keys) != 0 {
+		t.Fatalf("chunk temp objects left after commit: %v %v", keys, err)
+	}
+}
+
 func TestParseContentRange(t *testing.T) {
 	for _, tc := range []struct {
 		h          string

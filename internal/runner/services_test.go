@@ -68,9 +68,8 @@ func TestPublishLockKey(t *testing.T) {
 	}
 }
 
-// trustedExecutor models a privileged host-executor job — the only path
-// that still takes hostPortLocks. Privileged docker jobs ride the per-job
-// bridge and never lock (#372).
+// trustedExecutor models a privileged host-executor job - host executors
+// still publish services on loopback and take hostPortLocks.
 func trustedExecutor(ports []string) *executor {
 	e := &executor{claim: &Claim{}, log: zap.NewNop(), host: true}
 	e.claim.Run.TrustLevel = "trusted"
@@ -78,32 +77,77 @@ func trustedExecutor(ports []string) *executor {
 	return e
 }
 
-// The #410 regression: privileged docker jobs with services ride the
-// per-job bridge, so the network must be created for them too — the old
-// code only ran ensureServiceNet on the unprivileged path.
+// legacyHostNetExecutor models a privileged docker job with the legacy
+// KERN_RUNNER_HOST_NET=1 opt-in; only this docker mode still takes locks.
+func legacyHostNetExecutor(id string, ports []string) *executor {
+	e := &executor{cfg: Config{HostNet: true}, claim: &Claim{}, log: zap.NewNop()}
+	e.claim.Run.TrustLevel = "trusted"
+	e.claim.Job.ID = id
+	e.claim.Job.Services = []ClaimService{{Name: "svc", Ports: ports}}
+	return e
+}
+
+// Privileged docker jobs default to the per-job bridge: with or without
+// services they need the bridge created, while legacy host-net mode does not.
 func TestNeedsServiceNetPrivilegedBridgeJob(t *testing.T) {
 	e := &executor{claim: &Claim{}, log: zap.NewNop()}
 	e.claim.Run.TrustLevel = "trusted"
 	e.claim.Job.ID = "job-1"
 	e.claim.Job.Services = []ClaimService{{Name: "pg", Image: "postgres:16", Ports: []string{"5432:5432"}}}
-	if !e.serviceBridgeJob() {
-		t.Fatal("precondition: privileged docker job with services must bridge")
+	if !e.privilegedBridgeJob() {
+		t.Fatal("precondition: privileged docker job must bridge by default")
 	}
 	if !e.needsServiceNet() {
-		t.Fatal("privileged serviceBridgeJob must require the service network")
+		t.Fatal("privileged bridge job must require the service network")
 	}
 
-	// No services: host networking, no bridge.
+	// No services: still bridged, still needs the per-job network.
 	e.claim.Job.Services = nil
+	if !e.privilegedBridgeJob() || !e.needsServiceNet() {
+		t.Fatal("privileged bridge job without services must still create its bridge")
+	}
+
+	// Legacy KERN_RUNNER_HOST_NET=1: host netns, no bridge.
+	e.cfg.HostNet = true
+	e.claim.Job.Services = []ClaimService{{Name: "pg", Image: "postgres:16", Ports: []string{"5432:5432"}}}
+	if e.privilegedBridgeJob() || !e.privilegedHostNetJob() {
+		t.Fatal("legacy host-net mode must bypass the per-job bridge")
+	}
 	if e.needsServiceNet() {
-		t.Fatal("privileged job without services must not require the service network")
+		t.Fatal("legacy host-net privileged job must not require a service network")
 	}
 
 	// Unprivileged port-less service still needs the bridge.
+	e.cfg.HostNet = false
 	e.claim.Run.TrustLevel = "fork"
 	e.claim.Job.Services = []ClaimService{{Name: "redis", Image: "redis:7"}}
 	if !e.needsServiceNet() {
 		t.Fatal("unprivileged port-less service must require the service network")
+	}
+}
+
+func TestPrivilegedBridgeServiceArgs(t *testing.T) {
+	e := &executor{claim: &Claim{}, log: zap.NewNop(), container: "kern-job-1-0"}
+	e.claim.Run.TrustLevel = "trusted"
+	e.claim.Job.ID = "job-1"
+	args := e.serviceArgs("kern-svc-job-1", ClaimService{Name: "pg", Image: "postgres:16", Ports: []string{"5432:5432"}})
+	joined := strings.Join(args, " ")
+	if !strings.Contains(joined, "--network container:kern-job-1-0") {
+		t.Fatalf("bridge privileged ported service must share job netns: %s", joined)
+	}
+	if strings.Contains(joined, "-p ") {
+		t.Fatalf("bridge privileged service must not publish a host port: %s", joined)
+	}
+
+	e.cfg.HostNet = true
+	legacy := strings.Join(e.serviceArgs("kern-svc-job-1", ClaimService{Name: "pg", Image: "postgres:16", Ports: []string{"5432:5432"}}), " ")
+	for _, want := range []string{"-p 127.0.0.1:5432:5432"} {
+		if !strings.Contains(legacy, want) {
+			t.Fatalf("legacy host-net service args missing %q: %s", want, legacy)
+		}
+	}
+	if strings.Contains(legacy, "--network container:") {
+		t.Fatalf("legacy host-net ported service must publish, not share netns: %s", legacy)
 	}
 }
 
@@ -117,6 +161,33 @@ func TestAcquireServicePortsBridgePrivilegedSkips(t *testing.T) {
 	if len(e.portReleases) != 0 {
 		t.Fatal("bridge-mode privileged job must not take port holds")
 	}
+}
+
+func TestAcquireServicePortsLegacyHostNetSerializes(t *testing.T) {
+	e1 := legacyHostNetExecutor("job-1", []string{"5432:5432"})
+	e2 := legacyHostNetExecutor("job-2", []string{"5432:5432"})
+	ctx := context.Background()
+
+	if err := e1.acquireServicePorts(ctx); err != nil {
+		t.Fatalf("first acquire: %v", err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- e2.acquireServicePorts(ctx) }()
+	select {
+	case err := <-done:
+		t.Fatalf("legacy host-net second acquire should block, got %v", err)
+	case <-time.After(100 * time.Millisecond):
+	}
+	e1.releaseServicePorts()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("second acquire after release: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("legacy host-net second acquire did not proceed after release")
+	}
+	e2.releaseServicePorts()
 }
 
 func TestServiceArgsHostExecutor(t *testing.T) {

@@ -18,6 +18,7 @@ import (
 
 	"github.com/dvorinka/kern/internal/actions"
 	"github.com/dvorinka/kern/internal/expressions"
+	"golang.org/x/sync/errgroup"
 )
 
 // actionHook is a registered post entry. The same pointer is armed by pre and
@@ -66,6 +67,7 @@ func (e *executor) runPreHooks(ctx context.Context) {
 	if e.preDone == nil {
 		e.preDone = map[string]bool{}
 	}
+	steps := make([]StepSpec, 0, len(e.claim.Steps))
 	for _, step := range e.claim.Steps {
 		if ctx.Err() != nil || e.cancelled.Load() {
 			break
@@ -74,11 +76,38 @@ func (e *executor) runPreHooks(ctx context.Context) {
 			continue
 		}
 		e.preDone[hookKey(step)] = true
-		meta, actionPath, hostDir := e.resolveStepAction(ctx, step)
-		if meta == nil {
-			continue // resolution already logged + marked the step
+		steps = append(steps, step)
+	}
+	// Resolve/fetch remote actions in bounded parallel; pre hooks themselves
+	// still run sequentially in declaration order below, and errors are
+	// logged/marked in declaration order for deterministic reporting.
+	results := make([]actionResolution, len(steps))
+	var fetchGroup errgroup.Group
+	fetchGroup.SetLimit(4)
+	for i, step := range steps {
+		i, step := i, step
+		fetchGroup.Go(func() error {
+			results[i] = e.fetchStepAction(ctx, step)
+			return nil
+		})
+	}
+	_ = fetchGroup.Wait()
+	for i, step := range steps {
+		if ctx.Err() != nil || e.cancelled.Load() {
+			break
 		}
-		if !e.runPre(ctx, step, meta, actionPath, hostDir) {
+		res := results[i]
+		if res.failMsg != "" {
+			if res.logMsg != "" {
+				e.logStep(step, "KERN: "+res.logMsg)
+			}
+			e.markPreFailed(step, res.failMsg)
+			continue
+		}
+		if res.meta == nil {
+			continue // native or docker:// step: no action.yml, nothing to prepare
+		}
+		if !e.runPre(ctx, step, res.meta, res.actionPath, res.hostDir) {
 			e.markPreFailed(step, "pre hook failed for "+step.Uses)
 		}
 	}
@@ -241,19 +270,26 @@ func mergeState(h *actionHook, kv map[string]string) {
 	}
 }
 
-// resolveStepAction resolves a top-level uses-step to its action.yml meta,
+// actionResolution carries the prepared result for a top-level uses-step.
+// logMsg is written to the step log and failMsg recorded on preFailed.
+type actionResolution struct {
+	meta       *actions.Meta
+	actionPath string
+	hostDir    string
+	logMsg     string
+	failMsg    string
+}
+
+// fetchStepAction resolves a top-level uses-step to its action.yml meta,
 // container-side dir and host dir. Native and docker:// references carry no
-// action.yml. Failures log into the step and mark it failed — the step then
-// fails without running main, like GitHub's failed prepare phase.
-func (e *executor) resolveStepAction(ctx context.Context, step StepSpec) (*actions.Meta, string, string) {
+// action.yml. Failures are returned in the resolution for ordered reporting.
+func (e *executor) fetchStepAction(ctx context.Context, step StepSpec) actionResolution {
 	ref := strings.TrimSpace(step.Uses)
 	var hostDir, actionPath string
 	switch actions.Classify(ref) {
 	case actions.KindLocal:
 		if err := actions.ValidLocal(ref); err != nil {
-			e.logStep(step, "KERN: "+err.Error())
-			e.markPreFailed(step, err.Error())
-			return nil, "", ""
+			return actionResolution{logMsg: err.Error(), failMsg: err.Error()}
 		}
 		dir := strings.TrimPrefix(filepath.ToSlash(filepath.Clean(ref)), "./")
 		hostDir = filepath.Join(e.workRoot(), "workspace", filepath.FromSlash(dir))
@@ -261,25 +297,20 @@ func (e *executor) resolveStepAction(ctx context.Context, step StepSpec) (*actio
 	case actions.KindRemote:
 		r, err := actions.ParseRemote(ref)
 		if err != nil {
-			e.logStep(step, "KERN: "+err.Error())
-			e.markPreFailed(step, err.Error())
-			return nil, "", ""
+			return actionResolution{logMsg: err.Error(), failMsg: err.Error()}
 		}
 		host, container, err := e.fetchAction(ctx, step, r)
 		if err != nil {
-			e.logStep(step, "KERN: fetch action "+ref+": "+err.Error())
-			e.markPreFailed(step, "fetch action: "+err.Error())
-			return nil, "", ""
+			msg := err.Error()
+			return actionResolution{logMsg: "fetch action " + ref + ": " + msg, failMsg: "fetch action: " + msg}
 		}
 		hostDir, actionPath = host, container
 	default:
-		return nil, "", ""
+		return actionResolution{}
 	}
 	meta, err := readActionMeta(hostDir)
 	if err != nil {
-		e.logStep(step, "KERN: "+err.Error())
-		e.markPreFailed(step, err.Error())
-		return nil, "", ""
+		return actionResolution{logMsg: err.Error(), failMsg: err.Error()}
 	}
-	return meta, actionPath, hostDir
+	return actionResolution{meta: meta, actionPath: actionPath, hostDir: hostDir}
 }

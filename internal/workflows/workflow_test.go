@@ -126,7 +126,7 @@ jobs:
 	}
 }
 
-func TestPwshOnWindowsWarns(t *testing.T) {
+func TestPwshOnWindowsHasNoObsoleteWarning(t *testing.T) {
 	res, err := Compile(`on: push
 jobs:
   win:
@@ -143,17 +143,10 @@ jobs:
 	if err != nil {
 		t.Fatal(err)
 	}
-	var found int
 	for _, d := range res.Diagnostics {
 		if d.Code == "pwsh-windows" {
-			found++
-			if d.Level != "warning" {
-				t.Fatalf("pwsh diagnostic level = %q, want warning", d.Level)
-			}
+			t.Fatalf("obsolete pwsh-windows diagnostic returned: %+v", d)
 		}
-	}
-	if found != 1 {
-		t.Fatalf("expected 1 pwsh-windows warning (windows job only), got %d: %+v", found, res.Diagnostics)
 	}
 }
 

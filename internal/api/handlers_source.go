@@ -40,7 +40,7 @@ func (s *Server) validSourceBundleRef(ctx context.Context, p store.Project, ref 
 	if !strings.HasPrefix(ref, sourceBundlePrefix(p.OrgID, p.Slug)) {
 		return false
 	}
-	size, err := s.Blobs.Size(ref)
+	size, err := s.blobStore(ctx).Size(ref)
 	return err == nil && size > 0
 }
 
@@ -62,9 +62,9 @@ func (s *Server) uploadSource(c *gin.Context) {
 	}
 	ref := bundleRef(p.OrgID, p.Slug, digest)
 	if digest != "" {
-		if rc, _, err := s.Blobs.Open(ref); err == nil && rc != nil {
+		if rc, _, err := s.blobStore(c.Request.Context()).Open(ref); err == nil && rc != nil {
 			rc.Close()
-			size, _ := s.Blobs.Size(ref)
+			size, _ := s.blobStore(c.Request.Context()).Size(ref)
 			c.JSON(http.StatusOK, gin.H{"bundle_ref": ref, "size_bytes": size, "deduped": true})
 			return
 		}
@@ -81,13 +81,13 @@ func (s *Server) uploadSource(c *gin.Context) {
 		// cannot be silently truncated into a valid-looking blob.
 		body = io.LimitReader(c.Request.Body, max+1)
 	}
-	size, sha, err := s.Blobs.Put(ref, body)
+	size, sha, err := s.blobStore(c.Request.Context()).Put(ref, body)
 	if err != nil {
 		s.internalError(c, err)
 		return
 	}
 	if max > 0 && size > max {
-		if derr := s.Blobs.Delete(ref); derr != nil {
+		if derr := s.blobStore(c.Request.Context()).Delete(ref); derr != nil {
 			s.Log.Error("delete oversized source blob", zap.String("ref", ref), zap.Error(derr))
 		}
 		fail(c, http.StatusRequestEntityTooLarge, "source_too_large",
@@ -95,7 +95,7 @@ func (s *Server) uploadSource(c *gin.Context) {
 		return
 	}
 	if digest != "" && sha != digest {
-		if derr := s.Blobs.Delete(ref); derr != nil {
+		if derr := s.blobStore(c.Request.Context()).Delete(ref); derr != nil {
 			s.Log.Error("delete digest-mismatched source blob", zap.String("ref", ref), zap.Error(derr))
 		}
 		fail(c, http.StatusBadRequest, "digest_mismatch",
@@ -121,7 +121,7 @@ func (s *Server) resolveSource(c *gin.Context) {
 		return
 	}
 	ref := bundleRef(p.OrgID, p.Slug, digest)
-	rc, _, err := s.Blobs.Open(ref)
+	rc, _, err := s.blobStore(c.Request.Context()).Open(ref)
 	if err != nil {
 		s.internalError(c, err)
 		return
@@ -131,7 +131,7 @@ func (s *Server) resolveSource(c *gin.Context) {
 		return
 	}
 	rc.Close()
-	size, _ := s.Blobs.Size(ref)
+	size, _ := s.blobStore(c.Request.Context()).Size(ref)
 	c.JSON(http.StatusOK, gin.H{"bundle_ref": ref, "size_bytes": size, "deduped": true})
 }
 
@@ -168,7 +168,7 @@ func (s *Server) jobSource(c *gin.Context) {
 		fail(c, http.StatusNotFound, "not_found", "source bundle not found for this run")
 		return
 	}
-	rc, size, err := s.Blobs.Open(ref)
+	rc, size, err := s.blobStore(c.Request.Context()).Open(ref)
 	if err != nil {
 		s.internalError(c, err)
 		return

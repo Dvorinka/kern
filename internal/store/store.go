@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/exaring/otelpgx"
@@ -189,16 +190,31 @@ type Job struct {
 	RunnerVersion string `json:"runner_version"`
 	// ConfigWarnings lists secrets.*/vars.* references that resolved to
 	// nothing at claim time ("secrets:FOO", "vars:BAR").
-	ConfigWarnings []string        `json:"config_warnings,omitempty"`
-	QueuedAt       time.Time       `json:"queued_at"`
-	StartedAt      *time.Time      `json:"started_at"`
-	CompletedAt    *time.Time      `json:"completed_at"`
-	LeaseExpiresAt *time.Time      `json:"lease_expires_at"`
-	Error          string          `json:"error"`
-	Outputs        json.RawMessage `json:"outputs"`
-	OutputsSpec    json.RawMessage `json:"outputs_spec"`
-	Inputs         json.RawMessage `json:"inputs"`
-	Services       json.RawMessage `json:"services"`
+	ConfigWarnings []string `json:"config_warnings,omitempty"`
+	// DynamicMatrixExpr and DynamicMatrixSpec carry the runtime matrix
+	// template on the single waiting placeholder row before expansion.
+	DynamicMatrixExpr string          `json:"-"`
+	DynamicMatrixSpec json.RawMessage `json:"-"`
+	// MaxParallel and MatrixGroup enforce strategy.max-parallel over matrix
+	// siblings sharing (run_id, matrix_group). ConcurrencyGroup and
+	// CancelInProgress are the resolved job-level jobs.<id>.concurrency values;
+	// the raw templates remain for reruns.
+	MaxParallel           int             `json:"max_parallel,omitempty"`
+	MatrixGroup           string          `json:"matrix_group,omitempty"`
+	ConcurrencyGroup      string          `json:"concurrency_group,omitempty"`
+	CancelInProgress      bool            `json:"cancel_in_progress,omitempty"`
+	ConcurrencyGroupExpr  string          `json:"-"`
+	ConcurrencyCancelExpr string          `json:"-"`
+	Boundary              bool            `json:"-"`
+	QueuedAt              time.Time       `json:"queued_at"`
+	StartedAt             *time.Time      `json:"started_at"`
+	CompletedAt           *time.Time      `json:"completed_at"`
+	LeaseExpiresAt        *time.Time      `json:"lease_expires_at"`
+	Error                 string          `json:"error"`
+	Outputs               json.RawMessage `json:"outputs"`
+	OutputsSpec           json.RawMessage `json:"outputs_spec"`
+	Inputs                json.RawMessage `json:"inputs"`
+	Services              json.RawMessage `json:"services"`
 	// Permissions is the job's GitHub Actions permissions ceiling, used to
 	// scope the per-run GITHUB_TOKEN at claim time.
 	Permissions    json.RawMessage `json:"permissions"`
@@ -212,6 +228,10 @@ type Job struct {
 	// step's diagnosis kind, or a class derived from the job error for
 	// prepare-phase failures that never reached a step.
 	Classification string `json:"classification"`
+	// MemBoostFactor is the OOM-retry memory multiplier (1 = none, 1.5x
+	// capped at 2x); internal scheduling state, sent only to the claiming
+	// runner payload where the host ceiling and trust gate still apply.
+	MemBoostFactor float64 `json:"-"`
 	// QueueReason is advisory, computed at read time (never stored): why a
 	// queued job cannot be claimed, e.g. no online runner matches runs-on.
 	QueueReason string `json:"queue_reason,omitempty"`
@@ -226,6 +246,13 @@ func (j Job) InputsMap() (map[string]string, error) {
 	}
 	err := json.Unmarshal(j.Inputs, &out)
 	return out, err
+}
+
+// HasDynamicMatrix reports whether the job row is an unexpanded dynamic
+// matrix placeholder awaiting evaluation in AdvanceRun.
+func (j Job) HasDynamicMatrix() bool {
+	spec := strings.TrimSpace(string(j.DynamicMatrixSpec))
+	return spec != "" && spec != "{}" && spec != "null"
 }
 
 // EnvMap decodes the job environment.
@@ -319,6 +346,13 @@ type Runner struct {
 	// the org's disk_alert_pct threshold — one audit event per episode.
 	DiskAlerted bool      `json:"disk_alerted"`
 	CreatedAt   time.Time `json:"created_at"`
+	// Rollout state for DB-backed rolling self-updates (R5.1): '' idle,
+	// pending/draining/swapping/verifying in flight, rollback/failed terminal
+	// until the runner reports the target version or an operator resets it.
+	UpdateState         string     `json:"update_state"`
+	UpdateTargetVersion string     `json:"update_target_version"`
+	UpdateStartedAt     *time.Time `json:"update_started_at"`
+	UpdateError         string     `json:"update_error"`
 }
 
 // HostMetrics is the live utilization snapshot a runner sends with each

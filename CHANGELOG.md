@@ -3,7 +3,485 @@
 All notable changes to KERN. Format follows [Keep a Changelog](https://keepachangelog.com/);
 versions follow [SemVer](https://semver.org/) — minor bumps for features, patch for fixes.
 
-## [Unreleased]
+## [1.0.0] - 2026-12-25
+
+### Added
+
+- KERN `v1.0.0` release gate: all 36 roadmap tasks complete (`R1.1`..`R8.4`).
+  Recorded post-optimization KPI baseline (`docs/kpi-baseline.md`) and a
+  scratch PostgreSQL backup/restore drill (`docs/backups.md`), updated the
+  compatibility and production ledgers, and marked `plan.md` M6/M7/M8 done.
+  Full Go unit/race/Postgres migration suites, web lint/format/unit/build/E2E,
+  docsync and security scans pass on the release branch.
+
+- Added GitHub App repository auto-connect (`R8.3`): org setting
+  `auto_connect_repos=on` (default `off`) makes `installation` (`created`)
+  and `installation_repositories` (`added`) webhooks idempotently create
+  missing projects for the delivered repositories with safely derived,
+  collision-suffixed slugs and run initial workflow discovery. Org resolution
+  uses registered `app_id`, then account login vs org slug, then the
+  single-org fallback, and refuses ambiguous multi-org deliveries.
+  `removed`/`deleted` events are audited via `github.installation_removed`
+  without deleting projects or run history. The App manifest now subscribes
+  to `installation` and `installation_repositories`; sessions and webhook
+  deliveries bind installation events to the resolved org.
+
+- Added optional PTY framing for live exec and the `kern compose up` image-load
+  wrapper (`R8.2`): migration `0067_exec_tty.sql` adds `tty`, `tty_cols`,
+  `tty_rows` on `exec_requests`; `POST /api/v1/jobs/:id/exec` accepts
+  `tty: true`, `POST /api/v1/exec/:id/resize` records client dimensions
+  (admin-only, 409 once finished), and the runner wraps `docker exec -i -t`
+  in util-linux `script` on POSIX with initial `stty` sizing and resize
+  signaling. `kern ssh --tty` enables raw terminal mode only on a real TTY
+  with a guaranteed `term.Restore` on return/error/panic and forwards
+  `SIGWINCH` resizes. Exec remains admin-only and restricted to
+  trusted/protected Docker runs (`deployment` is now refused alongside
+  `fork`/`pull_request`). Added `kern compose up --run <id> [--artifact NAME]
+  [--file FILE] [--dry-run] [-- ARGS...]`, which downloads run-built image
+  tarballs, runs `docker load`, and invokes `docker compose ... up --pull
+  never`; `--dry-run` prints the exact plan. Updated `openapi.yaml`,
+  `apps/web/src/lib/api.gen.ts`, `docs/live-exec.md`, and
+  `docs/remote-exec.md`.
+
+- Added autonomous CI-fixer dispatch and the sandboxed `kern_exec_repro` MCP
+  tool (`R8.1`): org/project `agent_webhook_url` + encrypted
+  `agent_webhook_secret` settings (SSRF-guarded, same dial checks as
+  `notify_url`) and org opt-in `agent_auto_token`; a run concluding
+  `failure` with a non-retryable `code`/`config` verdict emits a signed
+  `ci.failure.actionable` webhook (HMAC `X-Kern-Signature`) and publishes the
+  event on the authenticated `GET /api/v1/events/stream` SSE bus, carrying the
+  `kern_diagnose_run` bundle plus an optional 60-minute PR-scoped `ci-fixer`
+  MCP token. `kern_exec_repro` (write scope) validates a candidate diff and
+  command in a forced `fork`-trust run with a digest-scoped hidden
+  `.kern/exec/` workflow, rejecting escaping/`.git` paths and never adding a
+  visible workflow row. Transient `flake`/`infra`/retrying failures are
+  suppressed. MCP surface is now 30 tools.
+
+- Hardened observability (`R7.4`): `/api/v1/metrics` now renders via
+  `prometheus/client_golang` (`prometheus.NewRegistry` + `promhttp.HandlerFor`)
+  with a background DB collector refreshing the org snapshot every 15s instead
+  of running aggregate queries on every scrape; `internal/telemetry` is backed
+  by the same client so exposition parses as Prometheus 0.0.4 text. OTLP/HTTP
+  tracing pins semantic conventions to v1.45.0, validates
+  `OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf`, honors `OTEL_BSP_*` batching
+  knobs, and `cmd/runner` exports spans when configured. Migration
+  `0066_traceparent.sql` persists the creating request's W3C `traceparent` on
+  `workflow_runs`; claims carry it to runners, which continue the trace as
+  child job/step spans. Added executable, `shellcheck`-clean
+  `deployments/backup.sh` (custom-format `pg_dump`, optional blob tar, `.env`
+  copy, configurable retention) and documented its env contract in
+  `docs/backups.md` and `docs/deploy.md`.
+
+- Added multi-replica HA completeness, native TLS, and org-wide quotas
+  (`R7.3`): migration `0065_login_rate_limits.sql` adds `login_attempts`
+  keyed by `(bucket_key, window_start)`; `loginLimiter` now persists failure
+  buckets in Postgres so rate limits and successful-login resets are shared
+  across API replicas (in-memory fallback only for tests) and old buckets are
+  pruned with the hourly retention sweep. Optional `KERN_TLS_CERT` +
+  `KERN_TLS_KEY` switch `cmd/api` from `ListenAndServe` to
+  `ListenAndServeTLS` with startup validation that both files are set and
+  readable; plain HTTP remains the default. New org-wide quotas:
+  `KERN_ORG_BLOB_QUOTA_MB` caps live artifact bytes per org atomically across
+  projects (`413 org_blob_quota_exceeded`, rejected blob deleted);
+  `KERN_ORG_MAX_RUNS_PER_HOUR` caps rolling-hour runs per org inside
+  `CreateRun` with the org row locked (`429 org_run_quota_exceeded`), applied
+  to all `Orchestrator.StartRun` paths; both default to `0` (unlimited).
+  Added `deployments/docker-compose.ha.yml` (two API replicas behind HAProxy
+  with shared Postgres + MinIO) and updated `.env.example`, `docs/deploy.md`,
+  `docs/production.md`, `docs/compatibility.md`, `docs/retention.md`,
+  `AGENTS.md`, and `ROADMAP.md`.
+
+- Added multi-org management, the console org switcher, and an exhaustive
+  two-org isolation suite (`R7.2`): migration `0064_multi_org.sql` adds
+  nullable `sessions.active_org_id` (fallback to earliest membership preserves
+  single-org sessions). New routes: `GET /api/v1/orgs` (memberships with
+  active flag + role), `POST /api/v1/orgs` (existing owners create an org they
+  own; gated by `KERN_ALLOW_ORG_CREATE`, default `true`, `403` when disabled,
+  `409` duplicate slug), and `POST /api/v1/auth/switch-org` (verifies
+  membership, updates only the calling session's active org, `404` foreign
+  orgs, audited `org.create`/`org.switch`). `/api/v1/meta` reports
+  `allow_org_create`. The Fan shell shows an org switcher only when the user
+  belongs to >1 org; Settings adds an Organizations card with membership
+  switching and optional creation. Added
+  `internal/api/tenant_isolation_full_test.go`: seeds Org A and Org B with
+  projects, workflows, runs, jobs, steps, logs, artifacts, cache, secrets,
+  vars, environments, deployments, runners, exec sessions, previews, invites,
+  webhook deliveries, notification deliveries, audit events, releases, test
+  results, org/project settings, and GitHub Apps, then drives Org B against
+  every registered REST route, all 28 MCP tools, and MCP resources, expecting
+  `404`/empty filtered lists and asserting Org A remains untouched. Closed
+  isolation gaps uncovered by the suite: foreign run diagnose/stream, MCP
+  diagnose/wait/resource reads, cross-org member role oracle, silent success
+  deleting foreign GitHub Apps/API tokens, foreign deployment approval 409s,
+  and JIT runner creation failing on the invalid `pending` status (now inserts
+  `offline` with nil labels normalized); `secrets.DecryptAAD` now rejects
+  malformed nonce lengths instead of panicking. Updated `openapi.yaml`,
+  `apps/web/src/lib/api.gen.ts`, `.env.example`, `docs/deploy.md`,
+  `docs/compatibility.md`, `docs/production.md`, `AGENTS.md`, and `ROADMAP.md`.
+
+- Added generic OIDC / SSO authentication (`R7.1`): migration
+  `0063_oidc_sso.sql` adds `oidc_flows` (server-side single-use PKCE/state/nonce
+  rows, 10m TTL), `auth_identities` (provider+subject unique, org-bound), and
+  `users.auth_source` (`local` default, `oidc` for JIT users). `internal/oidc`
+  gains a stdlib OIDC client (discovery, JWKS cache with `kid` rotation refresh,
+  PKCE S256, code exchange, strict ID token verification: issuer, audience/azp,
+  exp/nbf/nonce, asymmetric alg allowlist never `none`/`HS*`).
+  `GET /api/v1/auth/oidc/login` persists state/nonce/verifier and redirects;
+  `GET /api/v1/auth/oidc/callback` enforces the browser-bound state cookie and
+  single-use flow, requires `email_verified=true`, links an existing local
+  account or JIT-provisions when `KERN_OIDC_JIT=true`, maps IdP groups to
+  `owner > admin > member` (`KERN_OIDC_ROLE_MAP`/`KERN_OIDC_DEFAULT_ROLE`),
+  syncs roles for linked users, and sets a normal revocable `kern_session`
+  cookie with a safe `next` redirect. Empty `KERN_OIDC_ISSUER` keeps SSO off
+  and local password login as break-glass. New env vars documented in
+  `.env.example`: `KERN_OIDC_ISSUER`, `KERN_OIDC_CLIENT_ID`,
+  `KERN_OIDC_CLIENT_SECRET`, `KERN_OIDC_REDIRECT_URL`, `KERN_OIDC_SCOPES`,
+  `KERN_OIDC_ROLE_CLAIM`, `KERN_OIDC_ROLE_MAP`, `KERN_OIDC_DEFAULT_ROLE`,
+  `KERN_OIDC_JIT`. `/api/v1/meta` reports `oidc_enabled`, `oidc_issuer`,
+  `oidc_default_role`, and `oidc_jit`; the login page shows "Sign in with SSO"
+  when enabled and Settings adds a read-only SSO status card. Updated
+  `openapi.yaml`, `apps/web/src/lib/api.gen.ts`, `docs/sso-oidc.md`,
+  `docs/deploy.md`, `docs/compatibility.md`, `docs/production.md`,
+  `AGENTS.md`, and `ROADMAP.md`; added mock-IdP tests for PKCE happy path,
+  state/nonce mismatch, JWKS kid rotation, unverified-email link refusal, role
+  precedence, JIT on/off, break-glass local login, and org isolation.
+
+### Changed
+
+- Polished Secrets, Deliveries, and Cache pages with descriptive aria labels on
+  icon actions and search inputs, pressed/expanded filter states, meter roles
+  for cache sizes, explicit button types, and ASCII punctuation cleanup. Added
+  7 Vitest cases (86 total); live landing/console E2E (14/14) and visual checks
+  at 390px/1440px in both themes passed.
+- Added the releases ledger and artifact provenance attestations (`R6.3`):
+  migration `0062_releases_provenance.sql` enriches `releases` with `org_id`,
+  `sha`, `run_id`, `notes`, `published_at`, and `updated_at` plus tenant/project
+  indexes. `on: release` webhooks now upsert a tenant-scoped release row per
+  bound project (the same tag updates on `edited`/`published`; `deleted` is
+  ignored), exposed at `GET /projects/{project}/releases` and
+  `GET /releases` with read RBAC and org isolation. Every uploaded artifact
+  exposes `GET /artifacts/{id}/provenance`: an in-toto Statement v1 /
+  SLSA-style metadata document carrying subject name + SHA-256, builder runner
+  ID/name/version, and invocation repo/ref/sha/workflow/run/actor/timestamps,
+  explicitly labeled `attestation: "metadata"` and `signed: false` (no
+  Sigstore/cosign claim, no run source secrets). Added `kern releases list`
+  and `kern artifacts provenance <id>` with JSON output, plus Artifacts page
+  Releases tab and provenance viewer/download with Vitest coverage. Updated
+  `openapi.yaml`, `apps/web/src/lib/api.gen.ts`, `docs/deploy.md`,
+  `docs/compatibility.md`, `AGENTS.md`, and `ROADMAP.md`.
+- Polished dashboard, run-detail, and runner pages: RunsChart day bars are
+  keyboard-accessible buttons with tooltips and descriptive labels,
+  ActivityMap decorative legend keys are hidden from screen readers, and
+  focus-visible/reduced-motion styles were added. Run Detail now exposes a
+  Trace/Gantt toggle wiring `RunGantt` with phase ticks and critical-path
+  highlighting, and its log viewer adds `role=log`, live status/count
+  announcements, keyboard line navigation, and pressed-state toggles. The
+  Runners route lazy-loads FleetMap/GeoPicker, cutting its initial JS chunk by
+  about 84%, with meter ARIA roles and improved focus states. Added 36
+  frontend unit tests (77 total), with live Playwright landing/console E2E and
+  visual checks passing across 390px-1440px in both themes.
+- Added deployment promotion, rollback, lineage, and post-deploy health checks
+  (`R6.2`): migration `0061_deployment_history.sql` adds
+  `previous_deployment_id`, `rollback_of`, `promoted_from_env`, and
+  `health_url`/`health_status`/`health_timeout_seconds`/
+  `health_expected_status`/`health_checked_at`/`health_detail` to
+  `deployments`. Added `POST /deployments/{id}/rollback` (last successful
+  deployment before the target, branch-policy checked, protects existing
+  approval/wait rules, retires the replaced green deployment to
+  `rolled_back`, audited `deployment.rollback`) and
+  `POST /projects/{project}/environments/{name}/promote` (`from_env` plus
+  optional `sha`/`run_id`, branch/approval gated, audited
+  `deployment.promote`). Post-deploy HTTP health checks run asynchronously on
+  successful environment job completion, persist `healthy`/`unhealthy` results,
+  skip failed deployments, and reject private/loopback/metadata targets unless
+  `KERN_DEPLOY_ALLOW_PRIVATE=true` (config bool parsing, `.env.example`).
+  `kern deployments` gains `history`/`list` timeline output with health and
+  lineage plus `promote`/`rollback` actions; the Environments page shows
+  lineage/health and Promote/Rollback controls with Vitest coverage. Added
+  reusable workflow templates under `deployments/examples/` (Docker Compose,
+  SSH, HTTP webhook with OIDC, Kubernetes `kubectl apply`) documented in
+  `docs/deploy.md` and compiled by a test. Updated `openapi.yaml`,
+  `apps/web/src/lib/api.gen.ts`, `docs/deploy.md`, `docs/compatibility.md`,
+  and `ROADMAP.md`.
+- Added bidirectional GitHub Deployments sync and PR-close environment
+  teardown (`R6.1`): migration `0060_github_deployment_id.sql` adds nullable
+  `deployments.github_deployment_id`. Environment-scoped deployment
+  transitions (`waiting_approval` -> `queued` -> `in_progress` ->
+  `success`/`failure`, including cancelled/rejected) create one GitHub
+  Deployment and post Deployment Statuses through the GitHub REST API with
+  `environment_url` from the job `environment.url` or active preview URL and
+  `log_url` to the KERN run. Sync rides the existing bounded async status
+  worker from `R1.2`, so scheduler ticks and runner requests never block on
+  GitHub; the manifest now requests `deployments: write` and HTTP 403 /
+  pre-existing Apps missing the permission degrade to a throttled warning.
+  `pull_request` `closed` webhooks find runs matching the PR ref/number, end
+  linked previews and tunnels, close active PR deployments, and dispatch the
+  optional `on_pr_close` project setting workflow from the default-branch head
+  with trust `trusted`. Updated `docs/compatibility.md`, `docs/deploy.md`,
+  `openapi.yaml`, `apps/web/src/lib/api.gen.ts`, and `AGENTS.md` migration
+  counts.
+- Added flaky test ingestion, quarantine tracking, CLI/MCP surfaces, and a Run
+  detail `Tests` tab (`R5.4`): migration `0059_test_results.sql` adds
+  `test_results` (project/workflow/run/job ids, SHA, job key, test name,
+  pass/fail/skip, duration, failure message, timestamp) pruned by
+  `KERN_TEST_RESULTS_RETENTION` (30d default). Runners auto-detect JUnit XML,
+  `go test -json`, and Playwright JSON reports in the workspace on job
+  completion (bounded size/count, best-effort) and post them to
+  `POST /runners/jobs/{jobID}/tests` with runner lease/org binding. Flake
+  scores flag same-SHA fail-to-pass flips or a >20% flip rate over 14 days via
+  `GET /projects/{project}/flakes`, `kern tests flakes`, and MCP
+  `kern_list_flakes`; `GET /runs/{id}/tests` powers the compact Tests tab with
+  passed/failed/skipped/flaky counts and failure messages. Project setting
+  `flaky_quarantine` (`off` default) exports the comma-separated flaky names
+  as `KERN_QUARANTINED_TESTS` only to trusted/CI jobs. Updated `openapi.yaml`,
+  `apps/web/src/lib/api.gen.ts`, `.env.example`, `docs/retention.md`, and
+  `docs/compatibility.md`.
+- Added authoritative OOM inspection, memory-tier retry boost, and sharper
+  `network` diagnoses (`R5.3`): migration `0058_job_mem_boost.sql` adds
+  `jobs.mem_boost_factor` (default 1). After a non-zero Docker step exit the
+  runner checks `docker inspect .State.OOMKilled` and cgroup `memory.events`
+  `oom_kill > 0` to emit an authoritative `oom` diagnosis even when the tool
+  swallowed SIGKILL. Automatic `oom` retries record a clamped 1.5x boost
+  (max 2x, capped by the runner's reported memory ceiling and host memory at
+  execution), keep OOM anti-affinity, and prefer eligible peers with more
+  free RAM; untrusted `fork`/`pull_request` runs never receive the boost and
+  boosted jobs bypass the warm pool. Loopback `ERR_CONNECTION_REFUSED` /
+  `ECONNREFUSED` on `localhost`/`127.0.0.1`/`::1` is classified
+  `local_connection_refused` (app boot failure) instead of transient
+  `network`; external network failures keep their retryable classification.
+  Updated `docs/compatibility.md` and `docs/runner-contract.md`.
+- Added service container TCP readiness probes, health diagnostics, and a single bounded recreate (`R5.2`): services without a Docker `HEALTHCHECK` that declare `ports:` are actively TCP-dialed on every published port over IPv4/IPv6 loopback or the job container's bridge addresses until all accept connections, bounded at 2 minutes and honoring cancellation. Unhealthy/exited services retain state until cleanup, capture masked `State.Health.Log`, `State.OOMKilled`, `State.ExitCode`, and the last 30 log lines into the first step log and structured `service_oom`/`service_crashed` diagnosis (marked retryable when transient), and get one bounded recreate-and-retry on a transient non-zero startup crash before step 1. Both verdicts join transient auto-requeue classification and docs/compatibility.md and docs/runner-contract.md document the behavior.
+- Added Postgres-backed rolling runner self-update coordination and version
+  quarantine (`R5.1`): migration `0057_runner_rollout.sql` adds
+  `runners.update_state` (`''`/`pending`/`draining`/`swapping`/`verifying`/
+  `rollback`/`failed`), `update_target_version`, `update_started_at`, and
+  `update_error`. The in-memory `runnerOffer` lease is replaced by one
+  rollout per `self-hosted` OS/arch pool: drain new claims, wait for active
+  jobs, swap preserving full container config, verify on the first healthy
+  matching-version heartbeat, and release immediately; 90s without a
+  heartbeat flags `rollback`. `selfupdate.go` now probes the new container's
+  startup health and restores `<name>-prev` on crash/failed probe. Org
+  settings `min_runner_version` and `quarantine_dev_runners` (default `off`)
+  exclude non-compliant/dev runners in `ClaimJob` only when a compliant peer
+  covers the job's labels, with fallback when zero compliant peers exist and
+  throttled `runner.quarantined_excluded` audit events. Updated
+  `docs/deploy.md`, `docs/runbook.md`, `docs/compatibility.md`, `openapi.yaml`,
+  and `apps/web/src/lib/api.gen.ts`.
+- Added per-job phase timing instrumentation (`queue_ms`, `image_pull_ms`,
+  `checkout_ms`, `services_ms`, `cache_restore_ms`, `exec_ms`, `total_ms`)
+  persisted additively inside `jobs.metrics.phases`, exported through the
+  `kern_job_phase_duration_seconds` Prometheus histogram, rendered as phase
+  boundary ticks with critical-path highlighting in `gantt.tsx`, and surfaced
+  in `kern optimize --profile` with Speedscope flamegraph export and
+  right-sizing recommendations.
+- Replaced S3 `Append` read-modify-write with immutable part objects under
+  `<key>.parts/<seq>-<uuid>`. `ReadFrom`/`Open` merge the compacted base with
+  sorted parts, FinishStep and part/size thresholds compact back into `<key>`
+  and delete the parts, Put/Delete reclaim parts, per-key locking uses a fixed
+  256-shard striped mutex array (no per-key map leak), and S3 operations accept
+  caller contexts through `blobs.WithContext`. `ghcache` HA uploads now track
+  chunk activity via `gh_cache_uploads.updated_at` (migration
+  `0056_ghcache_ha_uploads.sql`) so multi-replica PATCH/commit sessions remain
+  live while active and only idle reservations are swept. Updated
+  `docs/architecture.md`, `docs/production.md`, and `plan.md` (`R4.4`).
+- Added cache-aware runner placement and an optional warm standby pool
+  (`R4.3`). `FinishJob` records recent `(runner_id, project_id)` affinity
+  (migration `0055_runner_affinity.sql`) and `ClaimJob` uses it as a soft
+  tiebreak among equally utilized, eligible peers without suppressing claims
+  when the warm peer is busy, draining or paused. `KERN_RUNNER_WARM_POOL=N`
+  (default `0` off) keeps up to `N` pre-created `KERN_DEFAULT_IMAGE`
+  containers (`sleep infinity`) for `trusted`/`protected` docker jobs,
+  resets each on borrow and destroys it after the job (single-use; never
+  reused or served to `fork`/`pull_request`). Updated `.env.example`,
+  `docs/compatibility.md`, and `docs/runner-contract.md`.
+- Privileged docker jobs now default to a per-job bridge network with
+  `host.docker.internal:host-gateway` and the docker socket still mounted.
+  Port-declaring service containers share the job container netns
+  (`--network container:<job>`), so concurrent jobs declaring the same port
+  (for example `5432`) run in parallel instead of serializing behind
+  `hostPortLocks`; `KERN_RUNNER_HOST_NET=1` restores legacy `--network host`
+  with host-port locking. `fork`/`pull_request` jobs never receive host
+  networking or the host-gateway alias. Updated `docs/runner-contract.md`,
+  `docs/security-isolation.md`, `docs/compatibility.md`, and `.env.example`.
+- Polished the authenticated console shell: added a keyboard skip-to-content
+  link, branded loading state with reduced-motion support, `aria-live` nav
+  attention badges, removed the polling-driven brand letter-spacing that caused
+  cumulative layout shift, disabled skeleton shimmer under reduced-motion, and
+  hardened the shared E2E login helper against the new password visibility
+  toggle. Added Vitest coverage (`layout.test.tsx`); 36 frontend tests pass.
+- Completed GitHub Actions compatibility polish: `actions/cache` now accepts
+  workspace-relative and `~/`/`$HOME/` paths under the job's isolated HOME
+  with traversal and symlink-escape rejection and restored-UID ownership;
+  `shell: pwsh`, `python`/`python3`, and Windows-host `cmd` render native
+  scripts with clear missing-interpreter diagnostics; and
+  `.github/workflows/android-device-verify.yml` detaches the lock heartbeat
+  pipe, probes standard SDK roots, selects existing AVDs/device profiles
+  instead of hardcoding `pixel_6`, and invokes Windows batch tools with
+  `cygpath -w` and `cmd.exe //c`.
+- Upgraded the unauthenticated landing/sign-in experience with an animated
+  interactive `HeroFanMark` SVG (cord draw-in, flowing pulses, node halos,
+  hover/focus/click branch highlighting and synced kind legend), feature
+  highlights, live `/meta` version and environment badges, a persisted
+  paper/ink theme toggle, password visibility and Caps Lock feedback,
+  accessible error wiring (`role=alert`, `aria-invalid`, `aria-describedby`),
+  responsive single-column layout from 390px through 1440px, reduced-motion
+  support, and refreshed metadata/social/theme-color tags in `index.html`.
+  Added Vitest coverage (`login.test.tsx`) and live-backend Playwright E2E
+  coverage (`e2e/landing.spec.ts`).
+- Added a live-backend Playwright E2E suite (`apps/web/playwright.config.ts`,
+  `apps/web/e2e/`, `pnpm test:e2e`) covering login/logout and session
+  revocation, overview/runs filters, run detail job/step/log search/copy and
+  rerun-failed, projects/settings/Invites, fleet filters/drain/env validation,
+  appearance persistence, command palette keyboard/focus behavior, and
+  responsive overflow at 1440x900 and 390x844 in light/dark themes. Fixed the
+  usage chart's 30-day axis labels to render only every Nth label so mobile
+  width stays within the viewport. Documented the disposable API/Postgres E2E
+  setup in `CONTRIBUTING.md`.
+- Added operator UI parity: a project-detail Invites card (create one-time
+  GitHub-verified invite links, copy the accept URL/command, list invite
+  state, revoke), a Notification deliveries tab on `/deliveries` backed by
+  `GET /notifications/deliveries` with server-masked target URLs and
+  `delivered_at`/`dead_at`/attempts/`last_error` timestamps, and an admin
+  dead-letter inspection log. Migration
+  `migrations/0051_notify_deliveries_dead_at.sql` records terminal dead
+  letters separately; success clears stale failure text. Runners now show
+  draining in-flight counts and elapsed time, bulk Drain/Undrain/Self-update
+  actions with a Fan delete dialog, and clear missing-tools/version-skew
+  badges. Admin-only controls across Runners, Projects, Secrets,
+  Environments, Settings, and Run detail are gated by the authenticated
+  user's role and `/auth/me` token scopes, with disabled tooltips and
+  read-only labels.
+- Migrated every `apps/web` route and component from the hand-maintained
+  `src/lib/api.ts` fetch wrapper to the generated OpenAPI client
+  (`src/lib/client.ts` + `api.gen.ts`), re-exported the generated schema
+  types from `src/lib/types.ts`, and removed the duplicated API wrapper and
+  hand-written interfaces. Completed the `openapi.yaml` schemas (missing
+  response types, request bodies, and query parameters) for all endpoints
+  consumed by the console, including SSE/log and reverse-geocode helpers,
+  and added an `openapi client freshness` diff step to the `web` CI job.
+- Replaced the 500ms runner `ClaimJob` polling loop with Postgres
+  `LISTEN/NOTIFY` on `kern_jobs_ready`: enqueue, job finish, retry backoff,
+  candidate remediation approval, run promotion, runner drain resume, and
+  heartbeat claim-gate clears notify per org on commit, waking parked claim
+  long-polls through `jobWakeBus` with a 15s fallback timer and 0-50ms wake
+  jitter. Idle 25s claim waits now issue 2-3 `ClaimJob` queries instead of
+  about 50, and `Orchestrator.Tick` wakes due `not_before` retries through
+  `DueRetryOrgs`.
+- Split `Orchestrator.Tick` into independent deadline phases (critical DB
+  work 15s, cron minting 15s, async single-flight maintenance 60s, async
+  single-flight notifications 20s) and moved GitHub commit-status/check-run
+  posting onto a bounded async worker pool outside `Tick` and `AdvanceRun`
+  with 15s per-call contexts, bounded transient retry/backoff, and throttled
+  failure warnings so DNS/GitHub outages cannot starve scheduling.
+- Restricted `GET /api/v1/exec/:id` to the `admin` group (admin role plus
+  admin API token scope): org members and read-scoped tokens receive 403 and
+  foreign-org admins receive 404. Updated `openapi.yaml`/`api.gen.ts` and
+  `docs/live-exec.md`, expanded `.env.example` coverage for KERN/CLI/runner
+  environment knobs, fixed stale documentation paths, and pruned
+  `.docsync-baseline.txt` to verified intentional false positives so
+  `docsync check --baseline .docsync-baseline.txt` reports 0 findings.
+- Ignored GitHub webhook deliveries now trim their stored payload to a
+  `{"trimmed": true, "event": ..., "repo": ...}` metadata stub once
+  processing finishes, and ignored rows expire after
+  `KERN_WEBHOOK_IGNORED_RETENTION` (default `72h`, batched 1000 deletes)
+  while processed/failed deliveries keep full payloads under
+  `KERN_WEBHOOK_RETENTION`.
+
+### Added
+
+- Added runner image pull control and parallel boot: `KERN_RUNNER_PULL_POLICY`
+  (`always`, `if-not-present`, `smart` default) treats digest/semver refs as
+  immutable and gives mutable tags a 15-minute TTL; image metadata (PATH,
+  uid-1000 home, bash presence) is memoized by content ID in memory and in a
+  bounded JSON cache file so unprivileged jobs skip throwaway
+  `docker run --rm` probes; `uses:` steps reset `/github/cmd/*` directly on
+  the host instead of firing an empty `docker exec`; service pulls/starts/
+  health waits and pre-hook remote action fetches run with bounded errgroup
+  concurrency while failures remain declaration-ordered and service
+  credentials stay isolated in throwaway `--config` dirs.
+- Added GitHub-compatible job OIDC token issuance (`id-token: write`).
+  `internal/oidc` loads an explicit RSA (RS256) or P-256 EC (ES256) PEM key
+  from `KERN_OIDC_ISSUER_KEY_FILE` (empty disables cleanly with a clear log,
+  never an ephemeral key), serves `/.well-known/openid-configuration` and
+  `/.well-known/jwks.json` using `KERN_OIDC_ISSUER_URL` or `KERN_PUBLIC_URL`,
+  and signs job JWTs. Eligible `trusted`/`protected`/`deployment` jobs with
+  `permissions: {id-token: write}` receive `ACTIONS_ID_TOKEN_REQUEST_URL` and
+  a short-lived job-scoped HMAC `ACTIONS_ID_TOKEN_REQUEST_TOKEN` (masked like
+  other claim credentials); `GET /api/v1/runners/jobs/{jobID}/oidc-token`
+  verifies the bound active `in_progress` job and mints a 5-minute JWT with
+  standard claims for the requested audience, masking the returned JWT in
+  logs. `fork`/`pull_request` runs, missing `id-token: write`, finished/wrong
+  jobs, and missing audiences are refused.
+- Added reusable-workflow caller matrix, concurrency, failure propagation, and
+  workflow_dispatch input defaults. Static caller `strategy.matrix` entries
+  expand into distinct prefixed subgraphs (`caller_0_called`, ...) with
+  matrix `with:`/name/concurrency interpolation, enforcing the 256-combination
+  cap and `maxCalls` before resolving remote workflows; caller `concurrency:`
+  is wired onto every job in its subgraph via the R3.2 job-level concurrency
+  fields. Migration `migrations/0054_job_boundary.sql` marks synthetic caller
+  boundary jobs so a failed or cancelled called job makes
+  `needs.<caller>.result` report failure/cancelled instead of skipped, and
+  `workflow_dispatch` runs now fill omitted declared inputs from their
+  `default` values while required inputs without a value return HTTP 400
+  (`missing_input`).
+- Added GitHub merge queue (`on: merge_group`) and pull-request `paths`/
+  `paths-ignore` filters. `internal/github.Client.ListPullRequestFiles`
+  paginates `GET /repos/{repo}/pulls/{n}/files` at `per_page=100` up to
+  GitHub's 3000-file PR cap with 429 `Retry-After`/backoff retries; webhook
+  processing lazily fetches a PR's changed files once per delivery when a
+  subscribed `pull_request`/`pull_request_target` workflow declares path
+  filters and skips with a declared diagnostic when the lookup fails.
+  `paths-ignore` now skips only when every changed file is ignored, matching
+  GitHub (a `README.md` edit beside a code change still runs). `merge_group`
+  `checks_requested` webhooks start trusted runs at `head_ref`/`head_sha`
+  with `github.event.merge_group.*` populated, `types`/`branches` filters are
+  honoured, `destroyed` cancels active runs matching that `head_sha` or
+  `head_ref`, and the App manifest subscribes to `merge_group`.
+- Enforced `strategy.max-parallel` and job-level `jobs.<id>.concurrency`.
+  Migration `migrations/0053_job_concurrency_max_parallel.sql` adds
+  `max_parallel`, `matrix_group`, resolved `concurrency_group` /
+  `cancel_in_progress`, raw concurrency expression columns and partial
+  in-progress indexes on `jobs`; dynamic-matrix children inherit the template
+  fields. `ClaimJob` caps concurrent matrix siblings per `(run_id,
+  matrix_group)`, serializes job-level concurrency groups per `(project_id,
+  concurrency_group)` with pending queue depth 1, and cancels the older
+  in-progress job, its steps, lease and deployment when a newer queued job
+  sets `cancel-in-progress: true`. Enqueue-time resolution evaluates job
+  concurrency against the full `github`/`inputs`/`vars`/`matrix`/`needs`
+  context, and the old `max-parallel` and job-level concurrency compile
+  warnings are removed.
+- Added dynamic `strategy.matrix` evaluation: a whole-expression matrix
+  (`${{ fromJSON(needs.<id>.outputs.<key>) }}`) or dynamic axis value now
+  compiles to one waiting placeholder carrying the raw matrix/template
+  (`migrations/0052_dynamic_matrix.sql`), and `Orchestrator.AdvanceRun`
+  evaluates the job `if:` first, then expands it against the `needs` context
+  with the 256-job cap enforced before any Cartesian allocation. Expanded
+  children are inserted transactionally to replace the placeholder, share the
+  logical `job_key` for `needs` aggregation, and fail loudly on invalid JSON,
+  empty results, duplicates, or cap overflow.
+- Frontend tooling: `apps/web/.oxfmtrc.json` codifies the repository style
+  (tabs, double quotes, semicolons, 100-column width, trailing commas),
+  Vitest with Testing Library and jsdom is configured with unit tests for
+  `format.ts`, `fan-adapter.ts`, `status.tsx`, and `log-view.tsx`, and the
+  `KERN CI` workflow now runs a `web` job (frozen pnpm install, lint, format
+  check, tests, build) with pnpm cached under `/kern/cache`.
+- Migration `migrations/0050_runners_hot_updates.sql` sets `runners`/
+  `jobs` fillfactor for HOT updates and adds the pending exec-request and
+  `api_tokens.token_hash` lookup indexes. Runner lease renewal now uses a 20s
+  per-request timeout and one 1s retry on timeout/network/5xx errors before
+  counting toward give-up, cancel/lease watchers stop cleanly at job end,
+  heartbeat preserves omitted metrics and skips unneeded active-job lookups,
+  and org settings are cached for 15s on heartbeats with invalidation on
+  settings writes.
+- Migration `migrations/0049_workflow_version_dedup.sql` adds
+  `workflow_versions.content_sha256` plus a shared `workflow_version_bodies`
+  table so identical workflow YAML, compiled plan, and resolved deps store
+  once across commit SHAs while each commit keeps its own version row and
+  trusted flag. Untrusted writes cannot overwrite trusted rows for the same
+  commit, and the hourly retention sweep prunes unreferenced versions past
+  `KERN_WORKFLOW_VERSION_RETENTION` (default `2160h`/90d, batches of 1000)
+  while keeping the latest trusted valid version and every version referenced
+  by a run.
 
 ## [0.30.0] - 2026-12-22
 

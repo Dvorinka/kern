@@ -1,7 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { Link, useNavigate } from "react-router-dom";
 import { useMemo, useState } from "react";
-import { api } from "../lib/api";
+import { client, unwrap } from "../lib/client";
 import type { UsageResponse } from "../lib/types";
 import { ActivityMap } from "../components/activitymap";
 import { WorkspaceNav } from "../components/fan/workspace-nav";
@@ -27,11 +27,12 @@ export function UsagePage() {
 	const [days, setDays] = useState(30);
 	const { data, isLoading } = useQuery({
 		queryKey: ["usage", days],
-		queryFn: () => api.get<UsageResponse>(`/usage?days=${days}`),
+		queryFn: async () => unwrap(await client.GET("/usage", { params: { query: { days } } })),
 	});
 	const { data: dayCounts } = useQuery({
 		queryKey: ["day-counts", 98],
-		queryFn: () => api.get<{ days: import("../lib/types").DayCount[] }>("/runs/day-counts?days=98"),
+		queryFn: async () =>
+			unwrap(await client.GET("/runs/day-counts", { params: { query: { days: 98 } } })),
 	});
 	const dayTotals = (dayCounts?.days ?? []).reduce((m, c) => {
 		const t = m.get(c.day) ?? { date: c.day, total: 0, failed: 0, cancelled: 0, live: 0 };
@@ -96,7 +97,8 @@ export function UsagePage() {
 	return (
 		<>
 			<WorkspaceNav />
-			<PageHeader mark="web"
+			<PageHeader
+				mark="web"
 				title="Usage"
 				sub="What the fleet consumed — and what GitHub-hosted runners would have billed for the same work. Billable minutes round each job up to the whole minute, exactly as GitHub meters."
 				actions={
@@ -259,7 +261,13 @@ export function UsagePage() {
 	);
 }
 
-function MinutesChart({ daysList, days }: { daysList: UsageResponse["usage"]["days"]; days: number }) {
+function MinutesChart({
+	daysList,
+	days,
+}: {
+	daysList: UsageResponse["usage"]["days"];
+	days: number;
+}) {
 	const nav = useNavigate();
 	// Backfill days the fleet was idle so the axis reads as a real calendar.
 	const buckets = useMemo(() => {
@@ -292,7 +300,9 @@ function MinutesChart({ daysList, days }: { daysList: UsageResponse["usage"]["da
 				<span className="pt">Billable minutes per day</span>
 				<span className="r">
 					per-job ceiling — the meter GitHub would read
-					<span className="g3" style={{ marginLeft: 10 }}>0–{yMax}m</span>
+					<span className="g3" style={{ marginLeft: 10 }}>
+						0–{yMax}m
+					</span>
 				</span>
 			</div>
 			{!any && <div className="emptynote">No completed jobs in this window.</div>}
@@ -300,17 +310,14 @@ function MinutesChart({ daysList, days }: { daysList: UsageResponse["usage"]["da
 				<div className="runschart">
 					<div className="bars" style={{ height: 96 }}>
 						{buckets.map((b, i) => (
-							<i
+							<button
 								key={i}
+								type="button"
 								className={b.today ? "tdy" : ""}
-								role="link"
-								tabIndex={0}
 								style={{ height: `${Math.max((b.mins / yMax) * 100, b.mins > 0 ? 3 : 0)}%` }}
-								title={`${b.label} · ${b.mins} billed min${b.failed ? `, ${b.failed} failed jobs` : ""} — open runs`}
+								title={`${b.label} - ${b.mins} billed min${b.failed ? `, ${b.failed} failed jobs` : ""} - open runs`}
+								aria-label={`${b.label}: ${b.mins} billed minutes${b.failed ? `, ${b.failed} failed jobs` : ""}`}
 								onClick={() => nav(`/runs?day=${b.date}`)}
-								onKeyDown={(e) => {
-									if (e.key === "Enter") nav(`/runs?day=${b.date}`);
-								}}
 							>
 								{b.failed > 0 && (
 									<em
@@ -319,15 +326,13 @@ function MinutesChart({ daysList, days }: { daysList: UsageResponse["usage"]["da
 										}}
 									/>
 								)}
-							</i>
+							</button>
 						))}
 					</div>
 					<div className="bax">
-						{buckets.map((b, i) => (
-							<span key={i} style={{ visibility: b.today || i % skip === 0 ? undefined : "hidden" }}>
-								{b.today ? "today" : b.label}
-							</span>
-						))}
+						{buckets.map((b, i) =>
+							b.today || i % skip === 0 ? <span key={i}>{b.today ? "today" : b.label}</span> : null,
+						)}
 					</div>
 				</div>
 			)}

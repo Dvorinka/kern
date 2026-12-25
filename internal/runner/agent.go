@@ -18,8 +18,10 @@ import (
 	"sync/atomic"
 	"time"
 
+	"go.opentelemetry.io/otel/attribute"
 	"go.uber.org/zap"
 
+	"github.com/dvorinka/kern/internal/telemetry"
 	"github.com/dvorinka/kern/internal/version"
 )
 
@@ -71,6 +73,21 @@ type Config struct {
 	// (KERN_RUNNER_PREPULL, comma-separated) so job pulls hit the local
 	// daemon instead of the registry.
 	Prepull []string
+	// PullPolicy controls when job and service images are pulled
+	// (KERN_RUNNER_PULL_POLICY): always, if-not-present, or smart (default:
+	// if-not-present for digest-pinned and semver refs, 15m TTL for mutable
+	// tags).
+	PullPolicy string
+	// HostNet restores legacy --network host for privileged docker jobs
+	// (KERN_RUNNER_HOST_NET=1). Default false runs each privileged job on its
+	// own per-job bridge so service-backed jobs do not serialize on host ports.
+	HostNet bool
+	// WarmPool keeps up to this many idle containers of WarmPoolImage
+	// pre-created for trusted jobs (KERN_RUNNER_WARM_POOL, default 0=off).
+	WarmPool int
+	// WarmPoolImage is the image pre-warmed by the pool (KERN_DEFAULT_IMAGE;
+	// default ubuntu:24.04).
+	WarmPoolImage string
 	// ActionsPreseed lists owner/repo@ref remote actions warmed into the
 	// persistent _actions cache at startup and hourly
 	// (KERN_ACTIONS_PRESEED, comma-separated). Nil means the built-in
@@ -212,6 +229,9 @@ type Agent struct {
 	toolsetTicks int
 	dockerOnce   sync.Once
 	dockerOKV    bool
+	// warmPool is non-nil when KERN_RUNNER_WARM_POOL > 0; started and closed
+	// by Run on docker-executor agents.
+	warmPool *warmPool
 }
 
 // toolsetHealCooldown bounds retries of an unchanged missing set. A sweep
@@ -228,6 +248,9 @@ func New(cfg Config, log *zap.Logger) *Agent {
 	}
 	a := &Agent{cfg: cfg, log: log, pruneCh: make(chan struct{}, 1)}
 	a.lastActivity.Store(time.Now().UnixNano())
+	if cfg.WarmPool > 0 {
+		a.warmPool = newWarmPool(cfg, log)
+	}
 	return a
 }
 
@@ -477,6 +500,10 @@ func (a *Agent) Run(ctx context.Context) error {
 	}
 	if a.executor() == "docker" {
 		a.ensureCacheMountLink()
+		if a.warmPool != nil {
+			a.warmPool.start(ctx)
+			defer a.warmPool.close()
+		}
 		if a.cfg.ImageMaxAge > 0 {
 			wg.Add(1)
 			go func() {
@@ -949,6 +976,14 @@ func (a *Agent) executeJob(ctx context.Context, claim *Claim) {
 		jobCtx, cancel = context.WithCancel(ctx)
 	}
 	defer cancel()
+	// Continue the control plane's trace as a child span when the claim
+	// carried a traceparent and a tracer provider is configured (R7.4).
+	jobCtx = telemetry.ExtractTraceparent(jobCtx, claim.Traceparent)
+	jobCtx, jobSpan := telemetry.StartSpan(jobCtx, "kern.job",
+		attribute.String("kern.job.id", claim.Job.ID),
+		attribute.String("kern.job.name", claim.Job.Name),
+		attribute.String("kern.run.id", claim.Run.ID))
+	defer jobSpan.End()
 
 	conclusion := "failure"
 	errMsg := ""
@@ -1031,6 +1066,7 @@ func finishJobWithRetry(attempts int, perAttempt, baseDelay time.Duration, sleep
 
 // runSteps executes the compiled step list and returns the conclusion plus job outputs.
 func (a *Agent) runSteps(ctx context.Context, log *zap.Logger, claim *Claim) (status string, outs map[string]string, met json.RawMessage, err error) {
+	jobStart := time.Now()
 	secrets, vars, blocked, err := a.c.jobSecrets(ctx, claim.Job.ID)
 	if err != nil {
 		return "", nil, nil, fmt.Errorf("fetch secrets: %w", err)
@@ -1044,13 +1080,26 @@ func (a *Agent) runSteps(ctx context.Context, log *zap.Logger, claim *Claim) (st
 		return "", nil, nil, err
 	}
 	exec.sweepOrphans = func(ctx context.Context) { a.sweepOrphanServices(ctx) }
+	exec.warm = a.warmPool
 	a.envMu.RLock()
 	exec.runnerEnv = a.envOverrides
 	a.envMu.RUnlock()
+	// queue_ms covers claim-to-prepare overhead on the runner side: secrets
+	// fetch, executor construction, work-root init. The server-side queue
+	// wait (queued_at -> started_at) is already on the job row.
+	exec.phases.set("queue", time.Since(jobStart).Milliseconds())
 	defer exec.cleanup()
 	defer func() {
+		exec.phases.set("total", time.Since(jobStart).Milliseconds())
+		phases := exec.phases.snapshot()
 		if exec.metrics != nil {
+			exec.metrics.mu.Lock()
+			exec.metrics.Phases = &phases
+			exec.metrics.mu.Unlock()
 			met = exec.metrics.json()
+		} else {
+			// Host executor: no docker sampler, but phases still matter.
+			met, _ = json.Marshal(map[string]any{"phases": phases})
 		}
 	}()
 
@@ -1076,13 +1125,20 @@ func (a *Agent) runSteps(ctx context.Context, log *zap.Logger, claim *Claim) (st
 	exec.runPreHooks(ctx)
 
 	jobStatus := "success"
+	exec.phases.start("exec")
 	for _, step := range claim.Steps {
 		if ctx.Err() != nil {
+			exec.phases.stop("exec")
 			_ = a.c.finishStep(context.Background(), claim.Job.ID, step.Number, "cancelled", 0, nil, nil)
 			return "cancelled", nil, nil, ctx.Err()
 		}
-		conclusion, stepErr := exec.runStep(ctx, step)
+		stepCtx, stepSpan := telemetry.StartSpan(ctx, "kern.step",
+			attribute.String("kern.step.name", step.Name),
+			attribute.Int("kern.step.number", step.Number))
+		conclusion, stepErr := exec.runStep(stepCtx, step)
+		stepSpan.End()
 		if stepErr != nil {
+			exec.phases.stop("exec")
 			return "", nil, nil, stepErr
 		}
 		switch conclusion {
@@ -1098,6 +1154,7 @@ func (a *Agent) runSteps(ctx context.Context, log *zap.Logger, claim *Claim) (st
 			break
 		}
 	}
+	exec.phases.stop("exec")
 
 	// Deferred actions/cache saves run at job end (GitHub's post-job phase) so
 	// every step has contributed to the workspace. Cancellation skips them.
@@ -1114,6 +1171,16 @@ func (a *Agent) runSteps(ctx context.Context, log *zap.Logger, claim *Claim) (st
 	if len(claim.Job.OutputsSpec) > 0 {
 		outputs = exec.evaluateOutputs(jobStatus)
 	}
+	// Ingest recognized workspace test reports before the job leaves the
+	// leased state; this is best-effort and never changes the conclusion.
+	if jobStatus != "cancelled" {
+		if ierr := exec.ingestTestReports(ctx); ierr != nil {
+			log.Warn("ingest test reports", zap.Error(ierr))
+		}
+	}
+	// Stop lease/cancel watchers before executeJob posts finishJob so no
+	// cancel-check races a completed job into a 404.
+	exec.goStop()
 	return jobStatus, outputs, nil, nil
 }
 

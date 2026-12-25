@@ -1,6 +1,7 @@
 package workflows
 
 import (
+	"fmt"
 	"strconv"
 	"strings"
 
@@ -31,6 +32,7 @@ func validateExpressionsIn(d *diagnostics, wf *Workflow) {
 		}
 		if job.Strategy != nil {
 			checkString(d, base+".strategy.fail-fast", job.Strategy.FailFastExpr)
+			checkMatrixExprs(d, base+".strategy.matrix", job.Strategy.MatrixRaw)
 		}
 		for i, s := range job.Steps {
 			stepBase := base + ".steps[" + strconv.Itoa(i) + "]"
@@ -55,6 +57,23 @@ func checkMap(d *diagnostics, path string, m map[string]any) {
 	for k, v := range m {
 		if s, ok := v.(string); ok {
 			checkString(d, path+"."+k, s)
+		}
+	}
+}
+
+// checkMatrixExprs recursively validates expressions in a dynamic matrix raw
+// value (whole expression, dynamic axis values, include/exclude entries).
+func checkMatrixExprs(d *diagnostics, path string, v any) {
+	switch t := v.(type) {
+	case string:
+		checkString(d, path, t)
+	case []any:
+		for i, el := range t {
+			checkMatrixExprs(d, fmt.Sprintf("%s[%d]", path, i), el)
+		}
+	case map[string]any:
+		for _, k := range sortedKeys(t) {
+			checkMatrixExprs(d, path+"."+k, t[k])
 		}
 	}
 }

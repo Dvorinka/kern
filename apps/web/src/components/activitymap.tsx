@@ -41,7 +41,11 @@ export function ActivityMap({ counts, weeks = 10 }: { counts: DayTotals[]; weeks
 			else if (count > 0) status = "cancelled";
 			out.push({
 				date: key,
-				label: d.toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric" }),
+				label: d.toLocaleDateString(undefined, {
+					weekday: "short",
+					month: "short",
+					day: "numeric",
+				}),
 				count,
 				status,
 				today: i === 0,
@@ -88,8 +92,7 @@ export function ActivityMap({ counts, weeks = 10 }: { counts: DayTotals[]; weeks
 									key={d.date}
 									className={`acell st-${d.status}${d.today ? " tdy" : ""}`}
 									style={{
-										opacity:
-											d.status === "none" ? 1 : 0.28 + (d.count / max) * 0.72,
+										opacity: d.status === "none" ? 1 : 0.28 + (d.count / max) * 0.72,
 									}}
 									title={`${d.label} — ${d.count} run${d.count === 1 ? "" : "s"}${d.status === "failure" ? " · failures" : ""} — open day`}
 									onClick={() => nav(`/runs?day=${d.date}`)}
@@ -109,19 +112,19 @@ export function ActivityMap({ counts, weeks = 10 }: { counts: DayTotals[]; weeks
 			</div>
 			<div className="amleg">
 				<span>{days.filter((d) => d.count > 0).length} active days</span>
-				<span className="key i ok" />
+				<span className="key i ok" aria-hidden="true" />
 				{legend.success} ok
-				<span className="key i err" />
+				<span className="key i err" aria-hidden="true" />
 				{legend.failure} failed
 				{legend.running > 0 && (
 					<>
-						<span className="key i live" />
+						<span className="key i live" aria-hidden="true" />
 						{legend.running} live
 					</>
 				)}
 				{legend.cancelled > 0 && (
 					<>
-						<span className="key i cxl" />
+						<span className="key i cxl" aria-hidden="true" />
 						{legend.cancelled} cancelled
 					</>
 				)}

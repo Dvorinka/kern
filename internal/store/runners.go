@@ -4,10 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+
+	"github.com/dvorinka/kern/internal/update"
 )
 
 func (s *Store) FirstOrg(ctx context.Context) (Org, error) {
@@ -18,6 +22,24 @@ func (s *Store) FirstOrg(ctx context.Context) (Org, error) {
 		return Org{}, ErrNotFound
 	}
 	return o, err
+}
+
+// OrgBySlug resolves an org by its URL slug (case-insensitive).
+func (s *Store) OrgBySlug(ctx context.Context, slug string) (Org, error) {
+	var o Org
+	err := s.pool.QueryRow(ctx, `SELECT id, slug, name, created_at FROM orgs WHERE lower(slug) = lower($1)`, slug).
+		Scan(&o.ID, &o.Slug, &o.Name, &o.CreatedAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Org{}, ErrNotFound
+	}
+	return o, err
+}
+
+// CountOrgs reports how many organizations exist in the deployment.
+func (s *Store) CountOrgs(ctx context.Context) (int, error) {
+	var n int
+	err := s.pool.QueryRow(ctx, `SELECT count(*) FROM orgs`).Scan(&n)
+	return n, err
 }
 
 type RegisterRunnerParams struct {
@@ -40,6 +62,7 @@ type RegisterRunnerParams struct {
 }
 
 func (s *Store) RegisterRunner(ctx context.Context, p RegisterRunnerParams) (Runner, error) {
+	labels := textArray(p.Labels)
 	return scanRunner(s.pool.QueryRow(ctx, `
 		INSERT INTO runners (org_id, name, hostname, os, arch, cpus, memory_bytes, disk_bytes,
 		                     labels, version, status, ephemeral, token_hash, last_heartbeat_at,
@@ -56,25 +79,26 @@ func (s *Store) RegisterRunner(ctx context.Context, p RegisterRunnerParams) (Run
 			executor = EXCLUDED.executor, concurrency = EXCLUDED.concurrency
 		RETURNING `+runnerCols,
 		p.OrgID, p.Name, p.Hostname, p.OS, p.Arch, p.CPUs, p.MemoryBytes, p.DiskBytes,
-		p.Labels, p.Version, p.Ephemeral, p.TokenHash, p.Executor, p.Concurrency))
+		labels, p.Version, p.Ephemeral, p.TokenHash, p.Executor, p.Concurrency))
 }
 
 // InsertRunner creates a runner row without the (org, name) upsert used by
 // registration. The JIT endpoint uses it so a name collision fails instead of
 // silently rotating an existing runner's credential.
 func (s *Store) InsertRunner(ctx context.Context, p RegisterRunnerParams) (Runner, error) {
+	labels := textArray(p.Labels)
 	return scanRunner(s.pool.QueryRow(ctx, `
 		INSERT INTO runners (org_id, name, hostname, os, arch, cpus, memory_bytes, disk_bytes,
 		                     labels, version, status, ephemeral, token_hash, last_heartbeat_at,
 		                     executor, concurrency)
-		-- 'pending': an unbooted JIT runner cannot claim (fleet requires
+		-- 'offline': an unbooted JIT runner cannot claim (fleet requires
 		-- status='online') and must not absorb yield either. The first
 		-- heartbeat flips it online (#372).
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 'pending', $11, $12, now(),
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 'offline', $11, $12, now(),
 		        COALESCE(NULLIF($13, ''), 'docker'), GREATEST($14, 1))
 		RETURNING `+runnerCols,
 		p.OrgID, p.Name, p.Hostname, p.OS, p.Arch, p.CPUs, p.MemoryBytes, p.DiskBytes,
-		p.Labels, p.Version, p.Ephemeral, p.TokenHash, p.Executor, p.Concurrency))
+		labels, p.Version, p.Ephemeral, p.TokenHash, p.Executor, p.Concurrency))
 }
 
 // runnerCols is the full runners column list; keep scan order in lockstep.
@@ -82,7 +106,8 @@ const runnerCols = `id, org_id, name, hostname, os, arch, cpus, memory_bytes, di
 	version, status, draining, ephemeral, last_heartbeat_at, cpu_percent,
 	mem_used_bytes, disk_free_bytes, metrics_at, geo_lat, geo_lng, geo_city,
 	geo_country, geo_source, geo_ip, geo_updated_at, executor, created_at, icon, auto_update,
-	wake_on_demand, env, disk_alerted, claims_paused, missing_tools, concurrency`
+	wake_on_demand, env, disk_alerted, claims_paused, missing_tools, concurrency,
+	update_state, update_target_version, update_started_at, update_error`
 
 func scanRunner(row pgx.Row) (Runner, error) {
 	var r Runner
@@ -92,7 +117,8 @@ func scanRunner(row pgx.Row) (Runner, error) {
 		&r.DiskFreeBytes, &r.MetricsAt, &r.GeoLat, &r.GeoLng, &r.GeoCity,
 		&r.GeoCountry, &r.GeoSource, &r.GeoIP, &r.GeoUpdatedAt, &r.Executor, &r.CreatedAt,
 		&r.Icon, &r.AutoUpdate, &r.WakeOnDemand, &r.Env, &r.DiskAlerted, &r.ClaimsPaused,
-		&r.MissingTools, &r.Concurrency)
+		&r.MissingTools, &r.Concurrency, &r.UpdateState, &r.UpdateTargetVersion,
+		&r.UpdateStartedAt, &r.UpdateError)
 	return r, err
 }
 
@@ -248,6 +274,9 @@ func (s *Store) SetRunnerDraining(ctx context.Context, orgID, id uuid.UUID, drai
 	if tag.RowsAffected() == 0 {
 		return ErrNotFound
 	}
+	if !draining {
+		notifyJobsReady(ctx, s.pool, orgID)
+	}
 	return nil
 }
 
@@ -402,7 +431,10 @@ func (s *Store) RunnerActiveJobsBatch(ctx context.Context, runnerIDs []uuid.UUID
 		       j.fail_fast, j.priority, j.attempt, j.runner_id, j.queued_at, j.started_at, j.completed_at,
 		       j.lease_expires_at, j.error, j.outputs, j.outputs_spec, j.environment, j.environment_url,
 		       j.inputs, j.services, j.permissions, j.metrics, j.classification,
-		       j.runner_name, j.runner_version, j.config_warnings
+		       j.runner_name, j.runner_version, j.config_warnings,
+		       j.dynamic_matrix_expr, j.dynamic_matrix_spec,
+		       j.max_parallel, j.matrix_group, j.concurrency_group, j.cancel_in_progress,
+		       j.concurrency_group_expr, j.concurrency_cancel_expr, j.boundary, j.mem_boost_factor
 		FROM jobs j WHERE j.runner_id = ANY($1) AND j.status = 'in_progress'`, runnerIDs)
 	if err != nil {
 		return nil, err
@@ -429,7 +461,10 @@ func (s *Store) RunnerActiveJobs(ctx context.Context, runnerID uuid.UUID) ([]Job
 		       j.fail_fast, j.priority, j.attempt, j.runner_id, j.queued_at, j.started_at, j.completed_at,
 		       j.lease_expires_at, j.error, j.outputs, j.outputs_spec, j.environment, j.environment_url,
 		       j.inputs, j.services, j.permissions, j.metrics, j.classification,
-		       j.runner_name, j.runner_version, j.config_warnings
+		       j.runner_name, j.runner_version, j.config_warnings,
+		       j.dynamic_matrix_expr, j.dynamic_matrix_spec,
+		       j.max_parallel, j.matrix_group, j.concurrency_group, j.cancel_in_progress,
+		       j.concurrency_group_expr, j.concurrency_cancel_expr, j.boundary, j.mem_boost_factor
 		FROM jobs j WHERE j.runner_id = $1 AND j.status = 'in_progress'`, runnerID)
 	if err != nil {
 		return nil, err
@@ -444,4 +479,293 @@ func (s *Store) RunnerActiveJobs(ctx context.Context, runnerID uuid.UUID) ([]Job
 		out = append(out, j)
 	}
 	return out, rows.Err()
+}
+
+// RunnerUpdateTimeout bounds how long a runner may sit in swapping without a
+// healthy heartbeat reporting the target version before the rollout marks it
+// rollback and releases the label-pool lock (R5.1).
+const RunnerUpdateTimeout = 90 * time.Second
+
+// RunnerUpdateEvent describes a rollout transition that needs operator
+// visibility (timeout rollback) so the caller can write an audit event.
+type RunnerUpdateEvent struct {
+	ID            uuid.UUID
+	OrgID         uuid.UUID
+	Name          string
+	TargetVersion string
+	Error         string
+}
+
+// RunnerUpdateResult is the outcome of one heartbeat-driven rollout step.
+type RunnerUpdateResult struct {
+	Offer   bool
+	State   string
+	Expired []RunnerUpdateEvent
+}
+
+func runnerVersionsEqual(a, b string) bool {
+	n := func(v string) string { return strings.TrimPrefix(strings.TrimSpace(v), "v") }
+	na, nb := n(a), n(b)
+	return na != "" && na == nb
+}
+
+// RunnerVersionCompliant reports whether version satisfies the org's
+// min_runner_version setting and is not a quarantined dev stamp.
+func RunnerVersionCompliant(version, minVersion string, quarantineDev bool) bool {
+	v := strings.TrimSpace(version)
+	if quarantineDev && strings.EqualFold(v, "dev") {
+		return false
+	}
+	min := strings.TrimSpace(minVersion)
+	if min == "" || !update.Comparable(min) {
+		return true
+	}
+	if !update.Comparable(v) {
+		return false
+	}
+	return !update.Newer(v, min)
+}
+
+func expireRunnerUpdatePoolTx(ctx context.Context, tx pgx.Tx, orgID uuid.UUID,
+	osName, arch string, selfHosted bool, timeout time.Duration) ([]RunnerUpdateEvent, error) {
+	if timeout <= 0 {
+		timeout = RunnerUpdateTimeout
+	}
+	rows, err := tx.Query(ctx, `
+		UPDATE runners
+		SET update_state = 'rollback',
+		    update_error = 'update timed out waiting for healthy heartbeat',
+		    draining = false,
+		    status = CASE WHEN status = 'draining' THEN 'online' ELSE status END
+		WHERE org_id = $1 AND os = $2 AND arch = $3
+		  AND ('self-hosted' = ANY(labels)) = $4
+		  AND update_state = 'swapping'
+		  AND update_started_at IS NOT NULL
+		  AND update_started_at < now() - make_interval(secs => $5)
+		RETURNING id, org_id, name, update_target_version, update_error`,
+		orgID, osName, arch, selfHosted, timeout.Seconds())
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []RunnerUpdateEvent
+	for rows.Next() {
+		var ev RunnerUpdateEvent
+		if err := rows.Scan(&ev.ID, &ev.OrgID, &ev.Name, &ev.TargetVersion, &ev.Error); err != nil {
+			return nil, err
+		}
+		out = append(out, ev)
+	}
+	return out, rows.Err()
+}
+
+// ExpireRunnerUpdateTimeouts flags every swapping runner whose rollout missed
+// the healthy-heartbeat window as rollback, releasing its pool lock.
+func (s *Store) ExpireRunnerUpdateTimeouts(ctx context.Context, timeout time.Duration) ([]RunnerUpdateEvent, error) {
+	if timeout <= 0 {
+		timeout = RunnerUpdateTimeout
+	}
+	rows, err := s.pool.Query(ctx, `
+		UPDATE runners
+		SET update_state = 'rollback',
+		    update_error = 'update timed out waiting for healthy heartbeat',
+		    draining = false,
+		    status = CASE WHEN status = 'draining' THEN 'online' ELSE status END
+		WHERE update_state = 'swapping'
+		  AND update_started_at IS NOT NULL
+		  AND update_started_at < now() - make_interval(secs => $1)
+		RETURNING id, org_id, name, update_target_version, update_error`,
+		timeout.Seconds())
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []RunnerUpdateEvent
+	for rows.Next() {
+		var ev RunnerUpdateEvent
+		if err := rows.Scan(&ev.ID, &ev.OrgID, &ev.Name, &ev.TargetVersion, &ev.Error); err != nil {
+			return nil, err
+		}
+		out = append(out, ev)
+	}
+	return out, rows.Err()
+}
+
+func clearRunnerUpdateTx(ctx context.Context, tx pgx.Tx, runnerID uuid.UUID) error {
+	_, err := tx.Exec(ctx, `
+		UPDATE runners SET update_state = '', update_target_version = '',
+			update_started_at = NULL, update_error = '',
+			draining = false,
+			status = CASE WHEN status = 'draining' THEN 'online' ELSE status END
+		WHERE id = $1`, runnerID)
+	return err
+}
+
+// AdvanceRunnerUpdate runs one heartbeat step of the rolling rollout state
+// machine. allowStart is only true when the runner opted in and auto_update is
+// enabled; an already-active rollout still advances/drains/clears regardless.
+// The label pool is self-hosted + OS/arch and at most one runner per pool may
+// hold an active state (pending/draining/swapping/verifying) at a time.
+func (s *Store) AdvanceRunnerUpdate(ctx context.Context, runnerID uuid.UUID,
+	targetVersion string, allowStart bool, timeout time.Duration) (RunnerUpdateResult, error) {
+	if timeout <= 0 {
+		timeout = RunnerUpdateTimeout
+	}
+	var result RunnerUpdateResult
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return result, err
+	}
+	defer tx.Rollback(ctx)
+
+	var orgID uuid.UUID
+	var osName, arch string
+	var labels []string
+	err = tx.QueryRow(ctx, `SELECT org_id, os, arch, labels FROM runners WHERE id = $1`, runnerID).
+		Scan(&orgID, &osName, &arch, &labels)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return result, ErrNotFound
+	}
+	if err != nil {
+		return result, err
+	}
+	selfHosted := false
+	for _, l := range labels {
+		if l == "self-hosted" {
+			selfHosted = true
+			break
+		}
+	}
+	poolKey := fmt.Sprintf("runner_update:%s:%s:%s:%t", orgID, osName, arch, selfHosted)
+	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, poolKey); err != nil {
+		return result, err
+	}
+	result.Expired, err = expireRunnerUpdatePoolTx(ctx, tx, orgID, osName, arch, selfHosted, timeout)
+	if err != nil {
+		return result, err
+	}
+	r, err := scanRunner(tx.QueryRow(ctx, `SELECT `+runnerCols+` FROM runners WHERE id = $1 FOR UPDATE`, runnerID))
+	if err != nil {
+		return result, err
+	}
+	result.State = r.UpdateState
+	if r.UpdateState != "" {
+		target := r.UpdateTargetVersion
+		if target == "" {
+			target = targetVersion
+		}
+		if runnerVersionsEqual(r.Version, target) {
+			if err := clearRunnerUpdateTx(ctx, tx, runnerID); err != nil {
+				return result, err
+			}
+			if err := tx.Commit(ctx); err != nil {
+				return result, err
+			}
+			result.State = ""
+			return result, nil
+		}
+	}
+
+	activeJobs := func() (int, error) {
+		var n int
+		err := tx.QueryRow(ctx, `SELECT count(*) FROM jobs WHERE runner_id = $1 AND status = 'in_progress'`, runnerID).Scan(&n)
+		return n, err
+	}
+	setState := func(state string, started bool) error {
+		_, err := tx.Exec(ctx, `
+			UPDATE runners SET update_state = $2,
+				update_target_version = COALESCE(NULLIF(update_target_version, ''), $3),
+				update_started_at = CASE WHEN $4 THEN now() ELSE update_started_at END,
+				update_error = '',
+				draining = true, status = 'draining'
+			WHERE id = $1`, runnerID, state, targetVersion, started)
+		return err
+	}
+
+	switch r.UpdateState {
+	case "":
+		if !allowStart || r.Draining || r.ClaimsPaused != "" || targetVersion == "" || !update.Newer(r.Version, targetVersion) {
+			break
+		}
+		var poolBusy bool
+		err = tx.QueryRow(ctx, `
+			SELECT EXISTS (
+				SELECT 1 FROM runners
+				WHERE org_id = $1 AND os = $2 AND arch = $3
+				  AND ('self-hosted' = ANY(labels)) = $4
+				  AND id <> $5
+				  AND update_state IN ('pending', 'draining', 'swapping', 'verifying')
+			)`, orgID, osName, arch, selfHosted, runnerID).Scan(&poolBusy)
+		if err != nil {
+			return result, err
+		}
+		if poolBusy {
+			break
+		}
+		n, err := activeJobs()
+		if err != nil {
+			return result, err
+		}
+		if n > 0 {
+			if err := setState("draining", true); err != nil {
+				return result, err
+			}
+			result.State = "draining"
+			break
+		}
+		if err := setState("swapping", true); err != nil {
+			return result, err
+		}
+		result.Offer, result.State = true, "swapping"
+	case "pending", "draining":
+		n, err := activeJobs()
+		if err != nil {
+			return result, err
+		}
+		if n == 0 {
+			if err := setState("swapping", true); err != nil {
+				return result, err
+			}
+			result.Offer, result.State = true, "swapping"
+			break
+		}
+		if err := setState("draining", false); err != nil {
+			return result, err
+		}
+		result.State = "draining"
+	case "swapping", "verifying", "rollback", "failed":
+		// Active swap waits for the next heartbeat (or timeout sweep);
+		// rollback/failed clears only when the matching version arrives.
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return result, err
+	}
+	return result, nil
+}
+
+// ReportRunnerUpdate records the runner-side apply outcome. "failed" releases
+// the pool lock with update_state='failed'; "applied" moves an in-flight swap
+// to verifying until the first healthy heartbeat carrying the target version.
+func (s *Store) ReportRunnerUpdate(ctx context.Context, runnerID uuid.UUID, state, version, errMsg string) error {
+	switch state {
+	case "failed":
+		_, err := s.pool.Exec(ctx, `
+			UPDATE runners SET update_state = 'failed',
+				update_target_version = CASE WHEN $3 <> '' THEN $3 ELSE update_target_version END,
+				update_started_at = COALESCE(update_started_at, now()),
+				update_error = $2,
+				draining = false,
+				status = CASE WHEN status = 'draining' THEN 'online' ELSE status END
+			WHERE id = $1`, runnerID, errMsg, version)
+		return err
+	case "applied":
+		_, err := s.pool.Exec(ctx, `
+			UPDATE runners SET
+				update_state = CASE WHEN update_state IN ('swapping', 'verifying') THEN 'verifying' ELSE update_state END,
+				update_target_version = CASE WHEN update_target_version = '' AND $2 <> '' THEN $2 ELSE update_target_version END,
+				update_started_at = COALESCE(update_started_at, now())
+			WHERE id = $1`, runnerID, version)
+		return err
+	}
+	return fmt.Errorf("unknown runner update state %q", state)
 }

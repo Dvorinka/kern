@@ -11,6 +11,8 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+
+	"github.com/dvorinka/kern/internal/telemetry"
 )
 
 // JobSeed is a compiled job ready to be persisted.
@@ -46,7 +48,22 @@ type JobSeed struct {
 	// eligible set, an empty non-nil map delivers none, otherwise
 	// called-name -> caller expression resolved at secrets-fetch time.
 	SecretsMap map[string]string
-	Steps      []StepSeed
+	// DynamicMatrixExpr / DynamicMatrixSpec carry a deferred strategy.matrix
+	// template on the single placeholder job row (see migrations/0052).
+	DynamicMatrixExpr string
+	DynamicMatrixSpec json.RawMessage
+	// MaxParallel caps in-progress matrix siblings sharing MatrixGroup inside
+	// the run (0 = unlimited). ConcurrencyGroup / CancelInProgress are the
+	// resolved job-level concurrency values; ConcurrencyGroupExpr /
+	// CancelInProgressExpr keep the raw templates for enqueue-time resolution.
+	MaxParallel          int
+	MatrixGroup          string
+	ConcurrencyGroup     string
+	CancelInProgress     bool
+	ConcurrencyGroupExpr string
+	CancelInProgressExpr string
+	Boundary             bool
+	Steps                []StepSeed
 }
 
 // ServiceSeed is a service container spec persisted with the job.
@@ -106,6 +123,12 @@ type CreateRunParams struct {
 	// claim query can enforce the token's max_concurrent_jobs. Zero when
 	// the run came from a session, webhook or cron.
 	DispatchTokenID uuid.UUID
+	// MaxRunsPerHour, when > 0, rejects the insert while the project's org
+	// already created that many runs in the last hour (KERN_ORG_MAX_RUNS_PER_HOUR).
+	MaxRunsPerHour int
+	// Traceparent is the W3C trace context of the request/event that started
+	// the run. Empty falls back to the active span in the caller's context.
+	Traceparent string
 }
 
 // releaseClassRun reports whether a run is release-class: a tag push or a
@@ -147,6 +170,30 @@ func (s *Store) createRunOnce(ctx context.Context, p CreateRunParams, jobs []Job
 	if p.TrustLevel == "" {
 		p.TrustLevel = "trusted"
 	}
+	if p.Traceparent == "" {
+		p.Traceparent = telemetry.TraceparentFromContext(ctx)
+	}
+	if p.MaxRunsPerHour > 0 {
+		var orgID uuid.UUID
+		if err := tx.QueryRow(ctx, `SELECT org_id FROM projects WHERE id = $1`, p.ProjectID).Scan(&orgID); err != nil {
+			return Run{}, err
+		}
+		// Serialize org-wide run creation so concurrent triggers cannot both
+		// pass the hourly check and overshoot KERN_ORG_MAX_RUNS_PER_HOUR.
+		if _, err := tx.Exec(ctx, `SELECT id FROM orgs WHERE id = $1 FOR UPDATE`, orgID); err != nil {
+			return Run{}, err
+		}
+		var n int
+		if err := tx.QueryRow(ctx, `
+			SELECT count(*)
+			FROM workflow_runs r JOIN projects p ON p.id = r.project_id
+			WHERE p.org_id = $1 AND r.created_at > now() - interval '1 hour'`, orgID).Scan(&n); err != nil {
+			return Run{}, err
+		}
+		if n >= p.MaxRunsPerHour {
+			return Run{}, ErrOrgRunQuota
+		}
+	}
 
 	var id uuid.UUID
 	status := "queued"
@@ -166,15 +213,15 @@ func (s *Store) createRunOnce(ctx context.Context, p CreateRunParams, jobs []Job
 		INSERT INTO workflow_runs
 			(project_id, workflow_id, workflow_version_id, run_number, event, ref, sha,
 			 commit_message, actor, trust_level, source, concurrency_group, cancel_in_progress, status,
-			 dispatch_token_id)
+			 dispatch_token_id, traceparent)
 		VALUES ($1, $2, $3,
 		        (SELECT COALESCE(MAX(run_number), 0) + 1 FROM workflow_runs WHERE workflow_id = $2),
 		        $4, $5, $6, $7, $8, $9, $10, $11, $12, $13,
-		        NULLIF($14, '00000000-0000-0000-0000-000000000000'::uuid))
+		        NULLIF($14, '00000000-0000-0000-0000-000000000000'::uuid), $15)
 		RETURNING id`,
 		p.ProjectID, p.WorkflowID, p.WorkflowVersionID, p.Event, p.Ref, p.SHA,
 		p.CommitMessage, p.Actor, p.TrustLevel, source, p.ConcurrencyGroup, p.CancelInProgress,
-		status, p.DispatchTokenID).Scan(&id)
+		status, p.DispatchTokenID, p.Traceparent).Scan(&id)
 	if err != nil {
 		return Run{}, err
 	}
@@ -186,76 +233,95 @@ func (s *Store) createRunOnce(ctx context.Context, p CreateRunParams, jobs []Job
 	medians, _ := s.StepMedians(ctx, p.WorkflowID)
 
 	for _, j := range jobs {
-		matrix, err := json.Marshal(j.Matrix)
-		if err != nil {
+		if _, err := insertJobSeedTx(ctx, tx, id, j, boost, medians); err != nil {
 			return Run{}, err
-		}
-		env, err := json.Marshal(j.Env)
-		if err != nil {
-			return Run{}, err
-		}
-		outputsSpec, err := json.Marshal(j.OutputsSpec)
-		if err != nil {
-			return Run{}, err
-		}
-		inputs, err := json.Marshal(j.Inputs)
-		if err != nil {
-			return Run{}, err
-		}
-		services, err := json.Marshal(j.Services)
-		if err != nil {
-			return Run{}, err
-		}
-		permissions, err := json.Marshal(j.Permissions)
-		if err != nil {
-			return Run{}, err
-		}
-		secretsMap, err := json.Marshal(j.SecretsMap)
-		if err != nil {
-			return Run{}, err
-		}
-		if j.TimeoutSeconds <= 0 {
-			j.TimeoutSeconds = 3600
-		}
-		if j.Priority == 0 {
-			j.Priority = boost
-		}
-		var est float64
-		for _, st := range j.Steps {
-			est += medians[j.JobKey][st.Name]
-		}
-		var jobID uuid.UUID
-		err = tx.QueryRow(ctx, `
-			INSERT INTO jobs
-				(run_id, job_key, key, name, status, needs, runs_on, image, matrix, env,
-				 if_condition, timeout_seconds, continue_on_error, fail_fast, priority, outputs_spec,
-				 environment, environment_url, inputs, services, permissions, needs_docker, secrets_map,
-				 est_seconds)
-			VALUES ($1, $2, $3, $4, 'waiting', $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23)
-			RETURNING id`,
-			id, j.JobKey, j.Key, j.Name, j.Needs, j.RunsOn, j.Image, matrix, env,
-			j.IfCondition, j.TimeoutSeconds, j.ContinueOnError, j.FailFast, j.Priority, outputsSpec,
-			j.Environment, j.EnvironmentURL, inputs, services, permissions, j.NeedsDocker, secretsMap,
-			est).Scan(&jobID)
-		if err != nil {
-			return Run{}, fmt.Errorf("insert job %s: %w", j.Key, err)
-		}
-		for i, st := range j.Steps {
-			spec, err := json.Marshal(st.Spec)
-			if err != nil {
-				return Run{}, err
-			}
-			if _, err := tx.Exec(ctx, `
-				INSERT INTO steps (job_id, number, key, name, spec) VALUES ($1, $2, $3, $4, $5)`,
-				jobID, i+1, st.Key, st.Name, spec); err != nil {
-				return Run{}, fmt.Errorf("insert step %s: %w", st.Key, err)
-			}
 		}
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return Run{}, err
 	}
 	return s.Run(ctx, id)
+}
+
+// insertJobSeedTx persists one job and its compiled steps inside tx.
+func insertJobSeedTx(ctx context.Context, tx pgx.Tx, runID uuid.UUID, j JobSeed, boost int, medians map[string]map[string]float64) (uuid.UUID, error) {
+	matrix, err := json.Marshal(j.Matrix)
+	if err != nil {
+		return uuid.Nil, err
+	}
+	env, err := json.Marshal(j.Env)
+	if err != nil {
+		return uuid.Nil, err
+	}
+	outputsSpec, err := json.Marshal(j.OutputsSpec)
+	if err != nil {
+		return uuid.Nil, err
+	}
+	inputs, err := json.Marshal(j.Inputs)
+	if err != nil {
+		return uuid.Nil, err
+	}
+	services, err := json.Marshal(j.Services)
+	if err != nil {
+		return uuid.Nil, err
+	}
+	permissions, err := json.Marshal(j.Permissions)
+	if err != nil {
+		return uuid.Nil, err
+	}
+	secretsMap, err := json.Marshal(j.SecretsMap)
+	if err != nil {
+		return uuid.Nil, err
+	}
+	dynSpec := j.DynamicMatrixSpec
+	if len(dynSpec) == 0 {
+		dynSpec = json.RawMessage("{}")
+	}
+	if j.TimeoutSeconds <= 0 {
+		j.TimeoutSeconds = 3600
+	}
+	if j.Priority == 0 {
+		j.Priority = boost
+	}
+	if j.MatrixGroup == "" {
+		j.MatrixGroup = j.JobKey
+	}
+	var est float64
+	for _, st := range j.Steps {
+		est += medians[j.JobKey][st.Name]
+	}
+	var jobID uuid.UUID
+	err = tx.QueryRow(ctx, `
+		INSERT INTO jobs
+			(run_id, job_key, key, name, status, needs, runs_on, image, matrix, env,
+			 if_condition, timeout_seconds, continue_on_error, fail_fast, priority, outputs_spec,
+			 environment, environment_url, inputs, services, permissions, needs_docker, secrets_map,
+			 est_seconds, dynamic_matrix_expr, dynamic_matrix_spec,
+			 max_parallel, matrix_group, concurrency_group, cancel_in_progress,
+			 concurrency_group_expr, concurrency_cancel_expr, boundary)
+		VALUES ($1, $2, $3, $4, 'waiting', $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, $31, $32)
+		RETURNING id`,
+		runID, j.JobKey, j.Key, j.Name, j.Needs, j.RunsOn, j.Image, matrix, env,
+		j.IfCondition, j.TimeoutSeconds, j.ContinueOnError, j.FailFast, j.Priority, outputsSpec,
+		j.Environment, j.EnvironmentURL, inputs, services, permissions, j.NeedsDocker, secretsMap,
+		est, j.DynamicMatrixExpr, dynSpec,
+		j.MaxParallel, j.MatrixGroup, j.ConcurrencyGroup, j.CancelInProgress,
+		j.ConcurrencyGroupExpr, j.CancelInProgressExpr, j.Boundary).Scan(&jobID)
+	if err != nil {
+		return uuid.Nil, fmt.Errorf("insert job %s: %w", j.Key, err)
+	}
+	for i, st := range j.Steps {
+		spec, err := json.Marshal(st.Spec)
+		if err != nil {
+			return uuid.Nil, err
+		}
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO steps (job_id, number, key, name, spec) VALUES ($1, $2, $3, $4, $5)`,
+			jobID, i+1, st.Key, st.Name, spec); err != nil {
+			return uuid.Nil, fmt.Errorf("insert step %s: %w", st.Key, err)
+		}
+	}
+	return jobID, nil
 }
 
 const runSelectCols = `
@@ -327,6 +393,29 @@ func (s *Store) RunsForSHA(ctx context.Context, repo, sha string) ([]Run, error)
 		JOIN projects p ON p.id = r.project_id
 		WHERE r.sha = $1 AND r.source->>'repo_full_name' = $2
 		ORDER BY r.workflow_id, r.created_at DESC`, sha, repo)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []Run{}
+	for rows.Next() {
+		r, err := scanRun(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+// ActiveRunsForMergeGroup lists active runs in repo whose head sha or ref
+// matches a destroyed merge group. repo is source.repo_full_name.
+func (s *Store) ActiveRunsForMergeGroup(ctx context.Context, repo, sha, ref string) ([]Run, error) {
+	rows, err := s.pool.Query(ctx, runSelect+`
+		WHERE r.status IN ('awaiting_approval', 'queued', 'in_progress')
+		  AND r.source->>'repo_full_name' = $1
+		  AND (($2 <> '' AND r.sha = $2) OR ($3 <> '' AND r.ref = $3))
+		ORDER BY r.created_at`, repo, sha, ref)
 	if err != nil {
 		return nil, err
 	}
@@ -536,7 +625,10 @@ func (s *Store) JobsForRunsInOrg(ctx context.Context, orgID uuid.UUID, runIDs []
 		       j.if_condition, j.timeout_seconds, j.continue_on_error, j.fail_fast, j.priority, j.attempt, j.runner_id,
 		       j.queued_at, j.started_at, j.completed_at, j.lease_expires_at, j.error, j.outputs, j.outputs_spec,
 		       j.environment, j.environment_url, j.inputs, j.services, j.permissions, j.metrics, j.classification,
-		       j.runner_name, j.runner_version, j.config_warnings
+		       j.runner_name, j.runner_version, j.config_warnings,
+		       j.dynamic_matrix_expr, j.dynamic_matrix_spec,
+		       j.max_parallel, j.matrix_group, j.concurrency_group, j.cancel_in_progress,
+		       j.concurrency_group_expr, j.concurrency_cancel_expr, j.boundary, j.mem_boost_factor
 		FROM jobs j
 		JOIN workflow_runs r ON r.id = j.run_id
 		JOIN projects p ON p.id = r.project_id
@@ -568,7 +660,10 @@ func (s *Store) JobsForRuns(ctx context.Context, runIDs []uuid.UUID) ([]Job, err
 		       if_condition, timeout_seconds, continue_on_error, fail_fast, priority, attempt, runner_id,
 		       queued_at, started_at, completed_at, lease_expires_at, error, outputs, outputs_spec,
 		       environment, environment_url, inputs, services, permissions, metrics, classification,
-		       runner_name, runner_version, config_warnings
+		       runner_name, runner_version, config_warnings,
+		       dynamic_matrix_expr, dynamic_matrix_spec,
+		       max_parallel, matrix_group, concurrency_group, cancel_in_progress,
+		       concurrency_group_expr, concurrency_cancel_expr, boundary, mem_boost_factor
 		FROM jobs WHERE run_id = ANY($1) ORDER BY run_id, queued_at, key`, runIDs)
 	if err != nil {
 		return nil, err
@@ -591,7 +686,10 @@ func (s *Store) jobsForRun(ctx context.Context, runID uuid.UUID, withSteps bool)
 		       if_condition, timeout_seconds, continue_on_error, fail_fast, priority, attempt, runner_id,
 		       queued_at, started_at, completed_at, lease_expires_at, error, outputs, outputs_spec,
 		       environment, environment_url, inputs, services, permissions, metrics, classification,
-		       runner_name, runner_version, config_warnings
+		       runner_name, runner_version, config_warnings,
+		       dynamic_matrix_expr, dynamic_matrix_spec,
+		       max_parallel, matrix_group, concurrency_group, cancel_in_progress,
+		       concurrency_group_expr, concurrency_cancel_expr, boundary, mem_boost_factor
 		FROM jobs WHERE run_id = $1 ORDER BY queued_at, key`, runID)
 	if err != nil {
 		return nil, err
@@ -680,7 +778,10 @@ func scanJob(row pgx.Row) (Job, error) {
 		&j.ContinueOnError, &j.FailFast, &j.Priority, &j.Attempt, &j.RunnerID, &j.QueuedAt,
 		&j.StartedAt, &j.CompletedAt, &j.LeaseExpiresAt, &j.Error, &j.Outputs, &j.OutputsSpec,
 		&j.Environment, &j.EnvironmentURL, &j.Inputs, &j.Services, &j.Permissions, &j.Metrics,
-		&j.Classification, &j.RunnerName, &j.RunnerVersion, &j.ConfigWarnings)
+		&j.Classification, &j.RunnerName, &j.RunnerVersion, &j.ConfigWarnings,
+		&j.DynamicMatrixExpr, &j.DynamicMatrixSpec,
+		&j.MaxParallel, &j.MatrixGroup, &j.ConcurrencyGroup, &j.CancelInProgress,
+		&j.ConcurrencyGroupExpr, &j.ConcurrencyCancelExpr, &j.Boundary, &j.MemBoostFactor)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Job{}, ErrNotFound
 	}
@@ -694,7 +795,10 @@ func (s *Store) Job(ctx context.Context, id uuid.UUID) (Job, error) {
 		       j.fail_fast, j.priority, j.attempt, j.runner_id, j.queued_at, j.started_at, j.completed_at,
 		       j.lease_expires_at, j.error, j.outputs, j.outputs_spec, j.environment, j.environment_url,
 		       j.inputs, j.services, j.permissions, j.metrics, j.classification,
-		       j.runner_name, j.runner_version, j.config_warnings
+		       j.runner_name, j.runner_version, j.config_warnings,
+		       j.dynamic_matrix_expr, j.dynamic_matrix_spec,
+		       j.max_parallel, j.matrix_group, j.concurrency_group, j.cancel_in_progress,
+		       j.concurrency_group_expr, j.concurrency_cancel_expr, j.boundary, j.mem_boost_factor
 		FROM jobs j WHERE j.id = $1`, id))
 	if err != nil {
 		return Job{}, err
@@ -987,25 +1091,49 @@ func (s *Store) PromoteQueuedRunsDetail(ctx context.Context) (int, []uuid.UUID, 
 			return 0, nil, err
 		}
 	}
-	tag, err := tx.Exec(ctx, `
-		UPDATE workflow_runs r SET status = 'in_progress', started_at = now()
-		WHERE r.status = 'queued'
-		  AND NOT EXISTS (
-			SELECT 1 FROM workflow_runs o
-			WHERE o.project_id = r.project_id
-			  AND o.concurrency_group = r.concurrency_group
-			  AND o.concurrency_group <> ''
-			  AND o.id <> r.id
-			  AND o.status IN ('queued', 'in_progress')
-			  AND (o.created_at, o.id) < (r.created_at, r.id)
-		  )`)
+	rows, err := tx.Query(ctx, `
+		WITH promoted AS (
+			UPDATE workflow_runs r SET status = 'in_progress', started_at = now()
+			WHERE r.status = 'queued'
+			  AND NOT EXISTS (
+				SELECT 1 FROM workflow_runs o
+				WHERE o.project_id = r.project_id
+				  AND o.concurrency_group = r.concurrency_group
+				  AND o.concurrency_group <> ''
+				  AND o.id <> r.id
+				  AND o.status IN ('queued', 'in_progress')
+				  AND (o.created_at, o.id) < (r.created_at, r.id)
+			  )
+			RETURNING r.project_id
+		)
+		SELECT p.org_id
+		FROM promoted
+		JOIN projects p ON p.id = promoted.project_id`)
 	if err != nil {
 		return 0, nil, err
+	}
+	promoted := 0
+	readyOrgs := map[uuid.UUID]struct{}{}
+	for rows.Next() {
+		var orgID uuid.UUID
+		if err := rows.Scan(&orgID); err != nil {
+			rows.Close()
+			return 0, nil, err
+		}
+		promoted++
+		readyOrgs[orgID] = struct{}{}
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return 0, nil, err
+	}
+	for orgID := range readyOrgs {
+		notifyJobsReady(ctx, tx, orgID)
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return 0, nil, err
 	}
-	return int(tag.RowsAffected()), deadIDs, nil
+	return promoted, deadIDs, nil
 }
 
 // ApproveRunHold releases a run parked in awaiting_approval back to queued;

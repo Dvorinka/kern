@@ -23,6 +23,12 @@ func TestDiagnose(t *testing.T) {
 		{"ghcr install token", 1, "denied: permission_denied: installation not allowed to Write organization package\n", "", "ghcr_token", false},
 		{"token scope", 1, "Error: Resource not accessible by integration - https://docs.github.com/rest/actions/workflows\n", "", "github_token_scope", false},
 		{"network", 1, "curl: (6) Could not resolve host: api.example.com\n", "", "network", false},
+		{"playwright localhost refused", 1, "Error: page.goto: net::ERR_CONNECTION_REFUSED at http://localhost:3000/login\n", "", "local_connection_refused", false},
+		{"node loopback econnrefused", 1, "Error: connect ECONNREFUSED 127.0.0.1:4321\n", "", "local_connection_refused", false},
+		{"ipv6 loopback refused", 1, "fetch failed: connect ECONNREFUSED [::1]:4173\n", "", "local_connection_refused", false},
+		{"external playwright refused", 1, "Error: page.goto: net::ERR_CONNECTION_REFUSED at https://api.example.com/\n", "", "network", false},
+		{"external curl refused", 1, "curl: (7) Failed to connect to api.example.com port 443: Connection refused\n", "", "network", false},
+		{"playwright name not resolved", 1, "Error: page.goto: net::ERR_NAME_NOT_RESOLVED at https://missing.example.com/\n", "", "network", false},
 		{"disk", 1, "write failed: No space left on device\n", "", "disk_full", false},
 		{"disk in stepErr", 1, "", "prepare workspace: no space left on device", "disk_full", false},
 		{"oom", 137, "", "", "oom", false},
@@ -61,6 +67,37 @@ func TestDiagnose(t *testing.T) {
 		if d.AgentPrompt == "" || d.Suggestion == "" {
 			t.Errorf("%s: diagnosis missing agent prompt or suggestion", tc.name)
 		}
+	}
+}
+
+func TestDiagnoseServiceOOMAndCrashVerdicts(t *testing.T) {
+	if d := serviceDiagnosis("postgres", true, 137, "OOMKilled=true ExitCode=137", true); d.Kind != "service_oom" || !d.Retryable || d.Summary == "" || d.Suggestion == "" || !strings.Contains(d.Detail, "OOMKilled=true") {
+		t.Fatalf("oom service diagnosis = %+v", d)
+	}
+	if d := serviceDiagnosis("redis", false, 1, "OOMKilled=false ExitCode=1", true); d.Kind != "service_crashed" || !d.Retryable || !strings.Contains(d.Summary, "redis") {
+		t.Fatalf("crash service diagnosis = %+v", d)
+	}
+	if d := serviceDiagnosis("redis", false, 0, "OOMKilled=false ExitCode=0", false); d.Kind != "service_crashed" || d.Retryable {
+		t.Fatalf("non-transient exit-0 diagnosis = %+v", d)
+	}
+	// Generic step diagnosis also recognizes service verdict markers.
+	if d := diagnose(StepSpec{}, 1, "", "service_crashed: OOMKilled=false ExitCode=1", "6g", "trusted", nil); d.Kind != "service_crashed" || !d.Retryable {
+		t.Fatalf("diagnose service_crashed = %+v", d)
+	}
+	if d := diagnose(StepSpec{}, 137, "", "service_oom: OOMKilled=true ExitCode=137", "6g", "trusted", nil); d.Kind != "service_oom" || !d.Retryable {
+		t.Fatalf("diagnose service_oom = %+v", d)
+	}
+}
+
+func TestDiagnoseLocalRefusalIsNotTransientNetwork(t *testing.T) {
+	d := diagnose(StepSpec{}, 1,
+		"Error: page.goto: net::ERR_CONNECTION_REFUSED at http://127.0.0.1:5173/\n", "",
+		"1g", "trusted", nil)
+	if d.Kind == "network" {
+		t.Fatalf("loopback ECONNREFUSED must not be external network: %+v", d)
+	}
+	if d.Kind != "local_connection_refused" || d.Retryable {
+		t.Fatalf("loopback refusal diagnosis = %+v", d)
 	}
 }
 

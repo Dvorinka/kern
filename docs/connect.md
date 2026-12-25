@@ -42,11 +42,13 @@ Two things people trip on:
 
 - **`runs-on` is label-matching, not image selection.** The OS/toolchain
   comes from the job's `container:` (or `KERN_DEFAULT_IMAGE`, and the
-  compiler's label→image map for common GitHub labels). `ubuntu-latest` as a
+  compiler's label->image map for common GitHub labels). `ubuntu-latest` as a
   *label* says "any self-hosted box answers this," nothing more.
-- **KERN does not emulate GitHub's runner images.** Pick the toolchain image
-  you want (`container: golang:1.26`); don't rely on a preinstalled
-  `ubuntu-latest` toolcache — there isn't one.
+- **Baseline job image:** Point `KERN_DEFAULT_IMAGE` at the published
+  `ghcr.io/dvorinka/kern-ubuntu:26.04` image (see `.env.example`) for the
+  common GitHub-hosted toolset (`curl`, `make`, `gcc`, `cmake`, `jq`, `sudo`,
+  `git-lfs`, `python3`, `gh`, Playwright dependencies); bare `ubuntu:24.04`
+  lacks those packages. Language toolchains remain with `setup-*` actions.
 
 ## What does NOT change
 
@@ -83,10 +85,11 @@ Client config:
 
 Tools cover project inspection, the run/job lifecycle, logs, runners, diagnostics, and scoped agent token minting:
 
-| Domain | Tools |
+| Domain | Tools (30 total) |
 | --- | --- |
 | Projects | `kern_list_projects`, `kern_get_project`, `kern_sync_project`, `kern_optimize_project` |
 | Runs | `kern_list_runs`, `kern_get_run`, `kern_trigger_run`, `kern_rerun_run`, `kern_approve_run`, `kern_cancel_run`, `kern_diagnose_run`, `kern_wait_run`, `kern_predict_run` |
+| Offload & Previews | `kern_exec_command`, `kern_exec_repro`, `kern_create_preview`, `kern_list_previews`, `kern_revoke_preview` |
 | Jobs & Deployments | `kern_remediate_job`, `kern_approve_deployment`, `kern_exec_job` |
 | Logs & Artifacts | `kern_step_log` (tail by default, `offset` to page), `kern_search_logs`, `kern_list_artifacts` |
 | Runners & Health | `kern_list_runners`, `kern_set_runner_drain`, `kern_doctor` |
@@ -94,7 +97,43 @@ Tools cover project inspection, the run/job lifecycle, logs, runners, diagnostic
 
 Write actions are audited under the token owner's identity. Secrets and raw logs stay masked server-side — the endpoint exposes nothing the console doesn't. Cache, environments, webhooks, settings, members and audit export remain HTTP-only for now.
 
+## Autonomous CI-fixer dispatch
+
+Configure `agent_webhook_url` / `agent_webhook_secret` in org settings (or a
+project override for the URL/secret) and set `agent_auto_token=on` to receive
+`ci.failure.actionable` events. Only non-retryable `code`/`config` verdicts
+fire; transient `flake`/`infra`/retrying failures stay quiet. Each event POSTs
+JSON signed with `X-Kern-Signature: sha256=<hmac>` and is also streamed to
+authenticated clients on `GET /api/v1/events/stream` with
+`?project=<slug>`-independent org scoping (SSE `event: ci.failure.actionable`).
+The payload carries the `kern_diagnose_run` failure bundle and, when
+`agent_auto_token=on` and the run is a pull request, a 60-minute PR-scoped MCP
+token (`profile=ci-fixer`, read+write, narrow to the project and PR).
+
+`kern_exec_repro` (write scope) is the safe pre-push validator: it accepts
+`{project, ref, sha, patch_diff, command, runs_on, timeout_seconds}`, refuses
+patches with escaping or `.git/` paths, generates a digest-scoped hidden
+`.kern/exec/` workflow, and forces `trust_level = fork` (read-only rootfs,
+dropped capabilities, no docker socket, no repository secrets, egress-filtered)
+without adding a visible workflow row. It returns `run_id` and `job_ids`;
+follow with `kern_wait_run` / `kern_diagnose_run`.
+
 Scopes apply: read/list/search/wait/diagnose tools need `read`, run triggers/reruns/cancellations/sync/remediation/deployment approval need `write`, and `kern_approve_run`/`kern_set_runner_drain`/`kern_exec_job` need `admin` plus the admin org role — matching the HTTP routes they mirror.
+
+## Auto-connect repositories on install
+
+Set org setting `auto_connect_repos=on` (default `off`) before installing the
+GitHub App. GitHub App `installation` (`created`) and
+`installation_repositories` (`added`) webhooks then idempotently create a
+project for each repository delivered for the matching org (matched by
+registered `app_id`, then account login against the org slug, then the
+single-org fallback; ambiguous multi-org deliveries are ignored rather than
+guessed) and run initial workflow discovery for it. Slugs derive from the
+repository name (`acme/Billing API` -> `billing-api`) with numeric suffixes
+when another repository already owns the slug; re-deliveries and existing
+projects are reused, never duplicated. `removed`/`deleted` deliveries are
+audited (`github.installation_removed`) without deleting projects or run
+history. The App manifest subscribes to both installation events.
 
 ## Shared runner pools and tenant tokens
 

@@ -139,44 +139,44 @@ func TestOrgSettingWrites(t *testing.T) {
 	off := "off"
 	bad := "sometimes"
 	on := "on"
-	writes, msg := orgSettingWrites(&off, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+	writes, msg := orgSettingWrites(&off, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
 	if msg != "" || writes["self_heal"] != "off" || len(writes) != 1 {
 		t.Fatalf("self_heal only: %v %q", writes, msg)
 	}
-	writes, msg = orgSettingWrites(nil, &on, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+	writes, msg = orgSettingWrites(nil, &on, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
 	if msg != "" || writes["public_ci"] != "on" {
 		t.Fatalf("public only: %v %q", writes, msg)
 	}
-	writes, msg = orgSettingWrites(nil, nil, &on, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+	writes, msg = orgSettingWrites(nil, nil, &on, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
 	if msg != "" || writes["auto_update"] != "on" {
 		t.Fatalf("auto_update only: %v %q", writes, msg)
 	}
-	writes, msg = orgSettingWrites(nil, nil, nil, &off, nil, nil, nil, nil, nil, nil, nil, nil)
+	writes, msg = orgSettingWrites(nil, nil, nil, &off, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
 	if msg != "" || writes["auto_concurrency"] != "off" {
 		t.Fatalf("auto_concurrency only: %v %q", writes, msg)
 	}
-	if _, msg = orgSettingWrites(nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil); msg == "" {
+	if _, msg = orgSettingWrites(nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil); msg == "" {
 		t.Fatal("empty body must fail")
 	}
-	if _, msg = orgSettingWrites(&bad, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil); msg == "" {
+	if _, msg = orgSettingWrites(&bad, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil); msg == "" {
 		t.Fatal("bad self_heal must fail")
 	}
-	if _, msg = orgSettingWrites(nil, &bad, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil); msg == "" {
+	if _, msg = orgSettingWrites(nil, &bad, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil); msg == "" {
 		t.Fatal("bad public_ci must fail")
 	}
-	if _, msg = orgSettingWrites(nil, nil, &bad, nil, nil, nil, nil, nil, nil, nil, nil, nil); msg == "" {
+	if _, msg = orgSettingWrites(nil, nil, &bad, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil); msg == "" {
 		t.Fatal("bad auto_update must fail")
 	}
-	if _, msg = orgSettingWrites(nil, nil, nil, &bad, nil, nil, nil, nil, nil, nil, nil, nil); msg == "" {
+	if _, msg = orgSettingWrites(nil, nil, nil, &bad, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil); msg == "" {
 		t.Fatal("bad auto_concurrency must fail")
 	}
 	url := "https://hooks.example.com/kern"
-	writes, msg = orgSettingWrites(nil, nil, nil, nil, nil, &url, nil, nil, nil, nil, nil, nil)
+	writes, msg = orgSettingWrites(nil, nil, nil, nil, nil, &url, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
 	if msg != "" || writes["notify_url"] != url {
 		t.Fatalf("notify_url: %v %q", writes, msg)
 	}
 	badURL := "ftp://nope"
-	if _, msg = orgSettingWrites(nil, nil, nil, nil, nil, &badURL, nil, nil, nil, nil, nil, nil); msg == "" {
+	if _, msg = orgSettingWrites(nil, nil, nil, nil, nil, &badURL, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil); msg == "" {
 		t.Fatal("non-http notify_url must fail")
 	}
 }
@@ -232,8 +232,9 @@ func TestLooksTransientError(t *testing.T) {
 	}
 	if !transientRetryKinds["network"] || !transientRetryKinds["oom"] ||
 		!transientRetryKinds["daemon_gone"] || !transientRetryKinds["disk_full"] ||
-		!transientRetryKinds["disk_quota"] || transientRetryKinds["script_failure"] || transientRetryKinds["compile_error"] {
-		t.Error("transientRetryKinds must cover network+oom+daemon_gone+disk_full+disk_quota and exclude script_failure/compile_error")
+		!transientRetryKinds["disk_quota"] || transientRetryKinds["script_failure"] ||
+		transientRetryKinds["compile_error"] || transientRetryKinds["local_connection_refused"] {
+		t.Error("transientRetryKinds must cover network+oom+daemon_gone+disk_full+disk_quota and exclude script_failure/compile_error/local_connection_refused")
 	}
 	// Prepare-phase disk deaths carry no step diagnosis: they must classify
 	// (and therefore retry) as disk_full, not fall into the network branch.
@@ -247,6 +248,17 @@ func TestLooksTransientError(t *testing.T) {
 	}
 	if got := classifyJobError("create container: Cannot connect to the Docker daemon"); got != "daemon_gone" {
 		t.Errorf("classifyJobError daemon = %q", got)
+	}
+	for _, tc := range []struct {
+		msg  string
+		want string
+	}{
+		{"start services: service pg: service_oom: OOMKilled=true ExitCode=137", "service_oom"},
+		{"start services: service pg: service_crashed: OOMKilled=false ExitCode=1", "service_crashed"},
+	} {
+		if got := classifyJobError(tc.msg); got != tc.want || !transientRetryKinds[got] {
+			t.Errorf("classifyJobError(%q) = %q, want retryable %s", tc.msg, got, tc.want)
+		}
 	}
 }
 

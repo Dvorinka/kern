@@ -160,6 +160,7 @@ func (s *Server) resolveControlGeo(orgID uuid.UUID) {
 			s.Log.Warn("control geo store", zap.String("key", k), zap.Error(err))
 		}
 	}
+	s.invalidateOrgSettings(orgID)
 }
 
 // fleetMap feeds the dashboard world map: runner locations plus one arc
@@ -238,6 +239,7 @@ func (s *Server) patchControlGeo(c *gin.Context) {
 				return
 			}
 		}
+		s.invalidateOrgSettings(user.OrgID)
 		go s.resolveControlGeo(user.OrgID)
 		s.Store.Audit(c.Request.Context(), user.OrgID, &user.ID, "settings.map_geo", "auto")
 		c.JSON(http.StatusOK, gin.H{"ok": true, "source": "auto"})
@@ -260,6 +262,7 @@ func (s *Server) patchControlGeo(c *gin.Context) {
 			return
 		}
 	}
+	s.invalidateOrgSettings(user.OrgID)
 	s.Store.Audit(c.Request.Context(), user.OrgID, &user.ID, "settings.map_geo", "manual")
 	c.JSON(http.StatusOK, gin.H{"ok": true, "source": "manual"})
 }

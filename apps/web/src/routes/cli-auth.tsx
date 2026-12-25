@@ -2,22 +2,16 @@ import { useMutation, useQuery } from "@tanstack/react-query";
 import { useState, type FormEvent } from "react";
 import { Link, Navigate, useSearchParams } from "react-router-dom";
 import { Check, ShieldCheck, Terminal, X } from "lucide-react";
-import { api } from "../lib/api";
+import { client, unwrap } from "../lib/client";
 import { useAuth } from "../lib/auth";
 import { FanMark } from "../components/layout";
 import { Button, Input, Spinner } from "../components/ui";
 
-type LookupResponse = {
-	user_code: string;
-	name: string;
-	hostname: string;
-	days: number;
-	status: string;
-	expires_at: string;
-};
-
 function formatCode(raw: string): string {
-	const clean = raw.toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 8);
+	const clean = raw
+		.toUpperCase()
+		.replace(/[^A-Z0-9]/g, "")
+		.slice(0, 8);
 	return clean.length > 4 ? `${clean.slice(0, 4)}-${clean.slice(4)}` : clean;
 }
 
@@ -30,8 +24,8 @@ export function CliAuthPage() {
 
 	const { data, isLoading, error } = useQuery({
 		queryKey: ["cli-auth-lookup", activeCode],
-		queryFn: () =>
-			api.get<LookupResponse>(`/auth/cli/lookup?code=${encodeURIComponent(activeCode)}`),
+		queryFn: async () =>
+			unwrap(await client.GET("/auth/cli/lookup", { params: { query: { code: activeCode } } })),
 		enabled: Boolean(user && activeCode),
 		retry: false,
 	});
@@ -41,17 +35,21 @@ export function CliAuthPage() {
 	const [result, setResult] = useState<"approved" | "denied" | null>(null);
 
 	const decide = useMutation({
-		mutationFn: (approve: boolean) =>
-			api.post<{ status: string; token_prefix?: string; name?: string }>("/auth/cli/approve", {
-				user_code: activeCode,
-				approve,
-				...(approve
-					? {
-							name: (customName ?? data?.name ?? "kern-cli").trim(),
-							days: customDays ?? data?.days ?? 90,
-						}
-					: {}),
-			}),
+		mutationFn: async (approve: boolean) =>
+			unwrap(
+				await client.POST("/auth/cli/approve", {
+					body: {
+						user_code: activeCode,
+						approve,
+						...(approve
+							? {
+									name: (customName ?? data?.name ?? "kern-cli").trim(),
+									days: customDays ?? data?.days ?? 90,
+								}
+							: {}),
+					},
+				}),
+			),
 		onSuccess: (res) => {
 			setResult(res.status === "approved" ? "approved" : "denied");
 		},
@@ -177,7 +175,8 @@ export function CliAuthPage() {
 					</div>
 				) : data.status !== "pending" ? (
 					<div className="rounded-xl border border-[var(--line)] bg-[var(--raise2)] p-4 text-xs text-[var(--dim)]">
-						This code has already been <span className="font-semibold text-[var(--ink)]">{data.status}</span>.
+						This code has already been{" "}
+						<span className="font-semibold text-[var(--ink)]">{data.status}</span>.
 					</div>
 				) : (
 					<div className="space-y-4">
@@ -190,7 +189,8 @@ export function CliAuthPage() {
 							</div>
 							{data.hostname && (
 								<div className="mt-1 text-[11px] text-[var(--faint)]">
-									Requested from <span className="font-mono text-[var(--dim)]">{data.hostname}</span>
+									Requested from{" "}
+									<span className="font-mono text-[var(--dim)]">{data.hostname}</span>
 								</div>
 							)}
 						</div>

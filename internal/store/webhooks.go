@@ -100,8 +100,22 @@ func (s *Store) SetWebhookDeliveryOrg(ctx context.Context, deliveryID string, or
 }
 
 func (s *Store) MarkWebhookProcessed(ctx context.Context, deliveryID, status, errMsg string) error {
+	// Ignored deliveries keep only a metadata stub once processing finishes;
+	// full GitHub JSON is the largest table in production. Failed and
+	// processed deliveries retain their full payload.
 	_, err := s.pool.Exec(ctx, `
-		UPDATE webhook_deliveries SET status = $2, error = $3, processed_at = now()
+		UPDATE webhook_deliveries SET
+			status = $2, error = $3, processed_at = now(),
+			payload = CASE WHEN $2 = 'ignored' THEN jsonb_build_object(
+				'trimmed', true,
+				'event', event,
+				'repo', COALESCE(
+					payload->'repository'->>'full_name',
+					payload->>'repo_full_name',
+					payload->>'repo',
+					''
+				)
+			) ELSE payload END
 		WHERE provider = 'github' AND delivery_id = $1`, deliveryID, status, errMsg)
 	return err
 }
@@ -203,6 +217,41 @@ func (s *Store) PruneWebhookDeliveries(ctx context.Context, age time.Duration) (
 		return 0, err
 	}
 	return tag.RowsAffected(), nil
+}
+
+// PruneIgnoredWebhookDeliveries deletes ignored deliveries older than maxAge
+// in batches of 1000, leaving processed and failed rows on the general
+// webhook retention schedule.
+func (s *Store) PruneIgnoredWebhookDeliveries(ctx context.Context, maxAge time.Duration) (int64, error) {
+	if maxAge <= 0 {
+		return 0, nil
+	}
+	var total int64
+	const batch = 1000
+	for {
+		tag, err := s.pool.Exec(ctx, `
+			WITH doomed AS (
+				SELECT id FROM webhook_deliveries
+				WHERE status = 'ignored'
+				  AND received_at < now() - make_interval(secs => $1)
+				ORDER BY received_at, id
+				LIMIT $2
+				FOR UPDATE SKIP LOCKED
+			)
+			DELETE FROM webhook_deliveries d
+			USING doomed
+			WHERE d.id = doomed.id`,
+			int64(maxAge.Seconds()), batch)
+		if err != nil {
+			return total, err
+		}
+		n := tag.RowsAffected()
+		total += n
+		if n < batch {
+			break
+		}
+	}
+	return total, nil
 }
 
 type invalidJSONError struct{}

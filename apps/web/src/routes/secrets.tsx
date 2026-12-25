@@ -2,8 +2,10 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useMemo, useState, type FormEvent } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { Code2, Copy, KeyRound, Pencil, Trash2 } from "lucide-react";
-import { api } from "../lib/api";
-import type { Environment, Project, ProjectVar, SecretSummary } from "../lib/types";
+import { ADMIN_ONLY_TITLE } from "../lib/access";
+import { useAuth } from "../lib/auth";
+import { client, unwrap } from "../lib/client";
+import type { SecretSummary } from "../lib/types";
 import { Button, Card, EmptyState, Input, PageHeader, Spinner } from "../components/ui";
 import { WorkspaceNav } from "../components/fan/workspace-nav";
 import { catColor, projectColor, relTime } from "../lib/format";
@@ -11,15 +13,25 @@ import { catColor, projectColor, relTime } from "../lib/format";
 // Secrets are scoped org → project → environment. The API filters by
 // ?project=<slug>&environment=<name>; an unscoped read returns org and
 // project secrets (environment-scoped rows need both params).
+function queryFromQs(qs: string): { project?: string; environment?: string } {
+	const p = new URLSearchParams(qs);
+	const query: { project?: string; environment?: string } = {};
+	const project = p.get("project");
+	const environment = p.get("environment");
+	if (project) query.project = project;
+	if (environment) query.environment = environment;
+	return query;
+}
 export function SecretsPage() {
 	const qc = useQueryClient();
+	const { canAdmin } = useAuth();
 	const [params, setParams] = useSearchParams();
 	const project = params.get("project") ?? "";
 	const environment = params.get("environment") ?? "";
 
 	const { data: projects } = useQuery({
 		queryKey: ["projects"],
-		queryFn: () => api.get<{ projects: Project[] }>("/projects"),
+		queryFn: async () => unwrap(await client.GET("/projects")),
 	});
 	const projectList = projects?.projects ?? [];
 	const slug = projectList.some((p) => p.slug === project) ? project : "";
@@ -29,21 +41,22 @@ export function SecretsPage() {
 	const workflows = useQuery({
 		queryKey: ["workflows", slug],
 		enabled: slug !== "",
-		queryFn: () =>
-			api.get<{
-				workflows: {
-					path: string;
-					diagnostics?: { level: string; code?: string; message: string }[] | null;
-				}[];
-			}>(`/projects/${encodeURIComponent(slug)}/workflows`),
+		queryFn: async () =>
+			unwrap(
+				await client.GET("/projects/{project}/workflows", {
+					params: { path: { project: slug } },
+				}),
+			),
 	});
 
 	const envs = useQuery({
 		queryKey: ["environments", slug],
 		enabled: slug !== "",
-		queryFn: () =>
-			api.get<{ environments: Environment[] }>(
-				`/projects/${encodeURIComponent(slug)}/environments`,
+		queryFn: async () =>
+			unwrap(
+				await client.GET("/projects/{project}/environments", {
+					params: { path: { project: slug } },
+				}),
 			),
 	});
 	const envNames = (envs.data?.environments ?? []).map((e) => e.name);
@@ -59,7 +72,8 @@ export function SecretsPage() {
 
 	const { data, isLoading } = useQuery({
 		queryKey: ["secrets", scopeQs],
-		queryFn: () => api.get<{ secrets: SecretSummary[] }>(`/secrets${scopeQs}`),
+		queryFn: async () =>
+			unwrap(await client.GET("/secrets", { params: { query: queryFromQs(scopeQs) } })),
 	});
 
 	const [adding, setAdding] = useState(false);
@@ -67,8 +81,13 @@ export function SecretsPage() {
 	const [q, setQ] = useState("");
 
 	const put = useMutation({
-		mutationFn: ({ name, value, qs }: { name: string; value: string; qs: string }) =>
-			api.put(`/secrets/${encodeURIComponent(name)}${qs}`, { value }),
+		mutationFn: async ({ name, value, qs }: { name: string; value: string; qs: string }) =>
+			unwrap(
+				await client.PUT("/secrets/{name}", {
+					params: { path: { name }, query: queryFromQs(qs) },
+					body: { value },
+				}),
+			),
 		onSuccess: () => {
 			setAdding(false);
 			setRotating(null);
@@ -76,8 +95,12 @@ export function SecretsPage() {
 		},
 	});
 	const del = useMutation({
-		mutationFn: ({ name, qs }: { name: string; qs: string }) =>
-			api.del(`/secrets/${encodeURIComponent(name)}${qs}`),
+		mutationFn: async ({ name, qs }: { name: string; qs: string }) =>
+			unwrap(
+				await client.DELETE("/secrets/{name}", {
+					params: { path: { name }, query: queryFromQs(qs) },
+				}),
+			),
 		onSuccess: () => qc.invalidateQueries({ queryKey: ["secrets"] }),
 	});
 
@@ -115,10 +138,10 @@ export function SecretsPage() {
 			if (needle && !s.name.toLowerCase().includes(needle)) continue;
 			const scopeSlug = s.project_id ? slugByID.get(s.project_id) : undefined;
 			const envLabel = s.environment_id ? env : undefined;
-			const key = envLabel ? `${scopeSlug ?? slug}/${envLabel}` : scopeSlug ?? "_org";
+			const key = envLabel ? `${scopeSlug ?? slug}/${envLabel}` : (scopeSlug ?? "_org");
 			if (!out.has(key)) {
 				out.set(key, {
-					label: envLabel ? `${scopeSlug ?? slug} / ${envLabel}` : scopeSlug ?? "organization",
+					label: envLabel ? `${scopeSlug ?? slug} / ${envLabel}` : (scopeSlug ?? "organization"),
 					slug: scopeSlug,
 					envName: envLabel,
 					items: [],
@@ -127,14 +150,20 @@ export function SecretsPage() {
 			out.get(key)!.items.push(s);
 		}
 		return [...out.values()].sort((a, b) =>
-			a.label === "organization" ? -1 : b.label === "organization" ? 1 : a.label.localeCompare(b.label),
+			a.label === "organization"
+				? -1
+				: b.label === "organization"
+					? 1
+					: a.label.localeCompare(b.label),
 		);
 		// eslint-disable-next-line react-hooks/exhaustive-deps
 	}, [data, q]);
 
 	const allSecrets = data?.secrets ?? [];
 	const stale = allSecrets.filter((s) => Date.now() - Date.parse(s.updated_at) > STALE).length;
-	const fresh = allSecrets.filter((s) => Date.now() - Date.parse(s.updated_at) < 7 * 86_400_000).length;
+	const fresh = allSecrets.filter(
+		(s) => Date.now() - Date.parse(s.updated_at) < 7 * 86_400_000,
+	).length;
 
 	// ghcr-token diagnostics mean a workflow pushes to GHCR with GITHUB_TOKEN,
 	// which KERN's installation tokens cannot do — nudge toward GHCR_TOKEN.
@@ -148,9 +177,10 @@ export function SecretsPage() {
 	return (
 		<>
 			<WorkspaceNav />
-			<PageHeader mark="ok"
+			<PageHeader
+				mark="ok"
 				title="Secrets"
-				sub={`Encrypted at rest; delivered only to trusted runs and masked in logs — showing ${scopeLabel}`}
+				sub={`Encrypted at rest; delivered only to trusted runs and masked in logs - showing ${scopeLabel}`}
 				actions={
 					<div className="flex items-center gap-2">
 						<select
@@ -187,12 +217,23 @@ export function SecretsPage() {
 								))}
 							</select>
 						)}
-						<Button size="sm" variant="primary" onClick={() => setAdding((a) => !a)}>
+						<Button
+							size="sm"
+							variant="primary"
+							onClick={() => setAdding((a) => !a)}
+							disabled={!canAdmin}
+							title={!canAdmin ? ADMIN_ONLY_TITLE : "Add a secret"}
+						>
 							Add secret
 						</Button>
 					</div>
 				}
 			/>
+			{!canAdmin && (
+				<p className="mb-3 text-xs text-[var(--dim)]" role="note">
+					Read-only - {ADMIN_ONLY_TITLE} to add, rotate or delete secrets.
+				</p>
+			)}
 			{allSecrets.length > 0 && (
 				<div className="panel kpis mb-4">
 					<div className="kpi">
@@ -207,8 +248,10 @@ export function SecretsPage() {
 					</div>
 					<div className="kpi">
 						<div className="k">stale</div>
-						<div className="v" style={stale ? { color: "var(--err)" } : undefined}>{stale}</div>
-						<div className="c">older than 90d — rotate</div>
+						<div className="v" style={stale ? { color: "var(--err)" } : undefined}>
+							{stale}
+						</div>
+						<div className="c">older than 90d - rotate</div>
 					</div>
 					<div className="kpi">
 						<div className="k">rotated 7d</div>
@@ -222,14 +265,14 @@ export function SecretsPage() {
 					<div className="text-sm font-medium">GHCR push needs a token secret</div>
 					<p className="mt-1 text-xs text-[var(--dim)]">
 						A workflow in <span className="font-mono">{slug}</span> pushes to ghcr.io with{" "}
-						<span className="font-mono">GITHUB_TOKEN</span>, which GitHub App installation tokens cannot
-						do. Create a classic PAT with <span className="font-mono">write:packages</span> and add it
-						here as <span className="font-mono">GHCR_TOKEN</span>, then point docker login at{" "}
-						<span className="font-mono">{"${{ secrets.GHCR_TOKEN }}"}</span>.
+						<span className="font-mono">GITHUB_TOKEN</span>, which GitHub App installation tokens
+						cannot do. Create a classic PAT with <span className="font-mono">write:packages</span>{" "}
+						and add it here as <span className="font-mono">GHCR_TOKEN</span>, then point docker
+						login at <span className="font-mono">{"${{ secrets.GHCR_TOKEN }}"}</span>.
 					</p>
 				</Card>
 			)}
-			{adding && (
+			{adding && canAdmin && (
 				<Card className="mb-4 p-4">
 					<form onSubmit={submit} className="flex gap-2">
 						<Input
@@ -247,7 +290,7 @@ export function SecretsPage() {
 					{put.error && <p className="mt-2 text-xs text-[var(--err)]">{put.error.message}</p>}
 				</Card>
 			)}
-			{rotating && (
+			{rotating && canAdmin && (
 				<Card className="mb-4 p-4">
 					<RotateForm
 						name={rotating.name}
@@ -261,7 +304,9 @@ export function SecretsPage() {
 			{!isLoading && allSecrets.length > 0 && (
 				<input
 					className="fsel mb-3 w-64"
-					placeholder="Filter by name…"
+					placeholder="Filter by name..."
+					aria-label="Filter secrets by name"
+					type="search"
 					value={q}
 					onChange={(e) => setQ(e.target.value)}
 				/>
@@ -271,7 +316,8 @@ export function SecretsPage() {
 			) : (
 				<Card>
 					{!data || data.secrets.length === 0 ? (
-						<EmptyState icon={<KeyRound size={19} />}
+						<EmptyState
+							icon={<KeyRound size={19} />}
 							title="No secrets"
 							hint={
 								slug
@@ -303,55 +349,66 @@ export function SecretsPage() {
 										) : (
 											g.label
 										)}
-										<span>{g.items.length} secret{g.items.length === 1 ? "" : "s"}</span>
+										<span>
+											{g.items.length} secret{g.items.length === 1 ? "" : "s"}
+										</span>
 									</div>
 								)}
 								{g.items.map((s) => {
 									const isStale = Date.now() - Date.parse(s.updated_at) > STALE;
 									return (
-									<div className="vrow" key={s.id}>
-										<i className={isStale ? "vkey stale" : "vkey"} />
-										<span className="font-mono min-w-0 truncate text-[13px]">{s.name}</span>
-										{isStale && <span className="vstale">stale</span>}
-										<span className="vdots" aria-hidden="true">••••••••••</span>
-										<span className="vacts">
-											<button
-												className="ract"
-												title={`Copy name ${s.name}`}
-												onClick={() => navigator.clipboard.writeText(s.name)}
-											>
-												<Copy size={12} />
-											</button>
-											<button
-												className="ract"
-												title={`Copy workflow snippet  secrets.${s.name}`}
-												onClick={() =>
-													navigator.clipboard.writeText(`\${{ secrets.${s.name} }}`)
-												}
-											>
-												<Code2 size={12} />
-											</button>
-											<button
-												className="ract"
-												title="Rotate value"
-												onClick={() => setRotating(s)}
-											>
-												<Pencil size={12} />
-											</button>
-											<button
-												className="ract err"
-												title="Delete secret"
-												disabled={del.isPending}
-												onClick={() => {
-													if (confirm(`Delete secret ${s.name}?`))
-														del.mutate({ name: s.name, qs: rowQs(s) });
-												}}
-											>
-												<Trash2 size={12} />
-											</button>
-										</span>
-										<span className="vwhen">updated {relTime(s.updated_at)}</span>
-									</div>
+										<div className="vrow" key={s.id}>
+											<i className={isStale ? "vkey stale" : "vkey"} />
+											<span className="font-mono min-w-0 truncate text-[13px]">{s.name}</span>
+											{isStale && <span className="vstale">stale</span>}
+											<span className="vdots" aria-hidden="true">
+												••••••••••
+											</span>
+											<span className="vacts">
+												<button
+													type="button"
+													className="ract"
+													title={`Copy name ${s.name}`}
+													aria-label={`Copy name ${s.name}`}
+													onClick={() => navigator.clipboard.writeText(s.name)}
+												>
+													<Copy size={12} />
+												</button>
+												<button
+													type="button"
+													className="ract"
+													title={`Copy workflow snippet secrets.${s.name}`}
+													aria-label={`Copy workflow snippet secrets.${s.name}`}
+													onClick={() => navigator.clipboard.writeText(`\${{ secrets.${s.name} }}`)}
+												>
+													<Code2 size={12} />
+												</button>
+												<button
+													type="button"
+													className="ract"
+													title={!canAdmin ? ADMIN_ONLY_TITLE : "Rotate value"}
+													aria-label={canAdmin ? `Rotate ${s.name}` : ADMIN_ONLY_TITLE}
+													disabled={!canAdmin}
+													onClick={() => setRotating(s)}
+												>
+													<Pencil size={12} />
+												</button>
+												<button
+													type="button"
+													className="ract err"
+													title={!canAdmin ? ADMIN_ONLY_TITLE : "Delete secret"}
+													aria-label={canAdmin ? `Delete ${s.name}` : ADMIN_ONLY_TITLE}
+													disabled={del.isPending || !canAdmin}
+													onClick={() => {
+														if (confirm(`Delete secret ${s.name}?`))
+															del.mutate({ name: s.name, qs: rowQs(s) });
+													}}
+												>
+													<Trash2 size={12} />
+												</button>
+											</span>
+											<span className="vwhen">updated {relTime(s.updated_at)}</span>
+										</div>
 									);
 								})}
 							</div>
@@ -359,7 +416,7 @@ export function SecretsPage() {
 					)}
 				</Card>
 			)}
-			{slug && <VarsCard slug={slug} />}
+			{slug && <VarsCard slug={slug} canAdmin={canAdmin} />}
 		</>
 	);
 }
@@ -368,26 +425,36 @@ export function SecretsPage() {
 // expression context. Unlike secrets, values are plaintext configuration:
 // visible here, delivered to every run including untrusted pull_request runs,
 // and never masked in logs.
-function VarsCard({ slug }: { slug: string }) {
+function VarsCard({ slug, canAdmin }: { slug: string; canAdmin: boolean }) {
 	const qc = useQueryClient();
-	const qs = `?project=${encodeURIComponent(slug)}`;
 	const { data, isLoading } = useQuery({
 		queryKey: ["vars", slug],
-		queryFn: () => api.get<{ vars: ProjectVar[] }>(`/vars${qs}`),
+		queryFn: async () =>
+			unwrap(await client.GET("/vars", { params: { query: { project: slug } } })),
 	});
 	const [adding, setAdding] = useState(false);
 	const [q, setQ] = useState("");
 
 	const put = useMutation({
-		mutationFn: ({ name, value }: { name: string; value: string }) =>
-			api.put(`/vars/${encodeURIComponent(name)}${qs}`, { value }),
+		mutationFn: async ({ name, value }: { name: string; value: string }) =>
+			unwrap(
+				await client.PUT("/vars/{name}", {
+					params: { path: { name }, query: { project: slug } },
+					body: { value },
+				}),
+			),
 		onSuccess: () => {
 			setAdding(false);
 			qc.invalidateQueries({ queryKey: ["vars", slug] });
 		},
 	});
 	const del = useMutation({
-		mutationFn: (name: string) => api.del(`/vars/${encodeURIComponent(name)}${qs}`),
+		mutationFn: async (name: string) =>
+			unwrap(
+				await client.DELETE("/vars/{name}", {
+					params: { path: { name }, query: { project: slug } },
+				}),
+			),
 		onSuccess: () => qc.invalidateQueries({ queryKey: ["vars", slug] }),
 	});
 
@@ -403,16 +470,23 @@ function VarsCard({ slug }: { slug: string }) {
 
 	return (
 		<div className="mt-6">
-			<PageHeader mark="ok"
+			<PageHeader
+				mark="ok"
 				title="Variables"
-				sub={`Project configuration for the vars context — plaintext, delivered to all runs — ${slug}`}
+				sub={`Project configuration for the vars context - plaintext, delivered to all runs - ${slug}`}
 				actions={
-					<Button size="sm" variant="primary" onClick={() => setAdding((a) => !a)}>
+					<Button
+						size="sm"
+						variant="primary"
+						onClick={() => setAdding((a) => !a)}
+						disabled={!canAdmin}
+						title={!canAdmin ? ADMIN_ONLY_TITLE : "Add a variable"}
+					>
 						Add variable
 					</Button>
 				}
 			/>
-			{adding && (
+			{adding && canAdmin && (
 				<Card className="mb-4 p-4">
 					<form onSubmit={submit} className="flex gap-2">
 						<Input
@@ -433,7 +507,9 @@ function VarsCard({ slug }: { slug: string }) {
 			{!isLoading && (data?.vars.length ?? 0) > 0 && (
 				<input
 					className="fsel mb-3 w-64"
-					placeholder="Filter by name…"
+					placeholder="Filter by name..."
+					aria-label="Filter variables by name"
+					type="search"
 					value={q}
 					onChange={(e) => setQ(e.target.value)}
 				/>
@@ -443,7 +519,8 @@ function VarsCard({ slug }: { slug: string }) {
 			) : (
 				<Card>
 					{vars.length === 0 ? (
-						<EmptyState icon={<Code2 size={19} />}
+						<EmptyState
+							icon={<Code2 size={19} />}
 							title="No variables"
 							hint={`Add one, or use kern vars set NAME VALUE --project ${slug}.`}
 						/>
@@ -452,27 +529,34 @@ function VarsCard({ slug }: { slug: string }) {
 							<div className="vrow" key={v.id}>
 								<i className="vkey" />
 								<span className="font-mono min-w-0 truncate text-[13px]">{v.name}</span>
-								<span className="vval font-mono" title={v.value}>{v.value}</span>
+								<span className="vval font-mono" title={v.value}>
+									{v.value}
+								</span>
 								<span className="vacts">
 									<button
+										type="button"
 										className="ract"
 										title={`Copy name ${v.name}`}
+										aria-label={`Copy name ${v.name}`}
 										onClick={() => navigator.clipboard.writeText(v.name)}
 									>
 										<Copy size={12} />
 									</button>
 									<button
+										type="button"
 										className="ract"
-										title={`Copy workflow snippet  vars.${v.name}`}
-										onClick={() =>
-											navigator.clipboard.writeText(`\${{ vars.${v.name} }}`)
-										}
+										title={`Copy workflow snippet vars.${v.name}`}
+										aria-label={`Copy workflow snippet vars.${v.name}`}
+										onClick={() => navigator.clipboard.writeText(`\${{ vars.${v.name} }}`)}
 									>
 										<Code2 size={12} />
 									</button>
 									<button
+										type="button"
 										className="ract"
-										title="Edit variable"
+										title={!canAdmin ? ADMIN_ONLY_TITLE : "Edit variable"}
+										aria-label={canAdmin ? `Edit ${v.name}` : ADMIN_ONLY_TITLE}
+										disabled={!canAdmin}
 										onClick={() => {
 											const value = prompt(`New value for ${v.name}`, v.value);
 											if (value !== null) put.mutate({ name: v.name, value });
@@ -481,9 +565,11 @@ function VarsCard({ slug }: { slug: string }) {
 										<Pencil size={12} />
 									</button>
 									<button
+										type="button"
 										className="ract err"
-										title="Delete variable"
-										disabled={del.isPending}
+										title={!canAdmin ? ADMIN_ONLY_TITLE : "Delete variable"}
+										aria-label={canAdmin ? `Delete ${v.name}` : ADMIN_ONLY_TITLE}
+										disabled={del.isPending || !canAdmin}
 										onClick={() => {
 											if (confirm(`Delete variable ${v.name}?`)) del.mutate(v.name);
 										}}

@@ -28,10 +28,13 @@ func (s *Store) ScheduledWorkflows(ctx context.Context) ([]ScheduledWorkflow, er
 		FROM workflows w
 		JOIN projects p ON p.id = w.project_id
 		JOIN LATERAL (
-			SELECT id, commit_sha, parsed
-			FROM workflow_versions
-			WHERE workflow_id = w.id AND valid AND trusted
-			ORDER BY created_at DESC
+			SELECT wv.id, wv.commit_sha,
+			       CASE WHEN wv.content_sha256 <> '' THEN b.parsed ELSE wv.parsed END AS parsed
+			FROM workflow_versions wv
+			LEFT JOIN workflow_version_bodies b
+			       ON b.content_sha256 = wv.content_sha256 AND wv.content_sha256 <> ''
+			WHERE wv.workflow_id = w.id AND wv.valid AND wv.trusted
+			ORDER BY wv.created_at DESC, wv.id DESC
 			LIMIT 1
 		) v ON true
 		WHERE NOT w.disabled

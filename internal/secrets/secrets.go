@@ -55,6 +55,9 @@ func (c *Cipher) Decrypt(ciphertext, nonce []byte) (string, error) {
 // DecryptAAD opens ciphertext sealed with aad, falling back to the legacy
 // unauthenticated form so pre-AAD rows keep working.
 func (c *Cipher) DecryptAAD(ciphertext, nonce []byte, aad string) (string, error) {
+	if len(nonce) != c.aead.NonceSize() {
+		return "", fmt.Errorf("decrypt secret: invalid nonce length %d", len(nonce))
+	}
 	out, err := c.aead.Open(nil, nonce, ciphertext, []byte(aad))
 	if err != nil && aad != "" {
 		out, err = c.aead.Open(nil, nonce, ciphertext, nil)

@@ -18,6 +18,13 @@ var ErrNotFound = errors.New("not found")
 // live artifact bytes over its quota. quotaBytes <= 0 means unlimited.
 var ErrArtifactQuota = errors.New("artifact quota exceeded")
 
+// ErrOrgBlobQuota rejects an artifact insert that would push the org's live
+// artifact bytes over KERN_ORG_BLOB_QUOTA_MB. Zero disables the check.
+var ErrOrgBlobQuota = errors.New("organization blob quota exceeded")
+
+// ErrOrgRunQuota rejects a run insert beyond KERN_ORG_MAX_RUNS_PER_HOUR.
+var ErrOrgRunQuota = errors.New("organization run rate limit exceeded")
+
 // ErrConflict marks a state guard violation (e.g. demoting the last owner).
 var ErrConflict = errors.New("conflict")
 
@@ -152,6 +159,109 @@ type Member struct {
 	CreatedAt time.Time `json:"created_at"`
 }
 
+// UserOrg is one org membership returned to the authenticated user.
+type UserOrg struct {
+	ID        uuid.UUID `json:"id"`
+	Slug      string    `json:"slug"`
+	Name      string    `json:"name"`
+	Role      string    `json:"role"`
+	Active    bool      `json:"active"`
+	CreatedAt time.Time `json:"created_at"`
+}
+
+// OrgsForUser lists every org the user belongs to, oldest membership first.
+func (s *Store) OrgsForUser(ctx context.Context, userID uuid.UUID) ([]UserOrg, error) {
+	rows, err := s.pool.Query(ctx, `
+		SELECT o.id, o.slug, o.name, m.role, m.created_at
+		FROM org_members m JOIN orgs o ON o.id = m.org_id
+		WHERE m.user_id = $1
+		ORDER BY m.created_at, o.created_at`, userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []UserOrg{}
+	for rows.Next() {
+		var o UserOrg
+		if err := rows.Scan(&o.ID, &o.Slug, &o.Name, &o.Role, &o.CreatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, o)
+	}
+	return out, rows.Err()
+}
+
+// CreateOrg creates an org and makes userID its owner in one transaction.
+func (s *Store) CreateOrg(ctx context.Context, userID uuid.UUID, slug, name string) (UserOrg, error) {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return UserOrg{}, err
+	}
+	defer tx.Rollback(ctx)
+	var o UserOrg
+	err = tx.QueryRow(ctx, `
+		INSERT INTO orgs (slug, name) VALUES ($1, $2)
+		RETURNING id, slug, name, created_at`, slug, name).
+		Scan(&o.ID, &o.Slug, &o.Name, &o.CreatedAt)
+	if err != nil {
+		if strings.Contains(err.Error(), "duplicate key") || strings.Contains(err.Error(), "23505") {
+			return UserOrg{}, fmt.Errorf("%w: org slug already exists", ErrExists)
+		}
+		return UserOrg{}, err
+	}
+	if _, err := tx.Exec(ctx, `
+		INSERT INTO org_members (org_id, user_id, role) VALUES ($1, $2, 'owner')`,
+		o.ID, userID); err != nil {
+		return UserOrg{}, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return UserOrg{}, err
+	}
+	o.Role = "owner"
+	return o, nil
+}
+
+// SwitchSessionOrg sets a session's active org after verifying the session's
+// user is a member. A non-member (or foreign org id) returns ErrNotFound so
+// callers cannot probe org existence.
+func (s *Store) SwitchSessionOrg(ctx context.Context, tokenHash string, orgID uuid.UUID) (User, error) {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return User{}, err
+	}
+	defer tx.Rollback(ctx)
+	var userID uuid.UUID
+	err = tx.QueryRow(ctx, `
+		SELECT user_id FROM sessions
+		WHERE token_hash = $1 AND expires_at > now()
+		FOR UPDATE`, tokenHash).Scan(&userID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return User{}, ErrNotFound
+	}
+	if err != nil {
+		return User{}, err
+	}
+	var role string
+	err = tx.QueryRow(ctx, `
+		SELECT role FROM org_members WHERE org_id = $1 AND user_id = $2`,
+		orgID, userID).Scan(&role)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return User{}, ErrNotFound
+	}
+	if err != nil {
+		return User{}, err
+	}
+	if _, err := tx.Exec(ctx, `
+		UPDATE sessions SET active_org_id = $2 WHERE token_hash = $1`,
+		tokenHash, orgID); err != nil {
+		return User{}, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return User{}, err
+	}
+	return s.UserBySession(ctx, tokenHash)
+}
+
 func (s *Store) Members(ctx context.Context, orgID uuid.UUID) ([]Member, error) {
 	rows, err := s.pool.Query(ctx, `
 		SELECT u.id, u.email, u.name, m.role, m.created_at
@@ -272,11 +382,26 @@ func (s *Store) RemoveMember(ctx context.Context, orgID, userID uuid.UUID) error
 	if _, err := tx.Exec(ctx, `DELETE FROM org_members WHERE org_id = $1 AND user_id = $2`, orgID, userID); err != nil {
 		return err
 	}
-	if _, err := tx.Exec(ctx, `DELETE FROM sessions WHERE user_id = $1`, userID); err != nil {
+	// Multi-org memberships keep their sessions; only a user left with no
+	// memberships loses every session and token (single-org behavior).
+	var remaining int
+	if err := tx.QueryRow(ctx,
+		`SELECT COUNT(*) FROM org_members WHERE user_id = $1`, userID).Scan(&remaining); err != nil {
 		return err
 	}
-	if _, err := tx.Exec(ctx, `DELETE FROM api_tokens WHERE user_id = $1`, userID); err != nil {
-		return err
+	if remaining == 0 {
+		if _, err := tx.Exec(ctx, `DELETE FROM sessions WHERE user_id = $1`, userID); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `DELETE FROM api_tokens WHERE user_id = $1`, userID); err != nil {
+			return err
+		}
+	} else {
+		if _, err := tx.Exec(ctx, `
+			UPDATE sessions SET active_org_id = NULL
+			WHERE user_id = $1 AND active_org_id = $2`, userID, orgID); err != nil {
+			return err
+		}
 	}
 	return tx.Commit(ctx)
 }
@@ -298,7 +423,7 @@ func (s *Store) UserBySession(ctx context.Context, tokenHash string) (User, erro
 		JOIN users u ON u.id = s.user_id
 		LEFT JOIN org_members m ON m.user_id = u.id
 		WHERE s.token_hash = $1 AND s.expires_at > now()
-		ORDER BY m.created_at
+		ORDER BY CASE WHEN m.org_id = s.active_org_id THEN 0 ELSE 1 END, m.created_at
 		LIMIT 1`, tokenHash).
 		Scan(&u.ID, &u.Email, &u.Name, &u.PasswordHash, &u.CreatedAt, &u.OrgID, &u.Role)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -427,8 +552,14 @@ func (s *Store) ListAPITokens(ctx context.Context, userID uuid.UUID) ([]APIToken
 }
 
 func (s *Store) DeleteAPIToken(ctx context.Context, userID, id uuid.UUID) error {
-	_, err := s.pool.Exec(ctx, `DELETE FROM api_tokens WHERE user_id = $1 AND id = $2`, userID, id)
-	return err
+	tag, err := s.pool.Exec(ctx, `DELETE FROM api_tokens WHERE user_id = $1 AND id = $2`, userID, id)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrNotFound
+	}
+	return nil
 }
 
 // TokenGrant is what an API token is allowed to do beyond the user's role.
@@ -514,4 +645,32 @@ func (s *Store) PutUserPrefs(ctx context.Context, userID uuid.UUID, prefs map[st
 		INSERT INTO user_prefs (user_id, prefs, updated_at) VALUES ($1, $2, now())
 		ON CONFLICT (user_id) DO UPDATE SET prefs = $2, updated_at = now()`, userID, raw)
 	return err
+}
+
+// CreatePRToken mints a project- and pull-request-scoped API token for the
+// autonomous CI-fixer flow (R8.1). The token is narrowed to one PR's runs via
+// the existing pull_request grant column; expiresAt bounds its lifetime.
+func (s *Store) CreatePRToken(ctx context.Context, userID uuid.UUID, name, prefix, hash string, scopes []string, expiresAt *time.Time, projects []string, pullRequest int) (APIToken, error) {
+	var t APIToken
+	err := s.pool.QueryRow(ctx, `
+		INSERT INTO api_tokens (user_id, name, prefix, token_hash, scopes, expires_at, projects, pull_request)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+		RETURNING `+apiTokenCols,
+		userID, name, prefix, hash, scopes, expiresAt, textArray(projects), pullRequest).
+		Scan(t.scanDest()...)
+	return t, err
+}
+
+// OrgOwnerUserID returns the highest-privileged member of an org (owner, then
+// admin, then earliest member) so auto-minted agent tokens are owned by a real
+// user in the org.
+func (s *Store) OrgOwnerUserID(ctx context.Context, orgID uuid.UUID) (uuid.UUID, error) {
+	var id uuid.UUID
+	err := s.pool.QueryRow(ctx, `
+		SELECT m.user_id
+		FROM org_members m
+		WHERE m.org_id = $1
+		ORDER BY CASE m.role WHEN 'owner' THEN 0 WHEN 'admin' THEN 1 ELSE 2 END, m.user_id
+		LIMIT 1`, orgID).Scan(&id)
+	return id, err
 }

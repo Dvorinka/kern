@@ -279,37 +279,56 @@ func missingActionEntrypoints(dir string) []string {
 // private action repos fail loudly; upgrade if private actions are requested.
 func (e *executor) fetchAction(ctx context.Context, step StepSpec, r actions.RemoteRef) (string, string, error) {
 	key := nonIDRe.ReplaceAllString(r.Owner+"__"+r.Repo+"__"+r.Ref, "-")
+	e.actionMu.Lock()
 	if e.actionDirs == nil {
 		e.actionDirs = map[string]string{}
 	}
+	if e.actionKeyLocks == nil {
+		e.actionKeyLocks = map[string]*sync.Mutex{}
+	}
 	base, ok := e.actionDirs[key]
+	lock := e.actionKeyLocks[key]
+	if !ok && lock == nil {
+		lock = &sync.Mutex{}
+		e.actionKeyLocks[key] = lock
+	}
+	e.actionMu.Unlock()
 	if !ok {
-		base = filepath.Join(e.workRoot(), "actions", key)
-		// A partial copy once shipped action trees missing their entrypoint
-		// (node ran, dist/index.js did not). Verify entry files after fetch
-		// and retry once on a clean dir before giving up.
-		for attempt := 0; attempt < 2; attempt++ {
-			if attempt > 0 {
-				_ = os.RemoveAll(base)
+		lock.Lock()
+		defer lock.Unlock()
+		e.actionMu.Lock()
+		base, ok = e.actionDirs[key]
+		e.actionMu.Unlock()
+		if !ok {
+			base = filepath.Join(e.workRoot(), "actions", key)
+			// A partial copy once shipped action trees missing their entrypoint
+			// (node ran, dist/index.js did not). Verify entry files after fetch
+			// and retry once on a clean dir before giving up.
+			for attempt := 0; attempt < 2; attempt++ {
+				if attempt > 0 {
+					_ = os.RemoveAll(base)
+				}
+				if err := e.populateAction(ctx, base, r); err != nil {
+					return "", "", err
+				}
+				missing := missingActionEntrypoints(filepath.Join(base, filepath.FromSlash(r.Path)))
+				if len(missing) == 0 {
+					break
+				}
+				if attempt == 1 {
+					return "", "", fmt.Errorf("action %s/%s@%s fetched incomplete (missing %s)",
+						r.Owner, r.Repo, r.Ref, strings.Join(missing, ", "))
+				}
+				e.log.Debug("action fetch incomplete; retrying",
+					zap.String("repo", r.Owner+"/"+r.Repo), zap.Strings("missing", missing))
 			}
-			if err := e.populateAction(ctx, base, r); err != nil {
-				return "", "", err
-			}
-			missing := missingActionEntrypoints(filepath.Join(base, filepath.FromSlash(r.Path)))
-			if len(missing) == 0 {
-				break
-			}
-			if attempt == 1 {
-				return "", "", fmt.Errorf("action %s/%s@%s fetched incomplete (missing %s)",
-					r.Owner, r.Repo, r.Ref, strings.Join(missing, ", "))
-			}
-			e.log.Debug("action fetch incomplete; retrying",
-				zap.String("repo", r.Owner+"/"+r.Repo), zap.Strings("missing", missing))
+			// cp -a preserves the SHA cache dir's 0700 mode onto base; untrusted
+			// steps run as uid 1000 and cannot traverse it.
+			_ = os.Chmod(base, 0o755)
+			e.actionMu.Lock()
+			e.actionDirs[key] = base
+			e.actionMu.Unlock()
 		}
-		// cp -a preserves the SHA cache dir's 0700 mode onto base; untrusted
-		// steps run as uid 1000 and cannot traverse it.
-		_ = os.Chmod(base, 0o755)
-		e.actionDirs[key] = base
 	}
 	host := filepath.Join(base, filepath.FromSlash(r.Path))
 	if _, err := os.Stat(host); err != nil {
@@ -462,8 +481,31 @@ func (e *executor) refPointerPath(repoURL, ref string) string {
 
 func (e *executor) rememberRefSHA(repoURL, ref, sha string) {
 	p := e.refPointerPath(repoURL, ref)
-	_ = os.MkdirAll(filepath.Dir(p), 0o755)
-	_ = os.WriteFile(p, []byte(sha+"\n"), 0o644)
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		return
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(p), ".ref-*")
+	if err != nil {
+		return
+	}
+	name := tmp.Name()
+	if _, err := tmp.WriteString(sha + "\n"); err != nil {
+		tmp.Close()
+		_ = os.Remove(name)
+		return
+	}
+	if err := tmp.Chmod(0o644); err != nil {
+		tmp.Close()
+		_ = os.Remove(name)
+		return
+	}
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(name)
+		return
+	}
+	if err := os.Rename(name, p); err != nil {
+		_ = os.Remove(name)
+	}
 }
 
 func (e *executor) cachedRefSHA(repoURL, ref string) string {
@@ -628,10 +670,9 @@ func touchDir(dir string) {
 // job. Entries in use get their mtime refreshed on every hit, so hot actions
 // stay resident and cold ones age out.
 func (e *executor) maybePruneActionCache(root string) {
-	if e.actionCachePruned {
+	if !e.actionCachePruned.CompareAndSwap(false, true) {
 		return
 	}
-	e.actionCachePruned = true
 	cutoff := time.Now().Add(-7 * 24 * time.Hour)
 	entries, err := os.ReadDir(root)
 	if err != nil {
@@ -771,15 +812,18 @@ func compositeCtx(evalCtx map[string]any, inputs map[string]any, internal map[st
 }
 
 // compositeShell maps GitHub's named shells to container interpreters. Named
-// shells we cannot honour (pwsh, python, cmd, powershell) fail loudly; absolute
-// paths pass through and fail naturally when the image lacks them.
+// shells the executor resolves at render time (pwsh, python, python3, cmd)
+// pass through; absolute paths pass through and fail naturally when the image
+// lacks them.
 func compositeShell(name, jobShell string) (string, error) {
 	switch strings.ToLower(name) {
 	case "sh":
 		return "/bin/sh", nil
 	case "bash":
 		return jobShell, nil // bash when the image has it, sh otherwise — same fallback as run steps
-	case "pwsh", "python", "cmd", "powershell":
+	case "pwsh", "python", "python3", "cmd":
+		return strings.ToLower(name), nil
+	case "powershell":
 		return "", fmt.Errorf("shell %q is not supported inside composite actions", name)
 	}
 	if strings.HasPrefix(name, "/") {

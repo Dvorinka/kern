@@ -50,8 +50,9 @@ labels and the failing step's log tail.
   `kern runners install`); journal shows heartbeat failures. Common causes:
   control plane unreachable (DNS/TLS/proxy), host suspend, OOM kill.
 - A runner that heartbeats but claims nothing is usually `draining` or failing
-  the load gate (`KERN_RUNNER_LOAD_GATE`) — check the runner's own log for
-  `load gate` skips.
+  a claim gate (`KERN_RUNNER_LOAD_GATE`, `KERN_RUNNER_PSI_GATE`,
+  `KERN_RUNNER_MEM_MIN_FREE_BYTES`, or `KERN_RUNNER_MEM_LIMIT_BYTES`) - check
+  the runner's own log for `load gate` / `psi pressure` / `memory` skips.
 - Version drift / self-update: runners with `auto_update` on pull the signed
   `kern-update.json` manifest published with each GitHub release; the compose
   deployment uses the `kern-updater` sidecar instead. `kern runners list`
@@ -59,6 +60,21 @@ labels and the failing step's log tail.
   auto-update off or its manifest fetch is failing (check runner logs for
   `update` lines, and that the release actually published
   `kern-update.json` + `.sig`).
+- Rolling rollout state: `runners.update_state` walks one runner per
+  `self-hosted` OS/arch pool through `pending` -> `draining` (new claims
+  paused, waits for in-flight jobs) -> `swapping` -> `verifying` -> `''` on
+  the first healthy heartbeat carrying `update_target_version`. A runner stuck
+  in `swapping` longer than 90s is flagged `rollback` (with `update_error`) and
+  the pool lock is released; `failed` comes from the runner's update-status
+  report. Check `runners` rows for `update_state`/`update_error`, and the
+  runner container logs for `new container failed startup probe` (the agent
+  restores `<name>-prev` on a crash or failed health probe). To retry after a
+  terminal `rollback`/`failed`, restart the runner on the target release (a
+  matching-version heartbeat clears the state automatically).
+- Quarantine policy: `min_runner_version` / `quarantine_dev_runners` exclude
+  old/dev runners only while a compliant online peer covers the matching
+  labels; if a job waits with a compliant peer offline, check
+  `kern runners list` and the `runner.quarantined_excluded` audit rows.
 
 ## Shared preview returns 502/404/410
 
@@ -152,8 +168,11 @@ either `toolset heal failed` or `toolset tool has no windows install plan`.
 | --- | --- | --- |
 | Step logs + run summaries | `KERN_LOG_RETENTION` | 30d |
 | `webhook_deliveries` rows | `KERN_WEBHOOK_RETENTION` | 30d |
+| `ignored` `webhook_deliveries` rows | `KERN_WEBHOOK_IGNORED_RETENTION` | 3d |
 | `audit_events` rows | `KERN_AUDIT_RETENTION` | 365d |
 | `notify_deliveries` rows | `KERN_NOTIFY_RETENTION` | 30d |
+| Unreferenced `workflow_versions` rows | `KERN_WORKFLOW_VERSION_RETENTION` | 90d |
+| `test_results` rows | `KERN_TEST_RESULTS_RETENTION` | 30d |
 | Artifacts | fixed expiry | 90d |
 | Action cache entries | `KERN_CACHE_MAX_AGE` / `KERN_CACHE_PROJECT_MAX_BYTES` / `KERN_CACHE_MAX_BYTES` | 7d / 10 GiB per project / 10 GiB per archive |
 | Blob disk free space | `KERN_BLOB_MIN_FREE_PERCENT` | 15% floor; least-recently-used cache is evicted fleet-wide below it |

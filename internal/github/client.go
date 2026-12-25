@@ -32,50 +32,127 @@ func New(base, token string) *Client {
 }
 
 func (c *Client) do(ctx context.Context, method, path, accept string, body any, out any) error {
-	var reader io.Reader
+	var payload []byte
 	if body != nil {
 		data, err := json.Marshal(body)
 		if err != nil {
 			return err
 		}
-		reader = bytes.NewReader(data)
+		payload = data
 	}
-	req, err := http.NewRequestWithContext(ctx, method, c.base+path, reader)
-	if err != nil {
-		return err
+	const maxAttempts = 3
+	for attempt := 0; ; attempt++ {
+		var reader io.Reader
+		if payload != nil {
+			reader = bytes.NewReader(payload)
+		}
+		req, err := http.NewRequestWithContext(ctx, method, c.base+path, reader)
+		if err != nil {
+			return err
+		}
+		if accept == "" {
+			accept = "application/vnd.github+json"
+		}
+		req.Header.Set("Accept", accept)
+		if payload != nil {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		req.Header.Set("X-GitHub-Api-Version", "2022-11-28")
+		if c.token != "" {
+			req.Header.Set("Authorization", "Bearer "+c.token)
+		}
+		resp, err := c.http.Do(req)
+		if err != nil {
+			telemetry.IncGitHubAPI("error")
+			return err
+		}
+		if rem := resp.Header.Get("X-RateLimit-Remaining"); rem != "" {
+			if n, err := strconv.Atoi(rem); err == nil {
+				telemetry.SetGitHubRateLimit(n)
+			}
+		}
+		data, _ := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+		resp.Body.Close()
+		// Secondary rate limits answer 429; retry twice with Retry-After or
+		// exponential backoff so one throttled webhook call does not fail.
+		if resp.StatusCode == http.StatusTooManyRequests && attempt+1 < maxAttempts {
+			delay := retryAfter(resp, attempt)
+			if delay > 0 {
+				timer := time.NewTimer(delay)
+				select {
+				case <-ctx.Done():
+					timer.Stop()
+					telemetry.IncGitHubAPI("error")
+					return ctx.Err()
+				case <-timer.C:
+				}
+			}
+			continue
+		}
+		if resp.StatusCode >= 300 {
+			telemetry.IncGitHubAPI("error")
+			return &APIError{Method: method, Path: path, Status: resp.StatusCode, Body: strings.TrimSpace(string(data))}
+		}
+		telemetry.IncGitHubAPI("ok")
+		if out != nil && len(data) > 0 {
+			return json.Unmarshal(data, out)
+		}
+		return nil
 	}
-	if accept == "" {
-		accept = "application/vnd.github+json"
-	}
-	req.Header.Set("Accept", accept)
-	if body != nil {
-		req.Header.Set("Content-Type", "application/json")
-	}
-	req.Header.Set("X-GitHub-Api-Version", "2022-11-28")
-	if c.token != "" {
-		req.Header.Set("Authorization", "Bearer "+c.token)
-	}
-	resp, err := c.http.Do(req)
-	if err != nil {
-		telemetry.IncGitHubAPI("error")
-		return err
-	}
-	defer resp.Body.Close()
-	if rem := resp.Header.Get("X-RateLimit-Remaining"); rem != "" {
-		if n, err := strconv.Atoi(rem); err == nil {
-			telemetry.SetGitHubRateLimit(n)
+}
+
+// retryAfter derives the wait for a 429 response from Retry-After (seconds
+// or HTTP date), falling back to capped exponential backoff.
+func retryAfter(resp *http.Response, attempt int) time.Duration {
+	const maxWait = 30 * time.Second
+	if raw := strings.TrimSpace(resp.Header.Get("Retry-After")); raw != "" {
+		if secs, err := strconv.Atoi(raw); err == nil && secs >= 0 {
+			d := time.Duration(secs) * time.Second
+			if d > maxWait {
+				return maxWait
+			}
+			return d
+		}
+		if at, err := http.ParseTime(raw); err == nil {
+			d := time.Until(at)
+			if d < 0 {
+				return 0
+			}
+			if d > maxWait {
+				return maxWait
+			}
+			return d
 		}
 	}
-	data, _ := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
-	if resp.StatusCode >= 300 {
-		telemetry.IncGitHubAPI("error")
-		return fmt.Errorf("github %s %s: %d %s", method, path, resp.StatusCode, strings.TrimSpace(string(data)))
+	return time.Duration(100*(1<<attempt)) * time.Millisecond
+}
+
+// maxPullRequestFiles is GitHub's API cap for a pull request's changed files.
+const maxPullRequestFiles = 3000
+
+// ListPullRequestFiles returns the changed file paths of a pull request,
+// paginated 100 per page up to GitHub's 3000-file PR limit.
+func (c *Client) ListPullRequestFiles(ctx context.Context, repo string, prNumber int) ([]string, error) {
+	var files []string
+	for page := 1; page <= maxPullRequestFiles/100 && len(files) < maxPullRequestFiles; page++ {
+		var out []struct {
+			Filename string `json:"filename"`
+		}
+		path := fmt.Sprintf("/repos/%s/pulls/%d/files?per_page=100&page=%d", repo, prNumber, page)
+		if err := c.do(ctx, http.MethodGet, path, "", nil, &out); err != nil {
+			return nil, err
+		}
+		for _, f := range out {
+			files = append(files, f.Filename)
+		}
+		if len(out) < 100 || len(files) >= maxPullRequestFiles {
+			break
+		}
 	}
-	telemetry.IncGitHubAPI("ok")
-	if out != nil && len(data) > 0 {
-		return json.Unmarshal(data, out)
+	if len(files) > maxPullRequestFiles {
+		files = files[:maxPullRequestFiles]
 	}
-	return nil
+	return files, nil
 }
 
 // PostCommitStatus creates a commit status (the coloured dot on a commit).

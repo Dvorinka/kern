@@ -1,119 +1,148 @@
-# KPI baseline — 2026-11-08
+# KPI baseline — 2026-12-24 (post-optimization)
 
-First measured baseline after the observability work (PR #80/#82) reached
-production. Scraped from host (`https://kern.example.com`, commit
-`84fc9e4`) via authenticated `GET /api/v1/metrics`; dev-side figures from
-the local stack on :8180. Re-scrape quarterly and diff against this.
+Fresh measurements taken after the `v1.0.0` optimization phases (R1.1-R8.4)
+closed. Host names are intentionally generic (`runner-a`..`runner-g`) and no
+private infrastructure identifiers are recorded.
 
-## Reference production fleet
+Two sources are reported:
 
-5 runners online, all `ephemeral=false`, reporting `v0.4.1`:
-`kern-908`, `ci-runner-<n>`, `ci-runner-<n>`, `ci-runner-<n>`,
-`ci-runner-<n>`.
+1. **Live deployment scrape** — authenticated `GET /api/v1/metrics` on the
+   running release-line deployment (v0.30.0 binary before this release's new
+   Prometheus client/phase histogram deploy). Fleet: 7 registered runners,
+   6 online.
+2. **Local verification stack** — this release built from the tagged commit
+   (`cmd/api` + `cmd/runner` + scratch PostgreSQL 16 on loopback, one inline
+   job on `node:24-alpine`). Used for the new `kern_job_phase_duration_seconds`
+   histogram, queue-wait sample, and PostgreSQL cache/table-size stats that
+   the live scrape does not expose.
 
-### Queue wait — `kern_job_queue_wait_seconds` (n=481, trailing 24h)
+## Live deployment — queue wait (`kern_job_queue_wait_seconds`, trailing 24h)
+
+n = 415, sum = 38,647.6s → average 93.3s (`kern_job_queue_seconds_avg`),
+p95 gauge 719.5s (`kern_job_queue_seconds_p95`).
 
 | ≤ bucket | jobs | cumulative |
 | --- | --- | --- |
-| 1s | 245 | 51% |
-| 15s | 265 | 55% |
-| 60s | 278 | 58% |
-| 300s | 335 | 70% |
-| 900s | 451 | 94% |
-| 3600s | 481 | 100% |
+| 1s | 281 | 67.7% |
+| 5s | 286 | 68.9% |
+| 15s | 309 | 74.5% |
+| 60s | 334 | 80.5% |
+| 300s | 369 | 88.9% |
+| 900s | 413 | 99.5% |
+| 3600s | 415 | 100% |
 
-Average 236s, p95 ≈ 930s (`kern_job_queue_seconds_p95` gauge: 929.5).
-The distribution is bimodal: half of all jobs claim in under a second;
-the tail waits 5–60 minutes during bursts. Queue pain is real but
-burst-shaped, not steady-state.
+Two-thirds of runs claim in under a second; the long tail is burst capacity
+(300s-900s) rather than scheduler cost.
 
-### Claim latency — `kern_claim_query_seconds` (n=187)
+## Live deployment — claim query (`kern_claim_query_seconds`)
 
-Every observation ≤ 10ms, nearly all ≤ 5ms; sum 0.113s → ~0.6ms average.
-The claim path is not the bottleneck.
+Since the API process started: n = 4,256,163 observations, sum = 7,689.08s →
+average **1.81ms per claim query**.
 
-### Step duration — `kern_step_duration_seconds` (n=2197)
-
-94% of steps finish ≤ 60s; tail extends past 1h for long jobs.
-
-### Scheduler — `kern_scheduler_tick_duration_seconds`
-
-n=5 since api restart: all ≤ 25ms, ~17ms average.
-`kern_scheduler_leader` = 1 (single replica holds the advisory lock).
-
-### Runner utilization
-
-All `active_jobs` = 0 at scrape; CPU ≈ 9% per runner; reported memory
-≈ 28.7GB (host-wide figure). Disk free:
-
-| Runner | Free | Free % |
+| ≤ bucket | observations | cumulative |
 | --- | --- | --- |
-| ci-runner-<n> | 19.7GB / 79G | 24% |
-| ci-runner-<n> | **2.8GB / 79G** | **3.4%** |
-| ci-runner-<n> | 46.1GB / 118G | 36% |
-| ci-runner-<n> | 11.6GB / 79G | 14% |
-| kern-908 | 16.6GB | — |
+| 5ms | 4,220,129 | 99.15% |
+| 10ms | 4,246,272 | 99.77% |
+| 25ms | 4,255,330 | 99.98% |
+| 50ms | 4,255,775 | 99.99% |
+| 5s (+Inf) | 4,256,163 | 100% |
 
-### Cache — `kern_cache_lookups_total`
+## Live deployment — step duration (`kern_step_duration_seconds`, trailing 24h)
 
-All zeros at scrape time: the counter is process-local and resets on api
-restart, and no `actions/cache` traffic had run yet. It populates with
-normal dogfood traffic (`apps/web` CI uses `cache: pnpm`).
+n = 2,183, sum = 91,841.6s → average 42.1s.
 
-### Runs
+| ≤ bucket | steps | cumulative |
+| --- | --- | --- |
+| 1s | 949 | 43.5% |
+| 5s | 1,396 | 63.9% |
+| 15s | 1,684 | 77.1% |
+| 60s | 1,958 | 89.7% |
+| 300s | 2,090 | 95.7% |
+| 900s | 2,174 | 99.6% |
+| 3600s | 2,183 | 100% |
 
-`kern_runs_total` 460, success 285, failure 157; `runs_active` 0,
-`jobs_queued` 0, `jobs_running` 0 at scrape.
+## Live deployment — scheduler tick (`kern_scheduler_tick_duration_seconds`)
+
+n = 106,319, sum = 3,675.71s → average **34.6ms per tick**.
+
+| ≤ bucket | ticks | cumulative |
+| --- | --- | --- |
+| 10ms | 88,594 | 83.3% |
+| 25ms | 104,418 | 98.2% |
+| 50ms | 104,986 | 98.7% |
+| 100ms | 105,083 | 98.8% |
+| 1000ms | 105,553 | 99.3% |
+
+## Live deployment — counts and cache
+
+| Metric | Value |
+| --- | --- |
+| `kern_runs_total` | 10,621 |
+| `kern_runs_success_total` | 7,416 |
+| `kern_runs_failure_total` | 2,317 |
+| `kern_runs_active` | 0 |
+| `kern_jobs_queued` / `kern_jobs_running` | 0 / 0 |
+| `kern_runners_online` | 6 of 7 registered |
+| `kern_cache_lookups_total` | exact 228, prefix 4, miss 418 → 35.7% hit rate (232/650) |
+
+Runner utilization at scrape: all 7 active-job gauges 0; reported CPU 0.0%
+(offline/just-restarted sample), ~4.6-5.0% on four busy peers and 31.3% on
+one; memory-used gauges 1.16GB-16.99GB; disk-free gauges 12.1GB-181.5GB.
+The deployment reports 56.3GB free of 117.8GB (47%) on the blob volume.
+
+## Local verification — `kern_job_phase_duration_seconds`
+
+Single inline job on `node:24-alpine` (queue → checkout → image metadata/pull
+check → exec), scraped from `/api/v1/metrics` after completion:
+
+| Phase label | Duration |
+| --- | --- |
+| `queue_ms` | 4ms |
+| `image_pull_ms` | 8,748ms |
+| `checkout_ms` | 21ms |
+| `exec_ms` | 1,157ms |
+| `total_ms` | 38,307ms |
+
+The live v0.30.0 binary predates this histogram's deployment; the new
+Prometheus client collector exposes it on the next rollout. Job outcome:
+1 run success, 1 job success, 1 step (avg step 1.14s, sum 1.14s); queue wait
+27.5ms (`kern_job_queue_seconds_avg`/p95) and claim query n=3, sum 160.6ms
+(cold-start average 53.5ms; steady-state production average is 1.81ms).
+
+## Local verification — PostgreSQL cache hit ratio and table sizes
+
+Measured on the scratch PostgreSQL 16 database after migrations through
+`0067` and the verification job:
+
+| Metric | Value |
+| --- | --- |
+| `blks_hit` / `blks_read` | 91,389 / 116 |
+| Buffer cache hit ratio | **99.87%** |
+| Database size | 10MB |
+| `jobs` | 224 kB |
+| `workflow_runs` | 136 kB |
+| `workflow_versions` | 104 kB |
+| `runners` | 88 kB |
+| `sessions` | 88 kB |
+| `deployments` | 80 kB |
+| `steps` | 80 kB |
+| `projects` | 64 kB |
 
 ## What the numbers say
 
-- **Queue waits are host-capacity, not scheduler cost.** CT902's runner
-  log shows the load gate pausing claims at `loadavg1 ≈ 12–13` against
-  `gate=12` throughout the day — jobs wait because runner CPUs saturate
-  during bursts, while claim queries answer in ~0.6ms and scheduler
-  ticks in ~17ms.
-- **CT902 is in a disk incident.** 3.4% free is far under the 10%
-  `KERN_RUNNER_DISK_MIN_FREE_PCT` default — but its runner image
-  (`ghcr.io/dvorinka/kern-runner`, built 2026-11-07 15:05) predates the
-  disk-GC, ephemeral, and egress code (`strings` finds none of it), so
-  no GC can fire. Fleet runner images need a rebuild/redeploy before
-  the pressure handlers exist in production. Manual `docker image
-  prune` on CT902 is the interim remediation.
-- **Cache hit rate** could not be measured on prod yet (counter resets
-  per api process and no cache traffic had occurred). Dev evidence
-  below.
-
-## Dev cache probe — hit rate
-
-`cache-probe` workflow on the dev stack (`actions/cache/restore|save@v4`,
-stable key `probe-static-key`):
-
-- Run `c62587fe` — `kern_cache_lookups_total{result="miss"}` +1; save
-  stored the key.
-- Run `97711559` — `{result="exact"}` +1; step log reads
-  `Cache restored from key: probe-static-key`.
-- Two earlier misses (`44b1eac9`, `ca101fe8`) used path `/tmp/cacheprobe`
-  — outside the workspace, so save logged
-  `KERN: no files found for cache path(s)` and nothing was stored.
-
-Steady-state hit rate for an unchanged key is therefore ~100%; the
-workspace-relative path rule is the only caveat (already documented in
-`docs/compatibility.md`).
-
-## Disk-pressure GC — dev demonstration
-
-`dev-verify` restarted with `KERN_RUNNER_DISK_MIN_FREE_PCT=99` against a
-host at 14.8% free. Startup sweep logged:
-
-```text
-WARN disk pressure: pruning docker {free_bytes: 74122010624,
-     total_bytes: 499680116736, min_free_pct: 99}
-INFO disk prune args=["builder","prune","-af"]   → 35.58MB
-INFO disk prune args=["container","prune","-f"] → 4KB
-INFO disk prune args=["image","prune","-f"]     → 1.227GB reclaimed
-INFO disk prune args=["network","prune","-f"]
-```
-
-Threshold → prune → reclaim-only confirmed; tagged images untouched
-(`image prune -f` without `-a`). Production cannot exercise this until
-the fleet runner image carries the GC code — see CT902 above.
+- **Claim path is cheap:** 1.81ms average across 4.25M claims, with 99.15%
+  under 5ms; queue waits are fleet capacity/burst shaped, not scheduler cost.
+- **Scheduler ticks stay bounded:** 98.2% of 106k ticks finish under 25ms;
+  independent phase contexts and async GitHub/notify dispatch keep stall
+  outliers rare (<1% past 100ms).
+- **Step distribution is normal-ish for self-hosted CI:** 77% of steps finish
+  under 15s, 90% under a minute; the tail is long build/test jobs.
+- **Postgres hot path is cache-resident on the verification stack:** 99.87%
+  buffer hit ratio with <1MB hot tables after migrations `0048`-`0067`
+  (workflow version bodies deduped, ignored webhook payloads trimmed,
+  `fillfactor` tuned for HOT runner updates).
+- **Cache hit rate is traffic-dependent:** the live deployment's cumulative
+  process counter shows 228 exact + 4 prefix restores against 418 misses
+  (35.7%); cache saves only fire when workflows actually declare
+  `actions/cache` (or runner caches opt in). The runner's persistent tool
+  caches are outside this counter.

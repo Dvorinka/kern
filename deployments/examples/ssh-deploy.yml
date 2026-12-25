@@ -1,0 +1,37 @@
+name: Deploy over SSH
+on:
+  workflow_dispatch:
+    inputs:
+      release_dir:
+        description: Directory on the remote host
+        required: true
+        default: /srv/app
+permissions:
+  contents: read
+jobs:
+  deploy:
+    runs-on: [self-hosted, linux, x64]
+    environment:
+      name: production
+      url: https://app.example.com
+    steps:
+      - uses: actions/checkout@v7
+      - name: configure ssh key
+        env:
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          DEPLOY_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+        run: |
+          umask 077
+          mkdir -p "$HOME/.ssh"
+          printf '%s\n' "$DEPLOY_SSH_KEY" > "$HOME/.ssh/deploy_key"
+          printf '%s\n' "$DEPLOY_KNOWN_HOSTS" > "$HOME/.ssh/known_hosts"
+      - name: sync release over rsync/ssh
+        env:
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+          RELEASE_DIR: ${{ inputs.release_dir }}
+        run: |
+          rsync -az --delete -e "ssh -i $HOME/.ssh/deploy_key -o IdentitiesOnly=yes" \
+            ./ "$DEPLOY_USER@$DEPLOY_HOST:$RELEASE_DIR/"
+          ssh -i "$HOME/.ssh/deploy_key" -o IdentitiesOnly=yes \
+            "$DEPLOY_USER@$DEPLOY_HOST" "cd '$RELEASE_DIR' && docker compose up -d --remove-orphans"

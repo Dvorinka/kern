@@ -129,6 +129,18 @@
 	letter-spacing: -0.02em;
 }
 
+.sr-only {
+	position: absolute;
+	width: 1px;
+	height: 1px;
+	padding: 0;
+	margin: -1px;
+	overflow: hidden;
+	clip: rect(0, 0, 0, 0);
+	white-space: nowrap;
+	border: 0;
+}
+
 html,
 body,
 #root {
@@ -750,6 +762,10 @@ select.fsel {
 	flex: 1;
 	max-height: 460px;
 }
+.log:focus-visible {
+	outline: 2px solid var(--live);
+	outline-offset: -2px;
+}
 .log .l {
 	display: flex;
 	font-family: var(--mono);
@@ -884,8 +900,15 @@ input:focus-visible {
 	.pb.r,
 	.cursor,
 	.seg.live,
-	.step.live .g::after {
+	.step.live .g::after,
+	.skel i {
 		animation: none;
+	}
+	.acell {
+		transition: none;
+	}
+	.acell:not(.gap):hover {
+		transform: none;
 	}
 }
 
@@ -1837,7 +1860,11 @@ input:focus-visible {
 	content: "";
 	position: absolute;
 	inset: 0;
-	background: radial-gradient(circle at 30% 20%, color-mix(in srgb, var(--live) 18%, transparent), transparent 60%);
+	background: radial-gradient(
+		circle at 30% 20%,
+		color-mix(in srgb, var(--live) 18%, transparent),
+		transparent 60%
+	);
 	pointer-events: none;
 }
 [data-theme="ink"] .lp svg g[stroke],
@@ -2665,27 +2692,36 @@ dl.rkv dd {
 	height: 84px;
 	margin-top: 12px;
 }
-.bars i {
+.bars button {
 	flex: 1;
 	min-width: 0;
+	border: 0;
+	padding: 0;
 	border-radius: 5px 5px 4px 4px;
 	background: var(--ink);
 	position: relative;
 	cursor: pointer;
 	overflow: hidden;
+	transition: opacity 120ms ease;
 }
-.bars i:hover {
+.bars button:hover {
 	opacity: 0.82;
 }
-.bars i.tdy {
+.bars button:focus-visible {
+	outline: 2px solid var(--live);
+	outline-offset: 2px;
+	opacity: 0.82;
+}
+.bars button.tdy {
 	background: var(--live);
 }
-.bars i em {
+.bars button em {
 	position: absolute;
 	left: 0;
 	right: 0;
 	top: 0;
 	background: var(--err);
+	pointer-events: none;
 }
 .bax {
 	display: flex;
@@ -2940,6 +2976,22 @@ dl.rkv dd {
 .bar.q {
 	background: color-mix(in srgb, var(--faint) 8%, transparent);
 	border: 1.5px dashed var(--faint);
+}
+/* Phase boundary tick inside a job's exec bar (R4.5). A thin vertical mark
+   showing where one phase ends and the next begins; tooltip carries detail. */
+.bar.phase-tick {
+	top: 50%;
+	width: 2px;
+	height: 26px;
+	margin: -13px 0 0 -1px;
+	border: 0;
+	border-radius: 1px;
+	background: color-mix(in srgb, var(--ink) 55%, transparent);
+	z-index: 1;
+	pointer-events: auto;
+}
+[data-theme="ink"] .bar.phase-tick {
+	background: color-mix(in srgb, var(--ink) 65%, transparent);
 }
 .head {
 	position: absolute;
@@ -3990,6 +4042,12 @@ html {
 .acell:not(.gap):hover {
 	transform: scale(1.25);
 	box-shadow: 0 0 0 1.5px var(--ink);
+	position: relative;
+	z-index: 2;
+}
+.acell:not(.gap):focus-visible {
+	outline: 2px solid var(--live);
+	outline-offset: 1px;
 	position: relative;
 	z-index: 2;
 }

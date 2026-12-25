@@ -2,9 +2,12 @@ package store
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -289,6 +292,19 @@ func (s *Store) WorkflowByID(ctx context.Context, id uuid.UUID) (Workflow, error
 	return w, err
 }
 
+// workflowContentSHA hashes the canonical stored body (raw YAML + compiled
+// parsed plan + resolved deps JSON) so identical workflow content across
+// commit SHAs stores one body while different plans never collide.
+func workflowContentSHA(content string, parsedJSON, depsJSON []byte) string {
+	h := sha256.New()
+	_, _ = h.Write([]byte(content))
+	_, _ = h.Write([]byte{0})
+	_, _ = h.Write(parsedJSON)
+	_, _ = h.Write([]byte{0})
+	_, _ = h.Write(depsJSON)
+	return hex.EncodeToString(h.Sum(nil))
+}
+
 // PutWorkflowVersion stores an immutable version. Identical content for the same commit is reused.
 // trusted marks the version canonical-eligible; trust is sticky — once any
 // trusted write lands for a commit, later untrusted writes cannot downgrade it.
@@ -305,30 +321,133 @@ func (s *Store) PutWorkflowVersion(ctx context.Context, workflowID uuid.UUID, sh
 	if err != nil {
 		return WorkflowVersion{}, err
 	}
-	var v WorkflowVersion
-	err = s.pool.QueryRow(ctx, `
-		INSERT INTO workflow_versions (workflow_id, commit_sha, content, parsed, valid, diagnostics, deps, trusted)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+	contentSHA := workflowContentSHA(content, parsedJSON, depsJSON)
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return WorkflowVersion{}, err
+	}
+	defer tx.Rollback(ctx)
+	if _, err := tx.Exec(ctx, `
+		INSERT INTO workflow_version_bodies (content_sha256, content, parsed, deps)
+		VALUES ($1, $2, $3, $4)
+		ON CONFLICT (content_sha256) DO NOTHING`,
+		contentSHA, content, parsedJSON, depsJSON); err != nil {
+		return WorkflowVersion{}, err
+	}
+	var id uuid.UUID
+	err = tx.QueryRow(ctx, `
+		INSERT INTO workflow_versions (workflow_id, commit_sha, content, parsed, valid, diagnostics, deps, trusted, content_sha256)
+		VALUES ($1, $2, '', NULL, $3, $4, '{}'::jsonb, $5, $6)
 		ON CONFLICT (workflow_id, commit_sha) DO UPDATE
-		SET content = EXCLUDED.content, parsed = EXCLUDED.parsed,
-		    valid = EXCLUDED.valid, diagnostics = EXCLUDED.diagnostics, deps = EXCLUDED.deps,
+		SET content = CASE WHEN workflow_versions.trusted AND NOT EXCLUDED.trusted
+				THEN workflow_versions.content ELSE '' END,
+		    parsed = CASE WHEN workflow_versions.trusted AND NOT EXCLUDED.trusted
+				THEN workflow_versions.parsed ELSE NULL END,
+		    deps = CASE WHEN workflow_versions.trusted AND NOT EXCLUDED.trusted
+				THEN workflow_versions.deps ELSE '{}'::jsonb END,
+		    content_sha256 = CASE WHEN workflow_versions.trusted AND NOT EXCLUDED.trusted
+				THEN workflow_versions.content_sha256 ELSE EXCLUDED.content_sha256 END,
+		    valid = CASE WHEN workflow_versions.trusted AND NOT EXCLUDED.trusted
+				THEN workflow_versions.valid ELSE EXCLUDED.valid END,
+		    diagnostics = CASE WHEN workflow_versions.trusted AND NOT EXCLUDED.trusted
+				THEN workflow_versions.diagnostics ELSE EXCLUDED.diagnostics END,
 		    trusted = workflow_versions.trusted OR EXCLUDED.trusted
-		RETURNING id, workflow_id, commit_sha, content, parsed, valid, diagnostics, deps, trusted, created_at`,
-		workflowID, sha, content, parsedJSON, valid, diagJSON, depsJSON, trusted).
-		Scan(&v.ID, &v.WorkflowID, &v.CommitSHA, &v.Content, &v.Parsed, &v.Valid, &v.Diagnostics, &v.Deps, &v.Trusted, &v.CreatedAt)
-	return v, err
+		RETURNING id`,
+		workflowID, sha, valid, diagJSON, trusted, contentSHA).Scan(&id)
+	if err != nil {
+		return WorkflowVersion{}, err
+	}
+	v, err := scanWorkflowVersion(tx.QueryRow(ctx, workflowVersionSelect+` WHERE v.id = $1`, id))
+	if err != nil {
+		return WorkflowVersion{}, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return WorkflowVersion{}, err
+	}
+	return v, nil
 }
 
-func (s *Store) WorkflowVersion(ctx context.Context, id uuid.UUID) (WorkflowVersion, error) {
+// PruneWorkflowVersions deletes unreferenced workflow_versions rows older
+// than maxAge in batches of 1000. It always keeps the latest trusted valid
+// version for each workflow and every version referenced by a workflow run,
+// so run history and commit_sha audit stay intact.
+func (s *Store) PruneWorkflowVersions(ctx context.Context, maxAge time.Duration) (int64, error) {
+	if maxAge <= 0 {
+		return 0, nil
+	}
+	var total int64
+	const batch = 1000
+	for {
+		rows, err := s.pool.Query(ctx, `
+			WITH doomed AS (
+				SELECT v.id
+				FROM workflow_versions v
+				WHERE v.created_at < now() - make_interval(secs => $1)
+				  AND NOT EXISTS (
+					SELECT 1 FROM workflow_runs r WHERE r.workflow_version_id = v.id
+				  )
+				  AND v.id IS DISTINCT FROM (
+					SELECT l.id FROM workflow_versions l
+					WHERE l.workflow_id = v.workflow_id AND l.trusted AND l.valid
+					ORDER BY l.created_at DESC, l.id DESC
+					LIMIT 1
+				  )
+				ORDER BY v.created_at, v.id
+				LIMIT $2
+				FOR UPDATE SKIP LOCKED
+			)
+			DELETE FROM workflow_versions v
+			USING doomed d
+			WHERE v.id = d.id
+			RETURNING v.id`, maxAge.Seconds(), batch)
+		if err != nil {
+			return total, err
+		}
+		var n int64
+		for rows.Next() {
+			var id uuid.UUID
+			if err := rows.Scan(&id); err != nil {
+				rows.Close()
+				return total, err
+			}
+			n++
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return total, err
+		}
+		rows.Close()
+		total += n
+		if n < batch {
+			break
+		}
+	}
+	return total, nil
+}
+
+const workflowVersionSelect = `
+		SELECT v.id, v.workflow_id, v.commit_sha,
+		       CASE WHEN v.content_sha256 <> '' THEN b.content ELSE v.content END,
+		       CASE WHEN v.content_sha256 <> '' THEN b.parsed ELSE v.parsed END,
+		       v.valid, v.diagnostics,
+		       CASE WHEN v.content_sha256 <> '' THEN b.deps ELSE v.deps END,
+		       v.trusted, v.created_at
+		FROM workflow_versions v
+		LEFT JOIN workflow_version_bodies b
+		       ON b.content_sha256 = v.content_sha256 AND v.content_sha256 <> ''`
+
+func scanWorkflowVersion(row pgx.Row) (WorkflowVersion, error) {
 	var v WorkflowVersion
-	err := s.pool.QueryRow(ctx, `
-		SELECT id, workflow_id, commit_sha, content, parsed, valid, diagnostics, deps, trusted, created_at
-		FROM workflow_versions WHERE id = $1`, id).
-		Scan(&v.ID, &v.WorkflowID, &v.CommitSHA, &v.Content, &v.Parsed, &v.Valid, &v.Diagnostics, &v.Deps, &v.Trusted, &v.CreatedAt)
+	err := row.Scan(&v.ID, &v.WorkflowID, &v.CommitSHA, &v.Content, &v.Parsed, &v.Valid,
+		&v.Diagnostics, &v.Deps, &v.Trusted, &v.CreatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return WorkflowVersion{}, ErrNotFound
 	}
 	return v, err
+}
+
+func (s *Store) WorkflowVersion(ctx context.Context, id uuid.UUID) (WorkflowVersion, error) {
+	return scanWorkflowVersion(s.pool.QueryRow(ctx, workflowVersionSelect+` WHERE v.id = $1`, id))
 }
 
 // LatestWorkflowVersion returns the most recent trusted stored version for a
@@ -339,9 +458,13 @@ func (s *Store) LatestWorkflowVersion(ctx context.Context, projectID uuid.UUID, 
 	var v WorkflowVersion
 	err := s.pool.QueryRow(ctx, `
 		SELECT w.id, w.project_id, w.path, w.name, w.created_at, w.updated_at, w.disabled,
-		       v.id, v.workflow_id, v.commit_sha, v.content, v.parsed, v.valid, v.diagnostics, v.trusted, v.created_at
+		       v.id, v.workflow_id, v.commit_sha,
+		       CASE WHEN v.content_sha256 <> '' THEN b.content ELSE v.content END,
+		       CASE WHEN v.content_sha256 <> '' THEN b.parsed ELSE v.parsed END,
+		       v.valid, v.diagnostics, v.trusted, v.created_at
 		FROM workflows w
 		JOIN workflow_versions v ON v.workflow_id = w.id
+		LEFT JOIN workflow_version_bodies b ON b.content_sha256 = v.content_sha256 AND v.content_sha256 <> ''
 		WHERE w.project_id = $1 AND w.path = $2 AND v.trusted
 		ORDER BY v.created_at DESC
 		LIMIT 1`, projectID, path).

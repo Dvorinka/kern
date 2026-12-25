@@ -62,8 +62,10 @@ Runs:
 Remote offload:
   exec [<workflow>|--run CMD|-- CMD] [--dir DIR] [--pull DIR] [--exclude GLOB]
                         bundle the working tree, run on the fleet, stream logs
-  ssh <job-id|run-id> [--job KEY] [-c CMD]
+  ssh <job-id|run-id> [--job KEY] [-c CMD] [--tty]
                         live shell into a running job's container
+  compose up --run ID [--artifact NAME] [--file FILE] [--dry-run]
+                        load run-built image tarballs and run docker compose up locally
   testbox [workflow] [--job KEY] [--env-file F]
                         run a workflow job locally — no push, no server
 
@@ -83,16 +85,18 @@ Runners:
   runners enroll [--name N] [--ttl MIN]   mint a one-time join token
 
 Artifacts / cache / secrets:
-  artifacts list [--run ID] | download|delete <id> [--out FILE]
+  artifacts list [--run ID] | download|delete <id> [--out FILE] | provenance <id>
+  releases list [--project S] [--limit N]
   cache list|delete <id>
   secrets list|set|delete [--project S] <name>
   vars list|set|delete [--project S] <name> [value]   project config vars (vars context)
 
 Environments:
   environments list|set|delete [--project S]
-  deployments list|approve|reject [--project S]
+  deployments list|history|approve|reject|promote|rollback [--project S]
 
 Advisory:
+  tests flakes [--project P]   flaky tests ranked by same-SHA flips and flip rate
   split --pattern GLOB --shards N [--root DIR]   suggest strategy.split and file buckets
   optimize [dir|file]          audit workflows for speed, caching, and runner fit
   lint [dir ...]               offline compile of .github/workflows — will KERN run it?
@@ -177,8 +181,8 @@ Org keys:     self_heal (off|auto|approve), auto_concurrency (on|off),
               runner_autostart (on|off), disk_alert_pct (0-100), toolset (csv)
 Project keys: self_heal (inherit|off|auto|approve), auto_concurrency (inherit|on|off),
               max_transient_retries (inherit|0-10), fork_gate (off|all|first-time),
-              pr_trust (off|trusted), max_concurrent_jobs (N),
-              prime_workflow (path), prime_auto (on|off)
+              pr_trust (off|trusted), flaky_quarantine (off|on),
+              max_concurrent_jobs (N), prime_workflow (path), prime_auto (on|off)
 `
 	case "projects":
 		return `kern projects — repositories and workflows
@@ -208,10 +212,16 @@ Project keys: self_heal (inherit|off|auto|approve), auto_concurrency (inherit|on
 		return `kern ` + name + ` — run artifacts / action cache
 
   artifacts list [--run ID]
-  cache list
   artifacts download <id> [--out FILE]
   artifacts delete <id>
+  artifacts provenance <id>          in-toto/SLSA-style metadata attestation
+  cache list
   cache delete <id>
+`
+	case "releases":
+		return `kern releases — releases recorded from GitHub release webhooks
+
+  releases list [--project S] [--limit N]
 `
 	case "invite", "invites":
 		return `kern invite — contributor access bound to a GitHub account
@@ -252,8 +262,10 @@ Project keys: self_heal (inherit|off|auto|approve), auto_concurrency (inherit|on
 	case "deployments":
 		return `kern deployments — gated job approvals
 
-  deployments list [--project S]
+  deployments list|history [--project S] [--env E]   timeline with health/lineage
   deployments approve|reject <job-id>
+  deployments promote <from-env> <to-env> [--sha S] [--run ID] [--health-url URL] [--project S]
+  deployments rollback <deployment-id> [--health-url URL]
 `
 	case "exec":
 		return `kern exec — run a workflow or one shell command on the fleet from a local tree
@@ -320,8 +332,22 @@ conclusion. Examples:
 `
 
 	case "ssh":
-		return `kern ssh <job-id|run-id> [--job KEY] [-c CMD] — live shell into a running job's container
+		return `kern ssh <job-id|run-id> [--job KEY] [-c CMD] [--tty] — live shell into a running job's container
+
+  --tty, -t     allocate a PTY for full-screen programs (vim, top, colors);
+                terminal resizes and raw mode are forwarded and restored on exit
+  -c CMD        run one command in line mode (no PTY by default)
 `
+	case "compose":
+		return `kern compose up --run <run-id> [--artifact NAME] [--file FILE] [--project-name NAME] [--dry-run] [-- COMPOSE_ARGS...]
+
+  --run, -r ID        run whose image tarball artifact(s) were built remotely
+  --artifact, -a N    artifact name/ID/glob to load (default: image tarballs)
+  --file, -f FILE     compose file (default docker-compose.yml)
+  --dry-run           print the docker load + docker compose plan without running
+  -- ARGS...          extra arguments appended to docker compose up (e.g. -d)
+`
+
 	case "testbox":
 		return `kern testbox [workflow] [--job KEY] [--dir DIR] [--env-file F] [--with-needs] — run a job locally in the docker executor; --with-needs runs the transitive needs: DAG in dependency order first
 `
@@ -336,6 +362,12 @@ conclusion. Examples:
 `
 	case "lint":
 		return `kern lint [dir ...] — offline compile of .github/workflows
+`
+	case "tests":
+		return `kern tests — flaky test intelligence
+
+  tests flakes [--project S] [--days N] [--threshold 0.2]
+                        rank flaky tests over the last 14 days
 `
 	case "split":
 		return `kern split --pattern GLOB --shards N [--root DIR]
@@ -570,6 +602,8 @@ func dispatch(c *cli, args []string) int {
 		err = c.cmdEnvironments(ctx, rest)
 	case "deployments":
 		err = c.cmdDeployments(ctx, rest)
+	case "releases":
+		err = c.cmdReleases(ctx, rest)
 	case "settings":
 		err = c.cmdSettings(ctx, rest)
 	case "exec":
@@ -586,11 +620,18 @@ func dispatch(c *cli, args []string) int {
 		sctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 		defer stop()
 		err = c.cmdSSH(sctx, rest)
+	case "compose":
+		// compose up can run in the foreground indefinitely; same Ctrl-C budget.
+		cctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
+		err = c.cmdCompose(cctx, rest)
 	case "testbox":
 		// Local job execution needs no auth; same Ctrl-C budget as exec.
 		tctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 		defer stop()
 		err = c.cmdTestbox(tctx, rest)
+	case "tests":
+		err = c.cmdTests(ctx, rest)
 	case "split":
 		err = c.cmdSplit(rest)
 	case "optimize":

@@ -245,7 +245,7 @@ func (s *Server) ghCacheLookup(c *gin.Context) {
 		return
 	}
 	if s.Blobs != nil && entry.SizeBytes > 0 {
-		sz, berr := s.Blobs.Size(entry.BlobRef)
+		sz, berr := s.blobStore(c.Request.Context()).Size(entry.BlobRef)
 		if berr != nil {
 			s.internalError(c, berr)
 			return
@@ -337,7 +337,7 @@ func (s *Server) ghCacheReserve(c *gin.Context) {
 	if existing, err := s.Store.CacheLookup(c.Request.Context(), run.ProjectID, req.Key, req.Version,
 		nil, []string{scope}); err == nil {
 		if s.Blobs != nil && existing.SizeBytes > 0 {
-			if sz, berr := s.Blobs.Size(existing.BlobRef); berr == nil && sz == 0 {
+			if sz, berr := s.blobStore(c.Request.Context()).Size(existing.BlobRef); berr == nil && sz == 0 {
 				if derr := s.Store.DeleteCacheEntryByID(c.Request.Context(), existing.ID); derr != nil && s.Log != nil {
 					s.Log.Warn("prune dangling ghcache entry on reserve", zap.String("ref", existing.BlobRef), zap.Error(derr))
 				}
@@ -397,14 +397,14 @@ func (s *Server) ghCacheUpload(c *gin.Context) {
 		return
 	}
 	chunkRef := fmt.Sprintf("gh-incoming/%d/%d", up.ID, start)
-	if _, _, err := s.Blobs.Put(chunkRef, bytes.NewReader(data)); err != nil {
+	if _, _, err := s.blobStore(c.Request.Context()).Put(chunkRef, bytes.NewReader(data)); err != nil {
 		s.internalError(c, err)
 		return
 	}
 	if err := s.Store.InsertGHChunk(c.Request.Context(), up.ID, start, end, chunkRef); err != nil {
 		// A failed insert leaves no row pointing at the object — drop it or
 		// it becomes a permanent gh-incoming orphan (CT908 leaked ~20G this way).
-		_ = s.Blobs.Delete(chunkRef)
+		_ = s.blobStore(c.Request.Context()).Delete(chunkRef)
 		s.internalError(c, err)
 		return
 	}
@@ -439,7 +439,8 @@ func (s *Server) ghCacheCommit(c *gin.Context) {
 		fail(c, http.StatusNotFound, "not_found", "cache reservation not found")
 		return
 	}
-	cleanup := func() { s.dropUploadChunks(up.ID, chunks) }
+	reqCtx := c.Request.Context()
+	cleanup := func() { s.dropUploadChunks(reqCtx, up.ID, chunks) }
 	// Contiguity + declared-size check: chunks must tile 0..size with no
 	// gaps or overlaps, in stored offset order.
 	var expect int64
@@ -471,7 +472,7 @@ func (s *Server) ghCacheCommit(c *gin.Context) {
 	readers := make([]io.Reader, 0, len(chunks))
 	var closers []io.Closer
 	for _, ch := range chunks {
-		rc, _, oerr := s.Blobs.Open(ch.BlobRef)
+		rc, _, oerr := s.blobStore(reqCtx).Open(ch.BlobRef)
 		if oerr != nil || rc == nil {
 			for _, cl := range closers {
 				cl.Close()
@@ -483,7 +484,7 @@ func (s *Server) ghCacheCommit(c *gin.Context) {
 		readers = append(readers, rc)
 		closers = append(closers, rc)
 	}
-	written, _, err := s.Blobs.Put(up.BlobRef, io.MultiReader(readers...))
+	written, _, err := s.blobStore(reqCtx).Put(up.BlobRef, io.MultiReader(readers...))
 	for _, cl := range closers {
 		cl.Close()
 	}
@@ -494,7 +495,7 @@ func (s *Server) ghCacheCommit(c *gin.Context) {
 	}
 	if _, err := s.Store.SaveCacheEntry(c.Request.Context(), run.ProjectID,
 		up.Key, up.Version, up.Scope, up.BlobRef, written); err != nil {
-		_ = s.Blobs.Delete(up.BlobRef)
+		_ = s.blobStore(reqCtx).Delete(up.BlobRef)
 		if errors.Is(err, store.ErrExists) {
 			// A sibling won the key race — our blob is redundant.
 			c.Status(http.StatusOK)
@@ -516,9 +517,9 @@ func (s *Server) ghCacheCommit(c *gin.Context) {
 // dropUploadChunks removes a session's chunk rows and blob objects after a
 // commit, failure, or sweep. Row deletion cascades the chunk rows; the
 // objects need explicit removal.
-func (s *Server) dropUploadChunks(uploadID int64, chunks []store.GHChunk) {
+func (s *Server) dropUploadChunks(ctx context.Context, uploadID int64, chunks []store.GHChunk) {
 	for _, ch := range chunks {
-		if err := s.Blobs.Delete(ch.BlobRef); err != nil {
+		if err := s.blobStore(ctx).Delete(ch.BlobRef); err != nil {
 			s.Log.Error("delete ghcache chunk", zap.String("ref", ch.BlobRef), zap.Error(err))
 		}
 	}
@@ -544,7 +545,7 @@ func (s *Server) ghUploadFor(c *gin.Context, jobID uuid.UUID) *store.GHUpload {
 // failUpload discards a reservation and its uploaded chunks.
 func (s *Server) failUpload(ctx context.Context, up store.GHUpload) {
 	chunks, _ := s.Store.GHChunks(ctx, up.ID)
-	s.dropUploadChunks(up.ID, chunks)
+	s.dropUploadChunks(ctx, up.ID, chunks)
 	_, _, _ = s.Store.DeleteGHUpload(ctx, up.ID)
 }
 
@@ -566,7 +567,7 @@ func (s *Server) ghCacheDownload(c *gin.Context) {
 		fail(c, http.StatusNotFound, "not_found", "cache content missing")
 		return
 	}
-	rc, size, err := s.Blobs.Open(ref)
+	rc, size, err := s.blobStore(c.Request.Context()).Open(ref)
 	if err != nil || rc == nil {
 		fail(c, http.StatusNotFound, "not_found", "cache content missing")
 		return
@@ -575,9 +576,9 @@ func (s *Server) ghCacheDownload(c *gin.Context) {
 	c.DataFromReader(http.StatusOK, size, "application/gzip", rc, nil)
 }
 
-// sweepGHCacheUploads reclaims abandoned reservations: open handles and map
-// entries for uploads reserved over an hour ago, plus temp dirs orphaned by a
-// crash. Runs at startup and on the 10-minute background ticker (#369).
+// sweepGHCacheUploads reclaims abandoned reservations: idle sessions not
+// touched for over an hour, plus chunk objects orphaned by a crash. Runs at
+// startup and on the 10-minute background ticker (#369).
 func (s *Server) sweepGHCacheUploads() {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
@@ -594,7 +595,7 @@ func (s *Server) sweepGHCacheUploads() {
 	// see. Drop every chunk whose upload row no longer exists; a live
 	// upload's row is created at reserve time, before any chunk can exist,
 	// so a miss is always safe to reclaim.
-	keys, err := s.Blobs.List("gh-incoming/")
+	keys, err := s.blobStore(ctx).List("gh-incoming/")
 	if err != nil {
 		s.Log.Error("list ghcache orphans", zap.Error(err))
 		return
@@ -613,7 +614,7 @@ func (s *Server) sweepGHCacheUploads() {
 		if uerr == nil || !errors.Is(uerr, store.ErrNotFound) {
 			continue // live upload, or an ambiguous lookup — keep it
 		}
-		if err := s.Blobs.Delete(k); err != nil {
+		if err := s.blobStore(ctx).Delete(k); err != nil {
 			s.Log.Error("delete orphaned ghcache chunk", zap.String("ref", k), zap.Error(err))
 		}
 	}

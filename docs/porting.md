@@ -1,5 +1,10 @@
 # Porting repos onto KERN — readiness ledger
 
+> **Snapshot Note (Updated 2026-12-24):** This document records the initial
+> 2026-11-06 porting survey. For current GitHub Actions compatibility see
+> [compatibility.md](compatibility.md); for remaining roadmap work see
+> [ROADMAP.md](../ROADMAP.md).
+
 Measured 2026-11-06 by `kern lint` (offline compile of every
 `.github/workflows` file) plus a run-level audit of the execution model
 (uid 1000 job containers, no docker socket, no `sudo`, label-subset
@@ -44,23 +49,23 @@ Set it in the project settings UI (**PR trust**), via
 
 ## Per-repo verdicts
 
-✅ = ports as-is. ⚠️ = needs workflow tweaks or fleet labels. ❌ = has
+[PASS] = ports as-is. [PARTIAL] = needs workflow tweaks or fleet labels. [BLOCKED] = has
 lanes KERN cannot run today.
 
 | Repo | Verdict | Notes |
 | --- | --- | --- |
-| kern | ✅ dogfooded | runs on the fleet today |
-| desloppify | ✅ | all `ubuntu-latest`; setup-python/dotnet via JS actions; PyPI publish needs secrets |
-| tock | ⚠️ | 11 workflows; postgres/mailpit/gotenberg `ports` now work (localhost mode); playwright `install-deps` needs a job image with browser deps baked, `install` alone works as uid 1000 |
-| Nothing_Modes | ⚠️ | setup-java/setup-android work (user-space SDK); fdroid lane fires on `release` event — needs the release-event arm |
-| Invico | ⚠️ | ci/staging/backup/logs port cleanly (pg service on localhost works now); mobile/desktop release lanes pin `windows-host`/`android`/`windows` — keep on GHA or native runners |
-| Dash | ⚠️ | ci ports as-is; release chains on `workflow_run` + goreleaser + docker push |
-| runway | ⚠️ | rust lanes fine; release has macos/windows matrix + docker push |
-| Relay | ⚠️ | backend/web/openapi fine (pg on localhost works now); docker lane needs dind; trivy needs docker; apk needs gradle (works) |
-| Primora | ⚠️ | ci ports (pg service fixed); release is heavy: `workflow_run`, win/arm matrix, buildx, sbom, npm publish |
-| Cal | ⚠️ | ci fine; release has macos matrix + docker buildx + gh-release (needs `GITHUB_TOKEN` secret) |
-| Cloudreve | ⚠️ | ci mostly fine (paths-filter, rust, gradle); desktop/release lanes are windows/macos matrix + tauri-action + docker |
-| oru-mail | ⚠️/❌ | test.yaml probably fine (sudo steps need removing); the repo is release-heavy: windows-2022, macos, arm, snap (snapd needs privileged — docker model can't), AWS key-based creds work as secrets |
+| kern | [PASS] dogfooded | runs on the fleet today |
+| desloppify | [PASS] | all `ubuntu-latest`; setup-python/dotnet via JS actions; PyPI publish needs secrets |
+| tock | [PARTIAL] | 11 workflows; postgres/mailpit/gotenberg `ports` now work (localhost mode); playwright `install-deps` needs a job image with browser deps baked, `install` alone works as uid 1000 |
+| Nothing_Modes | [PARTIAL] | setup-java/setup-android work (user-space SDK); fdroid lane fires on `release` event — needs the release-event arm |
+| Invico | [PARTIAL] | ci/staging/backup/logs port cleanly (pg service on localhost works now); mobile/desktop release lanes pin `windows-host`/`android`/`windows` — keep on GHA or native runners |
+| Dash | [PARTIAL] | ci ports as-is; release chains on `workflow_run` + goreleaser + docker push |
+| runway | [PARTIAL] | rust lanes fine; release has macos/windows matrix + docker push |
+| Relay | [PARTIAL] | backend/web/openapi fine (pg on localhost works now); docker lane needs dind; trivy needs docker; apk needs gradle (works) |
+| Primora | [PARTIAL] | ci ports (pg service fixed); release is heavy: `workflow_run`, win/arm matrix, buildx, sbom, npm publish |
+| Cal | [PARTIAL] | ci fine; release has macos matrix + docker buildx + gh-release (needs `GITHUB_TOKEN` secret) |
+| Cloudreve | [PARTIAL] | ci mostly fine (paths-filter, rust, gradle); desktop/release lanes are windows/macos matrix + tauri-action + docker |
+| oru-mail | [PARTIAL]/[BLOCKED] | test.yaml probably fine (sudo steps need removing); the repo is release-heavy: windows-2022, macos, arm, snap (snapd needs privileged — docker model can't), AWS key-based creds work as secrets |
 | TimeSpent | — | no CI to port |
 
 ## Porting order (when approved)

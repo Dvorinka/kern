@@ -2,7 +2,7 @@ import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tansta
 import { useMemo, useState, type KeyboardEvent } from "react";
 import { Link, useOutletContext, useSearchParams } from "react-router-dom";
 import { Pause, Play, RotateCw, Search, X } from "lucide-react";
-import { api } from "../lib/api";
+import { client, unwrap } from "../lib/client";
 import {
 	fmtSecs,
 	groupRunsByPush,
@@ -17,7 +17,7 @@ import {
 	type PushGroup,
 } from "../lib/fan-adapter";
 import { refName, relTime, shortSha } from "../lib/format";
-import type { Job, Project, QueuedJob, Run, Runner } from "../lib/types";
+import type { Job, Run } from "../lib/types";
 import type { ShellContext } from "../components/layout";
 import { useRunDetails } from "../components/fingerprint";
 import { ProjectTile, RunGlyph, StateNode, STATE_WORD, Swatch } from "../components/fan/marks";
@@ -48,8 +48,6 @@ const CLASSIFICATIONS = [
 	"script_failure",
 ];
 
-type RunsResponse = { runs: Run[]; total: number; counts?: Record<string, number> };
-
 export function RunsPage() {
 	const qc = useQueryClient();
 	const { openRun, paused, togglePlayback, pollMs } = useOutletContext<ShellContext>();
@@ -63,19 +61,24 @@ export function RunsPage() {
 	const [pickedPushId, setPickedPushId] = useState<string | null>(null);
 
 	const active = TABS.find((t) => t.key === tab) ?? TABS[0]!;
-	const filterQuery = new URLSearchParams({ limit: String(PAGE_SIZE), offset: "0" });
-	if (active.status) filterQuery.set("status", active.status);
-	if (active.conclusion) filterQuery.set("conclusion", active.conclusion);
-	if (project) filterQuery.set("project", project);
-	if (day) filterQuery.set("day", day);
-	if (classification) filterQuery.set("classification", classification);
-
 	const { data, isLoading, fetchNextPage, hasNextPage, isFetchingNextPage } = useInfiniteQuery({
 		queryKey: ["runs", "all", tab, project, day, classification],
-		queryFn: ({ pageParam }) => {
-			const q = new URLSearchParams(filterQuery);
-			q.set("offset", String(pageParam));
-			return api.get<RunsResponse>(`/runs?${q}`);
+		queryFn: async ({ pageParam }) => {
+			const query: {
+				limit: number;
+				offset: number;
+				status?: string;
+				conclusion?: string;
+				project?: string;
+				day?: string;
+				classification?: string;
+			} = { limit: PAGE_SIZE, offset: pageParam };
+			if (active.status) query.status = active.status;
+			if (active.conclusion) query.conclusion = active.conclusion;
+			if (project) query.project = project;
+			if (day) query.day = day;
+			if (classification) query.classification = classification;
+			return unwrap(await client.GET("/runs", { params: { query } }));
 		},
 		initialPageParam: 0,
 		getNextPageParam: (last, pages) => {
@@ -86,16 +89,17 @@ export function RunsPage() {
 	});
 	const { data: projectList } = useQuery({
 		queryKey: ["projects"],
-		queryFn: () => api.get<{ projects: Project[] }>("/projects"),
+		queryFn: async () => unwrap(await client.GET("/projects")),
 	});
 	const { data: runnersData } = useQuery({
 		queryKey: ["runners"],
-		queryFn: () => api.get<{ runners: Runner[] }>("/runners"),
+		queryFn: async () => unwrap(await client.GET("/runners")),
 		refetchInterval: pollMs(8000),
 	});
 	const { data: queueData } = useQuery({
 		queryKey: ["queue"],
-		queryFn: () => api.get<{ jobs: QueuedJob[] }>("/jobs?status=queued"),
+		queryFn: async () =>
+			unwrap(await client.GET("/jobs", { params: { query: { status: "queued" } } })),
 		refetchInterval: pollMs(4000),
 	});
 
@@ -127,7 +131,8 @@ export function RunsPage() {
 			runs.filter((r) => {
 				if (branch && refName(r.ref) !== branch) return false;
 				if (terms.length > 0) {
-					const hay = `${r.commit_message} ${r.workflow_name} #${r.run_number} ${r.actor} ${r.sha} ${r.project_slug} ${refName(r.ref)}`.toLowerCase();
+					const hay =
+						`${r.commit_message} ${r.workflow_name} #${r.run_number} ${r.actor} ${r.sha} ${r.project_slug} ${refName(r.ref)}`.toLowerCase();
 					if (!terms.every((t) => hay.includes(t))) return false;
 				}
 				return true;
@@ -154,28 +159,42 @@ export function RunsPage() {
 	const queued = queueData?.jobs ?? [];
 
 	const clearCancelled = useMutation({
-		mutationFn: () =>
-			api.post<{ cleared: number }>(
-				`/runs/clear-cancelled${project ? `?project=${encodeURIComponent(project)}` : ""}`,
-			),
+		mutationFn: async () => {
+			if (project) {
+				return unwrap(
+					await client.POST("/runs/clear-cancelled", {
+						params: { query: { project } },
+					}),
+				);
+			}
+			return unwrap(await client.POST("/runs/clear-cancelled"));
+		},
 		onSuccess: () => qc.invalidateQueries({ queryKey: ["runs"] }),
 	});
 	const approveRun = useMutation({
-		mutationFn: (id: string) => api.post(`/runs/${id}/approve`),
+		mutationFn: async (id: string) =>
+			unwrap(await client.POST("/runs/{id}/approve", { params: { path: { id } } })),
 		onSuccess: () => {
 			qc.invalidateQueries({ queryKey: ["runs"] });
 			qc.invalidateQueries({ queryKey: ["overview"] });
 		},
 	});
 	const cancelRun = useMutation({
-		mutationFn: (id: string) => api.post(`/runs/${id}/cancel`),
+		mutationFn: async (id: string) =>
+			unwrap(await client.POST("/runs/{id}/cancel", { params: { path: { id } } })),
 		onSuccess: () => {
 			qc.invalidateQueries({ queryKey: ["runs"] });
 			qc.invalidateQueries({ queryKey: ["queue"] });
 		},
 	});
 	const rerunFailed = useMutation({
-		mutationFn: (id: string) => api.post(`/runs/${id}/rerun`, { failed: true }),
+		mutationFn: async (id: string) =>
+			unwrap(
+				await client.POST("/runs/{id}/rerun", {
+					params: { path: { id } },
+					body: { failed: true },
+				}),
+			),
 		onSuccess: () => {
 			qc.invalidateQueries({ queryKey: ["runs"] });
 			qc.invalidateQueries({ queryKey: ["overview"] });
@@ -209,12 +228,18 @@ export function RunsPage() {
 		);
 
 	const jobCountOf = (p: PushGroup) =>
-		Math.max(1, p.runs.reduce((n, r) => n + Math.max(1, p.jobsByRun.get(r.id)?.length ?? 1), 0));
+		Math.max(
+			1,
+			p.runs.reduce((n, r) => n + Math.max(1, p.jobsByRun.get(r.id)?.length ?? 1), 0),
+		);
 	const ceiling = Math.max(1, ...recent.map(jobCountOf));
 
 	const onStripKey = (e: KeyboardEvent<HTMLDivElement>) => {
 		if (!recent.length) return;
-		const idx = Math.max(0, recent.findIndex((p) => p.id === selected?.id));
+		const idx = Math.max(
+			0,
+			recent.findIndex((p) => p.id === selected?.id),
+		);
 		if (e.key === "ArrowRight") {
 			e.preventDefault();
 			setPickedPushId(recent[(idx + 1) % recent.length]!.id);
@@ -225,7 +250,13 @@ export function RunsPage() {
 	};
 
 	const preferredState: FanState | undefined =
-		tab === "failed" ? "failed" : tab === "running" ? "live" : tab === "cancelled" ? "cancelled" : undefined;
+		tab === "failed"
+			? "failed"
+			: tab === "running"
+				? "live"
+				: tab === "cancelled"
+					? "cancelled"
+					: undefined;
 
 	return (
 		<>
@@ -246,7 +277,11 @@ export function RunsPage() {
 							onClick={togglePlayback}
 						>
 							<i aria-hidden="true" />
-							{paused ? <Play size={13} aria-hidden="true" /> : <Pause size={13} aria-hidden="true" />}
+							{paused ? (
+								<Play size={13} aria-hidden="true" />
+							) : (
+								<Pause size={13} aria-hidden="true" />
+							)}
 							{paused ? "Resume" : "Pause"}
 						</button>
 						{tab === "cancelled" && (counts?.cancelled ?? 0) > 0 && (
@@ -259,7 +294,11 @@ export function RunsPage() {
 								{clearCancelled.isPending ? "Clearing..." : `Clear ${counts?.cancelled} cancelled`}
 							</button>
 						)}
-						<button type="button" className="btn solid" onClick={() => openRun(project || undefined)}>
+						<button
+							type="button"
+							className="btn solid"
+							onClick={() => openRun(project || undefined)}
+						>
 							<Play size={15} aria-hidden="true" /> Run a workflow
 						</button>
 					</div>
@@ -298,7 +337,9 @@ export function RunsPage() {
 													<i
 														key={run.id}
 														className={runFanState(run, push.jobsByRun.get(run.id))}
-														style={{ flexGrow: Math.max(1, push.jobsByRun.get(run.id)?.length ?? 1) }}
+														style={{
+															flexGrow: Math.max(1, push.jobsByRun.get(run.id)?.length ?? 1),
+														}}
 													/>
 												))}
 											</span>
@@ -352,7 +393,9 @@ export function RunsPage() {
 										type="button"
 										className="btn ghost-stage"
 										onClick={() => {
-											const target = selected.runs.find((r) => r.status === "in_progress" || r.status === "queued");
+											const target = selected.runs.find(
+												(r) => r.status === "in_progress" || r.status === "queued",
+											);
 											if (target) cancelRun.mutate(target.id);
 										}}
 									>
@@ -501,7 +544,9 @@ export function RunsPage() {
 								disabled={isFetchingNextPage}
 								onClick={() => fetchNextPage()}
 							>
-								{isFetchingNextPage ? "Loading..." : `Load older runs (${total - runs.length} left)`}
+								{isFetchingNextPage
+									? "Loading..."
+									: `Load older runs (${total - runs.length} left)`}
 							</button>
 						</div>
 					)}
@@ -549,7 +594,9 @@ function DispatchBranches({ push, showBeads }: { push: PushGroup; showBeads?: bo
 											>
 												<Swatch
 													kind={inferJobKind(j.job_key, j.name)}
-													tone={js === "live" ? "stage-live" : js === "failed" ? "stage-fail" : "stage"}
+													tone={
+														js === "live" ? "stage-live" : js === "failed" ? "stage-fail" : "stage"
+													}
 													size={13}
 												/>
 												<span>{j.name}</span>

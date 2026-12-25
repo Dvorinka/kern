@@ -1,11 +1,16 @@
-## Summary
+## Problem
 
-<!-- What changed and why. Link the issue. -->
+<!-- What changed and why. Link the related issue if one exists. -->
 
-## Test plan
+## Solution
 
-<!-- How this was verified: go test, e2e run, screenshots. -->
+<!-- Concise summary of the behavior change. -->
 
-- [ ] `just build && just test && just vet` green
-- [ ] `cd apps/web && pnpm build` green (if UI touched)
-- [ ] `docs/compatibility.md` / README updated if behaviour changed
+## Verification
+
+- [ ] `go build ./... && go vet ./... && go test ./... -count=1`
+- [ ] `go test -race` run on affected packages (`api`, `blobs`, `orchestrator`, `runner`, `telemetry`)
+- [ ] `KERN_TEST_DATABASE_URL` / `KERN_TEST_MIGRATIONS_URL` run (if SQL or `migrations/` changed)
+- [ ] `openapi.yaml` updated, `TestOpenAPIRouteParity` green, `apps/web/src/lib/api.gen.ts` regenerated (if routes changed)
+- [ ] `cd apps/web && pnpm lint --threads=1 && pnpm format:check && pnpm test && pnpm build` (if UI or OpenAPI changed)
+- [ ] Docs updated (`docs/`, `CHANGELOG.md`) and no private hostnames, IPs, or secrets introduced

@@ -3,6 +3,7 @@ package runner
 import (
 	"context"
 	"io"
+	"os"
 	"os/exec"
 	"sync"
 	"time"
@@ -64,13 +65,8 @@ func (a *Agent) runExec(ctx context.Context, log *zap.Logger, offer execOffer, c
 	execCtx, execCancel := context.WithCancel(ctx)
 	defer execCancel()
 
-	argv := []string{"exec", "-i", container, "sh", "-c", offer.Command}
-	if offer.Interactive {
-		// Shell resolution mirrors steps: bash when present, sh otherwise.
-		argv = []string{"exec", "-i", container, "sh", "-c",
-			"exec bash -l 2>/dev/null || exec sh -l"}
-	}
-	cmd := exec.CommandContext(execCtx, "docker", argv...)
+	bin, argv := execProcess(offer, container)
+	cmd := exec.CommandContext(execCtx, bin, argv...)
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		a.finishExec(offer.ID, nil, err.Error())
@@ -97,7 +93,14 @@ func (a *Agent) runExec(ctx context.Context, log *zap.Logger, offer execOffer, c
 			}
 		}
 	}()
-	go a.pumpExecStdin(execCtx, execCancel, offer.ID, stdin)
+	lastCols, lastRows := offer.TTYCols, offer.TTYRows
+	if lastCols <= 0 {
+		lastCols = 80
+	}
+	if lastRows <= 0 {
+		lastRows = 24
+	}
+	go a.pumpExecStdin(execCtx, execCancel, offer.ID, stdin, cmd.Process, offer.TTY, lastCols, lastRows)
 
 	err = cmd.Wait()
 	execCancel()
@@ -133,7 +136,7 @@ func (a *Agent) finishExec(execID string, code *int, errText string) {
 // not drop bytes, and tolerates transient HTTP hiccups before bailing.
 // ponytail: half-second poll, no PTY framing — a line-mode shell; upgrade
 // to TTY framing when interactive exec needs full-screen programs.
-func (a *Agent) pumpExecStdin(ctx context.Context, cancel context.CancelFunc, execID string, stdin io.WriteCloser) {
+func (a *Agent) pumpExecStdin(ctx context.Context, cancel context.CancelFunc, execID string, stdin io.WriteCloser, proc *os.Process, tty bool, cols, rows int) {
 	defer stdin.Close()
 	t := time.NewTicker(500 * time.Millisecond)
 	defer t.Stop()
@@ -145,7 +148,7 @@ func (a *Agent) pumpExecStdin(ctx context.Context, cancel context.CancelFunc, ex
 			return
 		case <-t.C:
 		}
-		data, _, closed, cancelled, err := a.c.execStdin(ctx, execID, off)
+		st, err := a.c.execStdin(ctx, execID, off)
 		if err != nil {
 			consecErrs++
 			if consecErrs >= 5 || ctx.Err() != nil {
@@ -154,17 +157,21 @@ func (a *Agent) pumpExecStdin(ctx context.Context, cancel context.CancelFunc, ex
 			continue
 		}
 		consecErrs = 0
-		if cancelled {
+		if st.Cancelled {
 			cancel()
 			return
 		}
-		if len(data) > 0 {
-			if _, err := stdin.Write(data); err != nil {
+		if tty && st.TTY && (st.Cols != cols || st.Rows != rows) {
+			cols, rows = st.Cols, st.Rows
+			notifyExecResize(proc)
+		}
+		if len(st.Data) > 0 {
+			if _, err := stdin.Write(st.Data); err != nil {
 				return
 			}
-			off += int64(len(data))
+			off += int64(len(st.Data))
 		}
-		if closed {
+		if st.Closed {
 			return
 		}
 	}

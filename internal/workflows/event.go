@@ -87,6 +87,18 @@ func EventPayload(event, ref, sha, actor, commitMessage, repoFullName, repoURL, 
 			rd["client_payload"] = cp
 		}
 		payload["repository_dispatch"] = rd
+	case "merge_group":
+		payload["action"] = srcString(source, "action")
+		mg := map[string]any{
+			"head_ref": srcString(source, "head_ref"),
+			"head_sha": srcString(source, "head_sha"),
+			"base_ref": srcString(source, "base_ref"),
+			"base_sha": srcString(source, "base_sha"),
+		}
+		if sha := srcString(source, "head_sha"); sha != "" {
+			mg["head_commit"] = map[string]any{"id": sha, "message": commitMessage}
+		}
+		payload["merge_group"] = mg
 	}
 	return payload
 }

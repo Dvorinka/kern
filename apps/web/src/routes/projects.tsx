@@ -11,18 +11,20 @@ import {
 	RefreshCw,
 	SlidersHorizontal,
 } from "lucide-react";
-import { api } from "../lib/api";
+import { ADMIN_ONLY_TITLE, WRITE_ONLY_TITLE } from "../lib/access";
+import { useAuth } from "../lib/auth";
+import { client, unwrap } from "../lib/client";
 import { connectGitHubApp } from "../lib/github";
 import type {
-	Environment,
+	Invite,
+	InviteCreateResponse,
 	Project,
 	ProjectSummary,
-	ProjectVar,
+	ProjectSettingsWrite,
 	Run,
 	Runner,
-	SecretSummary,
-	Workflow,
 } from "../lib/types";
+import { CopyButton, Dialog } from "../components/fan/dialog";
 import type { ShellContext } from "../components/layout";
 import {
 	BigGlyph,
@@ -40,12 +42,13 @@ import {
 	runFanState,
 	type FanState,
 } from "../lib/fan-adapter";
-import { Button, EmptyState, Input, KV, Spinner } from "../components/ui";
+import { Button, Card, CardHeader, EmptyState, Input, KV, Spinner } from "../components/ui";
 import { refName, relTime, seconds, shortSha } from "../lib/format";
 
 type PortfolioFilter = "all" | "active" | "broken" | "quiet";
 type PortfolioSort = "activity" | "pass_rate" | "name" | "runs";
-type DetailTab = "pushes" | "workflows" | "environments" | "secrets" | "settings";
+type DetailTab = "pushes" | "workflows" | "environments" | "secrets" | "invites" | "settings";
+type InviteProfile = "viewer" | "contributor" | "maintainer";
 
 function projectHealthState(summary?: ProjectSummary): FanState {
 	if (!summary) return "queued";
@@ -65,9 +68,253 @@ function projectLastAt(p: Project, summary?: ProjectSummary): number {
 	return Date.parse(r?.created_at ?? p.updated_at ?? p.created_at) || 0;
 }
 
+// InvitesCard creates single-use, GitHub-verified contributor links and
+// lists their lifecycle. Admin role plus admin token scope is enforced by the
+// caller; the mutation still relies on the server's scope checks.
+export function InvitesCard({ slug }: { slug: string }) {
+	const qc = useQueryClient();
+	const [created, setCreated] = useState<InviteCreateResponse | null>(null);
+	const [revokeTarget, setRevokeTarget] = useState<Invite | null>(null);
+
+	const { data, isLoading, error } = useQuery({
+		queryKey: ["invites", slug],
+		queryFn: async () =>
+			unwrap(
+				await client.GET("/projects/{project}/invites", {
+					params: { path: { project: slug } },
+				}),
+			),
+	});
+	const create = useMutation({
+		mutationFn: async (body: {
+			profile: InviteProfile;
+			pull_request: number;
+			github_login: string;
+			token_ttl: string;
+			invite_ttl: string;
+			max_concurrent_jobs: number;
+		}) =>
+			unwrap(
+				await client.POST("/projects/{project}/invites", {
+					params: { path: { project: slug } },
+					body,
+				}),
+			),
+		onSuccess: (res) => {
+			setCreated(res);
+			qc.invalidateQueries({ queryKey: ["invites", slug] });
+		},
+	});
+	const revoke = useMutation({
+		mutationFn: async (id: string) =>
+			unwrap(
+				await client.DELETE("/projects/{project}/invites/{id}", {
+					params: { path: { project: slug, id } },
+				}),
+			),
+		onSuccess: () => {
+			setRevokeTarget(null);
+			qc.invalidateQueries({ queryKey: ["invites", slug] });
+		},
+	});
+
+	const submit = (e: FormEvent<HTMLFormElement>) => {
+		e.preventDefault();
+		const fd = new FormData(e.currentTarget);
+		create.mutate({
+			profile: (String(fd.get("profile") ?? "contributor") || "contributor") as InviteProfile,
+			pull_request: Math.max(0, Number(fd.get("pull_request") ?? 0) || 0),
+			github_login: String(fd.get("github_login") ?? "")
+				.trim()
+				.replace(/^@/, ""),
+			invite_ttl: String(fd.get("invite_ttl") ?? "168h"),
+			token_ttl: String(fd.get("token_ttl") ?? "72h"),
+			max_concurrent_jobs: Math.min(
+				8,
+				Math.max(1, Number(fd.get("max_concurrent_jobs") ?? 1) || 1),
+			),
+		});
+	};
+
+	const invites = data?.invites ?? [];
+	const stateClass: Record<string, string> = {
+		pending: "warn",
+		claimed: "ok",
+		revoked: "err",
+		expired: "",
+	};
+	return (
+		<Card className="mb-4">
+			<CardHeader
+				title="Contributor invites"
+				sub="Single-use GitHub-verified access to one project or pull request"
+			/>
+			<form
+				onSubmit={submit}
+				className="flex flex-wrap items-end gap-2 border-b border-[var(--line)] px-4 py-3"
+			>
+				<label className="field">
+					GitHub login
+					<Input name="github_login" placeholder="octocat (optional with PR #)" className="w-52" />
+				</label>
+				<label className="field">
+					PR #
+					<Input name="pull_request" type="number" min={0} placeholder="120" className="w-24" />
+				</label>
+				<label className="field">
+					Profile
+					<select name="profile" defaultValue="contributor" className="fsel">
+						<option value="viewer">viewer - read only</option>
+						<option value="contributor">contributor - read/write (PR only)</option>
+						<option value="maintainer">maintainer - project-wide</option>
+					</select>
+				</label>
+				<label className="field">
+					Invite TTL
+					<select name="invite_ttl" defaultValue="168h" className="fsel">
+						<option value="24h">24h</option>
+						<option value="72h">72h</option>
+						<option value="168h">7 days</option>
+						<option value="720h">30 days</option>
+					</select>
+				</label>
+				<label className="field">
+					Token TTL
+					<select name="token_ttl" defaultValue="72h" className="fsel">
+						<option value="1h">1h</option>
+						<option value="24h">24h</option>
+						<option value="72h">72h</option>
+						<option value="168h">7 days</option>
+						<option value="720h">30 days</option>
+					</select>
+				</label>
+				<label className="field">
+					Concurrency
+					<Input
+						name="max_concurrent_jobs"
+						type="number"
+						min={1}
+						max={8}
+						defaultValue={1}
+						className="w-24"
+					/>
+				</label>
+				<Button type="submit" variant="primary" size="sm" disabled={create.isPending}>
+					{create.isPending ? "Creating..." : "Create invite"}
+				</Button>
+			</form>
+			<p className="px-4 pt-2 text-[11px] text-[var(--faint)]">
+				Omit GitHub login with a PR number to invite that PR author. Contributor invites need a PR;
+				maintainer invites need the admin role and admin token scope. The secret lives only in the
+				one-time link fragment.
+			</p>
+			{create.error && (
+				<p className="px-4 py-2 text-xs text-[var(--err)]" role="alert">
+					{create.error.message}
+				</p>
+			)}
+			{created && (
+				<div
+					className="mx-4 my-3 rounded-xl border border-[var(--line)] bg-[var(--raise2)] p-3"
+					data-testid="invite-created"
+				>
+					<div className="mb-1 flex flex-wrap items-center gap-2 text-xs font-semibold">
+						Invite created for @{created.invite.github_login}
+						<span className="text-[var(--faint)]">
+							- copy this link now; the secret is not shown again
+						</span>
+					</div>
+					<div className="copyline mb-2">
+						<code className="min-w-0 break-all">{created.url}</code>
+						<CopyButton text={created.url} label="Copy link" />
+					</div>
+					<div className="copyline mb-2">
+						<code className="min-w-0 break-all">{created.accept_command}</code>
+						<CopyButton text={created.accept_command} label="Copy command" />
+					</div>
+					{!created.device_flow && (
+						<div className="text-xs text-[var(--warn)]">
+							GitHub device flow is not configured on this instance; the link cannot be claimed
+							until KERN_GITHUB_CLIENT_ID is set.
+						</div>
+					)}
+				</div>
+			)}
+			{isLoading ? (
+				<Spinner />
+			) : error ? (
+				<p className="px-4 py-3 text-xs text-[var(--err)]">{error.message}</p>
+			) : invites.length === 0 ? (
+				<EmptyState
+					title="No invites yet"
+					hint="Create an invite to give a contributor scoped access without adding an org member."
+				/>
+			) : (
+				<div className="divide-y divide-[var(--line)]">
+					{invites.map((inv) => (
+						<div
+							key={inv.id}
+							data-testid={`invite-row-${inv.id}`}
+							className="flex flex-wrap items-center gap-2 px-4 py-2.5 text-xs"
+						>
+							<span className={`rpill ${stateClass[inv.state] ?? ""}`}>{inv.state}</span>
+							<span className="min-w-0 flex-1 truncate font-mono">
+								@{inv.github_login}
+								<span className="text-[var(--faint)]"> - {inv.profile}</span>
+							</span>
+							<span className="font-mono text-[var(--dim)]">
+								{inv.pull_request > 0 ? `PR #${inv.pull_request}` : "project-wide"}
+							</span>
+							<span className="text-[var(--faint)]">
+								{inv.max_concurrent_jobs} concurrent - expires {relTime(inv.expires_at)}
+							</span>
+							<Button
+								size="sm"
+								variant="ghost"
+								disabled={revoke.isPending || inv.state === "revoked"}
+								title={inv.state === "revoked" ? "Invite already revoked" : "Revoke this invite"}
+								onClick={() => setRevokeTarget(inv)}
+							>
+								Revoke
+							</Button>
+						</div>
+					))}
+				</div>
+			)}
+			{revoke.error && (
+				<p className="px-4 py-2 text-xs text-[var(--err)]">{revoke.error.message}</p>
+			)}
+			{revokeTarget && (
+				<Dialog title="Revoke contributor invite" onClose={() => setRevokeTarget(null)}>
+					<p className="mb-3 text-xs text-[var(--dim)]">
+						Revoke the invite for <b>@{revokeTarget.github_login}</b>?
+						{revokeTarget.state === "claimed"
+							? " The API token it issued will be deleted immediately."
+							: " The link can no longer be claimed."}
+					</p>
+					<div className="flex items-center gap-2">
+						<Button
+							variant="danger"
+							size="sm"
+							disabled={revoke.isPending}
+							onClick={() => revoke.mutate(revokeTarget.id)}
+						>
+							{revoke.isPending ? "Revoking..." : "Revoke invite"}
+						</Button>
+						<Button variant="ghost" size="sm" onClick={() => setRevokeTarget(null)}>
+							Cancel
+						</Button>
+					</div>
+				</Dialog>
+			)}
+		</Card>
+	);
+}
+
 export function ProjectsPage() {
 	const nav = useNavigate();
 	const qc = useQueryClient();
+	const { canAdmin, canWrite } = useAuth();
 	const { openRun, paused, togglePlayback, pollMs } = useOutletContext<ShellContext>();
 	const [creating, setCreating] = useState(false);
 	const [filter, setFilter] = useState<PortfolioFilter>("all");
@@ -78,15 +325,25 @@ export function ProjectsPage() {
 
 	const { data, isLoading } = useQuery({
 		queryKey: ["projects", "summary"],
-		queryFn: () =>
-			api.get<{ projects: Project[]; summaries?: Record<string, ProjectSummary> }>(
-				"/projects?summary=1",
-			),
+		queryFn: async () =>
+			unwrap(await client.GET("/projects", { params: { query: { summary: "1" } } })),
 		refetchInterval: pollMs(15_000),
 	});
 
 	const create = useMutation({
-		mutationFn: (body: Record<string, string>) => api.post<{ project: Project }>("/projects", body),
+		mutationFn: async (body: Record<string, string>) =>
+			unwrap(
+				await client.POST("/projects", {
+					body: {
+						slug: body.slug ?? "",
+						name: body.name || body.slug || "",
+						...(body.repo_url ? { repo_url: body.repo_url } : {}),
+						...(body.repo_full_name ? { repo_full_name: body.repo_full_name } : {}),
+						...(body.local_path ? { local_path: body.local_path } : {}),
+						...(body.default_branch ? { default_branch: body.default_branch } : {}),
+					},
+				}),
+			),
 		onSuccess: (res) => {
 			setCreating(false);
 			qc.invalidateQueries({ queryKey: ["projects"] });
@@ -95,9 +352,11 @@ export function ProjectsPage() {
 	});
 	const connect = useMutation({ mutationFn: connectGitHubApp });
 	const syncProject = useMutation({
-		mutationFn: (slug: string) => {
+		mutationFn: async (slug: string) => {
 			setSyncingSlug(slug);
-			return api.post(`/projects/${encodeURIComponent(slug)}/sync`);
+			return unwrap(
+				await client.POST("/projects/{project}/sync", { params: { path: { project: slug } } }),
+			);
 		},
 		onSettled: () => {
 			setSyncingSlug(null);
@@ -175,10 +434,7 @@ export function ProjectsPage() {
 		if (next) setPickedSlug(next.slug);
 	};
 
-	const maxRuns = Math.max(
-		1,
-		...orderedForStrip.map((p) => summaries[p.slug]?.total_runs ?? 0),
-	);
+	const maxRuns = Math.max(1, ...orderedForStrip.map((p) => summaries[p.slug]?.total_runs ?? 0));
 
 	const headline =
 		projects.length === 0
@@ -196,8 +452,8 @@ export function ProjectsPage() {
 					<div>
 						<h1 className="big">{headline}</h1>
 						<p>
-							{totals.workflows} workflow{totals.workflows === 1 ? "" : "s"} across{" "}
-							{totals.runs} recorded run{totals.runs === 1 ? "" : "s"}
+							{totals.workflows} workflow{totals.workflows === 1 ? "" : "s"} across {totals.runs}{" "}
+							recorded run{totals.runs === 1 ? "" : "s"}
 							{totals.active > 0 ? ` - ${totals.active} active right now` : ""}
 						</p>
 					</div>
@@ -208,14 +464,19 @@ export function ProjectsPage() {
 							onClick={togglePlayback}
 						>
 							<i aria-hidden="true" />
-							{paused ? <Play size={13} aria-hidden="true" /> : <Pause size={13} aria-hidden="true" />}
+							{paused ? (
+								<Play size={13} aria-hidden="true" />
+							) : (
+								<Pause size={13} aria-hidden="true" />
+							)}
 							{paused ? "Resume" : "Pause"}
 						</button>
 						<button
 							type="button"
 							className="btn stage-btn"
 							onClick={() => connect.mutate()}
-							disabled={connect.isPending}
+							disabled={connect.isPending || !canAdmin}
+							title={!canAdmin ? ADMIN_ONLY_TITLE : "Connect a GitHub App"}
 						>
 							{connect.isPending ? "Connecting..." : "Connect GitHub"}
 						</button>
@@ -223,6 +484,8 @@ export function ProjectsPage() {
 							type="button"
 							className="btn solid"
 							onClick={() => setCreating((c) => !c)}
+							disabled={!canAdmin}
+							title={!canAdmin ? ADMIN_ONLY_TITLE : "Create a project"}
 						>
 							<Plus size={14} aria-hidden="true" />
 							New project
@@ -380,7 +643,8 @@ export function ProjectsPage() {
 								<button
 									type="button"
 									className="btn stage-btn"
-									disabled={syncingSlug === selectedProject.slug}
+									disabled={syncingSlug === selectedProject.slug || !canWrite}
+									title={!canWrite ? WRITE_ONLY_TITLE : "Sync workflows"}
 									onClick={() => syncProject.mutate(selectedProject.slug)}
 								>
 									<RefreshCw
@@ -394,6 +658,8 @@ export function ProjectsPage() {
 									type="button"
 									className="btn stage-btn"
 									onClick={() => openRun(selectedProject.slug)}
+									disabled={!canWrite}
+									title={!canWrite ? WRITE_ONLY_TITLE : "Run a workflow"}
 								>
 									<Play size={13} aria-hidden="true" />
 									Run workflow
@@ -404,7 +670,7 @@ export function ProjectsPage() {
 				)}
 			</section>
 
-			{creating && (
+			{creating && canAdmin && (
 				<section className="sheet create-sheet" aria-label="Create project">
 					<header className="sheethead">
 						<h2>Wire a new repository</h2>
@@ -431,7 +697,13 @@ export function ProjectsPage() {
 						title="No projects"
 						hint="Create a project with a local_path or repo_url, then sync its .github/workflows."
 						action={
-							<Button size="sm" variant="primary" onClick={() => setCreating(true)}>
+							<Button
+								size="sm"
+								variant="primary"
+								onClick={() => setCreating(true)}
+								disabled={!canAdmin}
+								title={!canAdmin ? ADMIN_ONLY_TITLE : "Create a project"}
+							>
 								New project
 							</Button>
 						}
@@ -493,6 +765,7 @@ export function ProjectsPage() {
 									syncing={syncingSlug === p.slug}
 									onSync={() => syncProject.mutate(p.slug)}
 									onRun={() => openRun(p.slug)}
+									canWrite={canWrite}
 								/>
 							))}
 						</div>
@@ -509,12 +782,14 @@ function ProjectCard({
 	syncing,
 	onSync,
 	onRun,
+	canWrite,
 }: {
 	project: Project;
 	summary?: ProjectSummary;
 	syncing: boolean;
 	onSync: () => void;
 	onRun: () => void;
+	canWrite: boolean;
 }) {
 	const nav = useNavigate();
 	const [hoverRun, setHoverRun] = useState<Run | null>(null);
@@ -624,11 +899,23 @@ function ProjectCard({
 			</div>
 
 			<footer className="pcard-acts">
-				<button type="button" className="btn" disabled={syncing} onClick={onSync}>
+				<button
+					type="button"
+					className="btn"
+					disabled={syncing || !canWrite}
+					title={!canWrite ? WRITE_ONLY_TITLE : "Sync workflows"}
+					onClick={onSync}
+				>
 					<RefreshCw size={12} className={syncing ? "animate-spin" : ""} aria-hidden="true" />
 					Sync
 				</button>
-				<button type="button" className="btn" onClick={onRun}>
+				<button
+					type="button"
+					className="btn"
+					onClick={onRun}
+					disabled={!canWrite}
+					title={!canWrite ? WRITE_ONLY_TITLE : "Run a workflow"}
+				>
 					<Play size={12} aria-hidden="true" />
 					Run
 				</button>
@@ -681,13 +968,14 @@ export function ProjectDetailPage() {
 	const { slug } = useParams<{ slug: string }>();
 	const nav = useNavigate();
 	const qc = useQueryClient();
+	const { canAdmin, canWrite } = useAuth();
 	const [params, setParams] = useSearchParams();
 	const { openRun, pollMs } = useOutletContext<ShellContext>();
 	const rawTab = params.get("tab") as DetailTab | null;
-	const tab: DetailTab =
-		rawTab && ["pushes", "workflows", "environments", "secrets", "settings"].includes(rawTab)
-			? rawTab
-			: "pushes";
+	const availableTabs: DetailTab[] = canAdmin
+		? ["pushes", "workflows", "environments", "secrets", "invites", "settings"]
+		: ["pushes", "workflows", "environments", "secrets", "settings"];
+	const tab: DetailTab = rawTab && availableTabs.includes(rawTab) ? rawTab : "pushes";
 	const setTab = (next: DetailTab) => {
 		const copy = new URLSearchParams(params);
 		if (next === "pushes") copy.delete("tab");
@@ -697,72 +985,84 @@ export function ProjectDetailPage() {
 
 	const { data, isLoading, refetch } = useQuery({
 		queryKey: ["project", slug],
-		queryFn: () =>
-			api.get<{
-				project: Project;
-				workflows: (Workflow & {
-					diagnostics?: { level: string; message: string }[] | null;
-				})[];
-			}>(`/projects/${slug}`),
+		queryFn: async () =>
+			unwrap(
+				await client.GET("/projects/{project}", { params: { path: { project: slug ?? "" } } }),
+			),
 	});
 	const { data: psettings } = useQuery({
 		queryKey: ["project-settings", slug],
-		queryFn: () =>
-			api.get<{
-				self_heal: string;
-				fork_gate: string;
-				pr_trust?: string;
-				auto_concurrency?: string;
-				icon_path?: string;
-				notify_url?: string;
-				artifact_quota_mb?: string;
-				artifact_bytes?: number;
-				max_concurrent_jobs?: string;
-				max_transient_retries?: string;
-				prime_workflow?: string;
-				prime_auto?: string;
-			}>(`/projects/${slug}/settings`),
+		queryFn: async () =>
+			unwrap(
+				await client.GET("/projects/{project}/settings", {
+					params: { path: { project: slug ?? "" } },
+				}),
+			),
 	});
 	const { data: runnersData } = useQuery({
 		queryKey: ["runners"],
-		queryFn: () => api.get<{ runners: Runner[] }>("/runners"),
+		queryFn: async () => unwrap(await client.GET("/runners")),
 		staleTime: 15_000,
 	});
 	const { data: iconScan } = useQuery({
 		queryKey: ["project-icons", slug],
-		queryFn: () =>
-			api.get<{ icons: string[]; icon_path: string; source: string }>(`/projects/${slug}/icons`),
+		queryFn: async () =>
+			unwrap(
+				await client.GET("/projects/{project}/icons", {
+					params: { path: { project: slug ?? "" } },
+				}),
+			),
 		staleTime: 60_000,
 	});
 	const { data: runsData } = useQuery({
 		queryKey: ["runs", "project", slug, "detail"],
-		queryFn: () =>
-			api.get<{ runs: Run[]; total: number; counts?: Record<string, number> }>(
-				`/runs?project=${encodeURIComponent(slug ?? "")}&limit=60`,
+		queryFn: async () =>
+			unwrap(
+				await client.GET("/runs", {
+					params: { query: { project: slug ?? "", limit: 60 } },
+				}),
 			),
 		refetchInterval: pollMs(8000),
 	});
 	const { data: envsData } = useQuery({
 		queryKey: ["environments", slug],
-		queryFn: () =>
-			api.get<{ environments: Environment[] }>(`/projects/${encodeURIComponent(slug ?? "")}/environments`),
+		queryFn: async () =>
+			unwrap(
+				await client.GET("/projects/{project}/environments", {
+					params: { path: { project: slug ?? "" } },
+				}),
+			),
 		enabled: Boolean(slug) && tab === "environments",
 	});
 	const { data: secretsData } = useQuery({
 		queryKey: ["secrets", slug],
-		queryFn: () =>
-			api.get<{ secrets: SecretSummary[] }>(`/secrets?project=${encodeURIComponent(slug ?? "")}`),
+		queryFn: async () =>
+			unwrap(
+				await client.GET("/secrets", {
+					params: { query: { project: slug ?? "" } },
+				}),
+			),
 		enabled: Boolean(slug) && tab === "secrets",
 	});
 	const { data: varsData } = useQuery({
 		queryKey: ["vars", slug],
-		queryFn: () =>
-			api.get<{ vars: ProjectVar[] }>(`/vars?project=${encodeURIComponent(slug ?? "")}`),
+		queryFn: async () =>
+			unwrap(
+				await client.GET("/vars", {
+					params: { query: { project: slug ?? "" } },
+				}),
+			),
 		enabled: Boolean(slug) && tab === "secrets",
 	});
 
 	const updateSetting = useMutation({
-		mutationFn: (body: Record<string, unknown>) => api.put(`/projects/${slug}/settings`, body),
+		mutationFn: async (body: ProjectSettingsWrite) =>
+			unwrap(
+				await client.PUT("/projects/{project}/settings", {
+					params: { path: { project: slug ?? "" } },
+					body,
+				}),
+			),
 		onSuccess: () => {
 			qc.invalidateQueries({ queryKey: ["project-settings", slug] });
 			qc.invalidateQueries({ queryKey: ["project-icons", slug] });
@@ -770,7 +1070,12 @@ export function ProjectDetailPage() {
 		},
 	});
 	const sync = useMutation({
-		mutationFn: () => api.post(`/projects/${slug}/sync`),
+		mutationFn: async () =>
+			unwrap(
+				await client.POST("/projects/{project}/sync", {
+					params: { path: { project: slug ?? "" } },
+				}),
+			),
 		onSuccess: () => {
 			refetch();
 			qc.invalidateQueries({ queryKey: ["projects"] });
@@ -778,7 +1083,7 @@ export function ProjectDetailPage() {
 	});
 	const [dispatchWf, setDispatchWf] = useState<string | null>(null);
 	const trigger = useMutation({
-		mutationFn: (args: {
+		mutationFn: async (args: {
 			wfID: string;
 			ref?: string;
 			each_runner?: boolean;
@@ -786,22 +1091,32 @@ export function ProjectDetailPage() {
 			split?: number;
 			split_auto?: boolean;
 		}) =>
-			api.post<{ run: { id: string } }>(`/projects/${slug}/workflows/${args.wfID}/runs`, {
-				event: "workflow_dispatch",
-				...(args.ref ? { ref: args.ref } : {}),
-				...(args.each_runner ? { each_runner: true } : {}),
-				...(args.runners && args.runners.length > 0 ? { runners: args.runners } : {}),
-				...(args.split && args.split > 1 ? { split: args.split } : {}),
-				...(args.split_auto ? { split_auto: true } : {}),
-			}),
+			unwrap(
+				await client.POST("/projects/{project}/workflows/{workflowID}/runs", {
+					params: { path: { project: slug ?? "", workflowID: args.wfID } },
+					body: {
+						event: "workflow_dispatch",
+						...(args.ref ? { ref: args.ref } : {}),
+						...(args.each_runner ? { each_runner: true } : {}),
+						...(args.runners && args.runners.length > 0 ? { runners: args.runners } : {}),
+						...(args.split && args.split > 1 ? { split: args.split } : {}),
+						...(args.split_auto ? { split_auto: true } : {}),
+					},
+				}),
+			),
 		onSuccess: (res) => {
 			setDispatchWf(null);
 			nav(`/runs/${res.run.id}`);
 		},
 	});
 	const setDisabled = useMutation({
-		mutationFn: (v: { id: string; disabled: boolean }) =>
-			api.patch(`/projects/${slug}/workflows/${v.id}`, { disabled: v.disabled }),
+		mutationFn: async (v: { id: string; disabled: boolean }) =>
+			unwrap(
+				await client.PATCH("/projects/{project}/workflows/{workflowID}", {
+					params: { path: { project: slug ?? "", workflowID: v.id } },
+					body: { disabled: v.disabled },
+				}),
+			),
 		onSuccess: () => refetch(),
 	});
 
@@ -837,7 +1152,9 @@ export function ProjectDetailPage() {
 
 	if (isLoading || !data) return <Spinner />;
 	const { project, workflows } = data;
-	const rate = counts?.completed ? Math.round(((counts.success ?? 0) / counts.completed) * 100) : null;
+	const rate = counts?.completed
+		? Math.round(((counts.success ?? 0) / counts.completed) * 100)
+		: null;
 	const median = counts?.median_seconds || null;
 	const totalRuns = counts?.all ?? runsData?.total ?? 0;
 	const fails = Math.max(0, (counts?.completed ?? 0) - (counts?.success ?? 0));
@@ -875,19 +1192,33 @@ export function ProjectDetailPage() {
 						</div>
 					</div>
 					<div className="acts">
-						<Link to={`/runs?project=${encodeURIComponent(project.slug)}`} className="btn stage-btn">
+						<Link
+							to={`/runs?project=${encodeURIComponent(project.slug)}`}
+							className="btn stage-btn"
+						>
 							Runs
 						</Link>
 						<button
 							type="button"
 							className="btn stage-btn"
 							onClick={() => sync.mutate()}
-							disabled={sync.isPending}
+							disabled={sync.isPending || !canWrite}
+							title={!canWrite ? WRITE_ONLY_TITLE : "Sync workflows"}
 						>
-							<RefreshCw size={13} className={sync.isPending ? "animate-spin" : ""} aria-hidden="true" />
+							<RefreshCw
+								size={13}
+								className={sync.isPending ? "animate-spin" : ""}
+								aria-hidden="true"
+							/>
 							Sync workflows
 						</button>
-						<button type="button" className="btn solid" onClick={() => openRun(project.slug)}>
+						<button
+							type="button"
+							className="btn solid"
+							onClick={() => openRun(project.slug)}
+							disabled={!canWrite}
+							title={!canWrite ? WRITE_ONLY_TITLE : "Run a workflow"}
+						>
 							<Play size={13} aria-hidden="true" />
 							Run workflow
 						</button>
@@ -938,8 +1269,8 @@ export function ProjectDetailPage() {
 									<div className="wf-card-meta">
 										{latest ? (
 											<span className={`wf-st ${runFanState(latest)}`}>
-												<StateNode state={runFanState(latest)} size={13} decorative />
-												#{latest.run_number} {relTime(latest.created_at)}
+												<StateNode state={runFanState(latest)} size={13} decorative />#
+												{latest.run_number} {relTime(latest.created_at)}
 											</span>
 										) : (
 											<span>awaiting trigger</span>
@@ -956,7 +1287,8 @@ export function ProjectDetailPage() {
 												type="button"
 												className="btn stage-btn"
 												onClick={() => setDisabled.mutate({ id: w.id, disabled: false })}
-												disabled={setDisabled.isPending}
+												disabled={setDisabled.isPending || !canWrite}
+												title={!canWrite ? WRITE_ONLY_TITLE : "Enable workflow"}
 											>
 												Enable
 											</button>
@@ -966,7 +1298,8 @@ export function ProjectDetailPage() {
 													type="button"
 													className="btn solid"
 													onClick={() => trigger.mutate({ wfID: w.id })}
-													disabled={trigger.isPending}
+													disabled={trigger.isPending || !canWrite}
+													title={!canWrite ? WRITE_ONLY_TITLE : "Run workflow"}
 												>
 													<Play size={11} aria-hidden="true" /> Run
 												</button>
@@ -977,6 +1310,8 @@ export function ProjectDetailPage() {
 														setTab("workflows");
 														setDispatchWf(w.id);
 													}}
+													disabled={!canWrite}
+													title={!canWrite ? WRITE_ONLY_TITLE : "Dispatch workflow"}
 												>
 													<SlidersHorizontal size={11} aria-hidden="true" /> Dispatch
 												</button>
@@ -1000,6 +1335,7 @@ export function ProjectDetailPage() {
 						["workflows", `Workflows (${workflows.length})`],
 						["environments", "Environments"],
 						["secrets", "Secrets & Vars"],
+						...(canAdmin ? ([["invites", "Invites"]] as [DetailTab, string][]) : []),
 						["settings", "Settings"],
 					] as [DetailTab, string][]
 				).map(([id, label]) => (
@@ -1118,7 +1454,8 @@ export function ProjectDetailPage() {
 												<Button
 													size="sm"
 													onClick={() => setDisabled.mutate({ id: w.id, disabled: false })}
-													disabled={setDisabled.isPending}
+													disabled={setDisabled.isPending || !canWrite}
+													title={!canWrite ? WRITE_ONLY_TITLE : "Enable workflow"}
 												>
 													Enable
 												</Button>
@@ -1127,7 +1464,8 @@ export function ProjectDetailPage() {
 													<Button
 														size="sm"
 														onClick={() => trigger.mutate({ wfID: w.id })}
-														disabled={trigger.isPending}
+														disabled={trigger.isPending || !canWrite}
+														title={!canWrite ? WRITE_ONLY_TITLE : "Run workflow"}
 													>
 														<Play size={12} /> Run
 													</Button>
@@ -1135,6 +1473,8 @@ export function ProjectDetailPage() {
 														size="sm"
 														variant={dispatchWf === w.id ? "primary" : "ghost"}
 														onClick={() => setDispatchWf((cur) => (cur === w.id ? null : w.id))}
+														disabled={!canWrite}
+														title={!canWrite ? WRITE_ONLY_TITLE : "Dispatch workflow"}
 													>
 														<SlidersHorizontal size={12} /> Dispatch
 													</Button>
@@ -1142,7 +1482,8 @@ export function ProjectDetailPage() {
 														size="sm"
 														variant="ghost"
 														onClick={() => setDisabled.mutate({ id: w.id, disabled: true })}
-														disabled={setDisabled.isPending}
+														disabled={setDisabled.isPending || !canWrite}
+														title={!canWrite ? WRITE_ONLY_TITLE : "Disable workflow"}
 													>
 														Disable
 													</Button>
@@ -1245,6 +1586,8 @@ export function ProjectDetailPage() {
 				</section>
 			)}
 
+			{tab === "invites" && canAdmin && <InvitesCard slug={project.slug} />}
+
 			{tab === "settings" && (
 				<section className="sheet">
 					<header className="sheethead">
@@ -1253,7 +1596,16 @@ export function ProjectDetailPage() {
 							{updateSetting.isPending ? "Saving..." : "Saved automatically"}
 						</span>
 					</header>
-					<div className="grid grid-cols-1 gap-x-8 px-6 py-4 sm:grid-cols-2 lg:grid-cols-3">
+					{!canAdmin && (
+						<p className="px-6 pt-3 text-xs text-[var(--dim)]" role="note">
+							Read-only - {ADMIN_ONLY_TITLE} to edit project settings.
+						</p>
+					)}
+					<fieldset
+						disabled={!canAdmin}
+						title={!canAdmin ? ADMIN_ONLY_TITLE : undefined}
+						className="m-0 grid grid-cols-1 gap-x-8 border-0 px-6 py-4 sm:grid-cols-2 lg:grid-cols-3"
+					>
 						<KV k="Slug" v={project.slug} mono />
 						<KV k="Provider" v={project.provider} />
 						<KV k="Default branch" v={project.default_branch} mono />
@@ -1317,7 +1669,11 @@ export function ProjectDetailPage() {
 									className="rounded border border-[var(--line)] bg-transparent px-2 py-0.5 text-xs"
 									value={psettings?.self_heal ?? "inherit"}
 									disabled={updateSetting.isPending}
-									onChange={(e) => updateSetting.mutate({ self_heal: e.target.value })}
+									onChange={(e) =>
+										updateSetting.mutate({
+											self_heal: e.target.value as "off" | "approve" | "auto" | "inherit",
+										})
+									}
 								>
 									<option value="inherit">inherit</option>
 									<option value="off">off</option>
@@ -1333,7 +1689,11 @@ export function ProjectDetailPage() {
 									className="rounded border border-[var(--line)] bg-transparent px-2 py-0.5 text-xs"
 									value={psettings?.fork_gate ?? "off"}
 									disabled={updateSetting.isPending}
-									onChange={(e) => updateSetting.mutate({ fork_gate: e.target.value })}
+									onChange={(e) =>
+										updateSetting.mutate({
+											fork_gate: e.target.value as "off" | "all" | "first-time",
+										})
+									}
 								>
 									<option value="off">off</option>
 									<option value="all">all</option>
@@ -1348,7 +1708,11 @@ export function ProjectDetailPage() {
 									className="rounded border border-[var(--line)] bg-transparent px-2 py-0.5 text-xs"
 									value={psettings?.pr_trust ?? "off"}
 									disabled={updateSetting.isPending}
-									onChange={(e) => updateSetting.mutate({ pr_trust: e.target.value })}
+									onChange={(e) =>
+										updateSetting.mutate({
+											pr_trust: e.target.value as "off" | "trusted",
+										})
+									}
 								>
 									<option value="off">off - sandboxed</option>
 									<option value="trusted">trusted - same-repo PRs get secrets/docker</option>
@@ -1449,7 +1813,11 @@ export function ProjectDetailPage() {
 									className="rounded border border-[var(--line)] bg-transparent px-2 py-0.5 text-xs"
 									value={psettings?.auto_concurrency ?? "inherit"}
 									disabled={updateSetting.isPending}
-									onChange={(e) => updateSetting.mutate({ auto_concurrency: e.target.value })}
+									onChange={(e) =>
+										updateSetting.mutate({
+											auto_concurrency: e.target.value as "inherit" | "on" | "off",
+										})
+									}
 								>
 									<option value="inherit">inherit org</option>
 									<option value="on">on - cancel superseded</option>
@@ -1498,7 +1866,11 @@ export function ProjectDetailPage() {
 											aria-label="Auto-prime new runners"
 											value={psettings?.prime_auto ?? "off"}
 											disabled={updateSetting.isPending}
-											onChange={(e) => updateSetting.mutate({ prime_auto: e.target.value })}
+											onChange={(e) =>
+												updateSetting.mutate({
+													prime_auto: e.target.value as "off" | "on",
+												})
+											}
 										>
 											<option value="off">manual</option>
 											<option value="on">auto-prime</option>
@@ -1507,7 +1879,7 @@ export function ProjectDetailPage() {
 								</span>
 							}
 						/>
-					</div>
+					</fieldset>
 				</section>
 			)}
 		</div>
@@ -1623,7 +1995,11 @@ function DispatchPanel({
 							<label
 								key={r.id}
 								className="rpill cursor-pointer select-none"
-								style={picked.has(r.name) ? { borderColor: "var(--ink)", color: "var(--ink)" } : undefined}
+								style={
+									picked.has(r.name)
+										? { borderColor: "var(--ink)", color: "var(--ink)" }
+										: undefined
+								}
 							>
 								<input
 									type="checkbox"

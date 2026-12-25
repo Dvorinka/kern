@@ -134,10 +134,6 @@ func compile(content string, c Compiler, depth int, calls *int, deps map[string]
 						fmt.Sprintf("a reusable-workflow caller may not define %q", k))
 				}
 			}
-			if job.Strategy != nil {
-				d.errorf("reusable-caller", "jobs."+id+".strategy",
-					"strategy on reusable-workflow callers is not implemented by KERN yet")
-			}
 			continue
 		}
 		if len(job.RunsOn) == 0 {
@@ -210,35 +206,12 @@ func compile(content string, c Compiler, depth int, calls *int, deps map[string]
 					fmt.Sprintf("runs-on label %q uses a context KERN cannot resolve at compile time; the literal label must exist on a runner", label))
 			}
 		}
-		// KERN windows runners have no pwsh provisioned — steps declaring it
-		// silently fall back to Git Bash and die on PowerShell syntax. Flag
-		// the declared form (defaults and per-step) so the footgun is loud.
-		if windowsJob(job.RunsOn) {
-			shell := wf.Defaults.Run.Shell
-			if job.Defaults != nil && job.Defaults.Run.Shell != "" {
-				shell = job.Defaults.Run.Shell
+		if job.Strategy != nil {
+			if job.Strategy.MatrixDynamic {
+				d.info("matrix", "jobs."+id+".strategy.matrix", "dynamic matrix expression is evaluated at run time")
+			} else if len(job.Strategy.Matrix) > 0 {
+				d.info("matrix", "jobs."+id+".strategy.matrix", "matrix expansion is limited to 256 combinations")
 			}
-			if shell == "pwsh" {
-				d.warnf("pwsh-windows", "jobs."+id+".defaults.run.shell",
-					"shell: pwsh is not provisioned on KERN windows runners — steps run under Git Bash; use bash or `powershell.exe -File`")
-			}
-			for i, s := range job.Steps {
-				if s.Shell == "pwsh" {
-					d.warnf("pwsh-windows", fmt.Sprintf("jobs.%s.steps[%d].shell", id, i),
-						"shell: pwsh is not provisioned on KERN windows runners — steps run under Git Bash; use bash or `powershell.exe -File`")
-				}
-			}
-		}
-		if job.Concurrency.Group != "" || job.Concurrency.CancelInProgress || job.Concurrency.CancelExpr != "" {
-			d.warnf("concurrency", "jobs."+id+".concurrency",
-				"job-level concurrency is not enforced separately from workflow-level concurrency")
-		}
-		if job.Strategy != nil && job.Strategy.MaxParallel > 0 {
-			d.warnf("strategy", "jobs."+id+".strategy.max-parallel",
-				"strategy.max-parallel is recorded but not yet enforced by the scheduler")
-		}
-		if job.Strategy != nil && len(job.Strategy.Matrix) > 0 {
-			d.info("matrix", "jobs."+id+".strategy.matrix", "matrix expansion is limited to 256 combinations")
 		}
 		if job.Strategy != nil && (job.Strategy.Split.N > 0 || job.Strategy.Split.Auto) {
 			if job.Environment != nil {
@@ -269,7 +242,22 @@ func compile(content string, c Compiler, depth int, calls *int, deps map[string]
 			if err := ValidateReusableRef(job.Uses); err != nil {
 				continue // already diagnosed
 			}
-			if *calls+1 > maxCalls {
+			if job.Strategy != nil && job.Strategy.MatrixDynamic {
+				d.errorf("reusable-caller", "jobs."+id+".strategy.matrix",
+					"dynamic strategy.matrix on reusable-workflow callers is not supported by KERN yet")
+				continue
+			}
+			combos, merr := expandMatrix(job)
+			if merr != nil {
+				d.errorf("matrix", "jobs."+id+".strategy.matrix", merr.Error())
+				continue
+			}
+			if len(combos) > maxMatrixJobs {
+				d.errorf("matrix", "jobs."+id+".strategy.matrix",
+					fmt.Sprintf("matrix expands to %d jobs; the limit is %d", len(combos), maxMatrixJobs))
+				continue
+			}
+			if *calls+len(combos) > maxCalls {
 				d.errorf("reusable-call-cap", "jobs."+id+".uses",
 					fmt.Sprintf("more than %d reusable workflow calls in one run", maxCalls))
 				continue
@@ -290,10 +278,70 @@ func compile(content string, c Compiler, depth int, calls *int, deps map[string]
 				continue
 			}
 			deps[job.Uses] = content
-			compileCall(d, plan, callSpec{
-				id: id, name: job.Name, needs: []string(job.Needs),
-				ifCond: job.If, with: job.With, secrets: job.Secrets,
-			}, content, c, depth, calls, deps)
+			isMatrix := job.Strategy != nil && len(job.Strategy.Matrix) > 0
+			for i, combo := range combos {
+				spec := callSpec{
+					id: id, name: job.Name, needs: []string(job.Needs),
+					ifCond: job.If, with: job.With, secrets: job.Secrets,
+					prefix: id + "_", boundaryKey: id, boundaryName: job.Name,
+					matrix:           combo,
+					concurrencyGroup: job.Concurrency.Group,
+					cancelInProgress: job.Concurrency.CancelInProgress,
+					cancelExpr:       job.Concurrency.CancelExpr,
+				}
+				if isMatrix {
+					spec.prefix = fmt.Sprintf("%s_%d_", id, i)
+					spec.boundaryKey = fmt.Sprintf("%s (%s)", id, matrixDisplay(combo))
+					if job.Name != "" {
+						resolved, nerr := interpolateMatrixTemplate(job.Name, combo)
+						if nerr != nil {
+							d.errorf("matrix", "jobs."+id+".name", nerr.Error())
+							continue
+						}
+						spec.boundaryName = resolved
+					} else {
+						spec.boundaryName = spec.boundaryKey
+					}
+					with, werr := interpolateCallWith(job.With, combo)
+					if werr != nil {
+						d.errorf("reusable-inputs", "jobs."+id+".with", werr.Error())
+						continue
+					}
+					spec.with = with
+					if spec.concurrencyGroup != "" {
+						resolved, cerr := interpolateMatrixTemplate(spec.concurrencyGroup, combo)
+						if cerr != nil {
+							d.errorf("concurrency", "jobs."+id+".concurrency.group", cerr.Error())
+							continue
+						}
+						spec.concurrencyGroup = resolved
+					}
+					if spec.cancelExpr != "" {
+						resolved, cerr := interpolateMatrixTemplate(spec.cancelExpr, combo)
+						if cerr != nil {
+							d.errorf("concurrency", "jobs."+id+".concurrency.cancel-in-progress", cerr.Error())
+							continue
+						}
+						spec.cancelExpr = resolved
+					}
+				}
+				compileCall(d, plan, spec, content, c, depth, calls, deps)
+			}
+			continue
+		}
+		if job.Strategy != nil && job.Strategy.MatrixDynamic {
+			jp, err := compileDynamicMatrixJob(wf, id, job, c)
+			if err != nil {
+				d.errorf("compile", "jobs."+id, err.Error())
+				continue
+			}
+			for name, raw := range job.Services {
+				if err := validateService(name, raw); err == nil {
+					jp.Services = append(jp.Services,
+						compileService(d, "jobs."+id+".services."+name, name, raw))
+				}
+			}
+			plan.Jobs = append(plan.Jobs, jp)
 			continue
 		}
 		combos, err := expandMatrix(job)
@@ -353,12 +401,7 @@ func compileJob(wf Workflow, id string, job *Job, matrix map[string]any, c Compi
 	}
 	key := id
 	if len(matrix) > 0 {
-		parts := make([]string, 0, len(matrix))
-		keys := sortedKeysAny(matrix)
-		for _, k := range keys {
-			parts = append(parts, fmt.Sprintf("%s: %s", k, asString(matrix[k])))
-		}
-		suffix := strings.Join(parts, ", ")
+		suffix := matrixDisplay(matrix)
 		key = fmt.Sprintf("%s (%s)", id, suffix)
 		if displayName == "" {
 			displayName = key
@@ -448,32 +491,59 @@ func compileJob(wf Workflow, id string, job *Job, matrix map[string]any, c Compi
 		return JobPlan{}, err
 	}
 	splitN, splitAuto := 0, false
+	maxParallel := 0
 	if job.Strategy != nil {
 		splitN, splitAuto = job.Strategy.Split.N, job.Strategy.Split.Auto
+		maxParallel = job.Strategy.MaxParallel
 	}
 
 	return JobPlan{
-		Key:             key,
-		JobID:           id,
-		Name:            displayName,
-		Needs:           dedupe(job.Needs),
-		RunsOn:          runsOn,
-		Image:           image,
-		Matrix:          matrix,
-		Env:             env,
-		If:              job.If,
-		Outputs:         job.Outputs,
-		TimeoutSeconds:  timeout,
-		ContinueOnError: job.ContinueOnError,
-		FailFast:        failFast(job),
-		Priority:        job.Priority,
-		Environment:     envName,
-		EnvironmentURL:  envURL,
-		SplitN:          splitN,
-		SplitAuto:       splitAuto,
-		Steps:           steps,
-		Permissions:     effectivePermissions(wf, job),
+		Key:                  key,
+		JobID:                id,
+		Name:                 displayName,
+		Needs:                dedupe(job.Needs),
+		RunsOn:               runsOn,
+		Image:                image,
+		Matrix:               matrix,
+		Env:                  env,
+		If:                   job.If,
+		Outputs:              job.Outputs,
+		TimeoutSeconds:       timeout,
+		ContinueOnError:      job.ContinueOnError,
+		FailFast:             failFast(job),
+		Priority:             job.Priority,
+		Environment:          envName,
+		EnvironmentURL:       envURL,
+		SplitN:               splitN,
+		SplitAuto:            splitAuto,
+		MaxParallel:          maxParallel,
+		ConcurrencyGroupExpr: job.Concurrency.Group,
+		CancelInProgress:     job.Concurrency.CancelInProgress,
+		CancelInProgressExpr: job.Concurrency.CancelExpr,
+		Steps:                steps,
+		Permissions:          effectivePermissions(wf, job),
 	}, nil
+}
+
+func compileDynamicMatrixJob(wf Workflow, id string, job *Job, c Compiler) (JobPlan, error) {
+	jp, err := compileJob(wf, id, job, nil, c)
+	if err != nil {
+		return JobPlan{}, err
+	}
+	jp.Key, jp.JobID = id, id
+	jp.SplitN, jp.SplitAuto = 0, false
+	jp.DynamicMatrix = &DynamicMatrixSpec{
+		JobID:               id,
+		MatrixRaw:           job.Strategy.MatrixRaw,
+		MatrixExpr:          job.Strategy.MatrixExpr,
+		Job:                 job,
+		WorkflowEnv:         wf.Env,
+		WorkflowDefaults:    wf.Defaults,
+		WorkflowPermissions: wf.Permissions,
+		DefaultImage:        c.DefaultImage,
+		LabelImages:         c.LabelImages,
+	}
+	return jp, nil
 }
 
 // effectivePermissions resolves the job's `permissions:` ceiling: a
@@ -565,18 +635,6 @@ func applyResources(env map[string]string, res map[string]any) (map[string]strin
 	return env, nil
 }
 
-// windowsJob reports whether runs-on labels target a windows runner —
-// matching the labels the fleet registers (windows, windows-latest,
-// windows-amd64). Used to warn on pwsh steps KERN cannot honour.
-func windowsJob(runsOn StringList) bool {
-	for _, l := range runsOn {
-		if strings.HasPrefix(l, "windows") {
-			return true
-		}
-	}
-	return false
-}
-
 func mergeEnv(base, overlay map[string]any) map[string]string {
 	out := map[string]string{}
 	for k, v := range base {
@@ -622,6 +680,15 @@ func sortedKeys[V any](m map[string]V) []string {
 }
 
 func sortedKeysAny(m map[string]any) []string { return sortedKeys(m) }
+
+// matrixDisplay formats a matrix combination the way job keys render it.
+func matrixDisplay(matrix map[string]any) string {
+	parts := make([]string, 0, len(matrix))
+	for _, k := range sortedKeysAny(matrix) {
+		parts = append(parts, fmt.Sprintf("%s: %s", k, asString(matrix[k])))
+	}
+	return strings.Join(parts, ", ")
+}
 
 func hasJobPermissions(wf Workflow) bool {
 	for _, j := range wf.Jobs {

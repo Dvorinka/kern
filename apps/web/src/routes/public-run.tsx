@@ -1,55 +1,19 @@
 import { useEffect, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Link, useParams } from "react-router-dom";
-import { ApiError, api } from "../lib/api";
+import { ApiError, client, unwrap } from "../lib/client";
+import type { PublicRunResponse } from "../lib/types";
 import { PageHeader, Spinner } from "../components/ui";
 import { StatusPill, StatusSq } from "../components/status";
 import { jobTint } from "../components/fingerprint";
 import { catColor, duration, projectColor, relTime, refName, shortSha } from "../lib/format";
 
-interface PublicStep {
-	number: number;
-	name: string;
-	status: string;
-	conclusion: string;
-	started_at: string | null;
-	completed_at: string | null;
-	diagnosis?: { kind: string; summary: string; suggestion: string };
-}
-
-interface PublicJob {
-	name: string;
-	status: string;
-	conclusion: string;
-	started_at: string | null;
-	completed_at: string | null;
-	steps: PublicStep[];
-}
-
-interface PublicPayload {
-	run: {
-		id: string;
-		run_number: number;
-		workflow_name: string;
-		event: string;
-		ref: string;
-		sha: string;
-		commit_message: string;
-		actor?: string;
-		status: string;
-		conclusion: string;
-		project_slug: string;
-		started_at: string | null;
-		completed_at: string | null;
-	};
-	jobs: PublicJob[];
-}
-
 export function PublicRunPage() {
 	const { id } = useParams<{ id: string }>();
 	const { data, isLoading, error } = useQuery({
 		queryKey: ["public-run", id],
-		queryFn: () => api.get<PublicPayload>(`/public/runs/${id}`),
+		queryFn: async () =>
+			unwrap(await client.GET("/public/runs/{id}", { params: { path: { id: id ?? "" } } })),
 		retry: false,
 		refetchInterval: (q) => {
 			const s = q.state.data?.run.status;
@@ -94,7 +58,7 @@ function useNow(active: boolean) {
 	return now;
 }
 
-function runElapsed(run: PublicPayload["run"], now: number) {
+function runElapsed(run: PublicRunResponse["run"], now: number) {
 	if (!run.started_at) return "—";
 	const end = run.completed_at ? new Date(run.completed_at).getTime() : now;
 	const ms = Math.max(0, end - new Date(run.started_at).getTime());
@@ -106,18 +70,21 @@ function runElapsed(run: PublicPayload["run"], now: number) {
 			: `${s}s`;
 }
 
-function PublicBody({ data }: { data: PublicPayload }) {
+function PublicBody({ data }: { data: PublicRunResponse }) {
 	const { run, jobs } = data;
 	const live = run.status === "in_progress" || run.status === "queued";
 	const now = useNow(live);
 	const title = run.commit_message || `${run.workflow_name} #${run.run_number}`;
 	const ok = jobs.filter((j) => j.conclusion === "success").length;
-	const failed = jobs.filter((j) => j.conclusion === "failure" || j.conclusion === "cancelled").length;
+	const failed = jobs.filter(
+		(j) => j.conclusion === "failure" || j.conclusion === "cancelled",
+	).length;
 	const running = jobs.filter((j) => j.status === "in_progress" || j.status === "queued").length;
 
 	return (
 		<>
-			<PageHeader mark="build"
+			<PageHeader
+				mark="build"
 				title={title}
 				sub={
 					<div className="flex flex-wrap items-baseline gap-x-3.5">
@@ -137,7 +104,10 @@ function PublicBody({ data }: { data: PublicPayload }) {
 				actions={
 					<>
 						<StatusPill status={run.status} conclusion={run.conclusion} />
-						<Link to={`/runs/${run.id}`} className="text-xs text-[var(--dim)] hover:text-[var(--ink)]">
+						<Link
+							to={`/runs/${run.id}`}
+							className="text-xs text-[var(--dim)] hover:text-[var(--ink)]"
+						>
 							Full run
 						</Link>
 					</>
@@ -183,7 +153,10 @@ function PublicBody({ data }: { data: PublicPayload }) {
 							{job.steps.length > 0 && (
 								<ul className="pb-2">
 									{job.steps.map((step) => (
-										<li key={step.number} className="flex items-center gap-3 px-4 py-1 pl-9 text-xs">
+										<li
+											key={step.number}
+											className="flex items-center gap-3 px-4 py-1 pl-9 text-xs"
+										>
 											<StatusSq status={step.status} conclusion={step.conclusion} />
 											<span className="min-w-0 flex-1 text-[var(--dim)]">
 												<span className="truncate">{step.name}</span>
@@ -204,9 +177,7 @@ function PublicBody({ data }: { data: PublicPayload }) {
 					))
 				)}
 			</div>
-			<p className="mt-3 text-[11px] text-[var(--faint)]">
-				Logs stay on the signed-in run page.
-			</p>
+			<p className="mt-3 text-[11px] text-[var(--faint)]">Logs stay on the signed-in run page.</p>
 		</>
 	);
 }

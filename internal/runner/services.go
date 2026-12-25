@@ -12,27 +12,44 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net"
 	"os"
 	"os/exec"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	"go.uber.org/zap"
+	"golang.org/x/sync/errgroup"
 )
 
-// serviceBridgeJob reports whether a privileged job rides the per-job
-// bridge instead of host networking — true whenever it declares services.
-// Port-declaring services then share the job's netns exactly like the
-// unprivileged path, so concurrent privileged jobs no longer serialize on
-// hostPortLocks (#372). Privileged jobs without services keep host
-// networking so step-level `docker run -p` reaches localhost verbatim.
-func (e *executor) serviceBridgeJob() bool {
-	return e.privileged() && !e.host && len(e.claim.Job.Services) > 0
+// privilegedBridgeJob reports whether a privileged docker job rides its own
+// per-job bridge instead of the host network. Every privileged docker job
+// defaults here so concurrent jobs can bind the same service port inside
+// separate netns without serializing on hostPortLocks (#372). Setting
+// KERN_RUNNER_HOST_NET=1 restores legacy --network host; host executors have
+// no job container and are handled separately.
+func (e *executor) privilegedBridgeJob() bool {
+	return e.privileged() && !e.host && !e.cfg.HostNet
+}
+
+// privilegedHostNetJob reports whether a privileged docker job uses the
+// legacy host network namespace (KERN_RUNNER_HOST_NET=1).
+func (e *executor) privilegedHostNetJob() bool {
+	return e.privileged() && !e.host && e.cfg.HostNet
+}
+
+// usesHostServicePorts reports whether this job's services publish on the
+// runner host's loopback rather than inside a per-job netns: host executors
+// always do, and privileged docker jobs only in legacy host-net mode. Only
+// these paths take hostPortLocks.
+func (e *executor) usesHostServicePorts() bool {
+	return e.host || e.privilegedHostNetJob()
 }
 
 // serviceNet names the per-job bridge network. Fork-trust jobs already sit
@@ -58,19 +75,19 @@ func (e *executor) networkedServices() []ClaimService {
 }
 
 // needsServiceNet reports whether this job requires a per-job bridge:
-// any port-less service, every host-executor service set (inter-service
-// DNS), and privileged docker jobs with services — those ride the bridge
-// via serviceBridgeJob and startContainer names the network at docker
-// create time, so it must exist first (#410).
+// every privileged bridge job (even without services), any port-less service
+// on an unprivileged docker job, and every host-executor service set
+// (inter-service DNS). Legacy host-net privileged jobs and port-only
+// unprivileged jobs publish/share the job or host netns and need no bridge.
 func (e *executor) needsServiceNet() bool {
-	return len(e.networkedServices()) > 0 ||
+	return e.privilegedBridgeJob() ||
 		(e.host && len(e.claim.Job.Services) > 0) ||
-		e.serviceBridgeJob()
+		(!e.privileged() && len(e.networkedServices()) > 0)
 }
 
-// ensureServiceNet creates the per-job bridge when any service needs it.
-// It runs before the job container so the container can join the net —
-// prepare() calls it for every executor, privileged included (#410).
+// ensureServiceNet creates the per-job bridge when the job's network layout
+// needs one. It runs before the job container so the container can join the
+// net - prepare() calls it for every executor, privileged included (#410).
 // Host executors need it for every service set — inter-service DNS is the
 // only name resolution available there, even for port-declaring services.
 func (e *executor) ensureServiceNet(ctx context.Context) error {
@@ -113,54 +130,103 @@ func (e *executor) startServices(ctx context.Context) error {
 		e.serviceLogPump(streamCtx)
 	}()
 	net := e.serviceNet()
-	// Pull service images concurrently (#372) — each pull carries its own
-	// throwaway --config credential dir, so registry logins never touch the
-	// daemon's config.json and stay safe in parallel. Starts keep their
-	// order because the port-lock retry path sweeps shared state.
-	var pullWG sync.WaitGroup
-	pullErrs := make(chan error, len(e.claim.Job.Services))
-	for _, svc := range e.claim.Job.Services {
-		pullWG.Add(1)
-		go func(svc ClaimService) {
-			defer pullWG.Done()
+	const bootConcurrency = 4
+	// Pull, start and health-wait each run in bounded parallel phases.
+	// Failures are collected per service and reported in declaration order
+	// so concurrent startup stays deterministic. Each service pull keeps its
+	// own throwaway --config credential dir, so registry logins never touch
+	// the daemon's config.json.
+	services := e.claim.Job.Services
+	pullErrs := make([]error, len(services))
+	var pullGroup errgroup.Group
+	pullGroup.SetLimit(bootConcurrency)
+	for i, svc := range services {
+		i, svc := i, svc
+		pullGroup.Go(func() error {
 			if err := e.pullService(ctx, svc); err != nil {
-				pullErrs <- fmt.Errorf("service %s: %w", svc.Name, err)
+				pullErrs[i] = fmt.Errorf("service %s: %w", svc.Name, err)
 			}
-		}(svc)
+			return nil
+		})
 	}
-	pullWG.Wait()
-	close(pullErrs)
-	for err := range pullErrs {
+	_ = pullGroup.Wait()
+	if err := firstServiceError(pullErrs); err != nil {
 		return err
 	}
-	for _, svc := range e.claim.Job.Services {
-		if err := e.startService(ctx, net, svc); err != nil {
-			if isPortBindErr(err) && e.sweepOrphans != nil {
+
+	startErrs := make([]error, len(services))
+	var startGroup errgroup.Group
+	startGroup.SetLimit(bootConcurrency)
+	for i, svc := range services {
+		i, svc := i, svc
+		startGroup.Go(func() error {
+			err := e.startService(ctx, net, svc)
+			if err != nil && isPortBindErr(err) && e.sweepOrphans != nil {
 				// The port lock only serializes kern jobs on this runner;
 				// a foreign process or a sweep-missed orphan can still hold
 				// the bind. Clear our partial containers, sweep once more
 				// and retry the service before failing the job.
+				e.svcSweepMu.Lock()
 				e.sweepOrphans(ctx)
+				e.svcSweepMu.Unlock()
 				e.removeServiceContainers(ctx, svc)
 				if err2 := e.startService(ctx, net, svc); err2 != nil {
-					return fmt.Errorf("service %s: %w", svc.Name, err2)
+					startErrs[i] = fmt.Errorf("service %s: %w", svc.Name, err2)
+					return nil
 				}
-				e.streamServiceLogs(streamCtx, svc)
-				continue
+			} else if err != nil {
+				startErrs[i] = fmt.Errorf("service %s: %w", svc.Name, err)
+				return nil
 			}
-			return fmt.Errorf("service %s: %w", svc.Name, err)
-		}
-		e.streamServiceLogs(streamCtx, svc)
+			e.streamServiceLogs(streamCtx, svc)
+			return nil
+		})
 	}
-	for _, svc := range e.claim.Job.Services {
-		if err := e.waitServiceHealthy(ctx, svc); err != nil {
-			return fmt.Errorf("service %s: %w", svc.Name, err)
+	_ = startGroup.Wait()
+	if err := firstServiceError(startErrs); err != nil {
+		return err
+	}
+
+	healthErrs := make([]error, len(services))
+	var healthGroup errgroup.Group
+	healthGroup.SetLimit(bootConcurrency)
+	for i, svc := range services {
+		i, svc := i, svc
+		healthGroup.Go(func() error {
+			if err := e.waitServiceHealthyAndRecover(ctx, net, streamCtx, svc); err != nil {
+				healthErrs[i] = fmt.Errorf("service %s: %w", svc.Name, err)
+			}
+			return nil
+		})
+	}
+	_ = healthGroup.Wait()
+	if err := firstServiceError(healthErrs); err != nil {
+		e.recordServiceFailure(ctx, services, healthErrs)
+		return err
+	}
+	return nil
+}
+
+// firstServiceError returns the first failure in service declaration order.
+func firstServiceError(errs []error) error {
+	for _, err := range errs {
+		if err != nil {
+			return err
 		}
 	}
 	return nil
 }
 
 func (e *executor) pullService(ctx context.Context, svc ClaimService) error {
+	policy := NormalizePullPolicy(e.cfg.PullPolicy)
+	exists := false
+	if policy != PullPolicyAlways {
+		exists = e.imageExists(ctx, svc.Image)
+	}
+	if !imagePullNeeded(policy, svc.Image, exists, lastImagePull(svc.Image), time.Now()) {
+		recordImageUse(e.cfg.WorkRoot, svc.Image)
+		return nil
+	}
 	var pullArgs []string
 	if svc.Credentials != nil && svc.Credentials.Username != "" {
 		cfgDir, cleanup, err := e.registryLogin(ctx, svc.Image, svc.Credentials.Username, svc.Credentials.Password)
@@ -170,16 +236,11 @@ func (e *executor) pullService(ctx context.Context, svc ClaimService) error {
 		defer cleanup()
 		pullArgs = append(pullArgs, "--config", cfgDir)
 	}
-	// Digest-pinned service images are immutable — skip the pull when a
-	// local copy exists (#372), same policy as the job image.
-	if strings.Contains(svc.Image, "@sha256:") && e.imageExists(ctx, svc.Image) {
-		recordImageUse(e.cfg.WorkRoot, svc.Image)
-		return nil
-	}
 	pullArgs = append(pullArgs, "pull", "-q", svc.Image)
 	if err := e.docker(ctx, pullArgs...); err != nil {
 		return err
 	}
+	markImagePulled(svc.Image, time.Now())
 	recordImageUse(e.cfg.WorkRoot, svc.Image)
 	return nil
 }
@@ -238,8 +299,11 @@ func (e *executor) serviceContainerName(svc ClaimService) string {
 // from startService so the executor-specific placement rules stay testable
 // without a daemon.
 func (e *executor) serviceArgs(net string, svc ClaimService) []string {
+	// No --rm: a failed startup exits into a retained state so readiness
+	// failures can capture State.Health.Log/OOMKilled/ExitCode and the last
+	// 30 log lines. stopServices and removeServiceContainers remove it.
 	args := []string{
-		"run", "-d", "--rm",
+		"run", "-d",
 		"--name", e.serviceContainerName(svc),
 	}
 	switch {
@@ -254,15 +318,18 @@ func (e *executor) serviceArgs(net string, svc ClaimService) []string {
 		for _, p := range svc.Ports {
 			args = append(args, "-p", "127.0.0.1:"+publishSpec(p))
 		}
-	case e.privileged() && !e.serviceBridgeJob() && len(svc.Ports) > 0:
-		// Host-net job: publish real port mappings on the host's localhost —
-		// the same netns the job sees, so host:container remaps work.
+	case e.privilegedHostNetJob() && len(svc.Ports) > 0:
+		// Legacy host-net job: publish real port mappings on the host's
+		// localhost - the same netns the job sees, so host:container remaps
+		// work.
 		for _, p := range svc.Ports {
 			args = append(args, "-p", "127.0.0.1:"+publishSpec(p))
 		}
-	case len(svc.Ports) > 0 || (e.privileged() && !e.serviceBridgeJob()):
-		// Localhost-mode service shares the job netns. On host networking
-		// that is the host netns; the job's /etc/hosts entry covers the name.
+	case len(svc.Ports) > 0 || e.privilegedHostNetJob():
+		// Localhost-mode service shares the job netns. On legacy host
+		// networking that is the host netns; on the default bridge it is
+		// the job container's per-job netns. The job's /etc/hosts entry
+		// covers the name.
 		args = append(args, "--network", "container:"+e.container)
 	default:
 		args = append(args, "--network", net, "--network-alias", svc.Name)
@@ -354,10 +421,12 @@ func portSpecParts(p string) (host, container, proto string) {
 // localhost; GitHub's contract is that the workflow's host port answers
 // instead, so for every host:container pair that differs a sibling
 // forwarder container joins the same netns and splices host→container.
-// Privileged jobs publish real -p mappings and never reach this.
+// Legacy host-net privileged jobs publish real -p mappings, and host
+// executors already publish remapped -p spec directly, so neither reaches
+// this.
 func (e *executor) startPortForwards(ctx context.Context, svc ClaimService) error {
-	if e.privileged() && !e.serviceBridgeJob() {
-		return nil // real 127.0.0.1 -p publishes already applied
+	if e.usesHostServicePorts() {
+		return nil
 	}
 	var remaps [][2]string
 	for _, p := range svc.Ports {
@@ -389,7 +458,9 @@ func (e *executor) startPortForwards(ctx context.Context, svc ClaimService) erro
 		if err != nil {
 			return fmt.Errorf("port forward %s→%s: %s", m[0], m[1], tailStr(string(out), 300))
 		}
+		e.svcForwardMu.Lock()
 		e.svcForwarders = append(e.svcForwarders, name)
+		e.svcForwardMu.Unlock()
 	}
 	return nil
 }
@@ -435,17 +506,17 @@ func publishLockKey(p string) string {
 }
 
 // acquireServicePorts takes a hold on every host port this job's services
-// will publish, before any service container starts. Only privileged jobs
-// publish on the host — unprivileged services share the per-job netns and
-// cannot collide. Keys are sorted so concurrent multi-port jobs cannot
-// deadlock on lock ordering. Privileged services without a ports: entry
-// share the host netns directly; their bind port is image-defined and
-// outside what the runner can lock — a residual collision GitHub's
-// VM-per-job model never sees.
+// will publish, before any service container starts. Only host executors and
+// legacy host-net privileged jobs publish on the host - default bridge jobs
+// keep services inside the per-job netns and never lock. Keys are sorted so
+// concurrent multi-port jobs cannot deadlock on lock ordering. Privileged
+// services without a ports: entry share the job/host netns directly; their
+// bind port is image-defined and outside what the runner can lock - a
+// residual collision GitHub's VM-per-job model never sees.
 func (e *executor) acquireServicePorts(ctx context.Context) error {
-	// Bridge-mode privileged jobs never publish on the host — their
+	// Default bridge-mode privileged jobs never publish on the host - their
 	// services share the per-job netns, so no lock is needed (#372).
-	if !e.privileged() || e.serviceBridgeJob() {
+	if !e.usesHostServicePorts() {
 		return nil
 	}
 	var keys []string
@@ -487,17 +558,61 @@ func (e *executor) releaseServicePorts() {
 	e.portReleases = nil
 }
 
+// Service readiness polling knobs. Package-level so unit tests can shorten
+// them without waiting two minutes; production values bound every wait and
+// dial so a stuck service cannot hang a job forever.
+var (
+	serviceHealthTimeout    = 2 * time.Minute
+	serviceHealthPoll       = 500 * time.Millisecond
+	serviceProbeDialTimeout = 750 * time.Millisecond
+)
+
+// serviceFailure carries the authoritative classification and masked detail
+// for a service that failed readiness or exited during startup.
+type serviceFailure struct {
+	Kind      string // service_oom or service_crashed; empty for unhealthy
+	ExitCode  int
+	OOMKilled bool
+	Retryable bool
+	Detail    string
+}
+
+func (f *serviceFailure) Error() string {
+	if f.Kind == "" {
+		return f.Detail
+	}
+	return f.Kind + ": " + f.Detail
+}
+
 // waitServiceHealthy polls until the container reports healthy, or simply
-// running when no healthcheck is defined. Two minutes bounds the wait.
+// running when no healthcheck is defined. A service without a Docker
+// HEALTHCHECK must actively accept TCP connections on every declared tcp port
+// before it is declared ready; the whole wait is bounded at two minutes and
+// honours ctx cancellation.
 func (e *executor) waitServiceHealthy(ctx context.Context, svc ClaimService) error {
 	name := e.serviceContainerName(svc)
-	deadline := time.Now().Add(2 * time.Minute)
+	timeout := serviceHealthTimeout
+	if timeout <= 0 {
+		timeout = 2 * time.Minute
+	}
+	poll := serviceHealthPoll
+	if poll <= 0 {
+		poll = 500 * time.Millisecond
+	}
+	waitCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
 	var lastProbe error
 	for {
-		out, err := exec.CommandContext(ctx, "docker", "inspect",
+		if waitCtx.Err() != nil {
+			return serviceWaitError(ctx, lastProbe)
+		}
+		out, err := exec.CommandContext(waitCtx, "docker", "inspect",
 			"--format", "{{if .State.Health}}{{.State.Health.Status}}{{else}}{{.State.Status}}{{end}}",
 			name).CombinedOutput()
 		if err != nil {
+			if waitCtx.Err() != nil {
+				return serviceWaitError(ctx, lastProbe)
+			}
 			return fmt.Errorf("inspect: %s", tailStr(string(out), 200))
 		}
 		switch strings.TrimSpace(string(out)) {
@@ -505,89 +620,290 @@ func (e *executor) waitServiceHealthy(ctx context.Context, svc ClaimService) err
 			return nil
 		case "running":
 			// No HEALTHCHECK: "running" does not mean the listener is up —
-			// dial the declared ports before declaring readiness, or step 1
-			// eats an ECONNREFUSED (#373).
-			if err := e.probeServicePorts(ctx, svc); err == nil {
+			// dial every declared tcp port before declaring readiness, or
+			// step 1 eats an ECONNREFUSED (#373).
+			if err := e.probeServicePorts(waitCtx, svc); err == nil {
 				return nil
 			} else {
 				lastProbe = err
 			}
 		case "unhealthy":
-			return fmt.Errorf("healthcheck reports unhealthy: %s", e.serviceHealthLog(ctx, name))
+			return e.serviceUnhealthyFailure(waitCtx, name)
 		case "exited", "dead", "removing":
-			return fmt.Errorf("service exited during startup: %s", e.serviceExitDetail(ctx, name))
+			return e.serviceCrashFailure(waitCtx, name)
 		}
-		if time.Now().After(deadline) {
-			if lastProbe != nil {
-				return fmt.Errorf("timed out waiting for service port: %s", lastProbe)
-			}
-			return fmt.Errorf("timed out waiting for service to become healthy")
-		}
+		timer := time.NewTimer(poll)
 		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-time.After(500 * time.Millisecond):
+		case <-waitCtx.Done():
+			timer.Stop()
+			return serviceWaitError(ctx, lastProbe)
+		case <-timer.C:
 		}
 	}
 }
 
-// probeServicePorts TCP-dials every declared tcp port of a running service.
-// Host-net jobs answer on loopback; job-netns services share the job
-// container's bridge address. Unprobeable layouts return nil — "running"
+func serviceWaitError(parent context.Context, lastProbe error) error {
+	if parent.Err() != nil {
+		return parent.Err()
+	}
+	if lastProbe != nil {
+		return fmt.Errorf("timed out waiting for service port: %s", lastProbe)
+	}
+	return fmt.Errorf("timed out waiting for service to become healthy")
+}
+
+// waitServiceHealthyAndRecover allows one bounded recreate-and-retry when a
+// service exits with a transient startup crash during readiness wait before
+// step 1. The second attempt never recreates again.
+func (e *executor) waitServiceHealthyAndRecover(ctx context.Context, net string, streamCtx context.Context, svc ClaimService) error {
+	err := e.waitServiceHealthy(ctx, svc)
+	if err == nil {
+		return nil
+	}
+	var sf *serviceFailure
+	if !errors.As(err, &sf) || !sf.Retryable || (sf.Kind != "service_oom" && sf.Kind != "service_crashed") {
+		return err
+	}
+	if e.log != nil {
+		e.log.Warn("service crashed during startup; recreating once",
+			zap.String("service", svc.Name), zap.String("kind", sf.Kind),
+			zap.Int("exit_code", sf.ExitCode))
+	}
+	e.appendStepNote(ctx, fmt.Sprintf("KERN: service %s %s during startup (exit code %d); recreating once",
+		svc.Name, sf.Kind, sf.ExitCode))
+	e.removeServiceContainers(ctx, svc)
+	if startErr := e.startService(ctx, net, svc); startErr != nil {
+		return fmt.Errorf("recreate after %s: %w", sf.Kind, startErr)
+	}
+	e.streamServiceLogs(streamCtx, svc)
+	return e.waitServiceHealthy(ctx, svc)
+}
+
+// appendStepNote writes a masked progress/diagnostic line to the first step's
+// log without changing step state. No-op when no client is wired (unit tests).
+func (e *executor) appendStepNote(ctx context.Context, msg string) {
+	if len(e.claim.Steps) == 0 || e.c == nil || e.c.http == nil {
+		return
+	}
+	msg = e.maskServiceText(msg)
+	_ = e.c.appendLog(ctx, e.jobID, e.claim.Steps[0].Number, []byte(msg+"\n"))
+}
+
+// recordServiceFailure writes masked service failure details into the first
+// step's log and records a step diagnosis for service_oom/service_crashed so
+// the control plane can classify and transiently retry the job. It runs before
+// any step starts (prepare phase).
+func (e *executor) recordServiceFailure(ctx context.Context, services []ClaimService, errs []error) {
+	var lines []string
+	var first *serviceFailure
+	firstSvc := ""
+	for i, err := range errs {
+		if err == nil || i >= len(services) {
+			continue
+		}
+		var sf *serviceFailure
+		if !errors.As(err, &sf) {
+			continue
+		}
+		svc := services[i]
+		msg := fmt.Sprintf("KERN: service %s failed: %s", svc.Name, sf.Detail)
+		if sf.Kind != "" {
+			msg = fmt.Sprintf("KERN: service %s failed (%s): %s", svc.Name, sf.Kind, sf.Detail)
+		}
+		lines = append(lines, e.maskServiceText(msg))
+		if first == nil && sf.Kind != "" {
+			first = sf
+			firstSvc = svc.Name
+		}
+	}
+	if len(lines) == 0 || len(e.claim.Steps) == 0 || e.c == nil || e.c.http == nil {
+		return
+	}
+	step := e.claim.Steps[0]
+	var diag *diagnosis
+	if first != nil {
+		diag = serviceDiagnosis(firstSvc, first.OOMKilled, first.ExitCode, first.Detail, first.Retryable)
+		diag.Runner = e.cfg.Name
+		_ = e.c.startStep(ctx, e.jobID, step.Number)
+	}
+	for _, line := range lines {
+		_ = e.c.appendLog(ctx, e.jobID, step.Number, []byte(line+"\n"))
+	}
+	if diag != nil {
+		_ = e.c.finishStep(context.Background(), e.jobID, step.Number, "failure", first.ExitCode, diag, nil)
+	}
+}
+
+// probeServicePorts TCP-dials every declared tcp port of a running service on
+// all candidate addresses for its network layout. Host executors and legacy
+// host-net jobs publish on loopback (IPv4/IPv6); per-job bridge services share
+// the job container's network namespace, whose bridge addresses are inspected
+// as IPv4 and IPv6 candidates. Unprobeable layouts return nil - "running"
 // remains the signal. nil when nothing is declared.
 func (e *executor) probeServicePorts(ctx context.Context, svc ClaimService) error {
 	if len(svc.Ports) == 0 {
 		return nil
 	}
-	target := "127.0.0.1"
-	loopback := e.host || e.privileged()
-	if !loopback {
-		out, err := exec.CommandContext(ctx, "docker", "inspect",
-			"--format", "{{.NetworkSettings.IPAddress}}", e.container).CombinedOutput()
-		if err != nil || strings.TrimSpace(string(out)) == "" {
-			return nil // cannot resolve the job IP — treat as unprobeable
-		}
-		target = strings.TrimSpace(string(out))
+	targets, err := e.serviceProbeTargets(ctx)
+	if err != nil {
+		return err
 	}
-	var d net.Dialer
+	if len(targets) == 0 {
+		return nil // cannot resolve the job IP — treat as unprobeable
+	}
+	dialTimeout := serviceProbeDialTimeout
+	if dialTimeout <= 0 {
+		dialTimeout = 750 * time.Millisecond
+	}
 	for _, p := range svc.Ports {
-		host, container, proto := portSpecParts(p)
+		host, _, proto := portSpecParts(p)
 		if proto != "" && proto != "/tcp" {
 			continue
 		}
-		port := container
-		if loopback {
-			port = host
+		port := host
+		if port == "" {
+			continue
 		}
-		conn, err := d.DialContext(ctx, "tcp", net.JoinHostPort(target, port))
-		if err != nil {
-			return fmt.Errorf("port %s not listening: %s", p, tailStr(err.Error(), 120))
+		var portErr error
+		ready := false
+		for _, target := range targets {
+			addr := net.JoinHostPort(target, port)
+			dialCtx, cancel := context.WithTimeout(ctx, dialTimeout)
+			var d net.Dialer
+			conn, dialErr := d.DialContext(dialCtx, "tcp", addr)
+			cancel()
+			if dialErr == nil {
+				_ = conn.Close()
+				ready = true
+				break
+			}
+			portErr = fmt.Errorf("port %s not listening on %s: %s", p, addr, tailStr(dialErr.Error(), 120))
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
 		}
-		conn.Close()
+		if !ready {
+			if portErr == nil {
+				portErr = fmt.Errorf("port %s not listening", p)
+			}
+			return portErr
+		}
 	}
 	return nil
 }
 
-// serviceHealthLog renders the last healthcheck log entries for a failed
-// service — the inspect state alone used to hide why it went unhealthy.
-func (e *executor) serviceHealthLog(ctx context.Context, name string) string {
-	out, err := exec.CommandContext(ctx, "docker", "inspect",
-		"--format", "{{range .State.Health.Log}}{{.Output}}{{end}}", name).CombinedOutput()
-	if err != nil || strings.TrimSpace(string(out)) == "" {
-		logs, _ := exec.CommandContext(ctx, "docker", "logs", "--tail", "30", name).CombinedOutput()
-		return tailStr(string(logs), 500)
+// serviceProbeTargets returns the candidate addresses where a service's
+// declared ports should accept TCP connections. Host-published services answer
+// on the runner host's loopback; netns-shared services answer on the job
+// container's bridge addresses.
+func (e *executor) serviceProbeTargets(ctx context.Context) ([]string, error) {
+	if e.usesHostServicePorts() {
+		return []string{"127.0.0.1", "::1"}, nil
 	}
-	return tailStr(string(out), 500)
+	out, err := exec.CommandContext(ctx, "docker", "inspect",
+		"--format", "{{.NetworkSettings.IPAddress}}\n{{.NetworkSettings.GlobalIPv6Address}}\n{{range .NetworkSettings.Networks}}{{.IPAddress}}\n{{.GlobalIPv6Address}}\n{{end}}",
+		e.container).CombinedOutput()
+	if err != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		return nil, fmt.Errorf("inspect job network: %s", tailStr(string(out), 200))
+	}
+	var targets []string
+	seen := map[string]bool{}
+	for _, field := range strings.Fields(string(out)) {
+		ip := net.ParseIP(field)
+		if ip == nil {
+			continue
+		}
+		s := ip.String()
+		if !seen[s] {
+			seen[s] = true
+			targets = append(targets, s)
+		}
+	}
+	return targets, nil
 }
 
-// serviceExitDetail reports OOMKilled/ExitCode plus a log tail for a service
-// that died during startup — the authoritative kernel state instead of a
-// guessed reason (#373).
-func (e *executor) serviceExitDetail(ctx context.Context, name string) string {
+// serviceSnapshot is the authoritative Docker state captured for a failed
+// service container.
+type serviceSnapshot struct {
+	OOMKilled bool
+	ExitCode  int
+	HealthLog string
+	Logs      string
+}
+
+func (e *executor) inspectServiceSnapshot(ctx context.Context, name string) serviceSnapshot {
+	var snap serviceSnapshot
 	state, _ := exec.CommandContext(ctx, "docker", "inspect",
 		"--format", "OOMKilled={{.State.OOMKilled}} ExitCode={{.State.ExitCode}}", name).CombinedOutput()
+	snap.OOMKilled, snap.ExitCode = parseServiceState(string(state))
+	health, _ := exec.CommandContext(ctx, "docker", "inspect",
+		"--format", "{{range .State.Health.Log}}{{.Output}}{{end}}", name).CombinedOutput()
+	snap.HealthLog = strings.TrimSpace(string(health))
 	logs, _ := exec.CommandContext(ctx, "docker", "logs", "--tail", "30", name).CombinedOutput()
-	return fmt.Sprintf("%s — %s", strings.TrimSpace(string(state)), tailStr(string(logs), 400))
+	snap.Logs = strings.TrimSpace(string(logs))
+	return snap
+}
+
+func parseServiceState(out string) (oomKilled bool, exitCode int) {
+	for _, field := range strings.Fields(out) {
+		switch {
+		case strings.HasPrefix(field, "OOMKilled="):
+			oomKilled = strings.EqualFold(strings.TrimPrefix(field, "OOMKilled="), "true")
+		case strings.HasPrefix(field, "ExitCode="):
+			if n, err := strconv.Atoi(strings.TrimPrefix(field, "ExitCode=")); err == nil {
+				exitCode = n
+			}
+		}
+	}
+	return oomKilled, exitCode
+}
+
+func (e *executor) serviceDetail(snap serviceSnapshot) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "OOMKilled=%t ExitCode=%d", snap.OOMKilled, snap.ExitCode)
+	if snap.HealthLog != "" {
+		b.WriteString("\nState.Health.Log:\n")
+		b.WriteString(tailStr(snap.HealthLog, 2000))
+	}
+	if snap.Logs != "" {
+		b.WriteString("\ncontainer logs (last 30 lines):\n")
+		b.WriteString(tailStr(snap.Logs, 6000))
+	}
+	return e.maskServiceText(b.String())
+}
+
+func (e *executor) serviceUnhealthyFailure(ctx context.Context, name string) *serviceFailure {
+	snap := e.inspectServiceSnapshot(ctx, name)
+	return &serviceFailure{
+		ExitCode:  snap.ExitCode,
+		OOMKilled: snap.OOMKilled,
+		Detail:    "healthcheck reports unhealthy: " + e.serviceDetail(snap),
+	}
+}
+
+func (e *executor) serviceCrashFailure(ctx context.Context, name string) *serviceFailure {
+	snap := e.inspectServiceSnapshot(ctx, name)
+	kind := "service_crashed"
+	if snap.OOMKilled || snap.ExitCode == 137 {
+		kind = "service_oom"
+	}
+	return &serviceFailure{
+		Kind:      kind,
+		ExitCode:  snap.ExitCode,
+		OOMKilled: snap.OOMKilled,
+		Retryable: snap.OOMKilled || snap.ExitCode != 0,
+		Detail:    e.serviceDetail(snap),
+	}
+}
+
+func (e *executor) maskServiceText(s string) string {
+	if e.logMask != nil {
+		return e.logMask.Mask(s)
+	}
+	return s
 }
 
 // streamServiceLogs follows `docker logs -f` for a service and folds its
@@ -636,6 +952,7 @@ func (e *executor) streamServiceLogs(ctx context.Context, svc ClaimService) {
 const svcLogPendingCap = 256 << 10
 
 func (e *executor) svcLogLine(svc, line string) {
+	line = e.maskServiceText(line)
 	msg := []byte("service:" + svc + " | " + line + "\n")
 	e.svcLogMu.Lock()
 	if len(e.svcLogPending)+len(msg) > svcLogPendingCap {
@@ -725,9 +1042,7 @@ func (e *executor) stopServices(ctx context.Context) {
 	}
 	e.svcForwarders = nil
 	e.stopEgress(ctx)
-	netCreated := e.egressRestricted() || len(e.networkedServices()) > 0 ||
-		(e.host && len(e.claim.Job.Services) > 0)
-	if netCreated && (e.host || !e.privileged()) {
+	if e.egressRestricted() || e.needsServiceNet() {
 		_ = exec.CommandContext(ctx, "docker", "network", "rm", e.serviceNet()).Run()
 	}
 	e.releaseServicePorts()

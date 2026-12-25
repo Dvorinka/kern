@@ -169,3 +169,52 @@ func TestPullImageWithRetry(t *testing.T) {
 		}
 	})
 }
+
+func TestAwaitReplacementReady(t *testing.T) {
+	ok := func(context.Context, string) (replacementHealth, error) {
+		return replacementHealth{Running: true, Status: "running", Health: "healthy"}, nil
+	}
+	if good, why := awaitReplacementReady(context.Background(), "c", 50*time.Millisecond, 5*time.Millisecond, ok); !good {
+		t.Fatalf("healthy container rejected: %s", why)
+	}
+
+	exited := func(context.Context, string) (replacementHealth, error) {
+		return replacementHealth{Status: "exited", ExitCode: 137, Error: "OOMKilled"}, nil
+	}
+	if good, why := awaitReplacementReady(context.Background(), "c", 50*time.Millisecond, 5*time.Millisecond, exited); good || !strings.Contains(why, "OOMKilled") {
+		t.Fatalf("exited container accepted/reason wrong: %v %q", good, why)
+	}
+
+	unhealthy := func(context.Context, string) (replacementHealth, error) {
+		return replacementHealth{Running: true, Status: "running", Health: "unhealthy"}, nil
+	}
+	if good, why := awaitReplacementReady(context.Background(), "c", 50*time.Millisecond, 5*time.Millisecond, unhealthy); good || !strings.Contains(why, "healthcheck") {
+		t.Fatalf("unhealthy container accepted: %v %q", good, why)
+	}
+
+	calls := 0
+	starting := func(context.Context, string) (replacementHealth, error) {
+		calls++
+		if calls < 3 {
+			return replacementHealth{Running: true, Status: "running", Health: "starting"}, nil
+		}
+		return replacementHealth{Running: true, Status: "running", Health: "healthy"}, nil
+	}
+	if good, why := awaitReplacementReady(context.Background(), "c", time.Second, 2*time.Millisecond, starting); !good {
+		t.Fatalf("starting container never became ready: %s", why)
+	}
+
+	stuck := func(context.Context, string) (replacementHealth, error) {
+		return replacementHealth{Running: true, Status: "running", Health: "starting"}, nil
+	}
+	if good, _ := awaitReplacementReady(context.Background(), "c", 20*time.Millisecond, 5*time.Millisecond, stuck); good {
+		t.Fatal("stuck starting healthcheck should time out")
+	}
+
+	noHealth := func(context.Context, string) (replacementHealth, error) {
+		return replacementHealth{Running: true, Status: "running"}, nil
+	}
+	if good, why := awaitReplacementReady(context.Background(), "c", 25*time.Millisecond, 5*time.Millisecond, noHealth); !good {
+		t.Fatalf("stable container without healthcheck rejected: %s", why)
+	}
+}

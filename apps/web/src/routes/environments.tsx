@@ -2,9 +2,10 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState, type FormEvent } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { Globe, Trash2 } from "lucide-react";
-import { api } from "../lib/api";
+import { ADMIN_ONLY_TITLE, WRITE_ONLY_TITLE } from "../lib/access";
+import { client, unwrap } from "../lib/client";
 import { useAuth } from "../lib/auth";
-import type { Deployment, Environment, Project } from "../lib/types";
+import type { Deployment, Environment } from "../lib/types";
 import { Button, Card, EmptyState, Input, PageHeader, Spinner } from "../components/ui";
 import { WorkspaceNav } from "../components/fan/workspace-nav";
 import { Row } from "../components/layout";
@@ -12,10 +13,11 @@ import { StatusSq } from "../components/status";
 import { catColor, refName, relTime, shortSha } from "../lib/format";
 
 export function EnvironmentsPage() {
+	const { canAdmin } = useAuth();
 	const [params, setParams] = useSearchParams();
 	const projects = useQuery({
 		queryKey: ["projects"],
-		queryFn: () => api.get<{ projects: Project[] }>("/projects"),
+		queryFn: async () => unwrap(await client.GET("/projects")),
 	});
 	const list = projects.data?.projects ?? [];
 	const asked = params.get("project") ?? "";
@@ -28,16 +30,18 @@ export function EnvironmentsPage() {
 	const envs = useQuery({
 		queryKey: ["environments", slug],
 		enabled: slug !== "",
-		queryFn: () =>
-			api.get<{ environments: Environment[] }>(
-				`/projects/${encodeURIComponent(slug)}/environments`,
+		queryFn: async () =>
+			unwrap(
+				await client.GET("/projects/{project}/environments", {
+					params: { path: { project: slug } },
+				}),
 			),
 	});
 	const deps = useQuery({
 		queryKey: ["deployments", slug],
 		enabled: slug !== "",
-		queryFn: () =>
-			api.get<{ deployments: Deployment[] }>(`/deployments?project=${encodeURIComponent(slug)}`),
+		queryFn: async () =>
+			unwrap(await client.GET("/deployments", { params: { query: { project: slug } } })),
 		refetchInterval: 5000,
 	});
 
@@ -48,7 +52,8 @@ export function EnvironmentsPage() {
 	return (
 		<>
 			<WorkspaceNav />
-			<PageHeader mark="live"
+			<PageHeader
+				mark="live"
 				title="Environments"
 				sub="A protected environment can require reviewers, a wait, and a branch pattern"
 				actions={
@@ -71,20 +76,33 @@ export function EnvironmentsPage() {
 									project
 								</Link>
 							)}
-							<Button size="sm" variant="primary" onClick={() => setAdding((a) => !a)}>
+							<Button
+								size="sm"
+								variant="primary"
+								onClick={() => setAdding((a) => !a)}
+								disabled={!canAdmin}
+								title={!canAdmin ? ADMIN_ONLY_TITLE : "Add an environment"}
+							>
 								Add environment
 							</Button>
 						</>
 					)
 				}
 			/>
+			{!canAdmin && (
+				<p className="mb-3 text-xs text-[var(--dim)]" role="note">
+					Read-only - {ADMIN_ONLY_TITLE} to edit environment protection rules.
+				</p>
+			)}
 			{list.length === 0 ? (
 				<Card>
 					<EmptyState title="No projects" hint="Create a project before naming environments." />
 				</Card>
 			) : (
 				<>
-					{adding && slug && <AddEnvironment slug={slug} onClose={() => setAdding(false)} />}
+					{adding && canAdmin && slug && (
+						<AddEnvironment slug={slug} onClose={() => setAdding(false)} />
+					)}
 					{envs.isLoading ? (
 						<Spinner />
 					) : (
@@ -114,7 +132,8 @@ export function EnvironmentsPage() {
 							)}
 							<Card>
 								{!envs.data || envs.data.environments.length === 0 ? (
-									<EmptyState icon={<Globe size={19} />}
+									<EmptyState
+										icon={<Globe size={19} />}
 										title="No environments"
 										hint="A job's environment: key creates one on first use. Protect it here before that run."
 									/>
@@ -139,7 +158,14 @@ export function EnvironmentsPage() {
 									hint="They appear when a job names an environment."
 								/>
 							) : (
-								deps.data.deployments.map((d) => <DeploymentRow key={d.id} d={d} slug={slug} />)
+								deps.data.deployments.map((d) => (
+									<DeploymentRow
+										key={d.id}
+										d={d}
+										slug={slug}
+										envs={envs.data?.environments ?? []}
+									/>
+								))
 							)}
 						</Card>
 					)}
@@ -152,13 +178,15 @@ export function EnvironmentsPage() {
 function AddEnvironment({ slug, onClose }: { slug: string; onClose: () => void }) {
 	const qc = useQueryClient();
 	const put = useMutation({
-		mutationFn: (body: { name: string; protected: boolean; required_approvals: number }) =>
-			api.put(
-				`/projects/${encodeURIComponent(slug)}/environments/${encodeURIComponent(body.name)}`,
-				{
-					protected: body.protected,
-					required_approvals: body.required_approvals,
-				},
+		mutationFn: async (body: { name: string; protected: boolean; required_approvals: number }) =>
+			unwrap(
+				await client.PUT("/projects/{project}/environments/{name}", {
+					params: { path: { project: slug, name: body.name } },
+					body: {
+						protected: body.protected,
+						required_approvals: body.required_approvals,
+					},
+				}),
 			),
 		onSuccess: () => {
 			onClose();
@@ -220,18 +248,25 @@ function splitList(raw: string) {
 }
 
 function EnvRow({ slug, env }: { slug: string; env: Environment }) {
+	const { canAdmin } = useAuth();
 	const qc = useQueryClient();
 	const put = useMutation({
-		mutationFn: (body: EnvRule) =>
-			api.put(
-				`/projects/${encodeURIComponent(slug)}/environments/${encodeURIComponent(env.name)}`,
-				body,
+		mutationFn: async (body: EnvRule) =>
+			unwrap(
+				await client.PUT("/projects/{project}/environments/{name}", {
+					params: { path: { project: slug, name: env.name } },
+					body,
+				}),
 			),
 		onSuccess: () => qc.invalidateQueries({ queryKey: ["environments", slug] }),
 	});
 	const del = useMutation({
-		mutationFn: () =>
-			api.del(`/projects/${encodeURIComponent(slug)}/environments/${encodeURIComponent(env.name)}`),
+		mutationFn: async () =>
+			unwrap(
+				await client.DELETE("/projects/{project}/environments/{name}", {
+					params: { path: { project: slug, name: env.name } },
+				}),
+			),
 		onSuccess: () => qc.invalidateQueries({ queryKey: ["environments", slug] }),
 	});
 	const [emails, setEmails] = useState((env.reviewer_emails ?? []).join(", "));
@@ -279,7 +314,8 @@ function EnvRow({ slug, env }: { slug: string; env: Environment }) {
 				<select
 					className="h-7 rounded-lg border border-[var(--ctl)] bg-transparent px-1.5 text-xs"
 					value={env.required_approvals}
-					disabled={put.isPending}
+					disabled={put.isPending || !canAdmin}
+					title={!canAdmin ? ADMIN_ONLY_TITLE : undefined}
 					aria-label={`Approvals for ${env.name}`}
 					onChange={(e) => put.mutate(rule({ required_approvals: Number(e.target.value) }))}
 				>
@@ -292,7 +328,8 @@ function EnvRow({ slug, env }: { slug: string; env: Environment }) {
 			</label>
 			<Button
 				size="sm"
-				disabled={put.isPending}
+				disabled={put.isPending || !canAdmin}
+				title={!canAdmin ? ADMIN_ONLY_TITLE : undefined}
 				onClick={() => put.mutate(rule({ protected: !env.protected }))}
 			>
 				{env.protected ? "Open" : "Protect"}
@@ -300,7 +337,8 @@ function EnvRow({ slug, env }: { slug: string; env: Environment }) {
 			<Button
 				size="sm"
 				variant="ghost"
-				disabled={del.isPending}
+				disabled={del.isPending || !canAdmin}
+				title={!canAdmin ? ADMIN_ONLY_TITLE : "Delete environment"}
 				onClick={() => {
 					if (confirm(`Delete environment ${env.name}? Deployment history for it goes with it.`)) {
 						del.mutate();
@@ -318,10 +356,12 @@ function EnvRow({ slug, env }: { slug: string; env: Environment }) {
 							min={0}
 							max={43200}
 							value={wait}
+							disabled={!canAdmin}
+							title={!canAdmin ? ADMIN_ONLY_TITLE : undefined}
 							aria-label={`Wait minutes for ${env.name}`}
 							className="w-20"
 							onChange={(e) => setWait(e.target.value)}
-							onBlur={() => put.mutate(rule({}))}
+							onBlur={() => canAdmin && put.mutate(rule({}))}
 						/>
 						<span className="text-[var(--faint)]">min</span>
 					</label>
@@ -330,10 +370,12 @@ function EnvRow({ slug, env }: { slug: string; env: Environment }) {
 						<Input
 							value={emails}
 							placeholder="any member"
+							disabled={!canAdmin}
+							title={!canAdmin ? ADMIN_ONLY_TITLE : undefined}
 							aria-label={`Reviewers for ${env.name}`}
 							className="min-w-0 flex-1"
 							onChange={(e) => setEmails(e.target.value)}
-							onBlur={() => put.mutate(rule({}))}
+							onBlur={() => canAdmin && put.mutate(rule({}))}
 						/>
 					</label>
 					<label className="flex items-center gap-1.5 text-xs text-[var(--dim)]">
@@ -341,11 +383,13 @@ function EnvRow({ slug, env }: { slug: string; env: Environment }) {
 						<select
 							className="h-7 rounded-lg border border-[var(--ctl)] bg-transparent px-1.5 text-xs"
 							value={policy}
+							disabled={!canAdmin}
+							title={!canAdmin ? ADMIN_ONLY_TITLE : undefined}
 							aria-label={`Branch policy for ${env.name}`}
 							onChange={(e) => {
 								const branch_policy = e.target.value as EnvRule["branch_policy"];
 								setPolicy(branch_policy);
-								put.mutate(rule({ branch_policy }));
+								if (canAdmin) put.mutate(rule({ branch_policy }));
 							}}
 						>
 							<option value="all">all</option>
@@ -356,10 +400,12 @@ function EnvRow({ slug, env }: { slug: string; env: Environment }) {
 						<Input
 							value={patterns}
 							placeholder="main, release/*"
+							disabled={!canAdmin}
+							title={!canAdmin ? ADMIN_ONLY_TITLE : undefined}
 							aria-label={`Branch patterns for ${env.name}`}
 							className="w-44"
 							onChange={(e) => setPatterns(e.target.value)}
-							onBlur={() => put.mutate(rule({}))}
+							onBlur={() => canAdmin && put.mutate(rule({}))}
 						/>
 					)}
 				</div>
@@ -387,23 +433,85 @@ function waitLeft(until: string | null) {
 	return `wait ${Math.max(1, Math.round(ms / 60000))}m`;
 }
 
-function DeploymentRow({ d, slug }: { d: Deployment; slug: string }) {
-	const { user } = useAuth();
+function DeploymentRow({ d, slug, envs }: { d: Deployment; slug: string; envs: Environment[] }) {
+	const { user, canWrite } = useAuth();
 	const qc = useQueryClient();
 	const approvals = d.approvals ?? [];
 	const waitingOnPeople = approvals.length < d.required_approvals;
 	const timer = waitLeft(d.wait_until);
 	const waiting = d.status === "queued" && (waitingOnPeople || timer !== "");
 	const allowed = reviewerCanAct(d.reviewer_emails, user?.email ?? "", user?.role ?? "");
+	const canAct = allowed && canWrite;
+	const [targetEnv, setTargetEnv] = useState("");
+	const otherEnvs = envs.filter((e) => e.name !== d.environment_name);
 	const act = useMutation({
-		mutationFn: (op: "approve" | "reject") => api.post(`/jobs/${d.job_id}/${op}`),
+		mutationFn: async (op: "approve" | "reject") => {
+			if (op === "approve") {
+				return unwrap(
+					await client.POST("/jobs/{id}/approve", {
+						params: { path: { id: d.job_id } },
+					}),
+				);
+			}
+			return unwrap(
+				await client.POST("/jobs/{id}/reject", {
+					params: { path: { id: d.job_id } },
+				}),
+			);
+		},
 		onSuccess: () => {
 			qc.invalidateQueries({ queryKey: ["deployments", slug] });
 			qc.invalidateQueries({ queryKey: ["run", d.run_id] });
 		},
 	});
+	const rollback = useMutation({
+		mutationFn: async () =>
+			unwrap(
+				await client.POST("/deployments/{id}/rollback", {
+					params: { path: { id: d.id } },
+					body: {},
+				}),
+			),
+		onSuccess: () => {
+			qc.invalidateQueries({ queryKey: ["deployments", slug] });
+			qc.invalidateQueries({ queryKey: ["run", d.run_id] });
+		},
+	});
+	const promote = useMutation({
+		mutationFn: async (to: string) =>
+			unwrap(
+				await client.POST("/projects/{project}/environments/{name}/promote", {
+					params: { path: { project: slug, name: to } },
+					body: { from_env: d.environment_name, run_id: d.run_id, sha: d.sha },
+				}),
+			),
+		onSuccess: () => {
+			setTargetEnv("");
+			qc.invalidateQueries({ queryKey: ["deployments", slug] });
+			qc.invalidateQueries({ queryKey: ["run", d.run_id] });
+		},
+	});
+	const lineage = d.rollback_of
+		? `rollback of ${shortSha(d.rollback_of)}`
+		: d.promoted_from_env
+			? `from ${d.promoted_from_env}`
+			: "";
+	const canRollback = d.status === "success" || d.status === "failure";
+	const canPromote = d.status === "success" && otherEnvs.length > 0;
+	const healthColor =
+		d.health_status === "healthy"
+			? "var(--ok-accent)"
+			: d.health_status === "unhealthy"
+				? "var(--err)"
+				: "var(--dim)";
+	const err = act.error ?? rollback.error ?? promote.error;
 	return (
 		<Row className="flex-wrap">
+			<span className="flex flex-col items-center self-stretch py-0.5" aria-hidden="true">
+				<span className="w-px flex-1 bg-[var(--line)]" />
+				<span className="my-0.5 h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--stage-rail)]" />
+				<span className="w-px flex-1 bg-[var(--line)]" />
+			</span>
 			<StatusSq status={d.status} />
 			<span
 				className="font-mono w-28 truncate text-[13px]"
@@ -418,6 +526,20 @@ function DeploymentRow({ d, slug }: { d: Deployment; slug: string }) {
 					· {refName(d.ref)} {shortSha(d.sha)} · {relTime(d.created_at)}
 				</span>
 			</span>
+			{lineage && (
+				<span className="rounded-full border border-[var(--line2)] px-2 py-0.5 text-[11px] text-[var(--dim)]">
+					{lineage}
+				</span>
+			)}
+			{d.health_status && (
+				<span
+					className="text-[11px]"
+					style={{ color: healthColor }}
+					title={d.health_detail || d.health_url || undefined}
+				>
+					health:{d.health_status}
+				</span>
+			)}
 			<Link to={`/runs/${d.run_id}`} className="lnk font-mono text-xs">
 				#{d.run_number}
 			</Link>
@@ -431,7 +553,8 @@ function DeploymentRow({ d, slug }: { d: Deployment; slug: string }) {
 						<Button
 							size="sm"
 							variant="primary"
-							disabled={act.isPending}
+							disabled={act.isPending || !canAct}
+							title={!canWrite ? WRITE_ONLY_TITLE : "Approve deployment"}
 							onClick={() => act.mutate("approve")}
 						>
 							Approve
@@ -440,7 +563,8 @@ function DeploymentRow({ d, slug }: { d: Deployment; slug: string }) {
 					<Button
 						size="sm"
 						variant="danger"
-						disabled={act.isPending}
+						disabled={act.isPending || !canAct}
+						title={!canWrite ? WRITE_ONLY_TITLE : "Reject deployment"}
 						onClick={() => act.mutate("reject")}
 					>
 						Reject
@@ -448,7 +572,46 @@ function DeploymentRow({ d, slug }: { d: Deployment; slug: string }) {
 				</>
 			)}
 			{waiting && !allowed && <span className="text-xs text-[var(--faint)]">reviewers only</span>}
-			{act.error && <span className="text-xs text-[var(--err)]">{act.error.message}</span>}
+			{canRollback && (
+				<Button
+					size="sm"
+					variant="ghost"
+					disabled={rollback.isPending || !canWrite}
+					title={!canWrite ? WRITE_ONLY_TITLE : "Roll back to the last successful deployment"}
+					onClick={() => rollback.mutate()}
+				>
+					Rollback
+				</Button>
+			)}
+			{canPromote && (
+				<span className="flex flex-wrap items-center gap-1.5">
+					<select
+						className="h-7 rounded-lg border border-[var(--ctl)] bg-transparent px-1.5 text-xs"
+						value={targetEnv}
+						disabled={!canWrite || promote.isPending}
+						title={!canWrite ? WRITE_ONLY_TITLE : undefined}
+						aria-label={`Promote ${d.environment_name} deployment to`}
+						onChange={(e) => setTargetEnv(e.target.value)}
+					>
+						<option value="">promote to...</option>
+						{otherEnvs.map((e) => (
+							<option key={e.id} value={e.name}>
+								{e.name}
+							</option>
+						))}
+					</select>
+					<Button
+						size="sm"
+						variant="ghost"
+						disabled={!targetEnv || promote.isPending || !canWrite}
+						title={!canWrite ? WRITE_ONLY_TITLE : "Promote deployment to target environment"}
+						onClick={() => targetEnv && promote.mutate(targetEnv)}
+					>
+						Promote
+					</Button>
+				</span>
+			)}
+			{err && <span className="basis-full text-xs text-[var(--err)]">{err.message}</span>}
 		</Row>
 	);
 }

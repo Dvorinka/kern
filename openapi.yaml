@@ -32,6 +32,7 @@ tags:
   - name: notifications
   - name: webhooks
   - name: deployments
+  - name: releases
   - name: instance
   - name: runner-protocol
 paths:
@@ -39,9 +40,14 @@ paths:
     get:
       tags: [meta]
       security: []
-      summary: Instance metadata (version, env, source_max_bytes)
+      summary: Instance metadata (version, env, source_max_bytes, SSO status)
       responses:
-        "200": { description: Metadata object }
+        "200":
+          description: Instance metadata
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MetaResponse"
   /healthz:
     get:
       tags: [meta]
@@ -57,6 +63,67 @@ paths:
       responses:
         "200": { description: Ready }
         "503": { description: Not ready }
+  /.well-known/openid-configuration:
+    get:
+      tags: [runner-protocol]
+      servers: [{ url: / }]
+      security: []
+      summary: Job OIDC issuer discovery document (404 when unconfigured)
+      responses:
+        "200":
+          description: OpenID Connect discovery document
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [issuer, jwks_uri, id_token_signing_alg_values_supported]
+                properties:
+                  issuer: { type: string, format: uri }
+                  jwks_uri: { type: string, format: uri }
+                  subject_types_supported:
+                    type: array
+                    items: { type: string }
+                  id_token_signing_alg_values_supported:
+                    type: array
+                    items: { type: string }
+                  response_types_supported:
+                    type: array
+                    items: { type: string }
+                  claims_supported:
+                    type: array
+                    items: { type: string }
+        "404": { $ref: "#/components/responses/Error" }
+  /.well-known/jwks.json:
+    get:
+      tags: [runner-protocol]
+      servers: [{ url: / }]
+      security: []
+      summary: Job OIDC issuer JSON Web Key Set (404 when unconfigured)
+      responses:
+        "200":
+          description: Public signing key set (RS256 or ES256)
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [keys]
+                properties:
+                  keys:
+                    type: array
+                    items:
+                      type: object
+                      required: [kty, use, alg, kid]
+                      properties:
+                        kty: { type: string }
+                        use: { type: string }
+                        alg: { type: string }
+                        kid: { type: string }
+                        n: { type: string }
+                        e: { type: string }
+                        crv: { type: string }
+                        x: { type: string }
+                        y: { type: string }
+        "404": { $ref: "#/components/responses/Error" }
 
   /auth/login:
     post:
@@ -85,6 +152,42 @@ paths:
                   expires_at: { type: string, format: date-time }
         "401": { $ref: "#/components/responses/Error" }
         "429": { $ref: "#/components/responses/Error" }
+  /auth/oidc/login:
+    get:
+      tags: [auth]
+      security: []
+      summary: Start generic OIDC SSO login (302 to IdP; 404 when disabled)
+      parameters:
+        - { name: next, in: query, required: false, schema: { type: string } }
+      responses:
+        "302":
+          description: Redirect to the provider authorization endpoint with PKCE S256, state, and nonce; sets the HttpOnly kern_oidc_state cookie
+          headers:
+            Location: { schema: { type: string } }
+            Set-Cookie: { schema: { type: string } }
+        "404": { $ref: "#/components/responses/Error" }
+        "502": { $ref: "#/components/responses/Error" }
+  /auth/oidc/callback:
+    get:
+      tags: [auth]
+      security: []
+      summary: Complete generic OIDC SSO login; sets kern_session cookie and redirects to the safe next path
+      parameters:
+        - { name: state, in: query, required: true, schema: { type: string } }
+        - { name: code, in: query, required: false, schema: { type: string } }
+        - { name: error, in: query, required: false, schema: { type: string } }
+      responses:
+        "302":
+          description: Login complete; redirects to the safe next path with kern_session set
+          headers:
+            Location: { schema: { type: string } }
+            Set-Cookie: { schema: { type: string } }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "502": { $ref: "#/components/responses/Error" }
   /auth/token:
     post:
       tags: [auth]
@@ -155,7 +258,12 @@ paths:
       parameters:
         - { name: code, in: query, required: true, schema: { type: string } }
       responses:
-        "200": { description: Pending request metadata }
+        "200":
+          description: Pending CLI request
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CliLookupResponse"
         "404": { $ref: "#/components/responses/Error" }
   /auth/cli/approve:
     post:
@@ -174,7 +282,12 @@ paths:
                 name: { type: string }
                 days: { type: integer }
       responses:
-        "200": { description: Request resolved }
+        "200":
+          description: Request resolved
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CliApproveResponse"
         "403": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
   /auth/logout:
@@ -189,17 +302,11 @@ paths:
       summary: Current user and preferences
       responses:
         "200":
-          description: Current user
+          description: Current user and preferences
           content:
             application/json:
               schema:
-                type: object
-                properties:
-                  user: { $ref: "#/components/schemas/User" }
-                  prefs:
-                    type: object
-                    additionalProperties: true
-                    description: "Per-user UI preferences (e.g. `theme`: `paper`|`ink`)"
+                $ref: "#/components/schemas/AuthMeResponse"
         "401": { $ref: "#/components/responses/Error" }
   /auth/me/prefs:
     put:
@@ -225,19 +332,78 @@ paths:
                   prefs: { type: object, additionalProperties: true }
         "400": { $ref: "#/components/responses/Error" }
         "401": { $ref: "#/components/responses/Error" }
+  /auth/switch-org:
+    post:
+      tags: [auth]
+      summary: Switch the browser session's active organization (membership checked)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                org_id: { type: string, format: uuid }
+                slug: { type: string }
+      responses:
+        "200":
+          description: Switched active organization
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SwitchOrgResponse"
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+  /orgs:
+    get:
+      tags: [auth]
+      summary: List organizations the caller belongs to (active flagged)
+      responses:
+        "200":
+          description: Caller's organization memberships
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OrgsResponse"
+        "401": { $ref: "#/components/responses/Error" }
+    post:
+      tags: [auth]
+      summary: Create an organization owned by the caller (owners; KERN_ALLOW_ORG_CREATE)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name]
+              properties:
+                name: { type: string, maxLength: 128 }
+                slug: { type: string, description: Optional lowercase slug derived from name when omitted }
+      responses:
+        "201":
+          description: Created organization
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [org]
+                properties:
+                  org: { $ref: "#/components/schemas/UserOrg" }
+        "400": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
   /auth/tokens:
     get:
       tags: [auth]
       summary: List API tokens
       responses:
         "200":
-          description: Tokens
+          description: API tokens
           content:
             application/json:
               schema:
-                type: object
-                properties:
-                  tokens: { type: array, items: { $ref: "#/components/schemas/APIToken" } }
+                $ref: "#/components/schemas/TokensResponse"
     post:
       tags: [auth]
       summary: Mint an API token (plaintext returned once)
@@ -265,13 +431,13 @@ paths:
                   minimum: 0
                   maximum: 128
                   description: In-progress job cap for runs this token dispatches. 0 or omitted means uncapped. A capped token cannot mint a higher or unlimited cap.
+      responses:
+        "201":
+          description: Token minted
           content:
             application/json:
               schema:
-                type: object
-                properties:
-                  token: { type: string }
-                  record: { $ref: "#/components/schemas/APIToken" }
+                $ref: "#/components/schemas/TokenMintResponse"
   /auth/tokens/{id}:
     delete:
       tags: [auth]
@@ -322,19 +488,49 @@ paths:
       tags: [meta]
       summary: Dashboard counters and health summary
       responses:
-        "200": { description: Overview object }
+        "200":
+          description: Overview aggregates
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OverviewResponse"
   /usage:
     get:
       tags: [usage]
       summary: Usage/cost estimate vs GitHub-hosted runners
+      parameters:
+        - { name: days, in: query, schema: { type: integer } }
       responses:
-        "200": { description: Usage object }
+        "200":
+          description: Usage report
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/UsageResponse"
   /notifications:
     get:
       tags: [notifications]
-      summary: Recent outbound notification deliveries
+      summary: Attention feed (approvals, remediations, failed runs, offline runners)
       responses:
-        "200": { description: Delivery list }
+        "200":
+          description: Notifications
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/NotificationsResponse"
+  /notifications/deliveries:
+    get:
+      tags: [notifications]
+      summary: Outbound notification delivery log (target URLs masked)
+      parameters:
+        - { name: limit, in: query, schema: { type: integer } }
+      responses:
+        "200":
+          description: Notification deliveries
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/NotificationDeliveriesResponse"
   /metrics:
     get:
       tags: [meta]
@@ -345,33 +541,66 @@ paths:
           content:
             text/plain:
               schema: { type: string }
+  /events/stream:
+    get:
+      tags: [meta]
+      summary: Server-sent events stream for org agent events (ci.failure.actionable)
+      responses:
+        "200":
+          description: text/event-stream
+          content:
+            text/event-stream:
+              schema: { type: string }
   /instance/update:
     get:
       tags: [instance]
       summary: Update check against the release repo
+      parameters:
+        - { name: refresh, in: query, schema: { type: string } }
       responses:
-        "200": { description: Update info }
+        "200":
+          description: Update check
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/UpdateInfo"
   /instance/map:
     get:
       tags: [instance]
       summary: Fleet/runner geography for the world map
       responses:
-        "200": { description: Map data }
+        "200":
+          description: Fleet map
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FleetMapResponse"
   /instance/geo:
     patch:
       tags: [instance]
-      summary: Set the control plane's own geo override
+      summary: Set the control plane's own geo override (admin)
       requestBody:
         content:
           application/json:
             schema:
               type: object
               properties:
+                auto: { type: boolean }
                 lat: { type: number }
-                lon: { type: number }
-                label: { type: string }
+                lng: { type: number }
+                city: { type: string }
+                country: { type: string }
       responses:
-        "200": { description: Updated }
+        "200":
+          description: Updated
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, source]
+                properties:
+                  ok: { type: boolean }
+                  source: { type: string }
 
   /projects:
     get:
@@ -389,12 +618,7 @@ paths:
           content:
             application/json:
               schema:
-                type: object
-                properties:
-                  projects: { type: array, items: { $ref: "#/components/schemas/Project" } }
-                  summaries:
-                    type: object
-                    additionalProperties: true
+                $ref: "#/components/schemas/ProjectsResponse"
     post:
       tags: [projects]
       summary: Create a project (admin)
@@ -404,7 +628,12 @@ paths:
           application/json:
             schema: { $ref: "#/components/schemas/ProjectCreate" }
       responses:
-        "201": { description: Created }
+        "201":
+          description: Project created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProjectResponse"
         "403": { $ref: "#/components/responses/Error" }
   /projects/{project}:
     get:
@@ -412,7 +641,12 @@ paths:
       summary: Project detail
       parameters: [{ $ref: "#/components/parameters/Project" }]
       responses:
-        "200": { description: Project }
+        "200":
+          description: Project with workflows
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProjectDetailResponse"
         "404": { $ref: "#/components/responses/Error" }
   /projects/{project}/sync:
     post:
@@ -420,7 +654,12 @@ paths:
       summary: Sync workflows from the repo (write)
       parameters: [{ $ref: "#/components/parameters/Project" }]
       responses:
-        "200": { description: Sync result }
+        "200":
+          description: Synced workflows
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SyncResponse"
   /projects/{project}/source:
     put:
       tags: [projects]
@@ -454,15 +693,11 @@ paths:
       parameters: [{ $ref: "#/components/parameters/Project" }]
       responses:
         "200":
-          description: Icon candidates
+          description: Project icons
           content:
             application/json:
               schema:
-                type: object
-                properties:
-                  icons: { type: array, items: { type: string } }
-                  icon_path: { type: string }
-                  source: { type: string, enum: [local, github] }
+                $ref: "#/components/schemas/ProjectIconsResponse"
   /projects/{project}/workflows:
     get:
       tags: [projects]
@@ -474,9 +709,7 @@ paths:
           content:
             application/json:
               schema:
-                type: object
-                properties:
-                  workflows: { type: array, items: { $ref: "#/components/schemas/Workflow" } }
+                $ref: "#/components/schemas/WorkflowsResponse"
   /projects/{project}/workflows/{workflowID}/readiness:
     get:
       tags: [projects]
@@ -538,14 +771,24 @@ paths:
             schema:
               type: object
               properties:
+                event: { type: string }
                 ref: { type: string }
                 inputs: { type: object, additionalProperties: true }
                 each_runner: { type: boolean, description: "Fan out every job onto each eligible online runner" }
                 runners: { type: array, items: { type: string }, description: "Fan out onto specific named runners" }
                 split: { type: integer, minimum: 2, maximum: 64, description: "Runtime shard override for jobs without declared split" }
                 split_auto: { type: boolean, description: "Dynamically size shards to available fleet slots" }
+                health_url: { type: string, description: "Optional post-deploy health-check URL for environment deployments created by this run" }
+                health_timeout_seconds: { type: integer, minimum: 1, maximum: 120 }
+                health_expected_status: { type: integer, minimum: 100, maximum: 599 }
       responses:
-        "201": { description: Run created }
+        "201":
+          description: Run created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RunResponse"
+        "429": { $ref: "#/components/responses/Error" }
   /projects/{project}/runs:
     post:
       tags: [runs]
@@ -575,9 +818,18 @@ paths:
                 trust_level: { type: string }
                 bundle_ref: { type: string }
                 inputs: { type: object, additionalProperties: true }
+                health_url: { type: string, description: "Optional post-deploy health-check URL for environment deployments created by this run" }
+                health_timeout_seconds: { type: integer, minimum: 1, maximum: 120 }
+                health_expected_status: { type: integer, minimum: 100, maximum: 599 }
       responses:
-        "201": { description: Run created }
+        "201":
+          description: Run created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RunResponse"
         "422": { description: Workflow file missing or does not compile }
+        "429": { $ref: "#/components/responses/Error" }
   /projects/{project}/workflows/{workflowID}:
     patch:
       tags: [projects]
@@ -595,20 +847,23 @@ paths:
                 disabled: { type: boolean }
       responses:
         "200":
-          description: Updated workflow
+          description: Workflow updated
           content:
             application/json:
               schema:
-                type: object
-                properties:
-                  workflow: { $ref: "#/components/schemas/Workflow" }
+                $ref: "#/components/schemas/WorkflowResponse"
   /projects/{project}/environments:
     get:
       tags: [environments]
       summary: List project environments
       parameters: [{ $ref: "#/components/parameters/Project" }]
       responses:
-        "200": { description: Environments }
+        "200":
+          description: Environments
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EnvironmentsResponse"
   /projects/{project}/environments/{name}:
     put:
       tags: [environments]
@@ -616,8 +871,26 @@ paths:
       parameters:
         - { $ref: "#/components/parameters/Project" }
         - { name: name, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                protected: { type: boolean }
+                required_approvals: { type: integer, minimum: 0, maximum: 6 }
+                reviewer_emails: { type: array, items: { type: string } }
+                wait_minutes: { type: integer, minimum: 0, maximum: 43200 }
+                branch_policy: { type: string, enum: [all, selected] }
+                branch_patterns: { type: array, items: { type: string } }
       responses:
-        "200": { description: Saved }
+        "200":
+          description: Environment saved
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EnvironmentResponse"
     delete:
       tags: [environments]
       summary: Delete an environment (admin)
@@ -626,13 +899,46 @@ paths:
         - { name: name, in: path, required: true, schema: { type: string } }
       responses:
         "204": { description: Deleted }
+  /projects/{project}/environments/{name}/promote:
+    post:
+      tags: [deployments]
+      summary: Promote a deployment into this environment (write)
+      parameters:
+        - { $ref: "#/components/parameters/Project" }
+        - { name: name, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [from_env]
+              properties:
+                from_env: { type: string }
+                sha: { type: string }
+                run_id: { type: string, format: uuid }
+                health_url: { type: string }
+                health_timeout_seconds: { type: integer, minimum: 1, maximum: 120 }
+                health_expected_status: { type: integer, minimum: 100, maximum: 599 }
+      responses:
+        "201":
+          description: Promotion run dispatched
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DeploymentPromoteResponse"
   /projects/{project}/settings:
     get:
       tags: [settings]
       summary: Project settings (fork_gate, pr_trust, notify_url, artifact_quota_mb, …)
       parameters: [{ $ref: "#/components/parameters/Project" }]
       responses:
-        "200": { description: Settings }
+        "200":
+          description: Project settings
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProjectSettingsResponse"
     put:
       tags: [settings]
       summary: Update project settings (admin)
@@ -643,7 +949,12 @@ paths:
           application/json:
             schema: { $ref: "#/components/schemas/ProjectSettingsWrite" }
       responses:
-        "200": { description: Updated }
+        "200":
+          description: Stored settings
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WriteMapResponse"
         "400": { $ref: "#/components/responses/Error" }
 
   /runs:
@@ -656,15 +967,19 @@ paths:
         - { name: conclusion, in: query, schema: { type: string } }
         - { name: classification, in: query, schema: { type: string } }
         - { name: limit, in: query, schema: { type: integer } }
+        - { name: offset, in: query, schema: { type: integer } }
+        - { name: day, in: query, schema: { type: string } }
+        - { name: include_cleared, in: query, schema: { type: string } }
+        - { name: ref, in: query, schema: { type: string } }
+        - { name: pr, in: query, schema: { type: string } }
+        - { name: workflow, in: query, schema: { type: string } }
       responses:
         "200":
-          description: Runs
+          description: Runs page
           content:
             application/json:
               schema:
-                type: object
-                properties:
-                  runs: { type: array, items: { $ref: "#/components/schemas/Run" } }
+                $ref: "#/components/schemas/RunsResponse"
   /runs/jobs:
     get:
       tags: [runs]
@@ -672,7 +987,12 @@ paths:
       parameters:
         - { name: ids, in: query, required: true, schema: { type: string, description: "comma-separated run ids" } }
       responses:
-        "200": { description: Jobs grouped by run }
+        "200":
+          description: Jobs grouped by run
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RunsJobsResponse"
   /runs/{id}/stream:
     get:
       tags: [runs]
@@ -690,7 +1010,12 @@ paths:
         - { name: id, in: path, required: true, schema: { type: string } }
         - { name: tail, in: query, schema: { type: integer, description: "per-step log tail bytes (bounded)" } }
       responses:
-        "200": { description: Diagnosis bundle }
+        "200":
+          description: Run diagnosis
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DiagnoseResponse"
   /geo/reverse:
     get:
       tags: [instance]
@@ -699,14 +1024,24 @@ paths:
         - { name: lat, in: query, required: true, schema: { type: number } }
         - { name: lon, in: query, required: true, schema: { type: number } }
       responses:
-        "200": { description: Place label }
+        "200":
+          description: Place label
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GeoReverseResponse"
   /runs/{id}:
     get:
       tags: [runs]
       summary: Run detail with jobs and steps
       parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
       responses:
-        "200": { description: Run detail }
+        "200":
+          description: Run detail
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RunDetail"
         "404": { $ref: "#/components/responses/Error" }
   /runs/{id}/cancel:
     post:
@@ -714,28 +1049,65 @@ paths:
       summary: Cancel a run (write)
       parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
       responses:
-        "200": { description: Cancelled }
+        "200":
+          description: Run cancelled
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RunResponse"
   /runs/{id}/approve:
     post:
       tags: [runs]
       summary: Approve a gated/fork-held run (admin)
       parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
       responses:
-        "200": { description: Approved }
+        "200":
+          description: Run approved
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RunResponse"
   /runs/{id}/rerun:
     post:
       tags: [runs]
       summary: Re-run a workflow (write)
       parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                failed: { type: boolean }
+                jobs: { type: array, items: { type: string } }
       responses:
-        "201": { description: New run created }
+        "200":
+          description: Failed jobs requeued in place
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RerunResponse"
+        "201":
+          description: Run rerun
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RunResponse"
   /steps/{stepID}/logs:
     get:
       tags: [runs]
       summary: Full step log text
-      parameters: [{ name: stepID, in: path, required: true, schema: { type: string, format: uuid } }]
+      parameters:
+        - { name: stepID, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: offset, in: query, schema: { type: integer } }
+        - { name: limit, in: query, schema: { type: integer } }
       responses:
-        "200": { description: Log text }
+        "200":
+          description: Log text
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StepLogsResponse"
   /steps/{stepID}/logs/stream:
     get:
       tags: [runs]
@@ -749,7 +1121,12 @@ paths:
       summary: Step summary markdown
       parameters: [{ name: stepID, in: path, required: true, schema: { type: string, format: uuid } }]
       responses:
-        "200": { description: Summary markdown }
+        "200":
+          description: Summary markdown
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TextResponse"
   /public/runs/{id}:
     get:
       tags: [runs]
@@ -757,7 +1134,12 @@ paths:
       summary: Public run page data (only when public_ci=on)
       parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
       responses:
-        "200": { description: Public run view }
+        "200":
+          description: Public run
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PublicRunResponse"
         "404": { $ref: "#/components/responses/Error" }
 
   /projects/{project}/invites:
@@ -766,7 +1148,12 @@ paths:
       summary: List contributor invites for a project
       parameters: [{ name: project, in: path, required: true, schema: { type: string } }]
       responses:
-        "200": { description: "{invites: [...]} with state pending|claimed|revoked|expired" }
+        "200":
+          description: Contributor invites with computed state
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/InvitesResponse"
     post:
       tags: [invites]
       summary: Invite one GitHub account to a project or one pull request
@@ -791,7 +1178,12 @@ paths:
                 invite_ttl: { type: string, description: "Go duration, default 168h, max 720h" }
                 max_concurrent_jobs: { type: integer, minimum: 1, maximum: 8, default: 1 }
       responses:
-        "201": { description: "{invite, url, accept_command, device_flow}" }
+        "201":
+          description: Invite created with its one-time secret link
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/InviteCreateResponse"
         "400": { $ref: "#/components/responses/Error" }
         "403": { $ref: "#/components/responses/Error" }
   /projects/{project}/invites/{id}:
@@ -802,7 +1194,12 @@ paths:
         - { name: project, in: path, required: true, schema: { type: string } }
         - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
       responses:
-        "200": { description: Revoked }
+        "200":
+          description: Revoked
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/InviteRevokedResponse"
         "404": { $ref: "#/components/responses/Error" }
   /invites/{id}/start:
     post:
@@ -852,27 +1249,62 @@ paths:
           content:
             application/json:
               schema:
-                type: object
-                properties:
-                  runners: { type: array, items: { $ref: "#/components/schemas/Runner" } }
+                $ref: "#/components/schemas/RunnersResponse"
     post:
       tags: [runners]
       summary: Mint a JIT ephemeral runner registration (admin)
       responses:
-        "201": { description: JIT runner created }
+        "201":
+          description: JIT runner created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/JITRunnerResponse"
   /enroll-tokens:
     post:
       tags: [runners]
       summary: Mint a runner enrollment token (admin)
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                name: { type: string }
+                ttl_minutes: { type: integer }
+                config:
+                  type: object
+                  properties:
+                    auto_update: { type: boolean }
+                    env: { type: object, additionalProperties: { type: string } }
       responses:
-        "201": { description: Token }
+        "201":
+          description: Enrollment token created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EnrollTokenResponse"
   /runners/{id}/drain:
     post:
       tags: [runners]
       summary: Drain a runner — stop new claims (admin)
       parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [draining]
+              properties:
+                draining: { type: boolean }
       responses:
-        "200": { description: Draining }
+        "200":
+          description: Runner drain state
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DrainResponse"
   /runners/{id}/geo:
     patch:
       tags: [runners]
@@ -884,11 +1316,22 @@ paths:
             schema:
               type: object
               properties:
+                auto: { type: boolean }
                 lat: { type: number }
-                lon: { type: number }
-                label: { type: string }
+                lng: { type: number }
+                city: { type: string }
+                country: { type: string }
       responses:
-        "200": { description: Updated }
+        "200":
+          description: Runner geo updated
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, geo_source]
+                properties:
+                  ok: { type: boolean }
+                  geo_source: { type: string }
   /runners/{id}:
     patch:
       tags: [runners]
@@ -899,13 +1342,22 @@ paths:
           application/json:
             schema:
               type: object
-              required: [icon]
               properties:
                 icon:
                   type: string
                   description: Emoji or image URL/path; empty restores the default marker
+                wake_on_demand: { type: boolean }
+                env:
+                  type: object
+                  additionalProperties: { type: string }
+                  description: Replaces runner env overrides; empty object clears
       responses:
-        "200": { description: Updated }
+        "200":
+          description: Runner updated
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RunnerPatchResponse"
     delete:
       tags: [runners]
       summary: Delete a runner (admin)
@@ -922,13 +1374,11 @@ paths:
         - { name: environment, in: query, schema: { type: string } }
       responses:
         "200":
-          description: Secret summaries
+          description: Secrets
           content:
             application/json:
               schema:
-                type: object
-                properties:
-                  secrets: { type: array, items: { $ref: "#/components/schemas/SecretSummary" } }
+                $ref: "#/components/schemas/SecretsResponse"
   /secrets/{name}:
     put:
       tags: [secrets]
@@ -947,7 +1397,7 @@ paths:
               properties:
                 value: { type: string }
       responses:
-        "200": { description: Stored }
+        "204": { description: Stored }
     delete:
       tags: [secrets]
       summary: Delete a secret (admin)
@@ -983,10 +1433,7 @@ paths:
           content:
             application/json:
               schema:
-                type: object
-                properties:
-                  preview: { $ref: "#/components/schemas/Preview" }
-                  url: { type: string, description: Shared capability URL; shown once }
+                $ref: "#/components/schemas/PreviewCreatedResponse"
         "400": { $ref: "#/components/responses/Error" }
         "403": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
@@ -997,13 +1444,11 @@ paths:
       parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
       responses:
         "200":
-          description: Job previews, newest first. Token hashes and runner/org internals are never returned.
+          description: Job previews
           content:
             application/json:
               schema:
-                type: object
-                properties:
-                  previews: { type: array, items: { $ref: "#/components/schemas/Preview" } }
+                $ref: "#/components/schemas/PreviewsResponse"
         "404": { $ref: "#/components/responses/Error" }
   /previews/{id}:
     delete:
@@ -1011,7 +1456,12 @@ paths:
       summary: Revoke a live preview URL
       parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
       responses:
-        "200": { description: Preview revoked }
+        "200":
+          description: Preview revoked
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ActionOK"
         "404": { $ref: "#/components/responses/Error" }
 
   /artifacts:
@@ -1027,9 +1477,7 @@ paths:
           content:
             application/json:
               schema:
-                type: object
-                properties:
-                  artifacts: { type: array, items: { $ref: "#/components/schemas/Artifact" } }
+                $ref: "#/components/schemas/ArtifactsResponse"
   /artifacts/{id}/download:
     get:
       tags: [artifacts]
@@ -1045,13 +1493,61 @@ paths:
       parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
       responses:
         "204": { description: Deleted }
+  /artifacts/{id}/provenance:
+    get:
+      tags: [artifacts]
+      summary: Get the in-toto/SLSA-style metadata provenance attestation for an artifact
+      parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+      responses:
+        "200":
+          description: Unsigned metadata provenance attestation (not Sigstore/cosign signed)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ArtifactProvenance"
+        "404": { $ref: "#/components/responses/Error" }
+
+  /releases:
+    get:
+      tags: [releases]
+      summary: List releases recorded from GitHub release webhooks (optionally ?project=)
+      parameters:
+        - { name: project, in: query, schema: { type: string } }
+        - { name: limit, in: query, schema: { type: integer } }
+      responses:
+        "200":
+          description: Releases ledger
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ReleasesResponse"
+  /projects/{project}/releases:
+    get:
+      tags: [releases]
+      summary: List releases recorded for one project
+      parameters:
+        - { name: project, in: path, required: true, schema: { type: string } }
+        - { name: limit, in: query, schema: { type: integer } }
+      responses:
+        "200":
+          description: Project releases ledger
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ReleasesResponse"
+        "404": { $ref: "#/components/responses/Error" }
 
   /cache:
     get:
       tags: [cache]
       summary: List cache entries
       responses:
-        "200": { description: Cache entries }
+        "200":
+          description: Cache entries
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CacheResponse"
   /cache/{id}:
     delete:
       tags: [cache]
@@ -1064,15 +1560,29 @@ paths:
     get:
       tags: [webhooks]
       summary: List inbound webhook deliveries
+      parameters:
+        - { name: status, in: query, schema: { type: string } }
+        - { name: event, in: query, schema: { type: string } }
+        - { name: limit, in: query, schema: { type: integer } }
       responses:
-        "200": { description: Deliveries }
+        "200":
+          description: Webhook deliveries
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WebhookDeliveriesResponse"
   /webhooks/deliveries/{id}:
     get:
       tags: [webhooks]
       summary: Webhook delivery detail incl. payload
       parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
       responses:
-        "200": { description: Delivery }
+        "200":
+          description: Webhook delivery
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WebhookDeliveryResponse"
   /webhooks/github:
     post:
       tags: [webhooks]
@@ -1095,22 +1605,62 @@ paths:
     get:
       tags: [deployments]
       summary: List deployment-gated jobs
+      parameters:
+        - { name: project, in: query, schema: { type: string } }
+        - { name: limit, in: query, schema: { type: integer } }
       responses:
-        "200": { description: Deployments }
+        "200":
+          description: Deployments
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DeploymentsResponse"
+  /deployments/{id}/rollback:
+    post:
+      tags: [deployments]
+      summary: Roll back to the last successful deployment (write)
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                health_url: { type: string }
+                health_timeout_seconds: { type: integer, minimum: 1, maximum: 120 }
+                health_expected_status: { type: integer, minimum: 100, maximum: 599 }
+      responses:
+        "201":
+          description: Rollback run dispatched
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DeploymentRollbackResponse"
   /jobs/{id}/approve:
     post:
       tags: [deployments]
       summary: Approve a deployment gate (write)
       parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
       responses:
-        "200": { description: Approved }
+        "200":
+          description: Deployment approved
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DeploymentApprovalResponse"
   /jobs/{id}/reject:
     post:
       tags: [deployments]
       summary: Reject a deployment gate (write)
       parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
       responses:
-        "200": { description: Rejected }
+        "200":
+          description: Deployment rejected
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DeploymentResponse"
   /jobs/{id}/remediate:
     post:
       tags: [runs]
@@ -1125,15 +1675,33 @@ paths:
               required: [step]
               properties: { step: { type: integer } }
       responses:
-        "200": { description: Approved }
+        "200":
+          description: Remediation approved
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RemediateResponse"
   /jobs/{id}/remediate-dismiss:
     post:
       tags: [runs]
       summary: Dismiss a remediation proposal
       parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [step]
+              properties:
+                step: { type: integer }
       responses:
-        "200": { description: Dismissed }
-
+        "200":
+          description: Remediation dismissed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ActionOK"
   /members:
     get:
       tags: [members]
@@ -1144,9 +1712,7 @@ paths:
           content:
             application/json:
               schema:
-                type: object
-                properties:
-                  members: { type: array, items: { $ref: "#/components/schemas/Member" } }
+                $ref: "#/components/schemas/MembersResponse"
     post:
       tags: [members]
       summary: Create a member (admin)
@@ -1159,10 +1725,16 @@ paths:
               required: [email, password, role]
               properties:
                 email: { type: string, format: email }
+                name: { type: string }
                 password: { type: string }
                 role: { type: string, enum: [owner, admin, member] }
       responses:
-        "201": { description: Created }
+        "201":
+          description: Member created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MemberCreateResponse"
   /members/{id}:
     patch:
       tags: [members]
@@ -1177,7 +1749,7 @@ paths:
               properties:
                 role: { type: string, enum: [owner, admin, member] }
       responses:
-        "200": { description: Updated }
+        "204": { description: Updated }
     delete:
       tags: [members]
       summary: Remove a member; revokes sessions+tokens (admin)
@@ -1190,7 +1762,12 @@ paths:
       tags: [settings]
       summary: Org settings (self_heal, public_ci, notify_*, …)
       responses:
-        "200": { description: Settings }
+        "200":
+          description: Org settings
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OrgSettingsResponse"
     put:
       tags: [settings]
       summary: Update org settings (admin)
@@ -1208,13 +1785,24 @@ paths:
                 runner_autostart: { type: string, enum: [on, off] }
                 disk_alert_pct: { type: string, description: "Free disk percent threshold (0-100); 0 disables" }
                 max_transient_retries: { type: string, description: "Auto-retry cap for transient failures (0-10)" }
+                min_runner_version: { type: string, description: "Minimum runner version for claims when a compliant peer covers the job's labels; empty disables" }
+                quarantine_dev_runners: { type: string, enum: [on, off] }
+                agent_webhook_url: { type: string, description: "Signed ci.failure.actionable webhook URL; empty disables" }
+                agent_webhook_secret: { type: string, description: "HMAC secret for agent_webhook_url; never echoed back" }
+                agent_auto_token: { type: string, enum: [on, off], description: "Auto-mint a 60m PR-scoped ci-fixer MCP token on actionable failures" }
+                auto_connect_repos: { type: string, enum: [on, off], description: "Auto-create projects for repositories delivered by GitHub App installation webhooks" }
                 notify_url: { type: string }
                 notify_secret: { type: string }
                 notify_events: { type: string, description: "CSV of success,failure,cancelled,skipped; empty = all" }
                 notify_format: { type: string, enum: [kern, slack] }
                 toolset: { type: string, description: "CSV of host command names (e.g. gh,minisign); host executors drift-check PATH and report missing_tools; empty clears" }
       responses:
-        "200": { description: Updated }
+        "200":
+          description: Stored settings
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WriteMapResponse"
         "400": { $ref: "#/components/responses/Error" }
 
   /audit:
@@ -1225,13 +1813,11 @@ paths:
         - { name: limit, in: query, schema: { type: integer, maximum: 200 } }
       responses:
         "200":
-          description: Events
+          description: Audit events
           content:
             application/json:
               schema:
-                type: object
-                properties:
-                  events: { type: array, items: { $ref: "#/components/schemas/AuditEvent" } }
+                $ref: "#/components/schemas/AuditResponse"
   /audit/export:
     get:
       tags: [audit]
@@ -1252,7 +1838,12 @@ paths:
       tags: [instance]
       summary: GitHub App manifest flow start (admin)
       responses:
-        "200": { description: Manifest redirect }
+        "200":
+          description: Manifest and target URL
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GitHubAppManifestResponse"
   /github-app/callback:
     get:
       tags: [instance]
@@ -1264,14 +1855,24 @@ paths:
       tags: [instance]
       summary: GitHub App connection status
       responses:
-        "200": { description: Status }
+        "200":
+          description: GitHub app status
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GitHubAppStatusResponse"
   /github-app/{id}:
     delete:
       tags: [instance]
       summary: Disconnect a GitHub App (admin)
       parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
       responses:
-        "204": { description: Disconnected }
+        "200":
+          description: Disconnected
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ActionOK"
   /mcp:
     post:
       tags: [instance]
@@ -1351,6 +1952,34 @@ paths:
       parameters: [{ name: jobID, in: path, required: true, schema: { type: string, format: uuid } }]
       responses:
         "200": { description: "{cancelled, previews: [{id, port}]}" }
+  /runners/jobs/{jobID}/oidc-token:
+    get:
+      tags: [runner-protocol]
+      summary: Mint a 5-minute OIDC JWT for an active job (job request token or runner token)
+      description: >-
+        Requires the job-scoped ACTIONS_ID_TOKEN_REQUEST_TOKEN (or the runner
+        token for that lease). The job must be in_progress, on a trusted,
+        protected or deployment run, and declare `permissions: {id-token: write}`.
+        Fork and pull_request runs are refused. The returned JWT is masked in
+        job logs.
+      parameters:
+        - { name: jobID, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: audience, in: query, required: true, schema: { type: string } }
+      responses:
+        "200":
+          description: Signed job OIDC token
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [value]
+                properties:
+                  value: { type: string, description: Compact JWS (RS256 or ES256) }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
   /runners/jobs/{jobID}/previews/{previewID}/tunnel:
     get:
       tags: [runner-protocol]
@@ -1458,7 +2087,7 @@ paths:
   /runners/jobs/{jobID}/artifacts/{name}:
     put:
       tags: [runner-protocol]
-      summary: Upload an artifact (tar.gz); subject to project artifact_quota_mb
+      summary: Upload an artifact (tar.gz); subject to project artifact_quota_mb and org KERN_ORG_BLOB_QUOTA_MB
       parameters:
         - { name: jobID, in: path, required: true, schema: { type: string, format: uuid } }
         - { name: name, in: path, required: true, schema: { type: string } }
@@ -1472,7 +2101,7 @@ paths:
           application/gzip: { schema: { type: string, format: binary } }
       responses:
         "201": { description: Stored }
-        "413": { description: "quota_exceeded" }
+        "413": { description: "quota_exceeded (project artifact_quota_mb) or org_blob_quota_exceeded (KERN_ORG_BLOB_QUOTA_MB)" }
     get:
       tags: [runner-protocol]
       summary: Download an artifact for actions/download-artifact
@@ -1535,64 +2164,132 @@ paths:
     get:
       tags: [runs]
       summary: Daily run counts for activity heatmap
+      parameters:
+        - { name: days, in: query, schema: { type: integer } }
+        - { name: project, in: query, schema: { type: string } }
       responses:
-        "200": { description: Daily run counts }
+        "200":
+          description: Run day counts
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DayCountsResponse"
   /runs/clear-cancelled:
     post:
       tags: [runs]
       summary: Delete cancelled runs
+      parameters:
+        - { name: project, in: query, schema: { type: string } }
       responses:
-        "200": { description: Cleared count }
+        "200":
+          description: Cleared runs
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ClearCancelledResponse"
   /jobs:
     get:
       tags: [runs]
       summary: List queued and active jobs
+      parameters:
+        - { name: status, in: query, schema: { type: string } }
+        - { name: limit, in: query, schema: { type: integer } }
       responses:
-        "200": { description: Jobs list }
+        "200":
+          description: Queued jobs
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/QueuedJobsResponse"
   /runners/{id}/auto-update:
     post:
       tags: [runners]
       summary: Toggle runner auto-update (admin)
       parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [enabled]
+              properties:
+                enabled: { type: boolean }
       responses:
-        "200": { description: Updated }
+        "200":
+          description: Runner auto-update
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AutoUpdateResponse"
   /vars:
     get:
       tags: [secrets]
       summary: List project configuration variables
       parameters:
         - { name: project, in: query, schema: { type: string } }
+        - { name: environment, in: query, schema: { type: string } }
       responses:
-        "200": { description: Variables list }
+        "200":
+          description: Project variables
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/VarsResponse"
   /vars/{name}:
     put:
       tags: [secrets]
       summary: Create or update a configuration variable (admin)
-      parameters: [{ name: name, in: path, required: true, schema: { type: string } }]
+      parameters:
+        - { name: name, in: path, required: true, schema: { type: string } }
+        - { name: project, in: query, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [value]
+              properties:
+                value: { type: string }
       responses:
-        "200": { description: Saved }
+        "204": { description: Saved }
     delete:
       tags: [secrets]
       summary: Delete a configuration variable (admin)
-      parameters: [{ name: name, in: path, required: true, schema: { type: string } }]
+      parameters:
+        - { name: name, in: path, required: true, schema: { type: string } }
+        - { name: project, in: query, schema: { type: string } }
       responses:
         "204": { description: Deleted }
   /jobs/{id}/exec:
     post:
       tags: [runs]
       summary: Queue a live-exec session on a running job (admin)
+      description: Admin role required; fork/pull_request and deployment runs are refused. Line mode is the default; tty=true allocates a PTY for full-screen programs.
       parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                command: { type: string, description: "Command to run; required unless interactive or tty is true" }
+                interactive: { type: boolean, description: "Forward stdin as an interactive shell" }
+                tty: { type: boolean, description: "Allocate a PTY inside the job container; terminal resize events are forwarded" }
       responses:
         "201": { description: Exec session created }
   /exec/{id}:
     get:
       tags: [runs]
-      summary: Poll live-exec session state and output
+      summary: Poll live-exec session state and output (admin)
+      description: Requires the admin role and admin API token scope, like exec creation, stdin, and cancel.
       parameters:
         - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
         - { name: after, in: query, schema: { type: integer, format: int64 } }
       responses:
         "200": { description: Exec state and output chunk }
+        "403": { description: Requires the admin role and admin API token scope }
     delete:
       tags: [runs]
       summary: Cancel a live-exec session (admin)
@@ -1606,6 +2303,24 @@ paths:
       parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
       responses:
         "200": { description: Ack }
+  /exec/{id}/resize:
+    post:
+      tags: [runs]
+      summary: Forward a terminal resize to a PTY live-exec session (admin)
+      parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [cols, rows]
+              properties:
+                cols: { type: integer, minimum: 1, maximum: 1000 }
+                rows: { type: integer, minimum: 1, maximum: 1000 }
+      responses:
+        "200": { description: Resized }
+        "409": { description: Exec session is finished }
   /runners/exec/{execID}/start:
     post:
       tags: [runner-protocol]
@@ -1680,6 +2395,73 @@ paths:
       parameters: [{ name: token, in: path, required: true, schema: { type: string } }]
       responses:
         "200": { description: Archive }
+  /runners/jobs/{jobID}/tests:
+    post:
+      tags: [runner-protocol]
+      summary: Ingest parsed test results for the leased job (runner token)
+      parameters: [{ name: jobID, in: path, required: true, schema: { type: string, format: uuid } }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [tests]
+              properties:
+                tests:
+                  type: array
+                  maxItems: 2000
+                  items:
+                    type: object
+                    required: [name, status]
+                    properties:
+                      name: { type: string, maxLength: 512 }
+                      status: { type: string, enum: [pass, fail, skip] }
+                      duration_ms: { type: integer, format: int64, minimum: 0 }
+                      message: { type: string }
+      responses:
+        "200":
+          description: Ingested count
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, inserted]
+                properties:
+                  ok: { type: boolean }
+                  inserted: { type: integer }
+        "400": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "413": { $ref: "#/components/responses/Error" }
+  /projects/{project}/flakes:
+    get:
+      tags: [projects]
+      summary: Flaky tests ranked by same-SHA flips and flip rate over the rolling window
+      parameters:
+        - { $ref: "#/components/parameters/Project" }
+        - { name: days, in: query, schema: { type: integer, minimum: 1, maximum: 90, default: 14 } }
+        - { name: threshold, in: query, schema: { type: number, minimum: 0.01, maximum: 1, default: 0.2 } }
+      responses:
+        "200":
+          description: Flaky tests
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FlakesResponse"
+        "404": { $ref: "#/components/responses/Error" }
+  /runs/{id}/tests:
+    get:
+      tags: [runs]
+      summary: Test results for a run with flaky markers and summary counts
+      parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
+      responses:
+        "200":
+          description: Run test results
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RunTestsResponse"
+        "404": { $ref: "#/components/responses/Error" }
 
 components:
   securitySchemes:
@@ -1717,12 +2499,51 @@ components:
             message: { type: string }
     User:
       type: object
+      required: [id, email, name, org_id, role, created_at]
       properties:
         id: { type: string, format: uuid }
         email: { type: string }
         name: { type: string }
         role: { type: string, enum: [owner, admin, member] }
         org_id: { type: string, format: uuid }
+        created_at: { type: string, format: date-time }
+    MetaResponse:
+      type: object
+      required: [name, version, env, source_max_bytes, previews, oidc_enabled, oidc_issuer, oidc_default_role, oidc_jit, allow_org_create]
+      properties:
+        name: { type: string }
+        version: { type: string }
+        env: { type: string }
+        source_max_bytes: { type: integer, format: int64 }
+        previews: { type: boolean }
+        oidc_enabled: { type: boolean }
+        oidc_issuer: { type: string }
+        oidc_default_role: { type: string }
+        oidc_jit: { type: boolean }
+        allow_org_create: { type: boolean }
+    UserOrg:
+      type: object
+      required: [id, slug, name, role, active, created_at]
+      properties:
+        id: { type: string, format: uuid }
+        slug: { type: string }
+        name: { type: string }
+        role: { type: string, enum: [owner, admin, member] }
+        active: { type: boolean }
+        created_at: { type: string, format: date-time }
+    OrgsResponse:
+      type: object
+      required: [orgs]
+      properties:
+        orgs:
+          type: array
+          items: { $ref: "#/components/schemas/UserOrg" }
+    SwitchOrgResponse:
+      type: object
+      required: [user, org]
+      properties:
+        user: { $ref: "#/components/schemas/User" }
+        org: { $ref: "#/components/schemas/UserOrg" }
     Session:
       type: object
       required: [id]
@@ -1733,9 +2554,11 @@ components:
         current: { type: boolean }
     APIToken:
       type: object
+      required: [id, name, prefix, scopes, projects, labels, max_concurrent_jobs, pull_request, github_login, last_used_at, expires_at, created_at]
       properties:
         id: { type: string, format: uuid }
         name: { type: string }
+        prefix: { type: string }
         scopes: { type: array, items: { type: string } }
         projects:
           type: array
@@ -1748,18 +2571,23 @@ components:
         max_concurrent_jobs:
           type: integer
           description: In-progress job cap for runs this token dispatches. 0 means uncapped.
-        created_at: { type: string, format: date-time }
+        pull_request: { type: integer }
+        github_login: { type: string }
         last_used_at: { type: string, format: date-time, nullable: true }
+        expires_at: { type: string, format: date-time, nullable: true }
+        created_at: { type: string, format: date-time }
     Member:
       type: object
+      required: [id, email, name, role, created_at]
       properties:
         id: { type: string, format: uuid }
-        user_id: { type: string, format: uuid }
         email: { type: string }
+        name: { type: string }
         role: { type: string, enum: [owner, admin, member] }
         created_at: { type: string, format: date-time }
     Project:
       type: object
+      required: [id, org_id, slug, name, provider, repo_full_name, repo_url, default_branch, local_path, created_at, updated_at]
       properties:
         id: { type: string, format: uuid }
         org_id: { type: string, format: uuid }
@@ -1789,6 +2617,7 @@ components:
         self_heal: { type: string, enum: [off, auto, approve, inherit] }
         fork_gate: { type: string, enum: [off, all, first-time] }
         pr_trust: { type: string, enum: [off, trusted] }
+        flaky_quarantine: { type: string, enum: [off, on], description: "Opt-in export of KERN_QUARANTINED_TESTS for trusted/CI jobs" }
         auto_concurrency: { type: string, enum: [inherit, on, off] }
         icon_path: { type: string, nullable: true }
         notify_url: { type: string, description: "http(s) URL, 'off' to disable, '' to inherit org" }
@@ -1797,8 +2626,19 @@ components:
         max_transient_retries: { type: string, description: "0-10 or 'inherit'" }
         prime_workflow: { type: string, description: "Synced workflow path to prime runners; '' disables" }
         prime_auto: { type: string, enum: [on, off] }
+        on_pr_close: { type: string, description: "Synced workflow path or name to run when a pull request closes; '' disables" }
+        agent_webhook_url: { type: string, description: "http(s) URL, 'off' to disable, '' to inherit org" }
+        agent_webhook_secret: { type: string, description: "HMAC secret for agent_webhook_url; never echoed back" }
+    Diagnostic:
+      type: object
+      properties:
+        level: { type: string }
+        code: { type: string }
+        path: { type: string }
+        message: { type: string }
     Workflow:
       type: object
+      required: [id, project_id, path, name, created_at, updated_at, disabled]
       properties:
         id: { type: string, format: uuid }
         project_id: { type: string, format: uuid }
@@ -1810,23 +2650,21 @@ components:
         diagnostics:
           type: array
           nullable: true
-          items:
-            type: object
-            properties:
-              level: { type: string }
-              code: { type: string }
-              path: { type: string }
-              message: { type: string }
+          items: { $ref: "#/components/schemas/Diagnostic" }
     Run:
       type: object
+      required: [id, project_id, workflow_id, workflow_version_id, run_number, event, ref, sha, commit_message, actor, status, conclusion, trust_level, concurrency_group, started_at, completed_at, created_at, workflow_name, workflow_path, project_slug, project_name]
       properties:
         id: { type: string, format: uuid }
         project_id: { type: string, format: uuid }
         workflow_id: { type: string, format: uuid }
+        workflow_version_id: { type: string, format: uuid }
         run_number: { type: integer }
         event: { type: string }
         ref: { type: string }
         sha: { type: string }
+        commit_message: { type: string }
+        actor: { type: string }
         status: { type: string }
         conclusion: { type: string }
         trust_level: { type: string }
@@ -1834,46 +2672,322 @@ components:
         started_at: { type: string, format: date-time, nullable: true }
         completed_at: { type: string, format: date-time, nullable: true }
         created_at: { type: string, format: date-time }
+        cleared_at: { type: string, format: date-time, nullable: true }
+        classification: { type: string, description: "Failure class of the first failed job (disk_full, network, timeout, infra, prepare, or a step diagnosis kind); empty until recorded" }
         workflow_name: { type: string }
         workflow_path: { type: string }
         project_slug: { type: string }
         project_name: { type: string }
-        classification: { type: string, description: "Failure class of the first failed job (disk_full, network, timeout, infra, prepare, or a step diagnosis kind); empty until recorded" }
-    Runner:
+        source: { type: object, additionalProperties: true }
+    Metrics:
       type: object
+      properties:
+        cpu_pct_peak: { type: number }
+        mem_bytes_peak: { type: integer, format: int64 }
+        disk_bytes_peak: { type: integer, format: int64 }
+        egress_bytes: { type: integer, format: int64 }
+    StepSpec:
+      type: object
+      properties:
+        number: { type: integer }
+        id: { type: string }
+        name: { type: string }
+        run: { type: string }
+        uses: { type: string }
+        shell: { type: string }
+        working_directory: { type: string }
+        if: { type: string }
+        env: { type: object, additionalProperties: { type: string } }
+        continue_on_error: { type: boolean }
+        timeout_seconds: { type: integer }
+    Annotation:
+      type: object
+      required: [level, message]
+      properties:
+        level: { type: string }
+        message: { type: string }
+        title: { type: string }
+        file: { type: string }
+        line: { type: integer }
+        col: { type: integer }
+        end_line: { type: integer }
+        end_col: { type: integer }
+    DiagnosisRemediation:
+      type: object
+      required: [fix]
+      properties:
+        fix: { type: array, items: { type: string } }
+        applied: { type: boolean }
+        approved: { type: boolean }
+        dismissed: { type: boolean }
+        result: { type: string }
+    Diagnosis:
+      type: object
+      required: [kind, summary, suggestion, agent_prompt, fixable]
+      properties:
+        kind: { type: string }
+        summary: { type: string }
+        suggestion: { type: string }
+        agent_prompt: { type: string }
+        fixable: { type: boolean }
+        remediation: { $ref: "#/components/schemas/DiagnosisRemediation" }
+    Step:
+      type: object
+      required: [id, job_id, number, key, name, status, conclusion, exit_code, started_at, completed_at, log_bytes, has_summary]
       properties:
         id: { type: string, format: uuid }
+        job_id: { type: string, format: uuid }
+        number: { type: integer }
+        key: { type: string }
         name: { type: string }
         status: { type: string }
-        labels: { type: array, items: { type: string } }
-        last_heartbeat_at: { type: string, format: date-time, nullable: true }
-        draining: { type: boolean }
-        active_jobs: { type: integer }
-        active_job_list: { type: array, items: { type: object, additionalProperties: true } }
-        egress_24h_bytes: { type: integer, format: int64 }
-        icon: { type: string }
-        created_at: { type: string, format: date-time }
-    SecretSummary:
+        conclusion: { type: string }
+        exit_code: { type: integer, nullable: true }
+        started_at: { type: string, format: date-time, nullable: true }
+        completed_at: { type: string, format: date-time, nullable: true }
+        spec: { $ref: "#/components/schemas/StepSpec" }
+        log_bytes: { type: integer, format: int64 }
+        has_summary: { type: boolean }
+        annotations: { type: array, items: { $ref: "#/components/schemas/Annotation" } }
+        diagnosis: { allOf: [{ $ref: "#/components/schemas/Diagnosis" }], nullable: true }
+    Job:
       type: object
-      properties:
-        name: { type: string }
-        project_id: { type: string, format: uuid, nullable: true }
-        environment_id: { type: string, format: uuid, nullable: true }
-        updated_at: { type: string, format: date-time }
-    Preview:
-      type: object
+      required: [id, run_id, job_key, key, name, status, conclusion, needs, runs_on, image, matrix, env, if_condition, timeout_seconds, continue_on_error, fail_fast, priority, attempt, runner_id, runner_name, runner_version, queued_at, started_at, completed_at, lease_expires_at, error, outputs, outputs_spec, inputs, services, permissions, environment, environment_url, metrics, classification]
       properties:
         id: { type: string, format: uuid }
         run_id: { type: string, format: uuid }
+        job_key: { type: string }
+        key: { type: string }
+        name: { type: string }
+        status: { type: string }
+        conclusion: { type: string }
+        needs: { type: array, items: { type: string } }
+        runs_on: { type: array, items: { type: string } }
+        image: { type: string }
+        matrix: { type: object, additionalProperties: true, nullable: true }
+        env: { type: object, additionalProperties: { type: string }, nullable: true }
+        if_condition: { type: string }
+        timeout_seconds: { type: integer }
+        continue_on_error: { type: boolean }
+        fail_fast: { type: boolean }
+        priority: { type: integer }
+        attempt: { type: integer }
+        runner_id: { type: string, format: uuid, nullable: true }
+        runner_name: { type: string }
+        runner_version: { type: string }
+        config_warnings: { type: array, items: { type: string } }
+        queued_at: { type: string, format: date-time }
+        started_at: { type: string, format: date-time, nullable: true }
+        completed_at: { type: string, format: date-time, nullable: true }
+        lease_expires_at: { type: string, format: date-time, nullable: true }
+        error: { type: string }
+        outputs: { type: object, additionalProperties: true, nullable: true }
+        outputs_spec: { type: object, additionalProperties: true }
+        inputs: { type: object, additionalProperties: true }
+        services: { type: array, items: { type: object, additionalProperties: true } }
+        permissions: { type: object, additionalProperties: true }
+        environment: { type: string }
+        environment_url: { type: string }
+        metrics: { allOf: [{ $ref: "#/components/schemas/Metrics" }], nullable: true }
+        classification: { type: string }
+        queue_reason: { type: string }
+        steps: { type: array, items: { $ref: "#/components/schemas/Step" } }
+    ProjectSummary:
+      type: object
+      required: [total_runs, completed_runs, success_runs, failed_runs, active_runs, workflow_count, recent_runs, main_jobs]
+      properties:
+        total_runs: { type: integer }
+        completed_runs: { type: integer }
+        success_runs: { type: integer }
+        failed_runs: { type: integer }
+        active_runs: { type: integer }
+        workflow_count: { type: integer }
+        icon_path: { type: string }
+        recent_runs: { type: array, items: { $ref: "#/components/schemas/Run" } }
+        main_run: { allOf: [{ $ref: "#/components/schemas/Run" }], nullable: true }
+        main_jobs: { type: array, items: { $ref: "#/components/schemas/Job" } }
+    ActiveJobSummary:
+      type: object
+      required: [id, run_id, job_key, key, name, project_slug, workflow_name, started_at, queued_at, status, environment]
+      properties:
+        id: { type: string, format: uuid }
+        run_id: { type: string, format: uuid }
+        job_key: { type: string }
+        key: { type: string }
+        name: { type: string }
+        project_slug: { type: string }
+        workflow_name: { type: string }
+        started_at: { type: string, format: date-time, nullable: true }
+        queued_at: { type: string, format: date-time }
+        status: { type: string }
+        environment: { type: string }
+    Runner:
+      type: object
+      required: [id, org_id, name, hostname, os, arch, cpus, memory_bytes, disk_bytes, labels, version, status, draining, auto_update, wake_on_demand, claims_paused, concurrency, ephemeral, last_heartbeat_at, cpu_percent, mem_used_bytes, disk_free_bytes, metrics_at, geo_lat, geo_lng, geo_city, geo_country, geo_source, geo_ip, geo_updated_at, executor, missing_tools, icon, env, disk_alerted, created_at, active_jobs, active_job_list, egress_24h_bytes, update_state, update_target_version, update_started_at, update_error]
+      properties:
+        id: { type: string, format: uuid }
+        org_id: { type: string, format: uuid }
+        name: { type: string }
+        hostname: { type: string }
+        os: { type: string }
+        arch: { type: string }
+        cpus: { type: integer }
+        memory_bytes: { type: integer, format: int64 }
+        disk_bytes: { type: integer, format: int64 }
+        labels: { type: array, items: { type: string } }
+        version: { type: string }
+        status: { type: string }
+        draining: { type: boolean }
+        auto_update: { type: boolean }
+        wake_on_demand: { type: boolean }
+        claims_paused: { type: string }
+        concurrency: { type: integer }
+        ephemeral: { type: boolean }
+        last_heartbeat_at: { type: string, format: date-time, nullable: true }
+        cpu_percent: { type: number, nullable: true }
+        mem_used_bytes: { type: integer, format: int64, nullable: true }
+        disk_free_bytes: { type: integer, format: int64, nullable: true }
+        metrics_at: { type: string, format: date-time, nullable: true }
+        geo_lat: { type: number, nullable: true }
+        geo_lng: { type: number, nullable: true }
+        geo_city: { type: string }
+        geo_country: { type: string }
+        geo_source: { type: string }
+        geo_ip: { type: string }
+        geo_updated_at: { type: string, format: date-time, nullable: true }
+        executor: { type: string }
+        missing_tools: { type: array, items: { type: string }, nullable: true }
+        icon: { type: string }
+        env: { type: object, additionalProperties: { type: string } }
+        disk_alerted: { type: boolean }
+        created_at: { type: string, format: date-time }
+        active_jobs: { type: integer }
+        active_job_list: { type: array, items: { $ref: "#/components/schemas/ActiveJobSummary" } }
+        egress_24h_bytes: { type: integer, format: int64 }
+        update_state: { type: string, enum: ["", pending, draining, swapping, verifying, rollback, failed] }
+        update_target_version: { type: string }
+        update_started_at: { type: string, format: date-time, nullable: true }
+        update_error: { type: string }
+    FleetMapLiveJob:
+      type: object
+      required: [runner_id, key, name]
+      properties:
+        runner_id: { type: string, format: uuid }
+        key: { type: string }
+        name: { type: string }
+    FleetMapPin:
+      type: object
+      required: [id, name, status, lat, lng, city, country, geo_source, jobs]
+      properties:
+        id: { type: string }
+        name: { type: string }
+        status: { type: string }
+        lat: { type: number, nullable: true }
+        lng: { type: number, nullable: true }
+        city: { type: string }
+        country: { type: string }
+        geo_source: { type: string }
+        jobs: { type: array, items: { $ref: "#/components/schemas/FleetMapLiveJob" } }
+    ControlGeo:
+      type: object
+      required: [lat, lng, city, country, source]
+      properties:
+        lat: { type: number }
+        lng: { type: number }
+        city: { type: string }
+        country: { type: string }
+        source: { type: string }
+    FleetMapResponse:
+      type: object
+      required: [control, runners]
+      properties:
+        control: { allOf: [{ $ref: "#/components/schemas/ControlGeo" }], nullable: true }
+        runners: { type: array, items: { $ref: "#/components/schemas/FleetMapPin" } }
+    Overview:
+      type: object
+      required: [runs_total, runs_success, runs_failure, runs_active, jobs_queued, jobs_running, runners_online, runners_total, avg_queue_seconds, avg_run_seconds, p95_queue_seconds, last_run_at]
+      properties:
+        runs_total: { type: integer, format: int64 }
+        runs_success: { type: integer, format: int64 }
+        runs_failure: { type: integer, format: int64 }
+        runs_active: { type: integer, format: int64 }
+        jobs_queued: { type: integer, format: int64 }
+        jobs_running: { type: integer, format: int64 }
+        runners_online: { type: integer, format: int64 }
+        runners_total: { type: integer, format: int64 }
+        avg_queue_seconds: { type: number }
+        avg_run_seconds: { type: number }
+        p95_queue_seconds: { type: number }
+        last_run_at: { type: string, format: date-time, nullable: true }
+    OverviewPoint:
+      type: object
+      required: [time, value]
+      properties:
+        time: { type: string, format: date-time }
+        value: { type: number }
+    OverviewResponse:
+      type: object
+      required: [overview, series, failures, cache, webhooks, unmatched_queued]
+      properties:
+        overview: { $ref: "#/components/schemas/Overview" }
+        series: { type: array, items: { $ref: "#/components/schemas/OverviewPoint" } }
+        failures: { type: array, items: { $ref: "#/components/schemas/Run" } }
+        cache:
+          type: object
+          required: [entries, bytes]
+          properties:
+            entries: { type: integer }
+            bytes: { type: integer, format: int64 }
+        webhooks:
+          type: object
+          required: [failed_24h, last_error]
+          properties:
+            failed_24h: { type: integer, format: int64 }
+            last_error: { type: string }
+        unmatched_queued: { type: integer }
+        storage:
+          type: object
+          required: [free_bytes, total_bytes, min_free_percent]
+          properties:
+            free_bytes: { type: integer, format: int64 }
+            total_bytes: { type: integer, format: int64 }
+            min_free_percent: { type: integer }
+    SecretSummary:
+      type: object
+      required: [id, name, project_id, environment_id, created_at, updated_at]
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string }
+        project_id: { type: string, format: uuid, nullable: true }
+        environment_id: { type: string, format: uuid, nullable: true }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+    ProjectVar:
+      type: object
+      required: [id, project_id, name, value, created_at, updated_at]
+      properties:
+        id: { type: string, format: uuid }
+        project_id: { type: string, format: uuid }
+        name: { type: string }
+        value: { type: string }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+    Preview:
+      type: object
+      required: [id, job_id, run_id, port, state, last_seen_at, expires_at, created_at]
+      properties:
+        id: { type: string, format: uuid }
         job_id: { type: string, format: uuid }
+        run_id: { type: string, format: uuid }
         port: { type: integer }
-        state: { type: string, enum: [pending, live, ended, revoked] }
+        state: { type: string }
         last_seen_at: { type: string, format: date-time, nullable: true }
         expires_at: { type: string, format: date-time }
         revoked_at: { type: string, format: date-time, nullable: true }
         created_at: { type: string, format: date-time }
     Artifact:
       type: object
+      required: [id, run_id, job_id, name, size_bytes, sha256, created_at, expires_at, run_number, project_slug]
       properties:
         id: { type: string, format: uuid }
         run_id: { type: string, format: uuid }
@@ -1885,8 +2999,116 @@ components:
         expires_at: { type: string, format: date-time, nullable: true }
         run_number: { type: integer }
         project_slug: { type: string }
+    Release:
+      type: object
+      required: [id, org_id, project_id, tag, name, sha, run_id, prerelease, draft, notes, published_at, created_at, updated_at, project_slug, run_number]
+      properties:
+        id: { type: string, format: uuid }
+        org_id: { type: string, format: uuid }
+        project_id: { type: string, format: uuid }
+        tag: { type: string }
+        name: { type: string }
+        sha: { type: string }
+        run_id: { type: string, format: uuid, nullable: true }
+        prerelease: { type: boolean }
+        draft: { type: boolean }
+        notes: { type: string }
+        published_at: { type: string, format: date-time, nullable: true }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+        project_slug: { type: string }
+        run_number: { type: integer }
+    ReleasesResponse:
+      type: object
+      required: [releases]
+      properties:
+        releases: { type: array, items: { $ref: "#/components/schemas/Release" } }
+    ArtifactProvenance:
+      type: object
+      required: [_type, subject, predicateType, predicate, attestation, signed]
+      properties:
+        _type: { type: string }
+        subject:
+          type: array
+          items: { $ref: "#/components/schemas/ArtifactProvenanceSubject" }
+        predicateType: { type: string }
+        predicate: { $ref: "#/components/schemas/ArtifactProvenancePredicate" }
+        attestation: { type: string, enum: [metadata] }
+        signed: { type: boolean }
+    ArtifactProvenanceSubject:
+      type: object
+      required: [name, digest]
+      properties:
+        name: { type: string }
+        digest:
+          type: object
+          required: [sha256]
+          properties:
+            sha256: { type: string }
+    ArtifactProvenancePredicate:
+      type: object
+      required: [buildDefinition, runDetails]
+      properties:
+        buildDefinition: { $ref: "#/components/schemas/ArtifactProvenanceBuildDefinition" }
+        runDetails: { $ref: "#/components/schemas/ArtifactProvenanceRunDetails" }
+    ArtifactProvenanceBuildDefinition:
+      type: object
+      required: [buildType, externalParameters, internalParameters]
+      properties:
+        buildType: { type: string }
+        externalParameters:
+          type: object
+          required: [artifact, artifact_size_bytes, artifact_created_at, repo, ref, sha, workflow_name, workflow_path, run_id, run_number, actor, event]
+          properties:
+            artifact: { type: string }
+            artifact_size_bytes: { type: integer, format: int64 }
+            artifact_created_at: { type: string, format: date-time }
+            repo: { type: string }
+            ref: { type: string }
+            sha: { type: string }
+            workflow_name: { type: string }
+            workflow_path: { type: string }
+            run_id: { type: string, format: uuid }
+            run_number: { type: integer }
+            actor: { type: string }
+            event: { type: string }
+        internalParameters: { type: object, additionalProperties: true }
+        resolvedDependencies:
+          type: array
+          items:
+            type: object
+            required: [uri, digest]
+            properties:
+              uri: { type: string }
+              digest:
+                type: object
+                required: [gitCommit]
+                properties:
+                  gitCommit: { type: string }
+    ArtifactProvenanceRunDetails:
+      type: object
+      required: [builder, metadata]
+      properties:
+        builder:
+          type: object
+          required: [id, name, runner_id, version]
+          properties:
+            id: { type: string }
+            name: { type: string }
+            runner_id: { type: string }
+            version: { type: string }
+        metadata:
+          type: object
+          required: [invocationId, run_created_at, startedOn, finishedOn, artifact_created_at]
+          properties:
+            invocationId: { type: string }
+            run_created_at: { type: string, format: date-time }
+            startedOn: { type: string, format: date-time, nullable: true }
+            finishedOn: { type: string, format: date-time, nullable: true }
+            artifact_created_at: { type: string, format: date-time }
     AuditEvent:
       type: object
+      required: [id, org_id, action, target, actor, metadata, created_at]
       properties:
         id: { type: string, format: uuid }
         org_id: { type: string, format: uuid }
@@ -1895,3 +3117,834 @@ components:
         actor: { type: string }
         metadata: { type: object, additionalProperties: true }
         created_at: { type: string, format: date-time }
+    ProjectIconsResponse:
+      type: object
+      required: [icons, icon_path, source]
+      properties:
+        icons: { type: array, items: { type: string } }
+        icon_path: { type: string }
+        source: { type: string }
+    CacheEntry:
+      type: object
+      required: [id, project_id, key, version, scope, size_bytes, created_at, last_used_at, expires_at]
+      properties:
+        id: { type: string, format: uuid }
+        project_id: { type: string, format: uuid }
+        key: { type: string }
+        version: { type: string }
+        scope: { type: string }
+        size_bytes: { type: integer, format: int64 }
+        created_at: { type: string, format: date-time }
+        last_used_at: { type: string, format: date-time }
+        expires_at: { type: string, format: date-time, nullable: true }
+    CacheStats:
+      type: object
+      required: [count, bytes, largest, projects]
+      properties:
+        count: { type: integer }
+        bytes: { type: integer, format: int64 }
+        largest: { type: integer, format: int64 }
+        projects: { type: integer }
+    CacheResponse:
+      type: object
+      required: [entries, stats]
+      properties:
+        entries: { type: array, items: { $ref: "#/components/schemas/CacheEntry" } }
+        stats: { $ref: "#/components/schemas/CacheStats" }
+    ArtifactStats:
+      type: object
+      required: [count, bytes, largest, runs]
+      properties:
+        count: { type: integer }
+        bytes: { type: integer, format: int64 }
+        largest: { type: integer, format: int64 }
+        runs: { type: integer }
+    ArtifactsResponse:
+      type: object
+      required: [artifacts, stats]
+      properties:
+        artifacts: { type: array, items: { $ref: "#/components/schemas/Artifact" } }
+        stats: { $ref: "#/components/schemas/ArtifactStats" }
+    WebhookDelivery:
+      type: object
+      required: [id, provider, delivery_id, event, status, error, received_at, processed_at]
+      properties:
+        id: { type: string, format: uuid }
+        provider: { type: string }
+        delivery_id: { type: string }
+        event: { type: string }
+        payload: { type: object, additionalProperties: true }
+        status: { type: string, enum: [received, processing, processed, ignored, failed] }
+        error: { type: string }
+        received_at: { type: string, format: date-time }
+        processed_at: { type: string, format: date-time, nullable: true }
+    WebhookDeliveriesResponse:
+      type: object
+      required: [deliveries, total, counts, events]
+      properties:
+        deliveries: { type: array, items: { $ref: "#/components/schemas/WebhookDelivery" } }
+        total: { type: integer }
+        counts: { type: object, additionalProperties: { type: integer } }
+        events: { type: object, additionalProperties: { type: integer } }
+    WebhookDeliveryResponse:
+      type: object
+      required: [delivery]
+      properties:
+        delivery: { $ref: "#/components/schemas/WebhookDelivery" }
+    GitHubAppEnv:
+      type: object
+      required: [app_id]
+      properties:
+        app_id: { type: string }
+    GitHubAppRow:
+      type: object
+      required: [id, slug, name, html_url, created_at]
+      properties:
+        id: { type: string }
+        slug: { type: string }
+        name: { type: string }
+        html_url: { type: string }
+        created_at: { type: string, format: date-time }
+    GitHubAppStatusResponse:
+      type: object
+      required: [env_app, apps]
+      properties:
+        env_app: { allOf: [{ $ref: "#/components/schemas/GitHubAppEnv" }], nullable: true }
+        apps: { type: array, items: { $ref: "#/components/schemas/GitHubAppRow" } }
+    UsageTotals:
+      type: object
+      required: [runner_seconds, billable_minutes, jobs, runs, runs_success, queue_median_seconds, job_median_seconds]
+      properties:
+        runner_seconds: { type: number }
+        billable_minutes: { type: integer, format: int64 }
+        jobs: { type: integer, format: int64 }
+        runs: { type: integer, format: int64 }
+        runs_success: { type: integer, format: int64 }
+        queue_median_seconds: { type: number }
+        job_median_seconds: { type: number }
+    UsageDay:
+      type: object
+      required: [date, seconds, billable_minutes, jobs, failed_jobs]
+      properties:
+        date: { type: string, format: date-time }
+        seconds: { type: number }
+        billable_minutes: { type: integer, format: int64 }
+        jobs: { type: integer, format: int64 }
+        failed_jobs: { type: integer, format: int64 }
+    UsageProject:
+      type: object
+      required: [slug, name, seconds, runs]
+      properties:
+        slug: { type: string }
+        name: { type: string }
+        seconds: { type: number }
+        runs: { type: integer, format: int64 }
+    UsageRunner:
+      type: object
+      required: [name, seconds, jobs]
+      properties:
+        name: { type: string }
+        seconds: { type: number }
+        jobs: { type: integer, format: int64 }
+    UsageFailure:
+      type: object
+      required: [kind, count, fixable]
+      properties:
+        kind: { type: string }
+        count: { type: integer, format: int64 }
+        fixable: { type: integer, format: int64 }
+    UsageReport:
+      type: object
+      required: [totals, days, projects, runners, failures]
+      properties:
+        totals: { $ref: "#/components/schemas/UsageTotals" }
+        days: { type: array, items: { $ref: "#/components/schemas/UsageDay" } }
+        projects: { type: array, items: { $ref: "#/components/schemas/UsageProject" } }
+        runners: { type: array, items: { $ref: "#/components/schemas/UsageRunner" } }
+        failures: { type: array, items: { $ref: "#/components/schemas/UsageFailure" } }
+    UsageResponse:
+      type: object
+      required: [usage, days, rate_usd_per_min, hosted_equiv_usd]
+      properties:
+        usage: { $ref: "#/components/schemas/UsageReport" }
+        days: { type: integer }
+        rate_usd_per_min: { type: number }
+        hosted_equiv_usd: { type: number }
+    Notification:
+      type: object
+      required: [id, kind, title, sub, href, created_at]
+      properties:
+        id: { type: string }
+        kind: { type: string, enum: [run_approval, remediation, run_failed, runner_offline, webhook_failed] }
+        title: { type: string }
+        sub: { type: string }
+        href: { type: string }
+        job_id: { type: string }
+        step: { type: integer }
+        fix: { type: array, items: { type: string } }
+        created_at: { type: string, format: date-time }
+    NotificationsResponse:
+      type: object
+      required: [notifications, count]
+      properties:
+        notifications: { type: array, items: { $ref: "#/components/schemas/Notification" } }
+        count: { type: integer }
+    UpdateInfo:
+      type: object
+      required: [ok, current, latest, url, available, checked_at, repo, auto_update, manifest_ok, updater]
+      properties:
+        ok: { type: boolean }
+        current: { type: string }
+        latest: { type: string }
+        url: { type: string }
+        published_at: { type: string }
+        available: { type: boolean }
+        checked_at: { type: string, format: date-time }
+        repo: { type: string }
+        error: { type: string }
+        auto_update: { type: string }
+        manifest_ok: { type: boolean }
+        manifest_error: { type: string }
+        git_sha: { type: string }
+        runner_image: { type: string }
+        apply_block: { type: string }
+        updater: { type: string }
+        updater_error: { type: string }
+        updater_at: { type: string }
+    QueuedJob:
+      type: object
+      required: [id, run_id, run_number, project_slug, job_key, name, status, needs, runs_on, priority, queued_at]
+      properties:
+        id: { type: string, format: uuid }
+        run_id: { type: string, format: uuid }
+        run_number: { type: integer }
+        project_slug: { type: string }
+        job_key: { type: string }
+        name: { type: string }
+        status: { type: string }
+        needs: { type: array, items: { type: string } }
+        runs_on: { type: array, items: { type: string } }
+        priority: { type: integer }
+        queued_at: { type: string, format: date-time }
+    QueuedJobsResponse:
+      type: object
+      required: [jobs]
+      properties:
+        jobs: { type: array, items: { $ref: "#/components/schemas/QueuedJob" } }
+    DayCount:
+      type: object
+      required: [day, project, total, failed, cancelled, live]
+      properties:
+        day: { type: string }
+        project: { type: string }
+        total: { type: integer }
+        failed: { type: integer }
+        cancelled: { type: integer }
+        live: { type: integer }
+    DayCountsResponse:
+      type: object
+      required: [days]
+      properties:
+        days: { type: array, items: { $ref: "#/components/schemas/DayCount" } }
+    Environment:
+      type: object
+      required: [id, project_id, name, protected, required_approvals, reviewers, reviewer_emails, wait_minutes, branch_policy, branch_patterns, created_at]
+      properties:
+        id: { type: string, format: uuid }
+        project_id: { type: string, format: uuid }
+        name: { type: string }
+        protected: { type: boolean }
+        required_approvals: { type: integer }
+        reviewers: { type: array, items: { type: string } }
+        reviewer_emails: { type: array, items: { type: string } }
+        wait_minutes: { type: integer }
+        branch_policy: { type: string, enum: [all, selected] }
+        branch_patterns: { type: array, items: { type: string } }
+        created_at: { type: string, format: date-time }
+    EnvironmentsResponse:
+      type: object
+      required: [environments]
+      properties:
+        environments: { type: array, items: { $ref: "#/components/schemas/Environment" } }
+    EnvironmentResponse:
+      type: object
+      required: [environment]
+      properties:
+        environment: { $ref: "#/components/schemas/Environment" }
+    Approval:
+      type: object
+      required: [user_id, email, at]
+      properties:
+        user_id: { type: string }
+        email: { type: string }
+        at: { type: string }
+    Deployment:
+      type: object
+      required: [id, project_id, environment_id, environment_name, run_id, job_id, ref, sha, status, url, approvals, required_approvals, reviewer_emails, wait_until, run_number, project_slug, job_name, created_at, completed_at]
+      properties:
+        id: { type: string, format: uuid }
+        project_id: { type: string, format: uuid }
+        environment_id: { type: string, format: uuid }
+        environment_name: { type: string }
+        run_id: { type: string, format: uuid }
+        job_id: { type: string, format: uuid }
+        ref: { type: string }
+        sha: { type: string }
+        status: { type: string }
+        url: { type: string }
+        approvals: { type: array, items: { $ref: "#/components/schemas/Approval" } }
+        required_approvals: { type: integer }
+        reviewer_emails: { type: array, items: { type: string } }
+        wait_until: { type: string, format: date-time, nullable: true }
+        run_number: { type: integer }
+        project_slug: { type: string }
+        job_name: { type: string }
+        created_at: { type: string, format: date-time }
+        completed_at: { type: string, format: date-time, nullable: true }
+        github_deployment_id: { type: integer, format: int64, nullable: true }
+        previous_deployment_id: { type: string, format: uuid, nullable: true }
+        rollback_of: { type: string, format: uuid, nullable: true }
+        promoted_from_env: { type: string }
+        health_url: { type: string }
+        health_status: { type: string, enum: ["", pending, healthy, unhealthy] }
+        health_timeout_seconds: { type: integer }
+        health_expected_status: { type: integer }
+        health_checked_at: { type: string, format: date-time, nullable: true }
+        health_detail: { type: string }
+    DeploymentsResponse:
+      type: object
+      required: [deployments]
+      properties:
+        deployments: { type: array, items: { $ref: "#/components/schemas/Deployment" } }
+    DeploymentResponse:
+      type: object
+      required: [deployment]
+      properties:
+        deployment: { $ref: "#/components/schemas/Deployment" }
+    DeploymentRollbackResponse:
+      type: object
+      required: [run]
+      properties:
+        run: { $ref: "#/components/schemas/Run" }
+        target_deployment: { $ref: "#/components/schemas/Deployment" }
+        rolled_back: { type: string, format: uuid }
+    DeploymentPromoteResponse:
+      type: object
+      required: [run, source_deployment]
+      properties:
+        run: { $ref: "#/components/schemas/Run" }
+        source_deployment: { $ref: "#/components/schemas/Deployment" }
+    DeploymentApprovalResponse:
+      type: object
+      required: [deployment, released]
+      properties:
+        deployment: { $ref: "#/components/schemas/Deployment" }
+        released: { type: boolean }
+    RunDetail:
+      type: object
+      required: [run, jobs, plan, deployments, workflow]
+      properties:
+        run: { $ref: "#/components/schemas/Run" }
+        jobs: { type: array, items: { $ref: "#/components/schemas/Job" } }
+        plan: {}
+        deployments: { type: array, items: { $ref: "#/components/schemas/Deployment" } }
+        workflow:
+          type: object
+          required: [id, path, name, commit_sha]
+          properties:
+            id: { type: string, format: uuid }
+            path: { type: string }
+            name: { type: string }
+            commit_sha: { type: string }
+    RunResponse:
+      type: object
+      required: [run]
+      properties:
+        run: { $ref: "#/components/schemas/Run" }
+    RunsResponse:
+      type: object
+      required: [runs, total]
+      properties:
+        runs: { type: array, items: { $ref: "#/components/schemas/Run" } }
+        total: { type: integer }
+        counts: { type: object, additionalProperties: { type: integer } }
+    RunsJobsResponse:
+      type: object
+      required: [jobs]
+      properties:
+        jobs: { type: object, additionalProperties: { type: array, items: { $ref: "#/components/schemas/Job" } } }
+    ClearCancelledResponse:
+      type: object
+      required: [cleared]
+      properties:
+        cleared: { type: integer, format: int64 }
+    DiagnoseStep:
+      type: object
+      required: [id, job_id, number, key, name, status, conclusion, exit_code, started_at, completed_at, log_bytes, has_summary]
+      properties:
+        id: { type: string, format: uuid }
+        job_id: { type: string, format: uuid }
+        number: { type: integer }
+        key: { type: string }
+        name: { type: string }
+        status: { type: string }
+        conclusion: { type: string }
+        exit_code: { type: integer, nullable: true }
+        started_at: { type: string, format: date-time, nullable: true }
+        completed_at: { type: string, format: date-time, nullable: true }
+        spec: { $ref: "#/components/schemas/StepSpec" }
+        log_bytes: { type: integer, format: int64 }
+        has_summary: { type: boolean }
+        annotations: { type: array, items: { $ref: "#/components/schemas/Annotation" } }
+        diagnosis: { allOf: [{ $ref: "#/components/schemas/Diagnosis" }], nullable: true }
+        log_tail: { type: string }
+        log_size: { type: integer, format: int64 }
+    DiagnoseJob:
+      type: object
+      required: [job, steps]
+      properties:
+        job: { $ref: "#/components/schemas/Job" }
+        steps: { type: array, items: { $ref: "#/components/schemas/DiagnoseStep" } }
+    DiagnoseResponse:
+      type: object
+      required: [run, jobs, runners]
+      properties:
+        run: { $ref: "#/components/schemas/Run" }
+        jobs: { type: array, items: { $ref: "#/components/schemas/DiagnoseJob" } }
+        runners: { type: object, additionalProperties: true }
+    PreviewsResponse:
+      type: object
+      required: [previews]
+      properties:
+        previews: { type: array, items: { $ref: "#/components/schemas/Preview" } }
+    PreviewCreatedResponse:
+      type: object
+      required: [preview, url]
+      properties:
+        preview: { $ref: "#/components/schemas/Preview" }
+        url: { type: string }
+    ActionOK:
+      type: object
+      required: [ok]
+      properties:
+        ok: { type: boolean }
+    DrainResponse:
+      type: object
+      required: [ok, draining]
+      properties:
+        ok: { type: boolean }
+        draining: { type: boolean }
+    AutoUpdateResponse:
+      type: object
+      required: [ok, auto_update]
+      properties:
+        ok: { type: boolean }
+        auto_update: { type: boolean }
+    RunnerPatchResponse:
+      type: object
+      required: [ok]
+      properties:
+        ok: { type: boolean }
+        icon: { type: string, nullable: true }
+        wake_on_demand: { type: boolean, nullable: true }
+    EnrollToken:
+      type: object
+      required: [id, org_id, name, expires_at, used_at, created_at]
+      properties:
+        id: { type: string, format: uuid }
+        org_id: { type: string, format: uuid }
+        name: { type: string }
+        config: { type: object, additionalProperties: true }
+        expires_at: { type: string, format: date-time }
+        used_at: { type: string, format: date-time, nullable: true }
+        created_at: { type: string, format: date-time }
+    EnrollTokenResponse:
+      type: object
+      required: [token, record]
+      properties:
+        token: { type: string }
+        record: { $ref: "#/components/schemas/EnrollToken" }
+    JITRunnerResponse:
+      type: object
+      required: [runner_id, name, token, control_url, ephemeral, expires_hint]
+      properties:
+        runner_id: { type: string, format: uuid }
+        name: { type: string }
+        token: { type: string }
+        control_url: { type: string }
+        ephemeral: { type: boolean }
+        expires_hint: { type: string }
+    OrgSettingsResponse:
+      type: object
+      required: [settings, self_heal, public_ci, auto_update, auto_concurrency, runner_autostart, notify_url, notify_secret_set, notify_events, toolset, notify_format, disk_alert_pct, max_transient_retries, min_runner_version, quarantine_dev_runners, agent_webhook_url, agent_webhook_secret_set, agent_auto_token, auto_connect_repos]
+      properties:
+        settings: { type: object, additionalProperties: { type: string } }
+        self_heal: { type: string }
+        public_ci: { type: string }
+        auto_update: { type: string }
+        auto_concurrency: { type: string }
+        runner_autostart: { type: string }
+        notify_url: { type: string }
+        notify_secret_set: { type: boolean }
+        notify_events: { type: string }
+        toolset: { type: string }
+        notify_format: { type: string }
+        disk_alert_pct: { type: string }
+        max_transient_retries: { type: string }
+        min_runner_version: { type: string }
+        quarantine_dev_runners: { type: string }
+        agent_webhook_url: { type: string }
+        agent_webhook_secret_set: { type: boolean }
+        agent_auto_token: { type: string, enum: [on, off] }
+        auto_connect_repos: { type: string, enum: [on, off] }
+    ProjectSettingsResponse:
+      type: object
+      required: [settings, self_heal, fork_gate, pr_trust, flaky_quarantine, auto_concurrency, icon_path, notify_url, artifact_quota_mb, artifact_bytes, max_concurrent_jobs, max_transient_retries, prime_workflow, prime_auto, on_pr_close]
+      properties:
+        settings: { type: object, additionalProperties: { type: string } }
+        self_heal: { type: string }
+        fork_gate: { type: string }
+        pr_trust: { type: string }
+        flaky_quarantine: { type: string, enum: [off, on] }
+        auto_concurrency: { type: string }
+        icon_path: { type: string }
+        notify_url: { type: string }
+        artifact_quota_mb: { type: string }
+        artifact_bytes: { type: integer, format: int64 }
+        max_concurrent_jobs: { type: string }
+        max_transient_retries: { type: string }
+        prime_workflow: { type: string }
+        prime_auto: { type: string }
+        on_pr_close: { type: string }
+        agent_webhook_url: { type: string }
+        agent_webhook_secret_set: { type: boolean }
+    WriteMapResponse:
+      type: object
+      additionalProperties: { type: string }
+    TestResult:
+      type: object
+      required: [id, project_id, workflow_id, run_id, job_id, sha, job_key, test_name, status, duration_ms, message, created_at, flaky]
+      properties:
+        id: { type: string, format: uuid }
+        project_id: { type: string, format: uuid }
+        workflow_id: { type: string, format: uuid }
+        run_id: { type: string, format: uuid }
+        job_id: { type: string, format: uuid }
+        sha: { type: string }
+        job_key: { type: string }
+        test_name: { type: string }
+        status: { type: string, enum: [pass, fail, skip] }
+        duration_ms: { type: integer, format: int64 }
+        message: { type: string }
+        created_at: { type: string, format: date-time }
+        flaky: { type: boolean }
+    RunTestsSummary:
+      type: object
+      required: [total, passed, failed, skipped, flaky]
+      properties:
+        total: { type: integer }
+        passed: { type: integer }
+        failed: { type: integer }
+        skipped: { type: integer }
+        flaky: { type: integer }
+    RunTestsResponse:
+      type: object
+      required: [tests, summary]
+      properties:
+        tests: { type: array, items: { $ref: "#/components/schemas/TestResult" } }
+        summary: { $ref: "#/components/schemas/RunTestsSummary" }
+    Flake:
+      type: object
+      required: [test_name, job_key, score, flip_rate, same_sha_flips, failures, passes, total, last_status, last_seen]
+      properties:
+        test_name: { type: string }
+        job_key: { type: string }
+        score: { type: number }
+        flip_rate: { type: number }
+        same_sha_flips: { type: integer }
+        failures: { type: integer }
+        passes: { type: integer }
+        total: { type: integer }
+        last_status: { type: string }
+        last_seen: { type: string, format: date-time }
+    FlakesResponse:
+      type: object
+      required: [flakes, window_days, threshold]
+      properties:
+        flakes: { type: array, items: { $ref: "#/components/schemas/Flake" } }
+        window_days: { type: integer }
+        threshold: { type: number }
+    MembersResponse:
+      type: object
+      required: [members]
+      properties:
+        members: { type: array, items: { $ref: "#/components/schemas/Member" } }
+    MemberCreateResponse:
+      type: object
+      required: [member]
+      properties:
+        member: { $ref: "#/components/schemas/Member" }
+    SecretsResponse:
+      type: object
+      required: [secrets]
+      properties:
+        secrets: { type: array, items: { $ref: "#/components/schemas/SecretSummary" } }
+    VarsResponse:
+      type: object
+      required: [vars]
+      properties:
+        vars: { type: array, items: { $ref: "#/components/schemas/ProjectVar" } }
+    TokensResponse:
+      type: object
+      required: [tokens]
+      properties:
+        tokens: { type: array, items: { $ref: "#/components/schemas/APIToken" } }
+    TokenMintResponse:
+      type: object
+      required: [token, record]
+      properties:
+        token: { type: string }
+        record: { $ref: "#/components/schemas/APIToken" }
+    AuthMeResponse:
+      type: object
+      required: [user]
+      properties:
+        user: { $ref: "#/components/schemas/User" }
+        prefs: { type: object, additionalProperties: true }
+        grant:
+          type: object
+          description: Present only for API-token authentication; sessions have full scopes.
+          properties:
+            scopes: { type: array, items: { type: string } }
+            projects: { type: array, items: { type: string } }
+            labels: { type: array, items: { type: string } }
+            max_concurrent_jobs: { type: integer }
+            pull_request: { type: integer }
+            github_login: { type: string }
+    CliLookupResponse:
+      type: object
+      required: [user_code, name, hostname, days, status, expires_at]
+      properties:
+        user_code: { type: string }
+        name: { type: string }
+        hostname: { type: string }
+        days: { type: integer }
+        status: { type: string }
+        expires_at: { type: string, format: date-time }
+    CliApproveResponse:
+      type: object
+      required: [status]
+      properties:
+        status: { type: string }
+        token: { type: string }
+        token_prefix: { type: string }
+        name: { type: string }
+        record: { $ref: "#/components/schemas/APIToken" }
+        user: { $ref: "#/components/schemas/User" }
+    ProjectResponse:
+      type: object
+      required: [project]
+      properties:
+        project: { $ref: "#/components/schemas/Project" }
+    ProjectsResponse:
+      type: object
+      required: [projects]
+      properties:
+        projects: { type: array, items: { $ref: "#/components/schemas/Project" } }
+        summaries: { type: object, additionalProperties: { $ref: "#/components/schemas/ProjectSummary" } }
+    WorkflowsResponse:
+      type: object
+      required: [workflows]
+      properties:
+        workflows: { type: array, items: { $ref: "#/components/schemas/Workflow" } }
+    WorkflowResponse:
+      type: object
+      required: [workflow]
+      properties:
+        workflow: { $ref: "#/components/schemas/Workflow" }
+    SyncResponse:
+      type: object
+      required: [sha, workflows]
+      properties:
+        sha: { type: string }
+        workflows:
+          type: array
+          items:
+            type: object
+            required: [path, name, valid, diagnostics]
+            properties:
+              path: { type: string }
+              name: { type: string }
+              valid: { type: boolean }
+              diagnostics: { type: array, items: { $ref: "#/components/schemas/Diagnostic" } }
+    PublicStepDiagnosis:
+      type: object
+      required: [kind, summary, suggestion]
+      properties:
+        kind: { type: string }
+        summary: { type: string }
+        suggestion: { type: string }
+    PublicStep:
+      type: object
+      required: [number, name, status, conclusion, started_at, completed_at]
+      properties:
+        number: { type: integer }
+        name: { type: string }
+        status: { type: string }
+        conclusion: { type: string }
+        started_at: { type: string, format: date-time, nullable: true }
+        completed_at: { type: string, format: date-time, nullable: true }
+        diagnosis: { $ref: "#/components/schemas/PublicStepDiagnosis" }
+    PublicJob:
+      type: object
+      required: [name, status, conclusion, started_at, completed_at, steps]
+      properties:
+        name: { type: string }
+        status: { type: string }
+        conclusion: { type: string }
+        started_at: { type: string, format: date-time, nullable: true }
+        completed_at: { type: string, format: date-time, nullable: true }
+        steps: { type: array, items: { $ref: "#/components/schemas/PublicStep" } }
+        current_step: { type: string }
+        step_number: { type: integer }
+        step_count: { type: integer }
+        queue_wait_seconds: { type: integer }
+        eta_seconds: { type: integer }
+    PublicRun:
+      type: object
+      required: [id, run_number, workflow_name, event, ref, sha, commit_message, status, conclusion, project_slug, started_at, completed_at]
+      properties:
+        id: { type: string }
+        run_number: { type: integer }
+        workflow_name: { type: string }
+        event: { type: string }
+        ref: { type: string }
+        sha: { type: string }
+        commit_message: { type: string }
+        actor: { type: string }
+        status: { type: string }
+        conclusion: { type: string }
+        project_slug: { type: string }
+        started_at: { type: string, format: date-time, nullable: true }
+        completed_at: { type: string, format: date-time, nullable: true }
+    PublicRunResponse:
+      type: object
+      required: [run, jobs]
+      properties:
+        run: { $ref: "#/components/schemas/PublicRun" }
+        jobs: { type: array, items: { $ref: "#/components/schemas/PublicJob" } }
+    RemediateResponse:
+      type: object
+      required: [ok, requeued]
+      properties:
+        ok: { type: boolean }
+        requeued: { type: boolean }
+    RunnersResponse:
+      type: object
+      required: [runners]
+      properties:
+        runners:
+          type: array
+          items: { $ref: "#/components/schemas/Runner" }
+    AuditResponse:
+      type: object
+      required: [events]
+      properties:
+        events:
+          type: array
+          items: { $ref: "#/components/schemas/AuditEvent" }
+    ProjectDetailResponse:
+      type: object
+      required: [project, workflows]
+      properties:
+        project: { $ref: "#/components/schemas/Project" }
+        workflows: { type: array, items: { $ref: "#/components/schemas/Workflow" } }
+    StepLogsResponse:
+      type: object
+      required: [text, next_offset, size]
+      properties:
+        text: { type: string }
+        next_offset: { type: integer, format: int64 }
+        size: { type: integer, format: int64 }
+        status: { type: string }
+        conclusion: { type: string }
+    TextResponse:
+      type: object
+      required: [text]
+      properties:
+        text: { type: string }
+    GeoReverseResponse:
+      type: object
+      properties:
+        address:
+          type: object
+          additionalProperties: { type: string }
+    RerunResponse:
+      type: object
+      required: [run]
+      properties:
+        run: { $ref: "#/components/schemas/Run" }
+        jobs: { type: integer }
+    GitHubAppManifestResponse:
+      type: object
+      required: [url, manifest]
+      properties:
+        url: { type: string }
+        manifest: { type: object, additionalProperties: true }
+    Invite:
+      type: object
+      required: [id, project_id, project, created_by, profile, pull_request, github_login, token_ttl_seconds, max_concurrent_jobs, expires_at, created_at, state]
+      properties:
+        id: { type: string, format: uuid }
+        project_id: { type: string, format: uuid }
+        project: { type: string }
+        created_by: { type: string, format: uuid }
+        profile: { type: string, enum: [viewer, contributor, maintainer] }
+        pull_request: { type: integer }
+        github_login: { type: string }
+        token_ttl_seconds: { type: integer }
+        max_concurrent_jobs: { type: integer }
+        expires_at: { type: string, format: date-time }
+        claimed_at: { type: string, format: date-time, nullable: true }
+        token_id: { type: string, format: uuid, nullable: true }
+        revoked_at: { type: string, format: date-time, nullable: true }
+        created_at: { type: string, format: date-time }
+        state: { type: string, enum: [pending, claimed, revoked, expired] }
+    InvitesResponse:
+      type: object
+      required: [invites]
+      properties:
+        invites: { type: array, items: { $ref: "#/components/schemas/Invite" } }
+    InviteCreateResponse:
+      type: object
+      required: [invite, url, accept_command, device_flow]
+      properties:
+        invite: { $ref: "#/components/schemas/Invite" }
+        url: { type: string }
+        accept_command: { type: string }
+        device_flow: { type: boolean }
+    InviteRevokedResponse:
+      type: object
+      required: [revoked]
+      properties:
+        revoked: { type: boolean }
+    NotificationDelivery:
+      type: object
+      required: [id, project_id, run_id, event, target_url, attempts, next_attempt_at, last_error, created_at, delivered_at, dead_at]
+      properties:
+        id: { type: string, format: uuid }
+        project_id: { type: string, format: uuid, nullable: true }
+        run_id: { type: string, format: uuid, nullable: true }
+        event: { type: string }
+        target_url: { type: string }
+        attempts: { type: integer }
+        next_attempt_at: { type: string, format: date-time }
+        last_error: { type: string }
+        created_at: { type: string, format: date-time }
+        delivered_at: { type: string, format: date-time, nullable: true }
+        dead_at: { type: string, format: date-time, nullable: true }
+    NotificationDeliveriesResponse:
+      type: object
+      required: [deliveries]
+      properties:
+        deliveries: { type: array, items: { $ref: "#/components/schemas/NotificationDelivery" } }

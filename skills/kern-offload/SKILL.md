@@ -100,6 +100,16 @@ put source bytes into MCP JSON.
 Use `kern_trigger_run` with `workflow_yaml` only when the generated one-job
 shape is insufficient.
 
+To validate a candidate patch before pushing, call `kern_exec_repro` with
+`project`, `patch_diff` (unified diff, workspace-relative paths only),
+`command`, and optional `runs_on`/`timeout_seconds`/`ref`/`sha`. It runs in a
+forced `fork`-trust sandbox (no repository secrets, read-only rootfs, dropped
+capabilities, no docker socket, egress-filtered) and returns `run_id` plus
+`job_ids`; wait and diagnose like any other run. For autonomous failure
+triage, subscribe to `GET /api/v1/events/stream` (SSE `ci.failure.actionable`)
+or configure `agent_webhook_url` with a signed secret — events carry the
+diagnose bundle and an optional 60-minute PR-scoped `ci-fixer` token.
+
 ## Enforcement hook
 
 `offload-guard.sh` (next to this file) is a Claude Code `PreToolUse` hook for

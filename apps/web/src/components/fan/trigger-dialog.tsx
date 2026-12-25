@@ -1,7 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState, type FormEvent } from "react";
-import { api } from "../../lib/api";
-import type { Project, Run, Workflow } from "../../lib/types";
+import { client, unwrap } from "../../lib/client";
+import type { Run } from "../../lib/types";
 import { Dialog } from "./dialog";
 import { ProjectTile } from "./marks";
 
@@ -17,7 +17,7 @@ export function RunWorkflowDialog({
 	const qc = useQueryClient();
 	const { data: projectsData } = useQuery({
 		queryKey: ["projects"],
-		queryFn: () => api.get<{ projects: Project[] }>("/projects"),
+		queryFn: async () => unwrap(await client.GET("/projects")),
 	});
 	const projects = projectsData?.projects ?? [];
 	const [slug, setSlug] = useState(defaultProject ?? "");
@@ -26,7 +26,12 @@ export function RunWorkflowDialog({
 
 	const { data: wfData, isLoading: wfLoading } = useQuery({
 		queryKey: ["workflows", activeSlug],
-		queryFn: () => api.get<{ workflows: Workflow[] }>(`/projects/${encodeURIComponent(activeSlug)}/workflows`),
+		queryFn: async () =>
+			unwrap(
+				await client.GET("/projects/{project}/workflows", {
+					params: { path: { project: activeSlug } },
+				}),
+			),
 		enabled: Boolean(activeSlug),
 	});
 	const workflows = (wfData?.workflows ?? []).filter((w) => !w.disabled);
@@ -41,14 +46,16 @@ export function RunWorkflowDialog({
 			if (!activeSlug || !activeWf) throw new Error("Choose a project and workflow.");
 			const refName = (branch || activeProject?.default_branch || "main").trim();
 			const ref = refName.startsWith("refs/") ? refName : `refs/heads/${refName}`;
-			return api.post<{ run: Run }>(
-				`/projects/${encodeURIComponent(activeSlug)}/workflows/${activeWf.id}/runs`,
-				{
-					event: "workflow_dispatch",
-					ref,
-					split_auto: splitAuto,
-					each_runner: eachRunner,
-				},
+			return unwrap(
+				await client.POST("/projects/{project}/workflows/{workflowID}/runs", {
+					params: { path: { project: activeSlug, workflowID: activeWf.id } },
+					body: {
+						event: "workflow_dispatch",
+						ref,
+						split_auto: splitAuto,
+						each_runner: eachRunner,
+					},
+				}),
 			);
 		},
 		onSuccess: (res) => {

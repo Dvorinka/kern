@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState, type RefObject } from "react";
+import { useLayoutEffect, useRef, useState, type CSSProperties, type RefObject } from "react";
 import {
 	inferJobKind,
 	jobElapsedSeconds,
@@ -154,6 +154,104 @@ export function PatternMark() {
 	);
 }
 
+const HERO_OUTPUTS: { kind: FanKind; cx: number; cy: number; cord: string; fill: string }[] = [
+	{
+		kind: "check",
+		cx: 194,
+		cy: 52,
+		cord: "M134 116 C 158 106 170 92 178 70",
+		fill: "var(--stage-text)",
+	},
+	{ kind: "test", cx: 198, cy: 128, cord: "M136 128 H174", fill: "url(#stage-test)" },
+	{
+		kind: "build",
+		cx: 194,
+		cy: 204,
+		cord: "M134 140 C 158 150 170 164 178 186",
+		fill: "url(#stage-build)",
+	},
+];
+
+/**
+ * Animated hero version of the fan mark for the unauthenticated sign-in
+ * stage. Cords draw themselves in, then carry a flowing dash; output nodes
+ * pulse gently. Hovering or focusing a node (or its legend entry) highlights
+ * that cord and node while the rest dim back. Clicking pins the highlight
+ * until clicked again. All motion is CSS-driven and collapses under
+ * prefers-reduced-motion / data-reduce-motion.
+ */
+export function HeroFanMark({
+	activeKind,
+	onHoverKind,
+	onToggleKind,
+}: {
+	activeKind: FanKind | null;
+	onHoverKind: (kind: FanKind | null) => void;
+	onToggleKind: (kind: FanKind) => void;
+}) {
+	return (
+		<svg
+			viewBox="20 24 206 208"
+			className="hero-fan"
+			role="img"
+			aria-label="KERN fan mark: a hub fanning out to check, test, and build nodes"
+		>
+			<path className="hero-cord hero-cord-hub" pathLength="1" d="M66 86 L92 108" />
+			{HERO_OUTPUTS.map((o, i) => {
+				const on = activeKind === o.kind;
+				const dim = activeKind !== null && !on;
+				return (
+					<g
+						key={o.kind}
+						className={`hero-branch${on ? " on" : ""}${dim ? " dim" : ""}`}
+						style={{ "--i": i } as CSSProperties}
+					>
+						<path className="hero-cord" pathLength="1" d={o.cord} />
+						<path className="hero-flow" pathLength="1" d={o.cord} />
+					</g>
+				);
+			})}
+			<circle className="hero-hub" cx="52" cy="72" r="21" />
+			<circle className="hero-hub" cx="112" cy="128" r="26" />
+			{HERO_OUTPUTS.map((o, i) => {
+				const on = activeKind === o.kind;
+				const dim = activeKind !== null && !on;
+				return (
+					<g
+						key={o.kind}
+						className={`hero-out${on ? " on" : ""}${dim ? " dim" : ""}`}
+						style={{ "--i": i } as CSSProperties}
+						tabIndex={0}
+						role="button"
+						aria-label={`${o.kind} jobs`}
+						aria-pressed={on}
+						onMouseEnter={() => onHoverKind(o.kind)}
+						onMouseLeave={() => onHoverKind(null)}
+						onFocus={() => onHoverKind(o.kind)}
+						onBlur={() => onHoverKind(null)}
+						onClick={() => onToggleKind(o.kind)}
+						onKeyDown={(e) => {
+							if (e.key === "Enter" || e.key === " ") {
+								e.preventDefault();
+								onToggleKind(o.kind);
+							}
+						}}
+					>
+						<circle className="hero-halo" cx={o.cx} cy={o.cy} r="27" />
+						<circle className="hero-ring" cx={o.cx} cy={o.cy} r="20" />
+						<circle className="hero-disc" cx={o.cx} cy={o.cy} r="20" style={{ fill: o.fill }} />
+						<title>{`${o.kind} jobs`}</title>
+					</g>
+				);
+			})}
+			<g className="hero-check" fill="none" strokeLinecap="round" strokeLinejoin="round">
+				<path d="M188 129L195 136L207 119" stroke="var(--stage)" strokeWidth="13" />
+				<path d="M188 129L195 136L207 119" stroke="var(--stage-text)" strokeWidth="6" />
+			</g>
+		</svg>
+	);
+}
+
 export const STATE_WORD: Record<FanState, string> = {
 	live: "Running",
 	queued: "Waiting",
@@ -284,20 +382,19 @@ function jobDepPositions(
 	return out.length ? out : [fallback];
 }
 
-export function RunGlyph({
-	run,
-	jobs,
-	height = 32,
-}: {
-	run: Run;
-	jobs?: Job[];
-	height?: number;
-}) {
+export function RunGlyph({ run, jobs, height = 32 }: { run: Run; jobs?: Job[]; height?: number }) {
 	const list = (jobs && jobs.length > 0 ? jobs : []).slice(0, 12);
 	if (list.length === 0) {
 		const s = runFanState(run);
 		return (
-			<svg className="glyph" height={height} width={height * 1.15} viewBox="0 0 42 40" role="img" aria-label={`${run.workflow_name}: ${STATE_WORD[s]}`}>
+			<svg
+				className="glyph"
+				height={height}
+				width={height * 1.15}
+				viewBox="0 0 42 40"
+				role="img"
+				aria-label={`${run.workflow_name}: ${STATE_WORD[s]}`}
+			>
 				<path className={s === "queued" ? "c off" : "c"} d="M9 20H30" />
 				<circle className="hub" cx="9" cy="20" r="6" />
 				<circle className={`j ${s}`} cx="30" cy="20" r="4.5" />
@@ -326,7 +423,13 @@ export function RunGlyph({
 		`M${x1} ${y1}C${x1 + 10} ${y1} ${x2 - 11} ${y2} ${x2} ${y2}`;
 	const idle = (j: Job) => {
 		const st = jobFanState(j);
-		return st === "blocked" || st === "queued" || st === "skipped" || st === "cancelled" || st === "approval";
+		return (
+			st === "blocked" ||
+			st === "queued" ||
+			st === "skipped" ||
+			st === "cancelled" ||
+			st === "approval"
+		);
 	};
 	return (
 		<svg
@@ -383,7 +486,10 @@ export function BigGlyph({
 	const cols = Math.max(0, ...list.map((j) => depths.get(j.id) ?? 0)) + 1;
 	const maxRows = Math.max(
 		1,
-		...Array.from({ length: cols }, (_, c) => list.filter((j) => (depths.get(j.id) ?? 0) === c).length),
+		...Array.from(
+			{ length: cols },
+			(_, c) => list.filter((j) => (depths.get(j.id) ?? 0) === c).length,
+		),
 	);
 	const H = Math.max(152, Math.min(220, 68 + maxRows * 46));
 	const gap = cols <= 2 ? 128 : cols === 3 ? 112 : 96;

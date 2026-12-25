@@ -295,6 +295,21 @@ func mcpTools() []mcpTool {
 				p["required"] = []string{"project", "command", "bundle_ref"}
 				return p
 			}()},
+		{Name: "kern_exec_repro", Description: "Run a candidate patch and command in a sandboxed fork-trust reproduction run: digest-scoped ephemeral workflow (never a user-visible workflow row), read-only rootfs, no docker socket, no repository secrets, egress-filtered. Returns run and job IDs; follow with kern_wait_run and kern_diagnose_run.",
+			Annotations: mcpAnn(false, false, false),
+			InputSchema: func() map[string]any {
+				p := props(map[string]map[string]any{
+					"project":         str("project slug"),
+					"patch_diff":      str("unified diff to apply inside the checkout (workspace-relative paths only)"),
+					"command":         str("shell command to validate the patched tree"),
+					"ref":             str("git ref metadata for the run, default the project's default branch"),
+					"sha":             str("commit SHA metadata for the run"),
+					"runs_on":         map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "runner labels; default self-hosted, linux, x64"},
+					"timeout_seconds": num("job timeout in seconds, default 600, max 3600"),
+				})
+				p["required"] = []string{"project", "patch_diff", "command"}
+				return p
+			}()},
 		{Name: "kern_trigger_run", Description: "Start a workflow run (workflow_dispatch by default). Supports multi-runner fan-out (each_runner, runners), runtime sharding (split, split_auto), and heavy-task offload: pass workflow_yaml + bundle_ref (from PUT /projects/:project/source) to execute an ad-hoc workflow on an uploaded workspace — see the offload_heavy_build prompt.",
 			Annotations: mcpAnn(false, false, false),
 			InputSchema: func() map[string]any {
@@ -452,6 +467,13 @@ func mcpTools() []mcpTool {
 				return p
 			}()},
 		{Name: "kern_optimize_project", Description: "CI tuning suggestions for a project from its run, queue and failure stats.",
+			Annotations: mcpAnn(true, false, true),
+			InputSchema: func() map[string]any {
+				p := props(map[string]map[string]any{"project": str("project slug")})
+				p["required"] = []string{"project"}
+				return p
+			}()},
+		{Name: "kern_list_flakes", Description: "Flaky tests for a project ranked by flip score over the last 14 days (same-SHA fail->pass flips or high flip rate).",
 			Annotations: mcpAnn(true, false, true),
 			InputSchema: func() map[string]any {
 				p := props(map[string]map[string]any{"project": str("project slug")})
@@ -678,7 +700,7 @@ func (s *Server) mcpCall(c *gin.Context, req rpcRequest) *rpcResponse {
 				offset = size - int64(tail)
 			}
 			var data []byte
-			data, _, err = s.Blobs.ReadFrom(ref, offset, tail)
+			data, _, err = s.blobStore(ctx).ReadFrom(ref, offset, tail)
 			if err == nil {
 				out = map[string]any{"step": n, "offset": offset, "bytes": len(data),
 					"total_size": size, "next_offset": offset + int64(len(data)),
@@ -721,6 +743,12 @@ func (s *Server) mcpCall(c *gin.Context, req rpcRequest) *rpcResponse {
 				out = map[string]any{"project": p, "workflows": wfs}
 			}
 		}
+	case "kern_exec_repro":
+		if !scopeAllows(c, "write") {
+			err = fmt.Errorf("token requires the write scope")
+			break
+		}
+		out, err = s.mcpExecRepro(ctx, user, call.Arguments, tokenLabels(c), dispatchTokenID(c))
 	case "kern_exec_command":
 		if !scopeAllows(c, "write") {
 			err = fmt.Errorf("token requires the write scope")
@@ -1212,7 +1240,7 @@ func (s *Server) mcpCall(c *gin.Context, req rpcRequest) *rpcResponse {
 		if timeout <= 0 || timeout > 600 {
 			timeout = 120
 		}
-		out, err = s.mcpWaitRun(ctx, runID, time.Duration(timeout)*time.Second,
+		out, err = s.mcpWaitRun(ctx, user, runID, time.Duration(timeout)*time.Second,
 			s.mcpProgressFn(c, req))
 	case "kern_list_artifacts":
 		runID, perr := uuid.Parse(mcpArgStringOr(call.Arguments, "run_id"))
@@ -1326,6 +1354,8 @@ func (s *Server) mcpCall(c *gin.Context, req rpcRequest) *rpcResponse {
 			mcpArgStringOr(call.Arguments, "workflow"))
 	case "kern_optimize_project":
 		out, err = s.mcpOptimizeProject(ctx, user, mcpArgStringOr(call.Arguments, "project"))
+	case "kern_list_flakes":
+		out, err = s.mcpListFlakes(ctx, user, mcpArgStringOr(call.Arguments, "project"))
 	case "kern_exec_job":
 		// Mirror POST /jobs/:id/exec exactly: exec enters a trusted job's
 		// environment, so it stays behind admin role plus admin token scope.
@@ -1421,7 +1451,7 @@ func (s *Server) mcpToolAllowed(c *gin.Context, name string, args map[string]jso
 	case "kern_list_projects":
 		// Result rows are filtered to granted slugs in the handler.
 	case "kern_list_runs", "kern_get_project", "kern_trigger_run", "kern_exec_command", "kern_sync_project",
-		"kern_predict_run", "kern_optimize_project":
+		"kern_predict_run", "kern_optimize_project", "kern_list_flakes", "kern_exec_repro":
 		if !grantHas(granted, mcpArgStringOr(args, "project")) {
 			return projectDenied
 		}
@@ -1577,6 +1607,9 @@ func (s *Server) mcpDiagnoseRun(ctx context.Context, user store.User, runID uuid
 	if err != nil {
 		return nil, err
 	}
+	if run.OrgID != user.OrgID {
+		return nil, fmt.Errorf("run not found")
+	}
 	jobs, err := s.Store.JobsForRun(ctx, runID)
 	if err != nil {
 		return nil, err
@@ -1615,7 +1648,7 @@ func (s *Server) mcpDiagnoseRun(ctx context.Context, user store.User, runID uuid
 				if size > int64(want) {
 					offset = size - int64(want)
 				}
-				if data, _, rerr := s.Blobs.ReadFrom(st.LogRef, offset, want); rerr == nil {
+				if data, _, rerr := s.blobStore(ctx).ReadFrom(st.LogRef, offset, want); rerr == nil {
 					v.LogTail = string(data)
 					budget -= len(data)
 					tailed++
@@ -1723,13 +1756,16 @@ func mcpRunContext(run store.Run) map[string]any {
 
 // mcpWaitRun polls until the run reaches a terminal status or the timeout
 // lapses — an agent blocking on a result burns one call instead of polling.
-func (s *Server) mcpWaitRun(ctx context.Context, runID uuid.UUID, timeout time.Duration,
+func (s *Server) mcpWaitRun(ctx context.Context, user store.User, runID uuid.UUID, timeout time.Duration,
 	progress func(total, done int, msg string)) (map[string]any, error) {
 	deadline := time.Now().Add(timeout)
 	for {
 		run, err := s.Store.Run(ctx, runID)
 		if err != nil {
 			return nil, err
+		}
+		if run.OrgID != user.OrgID {
+			return nil, fmt.Errorf("run not found")
 		}
 		switch run.Status {
 		case "completed", "cancelled":
@@ -1907,6 +1943,28 @@ func (s *Server) mcpOptimizeProject(ctx context.Context, user store.User, projec
 	}, nil
 }
 
+// mcpListFlakes returns the project's flaky tests over the default window.
+func (s *Server) mcpListFlakes(ctx context.Context, user store.User, project string) (map[string]any, error) {
+	if project == "" {
+		return nil, fmt.Errorf("project is required")
+	}
+	p, err := s.Store.Project(ctx, user.OrgID, project)
+	if err != nil {
+		return nil, err
+	}
+	flakes, err := s.Store.ProjectFlakes(ctx, user.OrgID, p.ID,
+		store.FlakeWindowDays, store.FlakeFlipRateThreshold)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{
+		"project":     p.Slug,
+		"window_days": store.FlakeWindowDays,
+		"threshold":   store.FlakeFlipRateThreshold,
+		"flakes":      flakes,
+	}, nil
+}
+
 // mcpMintAgentToken issues a short-lived scoped token for an agent session.
 // The grants mirror the REST createToken rules: a scoped caller can only
 // narrow its own projects/labels, never widen.
@@ -1983,7 +2041,7 @@ func (s *Server) mcpExecJob(ctx context.Context, user store.User, jobID uuid.UUI
 	if tail <= 0 || tail > 64<<10 {
 		tail = 8192
 	}
-	ex, err := s.createExecSession(ctx, user, jobID, command, false)
+	ex, err := s.createExecSession(ctx, user, jobID, command, false, false)
 	if err != nil {
 		return nil, err
 	}
@@ -2009,14 +2067,14 @@ func (s *Server) mcpExecJob(ctx context.Context, user store.User, jobID uuid.UUI
 		}
 	}
 	key := blobs.ExecOutKey(ex.JobID.String(), ex.ID.String())
-	_, size, err := s.Blobs.ReadFrom(key, 0, 0)
+	_, size, err := s.blobStore(ctx).ReadFrom(key, 0, 0)
 	out := ""
 	if err == nil && size > 0 {
 		off := size - int64(tail)
 		if off < 0 {
 			off = 0
 		}
-		if data, _, rerr := s.Blobs.ReadFrom(key, off, tail); rerr == nil {
+		if data, _, rerr := s.blobStore(ctx).ReadFrom(key, off, tail); rerr == nil {
 			out = string(data)
 		}
 	}

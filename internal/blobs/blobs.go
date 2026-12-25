@@ -5,6 +5,7 @@
 package blobs
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
@@ -32,6 +33,86 @@ type Store interface {
 	// List returns every key under prefix, recursively. A missing prefix
 	// is an empty result, not an error.
 	List(prefix string) ([]string, error)
+}
+
+// ContextStore is the optional context-aware half of Store. Drivers that talk
+// to a network (S3) implement it so callers can propagate request deadlines
+// and cancellation into every object operation. WithContext adapts it back to
+// the plain Store interface.
+type ContextStore interface {
+	AppendContext(ctx context.Context, key string, data []byte) (int64, error)
+	PutContext(ctx context.Context, key string, r io.Reader) (int64, string, error)
+	ReadFromContext(ctx context.Context, key string, offset int64, max int) ([]byte, int64, error)
+	OpenContext(ctx context.Context, key string) (io.ReadCloser, int64, error)
+	SizeContext(ctx context.Context, key string) (int64, error)
+	DeleteContext(ctx context.Context, key string) error
+	ListContext(ctx context.Context, prefix string) ([]string, error)
+}
+
+// Compactor is implemented by stores that buffer appended log chunks and can
+// merge them into one object. Compact is a no-op for other drivers.
+type Compactor interface {
+	CompactContext(ctx context.Context, key string) error
+}
+
+// Compact flushes any appended parts for key into the base object when the
+// store supports it.
+func Compact(ctx context.Context, st Store, key string) error {
+	if st == nil {
+		return nil
+	}
+	if c, ok := st.(Compactor); ok {
+		return c.CompactContext(ctx, key)
+	}
+	return nil
+}
+
+// WithContext binds ctx to the store's context-aware methods. Stores that do
+// not implement ContextStore are returned unchanged (zero overhead).
+func WithContext(ctx context.Context, st Store) Store {
+	if st == nil {
+		return nil
+	}
+	if cs, ok := st.(ContextStore); ok {
+		if ctx == nil {
+			ctx = context.Background()
+		}
+		return &ctxBoundStore{ctx: ctx, st: cs}
+	}
+	return st
+}
+
+type ctxBoundStore struct {
+	ctx context.Context
+	st  ContextStore
+}
+
+func (c *ctxBoundStore) Append(key string, data []byte) (int64, error) {
+	return c.st.AppendContext(c.ctx, key, data)
+}
+
+func (c *ctxBoundStore) Put(key string, r io.Reader) (int64, string, error) {
+	return c.st.PutContext(c.ctx, key, r)
+}
+
+func (c *ctxBoundStore) ReadFrom(key string, offset int64, max int) ([]byte, int64, error) {
+	return c.st.ReadFromContext(c.ctx, key, offset, max)
+}
+
+func (c *ctxBoundStore) Open(key string) (io.ReadCloser, int64, error) {
+	return c.st.OpenContext(c.ctx, key)
+}
+
+func (c *ctxBoundStore) Size(key string) (int64, error) {
+	return c.st.SizeContext(c.ctx, key)
+}
+
+func (c *ctxBoundStore) Delete(key string) error {
+	return c.st.DeleteContext(c.ctx, key)
+}
+
+func (c *ctxBoundStore) List(prefix string) ([]string, error) {
+	return c.st.ListContext(c.ctx, prefix)
 }
 
 // UsageReporter is implemented by stores on a local filesystem, so KERN can
@@ -232,6 +313,57 @@ func (f *Filesystem) List(prefix string) ([]string, error) {
 		return nil, err
 	}
 	return keys, nil
+}
+
+// Context-aware methods keep the filesystem driver compatible with
+// blobs.WithContext without changing its zero-overhead local behavior.
+func (f *Filesystem) AppendContext(ctx context.Context, key string, data []byte) (int64, error) {
+	if err := ctx.Err(); err != nil {
+		return 0, err
+	}
+	return f.Append(key, data)
+}
+
+func (f *Filesystem) PutContext(ctx context.Context, key string, r io.Reader) (int64, string, error) {
+	if err := ctx.Err(); err != nil {
+		return 0, "", err
+	}
+	return f.Put(key, r)
+}
+
+func (f *Filesystem) ReadFromContext(ctx context.Context, key string, offset int64, max int) ([]byte, int64, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, 0, err
+	}
+	return f.ReadFrom(key, offset, max)
+}
+
+func (f *Filesystem) OpenContext(ctx context.Context, key string) (io.ReadCloser, int64, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, 0, err
+	}
+	return f.Open(key)
+}
+
+func (f *Filesystem) SizeContext(ctx context.Context, key string) (int64, error) {
+	if err := ctx.Err(); err != nil {
+		return 0, err
+	}
+	return f.Size(key)
+}
+
+func (f *Filesystem) DeleteContext(ctx context.Context, key string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return f.Delete(key)
+}
+
+func (f *Filesystem) ListContext(ctx context.Context, prefix string) ([]string, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return f.List(prefix)
 }
 
 // LogKey is the canonical blob key for a step log.

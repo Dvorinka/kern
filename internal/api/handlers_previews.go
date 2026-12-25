@@ -18,6 +18,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgconn"
+	"go.uber.org/zap"
 	"golang.org/x/net/websocket"
 
 	"github.com/dvorinka/kern/internal/auth"
@@ -484,10 +485,17 @@ func (s *Server) createPreviewForJob(ctx context.Context, user store.User, jobID
 		}
 		return store.Preview{}, "", err
 	}
+	sharedURL := base.sharedURL(pv.ID, token)
+	if _, derr := s.Store.DeploymentForJob(ctx, job.ID); derr == nil {
+		if err := s.Store.SetDeploymentPreviewURL(ctx, job.ID, sharedURL); err != nil && s.Log != nil {
+			s.Log.Warn("record deployment preview url", zap.String("job", job.ID.String()), zap.Error(err))
+		}
+		s.reportDeployment(ctx, job.ID)
+	}
 	s.Store.AuditMeta(ctx, user.OrgID, &user.ID, "preview.create", job.ID.String(), map[string]any{
 		"preview_id": pv.ID.String(), "port": port, "run_id": run.ID.String(),
 	})
-	return pv, base.sharedURL(pv.ID, token), nil
+	return pv, sharedURL, nil
 }
 
 // createPreview is the REST form of createPreviewForJob.

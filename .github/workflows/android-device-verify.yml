@@ -17,10 +17,10 @@ on:
         type: string
         default: ""
       avd_name:
-        description: Emulator AVD name to create or reuse
+        description: Emulator AVD name to reuse or create; empty reuses the first existing AVD or creates kern-ci
         required: false
         type: string
-        default: kern-ci
+        default: ""
       system_image:
         description: sdkmanager system image used when creating the AVD
         required: false
@@ -87,7 +87,7 @@ jobs:
             if mkdir "$LOCK" 2>/dev/null; then
               echo "$GITHUB_RUN_ID:$GITHUB_JOB" > "$LOCK/owner"
               date +%s > "$LOCK/heartbeat"
-              (while :; do date +%s > "$LOCK/heartbeat" 2>/dev/null; sleep 30; done) &
+              (while :; do date +%s > "$LOCK/heartbeat" 2>/dev/null; sleep 30; done) >/dev/null 2>&1 </dev/null &
               echo $! > "$LOCK/heartbeat.pid"
               acquired=1
               break
@@ -127,13 +127,17 @@ jobs:
           set -euo pipefail
           posix_path() {
             if printf '%s' "$1" | grep -Eq '^[A-Za-z]:[\\/]' && command -v cygpath >/dev/null 2>&1; then
-              cygpath "$1"
+              cygpath -u "$1"
             else
               printf '%s\n' "$1"
             fi
           }
           SDK="$(posix_path "${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}")"
-          for candidate in "$HOME/Android/Sdk" "/opt/android-sdk" "/opt/kern/work/_android-sdk" "${LOCALAPPDATA:-}/Android/Sdk"; do
+          candidates=("/c/Android" "$HOME/Android/Sdk" "/opt/android-sdk" "/opt/kern/work/_android-sdk")
+          if [ -n "${LOCALAPPDATA:-}" ]; then
+            candidates+=("$LOCALAPPDATA/Android/Sdk")
+          fi
+          for candidate in "${candidates[@]}"; do
             candidate="$(posix_path "$candidate")"
             if [ -z "$SDK" ] && [ -n "$candidate" ] && [ -d "$candidate/platform-tools" ]; then
               SDK="$candidate"
@@ -179,11 +183,22 @@ jobs:
         run: |
           set -euo pipefail
           AVD="$AVD_NAME"
-          IMAGE="$SYSTEM_IMAGE"
-          if emulator -list-avds | tr -d '\r' | grep -Fxq "$AVD"; then
+          existing="$(emulator -list-avds 2>/dev/null | tr -d '\r' || true)"
+          if [ -n "$AVD" ] && printf '%s\n' "$existing" | grep -Fxq "$AVD"; then
+            echo "ANDROID_AVD_NAME=$AVD" >> "$GITHUB_ENV"
             echo "Reusing AVD $AVD"
             exit 0
           fi
+          if [ -z "$AVD" ]; then
+            AVD="$(printf '%s\n' "$existing" | sed '/^[[:space:]]*$/d' | head -n 1)"
+            if [ -n "$AVD" ]; then
+              echo "ANDROID_AVD_NAME=$AVD" >> "$GITHUB_ENV"
+              echo "Reusing existing AVD $AVD"
+              exit 0
+            fi
+            AVD="kern-ci"
+          fi
+          IMAGE="$SYSTEM_IMAGE"
           tool() {
             name="$1"; shift
             for base in cmdline-tools/latest/bin cmdline-tools/bin tools/bin; do
@@ -192,7 +207,7 @@ jobs:
                 return
               fi
               if [ -f "$ANDROID_HOME/$base/$name.bat" ] && command -v cygpath >/dev/null 2>&1; then
-                cmd.exe /c "$(cygpath -w "$ANDROID_HOME/$base/$name.bat")" "$@"
+                cmd.exe //c "$(cygpath -w "$ANDROID_HOME/$base/$name.bat")" "$@"
                 return
               fi
             done
@@ -203,8 +218,15 @@ jobs:
             echo "$name not found; install Android cmdline-tools or pre-create AVD $AVD" >&2
             return 1
           }
-          echo "Creating AVD $AVD from $IMAGE"
-          echo no | tool avdmanager create avd --force --name "$AVD" --package "$IMAGE" --device pixel_6
+          echo "ANDROID_AVD_NAME=$AVD" >> "$GITHUB_ENV"
+          DEVICE="$(tool avdmanager list device -c 2>/dev/null | tr -d '\r' | sed '/^[[:space:]]*$/d' | head -n 1 || true)"
+          if [ -n "$DEVICE" ]; then
+            echo "Creating AVD $AVD from $IMAGE using device $DEVICE"
+            echo no | tool avdmanager create avd --force --name "$AVD" --package "$IMAGE" --device "$DEVICE"
+          else
+            echo "Creating AVD $AVD from $IMAGE"
+            echo no | tool avdmanager create avd --force --name "$AVD" --package "$IMAGE"
+          fi
 
       - name: Boot emulator
         if: ${{ inputs.device_serial == '' }}
@@ -214,7 +236,11 @@ jobs:
           BOOT_TIMEOUT: ${{ inputs.boot_timeout_seconds }}
         run: |
           set -euo pipefail
-          AVD="$AVD_NAME"
+          AVD="${ANDROID_AVD_NAME:-$AVD_NAME}"
+          if [ -z "$AVD" ]; then
+            echo "No AVD selected; pass avd_name or pre-create an AVD" >&2
+            exit 1
+          fi
           TIMEOUT="$BOOT_TIMEOUT"
           OUT="$GITHUB_WORKSPACE/android-device-verify"
           mkdir -p "$OUT"

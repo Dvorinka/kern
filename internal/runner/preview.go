@@ -167,13 +167,12 @@ func splicePreviewConns(a, b io.ReadWriteCloser) error {
 	return err
 }
 
-// previewTargetHost resolves the job container's network address. Trusted
-// jobs normally share the host network namespace; bridge jobs need the
-// container IP. Host executors have no container boundary and the control
-// plane treats them like any other loopback-listening job. Localhost is the
+// previewTargetHost resolves the job container's network address. Host
+// executors and legacy host-net privileged jobs share the runner network
+// namespace; per-job bridge jobs need the container IP. Localhost is the
 // correct local-mode fallback when the shim exercises this path.
 func (e *executor) previewTargetHost() string {
-	if e.host || (e.privileged() && !e.serviceBridgeJob()) {
+	if e.host || e.privilegedHostNetJob() {
 		return "127.0.0.1"
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)

@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/url"
@@ -591,6 +592,38 @@ func (c *cli) cmdArtifacts(ctx context.Context, args []string) error {
 		c.orJSON(map[string]any{"deleted": true, "id": id}, func() {
 			fmt.Println("artifact deleted")
 		})
+	case "provenance":
+		id, err := strarg(args, 1, "artifact id")
+		if err != nil {
+			return err
+		}
+		var raw json.RawMessage
+		if err := c.api().get(ctx, "/artifacts/"+id+"/provenance", nil, &raw); err != nil {
+			return err
+		}
+		if c.json {
+			printJSON(raw)
+			return nil
+		}
+		var doc provenanceDoc
+		if err := json.Unmarshal(raw, &doc); err != nil {
+			return err
+		}
+		fmt.Printf("attestation: %s\n", doc.Attestation)
+		if doc.Signed {
+			fmt.Println("signed: true")
+		} else {
+			fmt.Println("signed: false (unsigned metadata attestation; not Sigstore/cosign signed)")
+		}
+		for _, subj := range doc.Subject {
+			fmt.Printf("subject: %s sha256:%s\n", subj.Name, subj.Digest.SHA256)
+		}
+		b := doc.Predicate.RunDetails.Builder
+		fmt.Printf("builder: %s name=%s version=%s\n", b.ID, b.Name, b.Version)
+		ext := doc.Predicate.BuildDefinition.ExternalParameters
+		fmt.Printf("invocation: repo=%s ref=%s sha=%s\n", ext.Repo, ext.Ref, ext.SHA)
+		fmt.Printf("            workflow=%s (%s) run=%s #%d actor=%s event=%s\n",
+			ext.WorkflowName, ext.WorkflowPath, ext.RunID, ext.RunNumber, ext.Actor, ext.Event)
 	default:
 		return fmt.Errorf("unknown artifacts subcommand %q", args[0])
 	}
@@ -665,6 +698,7 @@ func (c *cli) cmdSettings(ctx context.Context, args []string) error {
 			DiskAlertPct        string `json:"disk_alert_pct"`
 			ForkGate            string `json:"fork_gate"`
 			PrTrust             string `json:"pr_trust"`
+			FlakyQuarantine     string `json:"flaky_quarantine"`
 			MaxConcurrentJobs   string `json:"max_concurrent_jobs"`
 			MaxTransientRetries string `json:"max_transient_retries"`
 			PrimeWorkflow       string `json:"prime_workflow"`
@@ -719,6 +753,11 @@ func (c *cli) cmdSettings(ctx context.Context, args []string) error {
 					v = "off"
 				}
 				fmt.Println("pr_trust:", v)
+				v = out.FlakyQuarantine
+				if v == "" {
+					v = "off"
+				}
+				fmt.Println("flaky_quarantine:", v)
 				v = out.MaxConcurrentJobs
 				if v == "" {
 					v = "0"
@@ -820,6 +859,14 @@ func (c *cli) cmdSettings(ctx context.Context, args []string) error {
 				return fmt.Errorf("usage: kern settings set pr_trust off|trusted --project S")
 			}
 			body["pr_trust"] = pos[1]
+		case "flaky_quarantine":
+			if path == "/settings" {
+				return fmt.Errorf("flaky_quarantine is a project setting — pass --project S")
+			}
+			if pos[1] != "off" && pos[1] != "on" {
+				return fmt.Errorf("usage: kern settings set flaky_quarantine off|on --project S")
+			}
+			body["flaky_quarantine"] = pos[1]
 		case "max_concurrent_jobs":
 			if path == "/settings" {
 				return fmt.Errorf("max_concurrent_jobs is a project setting — pass --project S")
@@ -1189,45 +1236,74 @@ func (c *cli) cmdEnvironments(ctx context.Context, args []string) error {
 
 func (c *cli) cmdDeployments(ctx context.Context, args []string) error {
 	if len(args) == 0 {
-		return fmt.Errorf("usage: kern deployments list|approve|reject")
+		return fmt.Errorf("usage: kern deployments list|history|approve|reject|promote|rollback")
 	}
 	if err := c.requireAuth(); err != nil {
 		return err
 	}
-	opts, pos := parseFlags(args[1:], "project")
+	opts, pos := parseFlags(args[1:], "project", "env", "from", "to", "sha", "run", "health-url")
 	switch args[0] {
-	case "list":
+	case "list", "history":
 		q := url.Values{}
 		if slug := first(opts["project"], c.project); slug != "" {
 			q.Set("project", slug)
 		}
 		var out struct {
 			Deployments []struct {
-				EnvironmentName string `json:"environment_name"`
-				Status          string `json:"status"`
-				JobID           string `json:"job_id"`
-				JobName         string `json:"job_name"`
-				RunNumber       int    `json:"run_number"`
-				ProjectSlug     string `json:"project_slug"`
-				Ref             string `json:"ref"`
-				Approvals       []any  `json:"approvals"`
-				Required        int    `json:"required_approvals"`
+				ID                   string     `json:"id"`
+				EnvironmentName      string     `json:"environment_name"`
+				Status               string     `json:"status"`
+				SHA                  string     `json:"sha"`
+				HealthStatus         string     `json:"health_status"`
+				HealthDetail         string     `json:"health_detail"`
+				PromotedFromEnv      string     `json:"promoted_from_env"`
+				RollbackOf           *string    `json:"rollback_of"`
+				PreviousDeploymentID *string    `json:"previous_deployment_id"`
+				JobID                string     `json:"job_id"`
+				JobName              string     `json:"job_name"`
+				RunNumber            int        `json:"run_number"`
+				ProjectSlug          string     `json:"project_slug"`
+				Ref                  string     `json:"ref"`
+				Approvals            []any      `json:"approvals"`
+				Required             int        `json:"required_approvals"`
+				CreatedAt            time.Time  `json:"created_at"`
+				CompletedAt          *time.Time `json:"completed_at"`
 			} `json:"deployments"`
 		}
 		if err := c.api().get(ctx, "/deployments", q, &out); err != nil {
 			return err
 		}
-		c.orJSON(out.Deployments, func() {
-			rows := make([][]string, 0, len(out.Deployments))
-			for _, d := range out.Deployments {
+		envFilter := strings.TrimSpace(opts["env"])
+		filtered := out.Deployments[:0]
+		for _, d := range out.Deployments {
+			if envFilter == "" || d.EnvironmentName == envFilter {
+				filtered = append(filtered, d)
+			}
+		}
+		c.orJSON(filtered, func() {
+			rows := make([][]string, 0, len(filtered))
+			for _, d := range filtered {
+				lineage := ""
+				if d.RollbackOf != nil && *d.RollbackOf != "" {
+					lineage = "rollback of " + shortID(*d.RollbackOf)
+				} else if d.PromotedFromEnv != "" {
+					lineage = "from " + d.PromotedFromEnv
+				}
+				health := d.HealthStatus
+				if health == "" {
+					health = "-"
+				} else if d.HealthDetail != "" && health != "healthy" {
+					health += " (" + d.HealthDetail + ")"
+				}
 				rows = append(rows, []string{
 					d.ProjectSlug, d.EnvironmentName, d.Status, d.JobName,
 					fmt.Sprintf("#%d", d.RunNumber),
 					fmt.Sprintf("%d/%d", len(d.Approvals), d.Required),
-					d.JobID,
+					health, lineage, relT(d.CreatedAt),
+					shortID(d.ID), d.JobID,
 				})
 			}
-			table([]string{"PROJECT", "ENV", "STATUS", "JOB", "RUN", "APPROVALS", "JOB ID"}, rows)
+			table([]string{"PROJECT", "ENV", "STATUS", "JOB", "RUN", "APPROVALS", "HEALTH", "TIMELINE", "WHEN", "DEPLOYMENT", "JOB ID"}, rows)
 		})
 	case "approve", "reject":
 		id, err := strarg(pos, 0, "job id")
@@ -1241,10 +1317,74 @@ func (c *cli) cmdDeployments(ctx context.Context, args []string) error {
 		c.orJSON(out, func() {
 			fmt.Println(args[0], id)
 		})
+	case "rollback":
+		id, err := strarg(pos, 0, "deployment id")
+		if err != nil {
+			return err
+		}
+		body := map[string]any{}
+		if v := opts["health-url"]; v != "" {
+			body["health_url"] = v
+		}
+		var out struct {
+			Run struct {
+				ID        string `json:"id"`
+				RunNumber int    `json:"run_number"`
+				SHA       string `json:"sha"`
+				Ref       string `json:"ref"`
+			} `json:"run"`
+		}
+		if err := c.api().post(ctx, "/deployments/"+url.PathEscape(id)+"/rollback", body, &out); err != nil {
+			return err
+		}
+		c.orJSON(out, func() {
+			fmt.Printf("rollback run #%d %s (%s)\n", out.Run.RunNumber, out.Run.ID, out.Run.SHA)
+		})
+	case "promote":
+		fromEnv := first(opts["from"], argAt(pos, 0))
+		toEnv := first(opts["to"], argAt(pos, 1))
+		if fromEnv == "" || toEnv == "" {
+			return fmt.Errorf("usage: kern deployments promote <from-env> <to-env> [--sha S] [--run ID] [--health-url URL] [--project S]")
+		}
+		slug, err := c.projectSlug(opts)
+		if err != nil {
+			return err
+		}
+		body := map[string]any{"from_env": fromEnv}
+		if v := opts["sha"]; v != "" {
+			body["sha"] = v
+		}
+		if v := opts["run"]; v != "" {
+			body["run_id"] = v
+		}
+		if v := opts["health-url"]; v != "" {
+			body["health_url"] = v
+		}
+		var out struct {
+			Run struct {
+				ID        string `json:"id"`
+				RunNumber int    `json:"run_number"`
+				SHA       string `json:"sha"`
+				Ref       string `json:"ref"`
+			} `json:"run"`
+		}
+		if err := c.api().post(ctx, "/projects/"+url.PathEscape(slug)+"/environments/"+url.PathEscape(toEnv)+"/promote", body, &out); err != nil {
+			return err
+		}
+		c.orJSON(out, func() {
+			fmt.Printf("promote %s -> %s run #%d %s (%s)\n", fromEnv, toEnv, out.Run.RunNumber, out.Run.ID, out.Run.SHA)
+		})
 	default:
 		return fmt.Errorf("unknown deployments subcommand %q", args[0])
 	}
 	return nil
+}
+
+func argAt(args []string, i int) string {
+	if i < len(args) {
+		return args[i]
+	}
+	return ""
 }
 
 // versionDrift summarizes runner version spread for `runners list`. Returns

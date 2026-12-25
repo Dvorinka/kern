@@ -5,11 +5,30 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 )
+
+// JobsReadyChannel carries an org ID whenever a job becomes claimable, waking
+// parked runner claim long-polls. Notifications fire on commit.
+const JobsReadyChannel = "kern_jobs_ready"
+
+type execer interface {
+	Exec(ctx context.Context, sql string, arguments ...any) (pgconn.CommandTag, error)
+}
+
+// notifyJobsReady is best-effort: a failed NOTIFY degrades to the claim
+// long-poll fallback timer rather than failing the job state change.
+func notifyJobsReady(ctx context.Context, q execer, orgID uuid.UUID) {
+	if orgID == uuid.Nil {
+		return
+	}
+	_, _ = q.Exec(ctx, `SELECT pg_notify($1, $2)`, JobsReadyChannel, orgID.String())
+}
 
 // claimCPUMarginPct is the cpu_percent gap required before an equally
 // job-loaded peer wins the claim tiebreak. Heartbeat CPU is a noisy
@@ -21,6 +40,26 @@ const claimCPUMarginPct = 15.0
 // makespan, but under a steady stream of long builds a 40s lint job never
 // reaches the head. Past this age jobs claim FIFO ahead of fresher work.
 const claimStarveAfterSeconds = 600
+
+// OOM retry memory boost (R5.3): an automatic oom requeue records a one-step
+// memory multiplier on the job row. The multiplier is capped at 2x and the
+// runner still bounds the resulting limit to its host memory ceiling.
+const (
+	OOMRetryMemBoostFactor = 1.5
+	MaxMemBoostFactor      = 2.0
+)
+
+// ClampMemBoostFactor bounds a memory boost factor to [1, MaxMemBoostFactor].
+// Non-finite or sub-1 values disable the boost.
+func ClampMemBoostFactor(f float64) float64 {
+	if math.IsNaN(f) || f <= 1 {
+		return 1
+	}
+	if f > MaxMemBoostFactor {
+		return MaxMemBoostFactor
+	}
+	return f
+}
 
 // ClaimedJob is everything a runner needs to execute a job. It deliberately excludes
 // anything the runner must not know (secrets are delivered separately, per job).
@@ -34,6 +73,9 @@ type ClaimedJob struct {
 	Source          map[string]any `json:"-"`
 	TimeoutSeconds  int            `json:"timeout_seconds"`
 	WorkflowContent string         `json:"-"`
+	// Traceparent carries the persisted W3C trace context of the run so the
+	// runner can continue the trace as child spans (R7.4).
+	Traceparent string `json:"traceparent,omitempty"`
 }
 
 // ClaimJob atomically takes one queued job that the runner is compatible with.
@@ -41,9 +83,32 @@ type ClaimedJob struct {
 func (s *Store) ClaimJob(ctx context.Context, runnerID uuid.UUID, lease time.Duration) (*ClaimedJob, error) {
 	leaseSeconds := int(lease.Seconds())
 	var jobID uuid.UUID
-	err := s.pool.QueryRow(ctx, `
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("begin claim: %w", err)
+	}
+	defer tx.Rollback(ctx)
+	// Serialize claims per org: max-parallel and job-level concurrency compare
+	// against in-progress counts, and concurrent claim statements would
+	// otherwise share a stale snapshot and overshoot the cap. The lock lives
+	// only for the claim statement (released at commit below).
+	tag, err := tx.Exec(ctx, `
+		SELECT pg_advisory_xact_lock(hashtextextended(org_id::text, 0))
+		FROM runners WHERE id = $1`, runnerID)
+	if err != nil {
+		return nil, fmt.Errorf("lock claim runner org: %w", err)
+	}
+	if tag.RowsAffected() == 0 {
+		return nil, nil
+	}
+	err = tx.QueryRow(ctx, `
 		WITH me AS (
-			SELECT * FROM runners WHERE id = $1
+			SELECT r.*,
+				btrim(COALESCE(s.settings->>'min_runner_version', '')) AS min_runner_version,
+				COALESCE(s.settings->>'quarantine_dev_runners', 'off') = 'on' AS quarantine_dev
+			FROM runners r
+			LEFT JOIN orgs s ON s.id = r.org_id
+			WHERE r.id = $1
 		), fleet AS MATERIALIZED (
 			-- Per-runner in-progress counts, computed once per claim instead of
 			-- once per (candidate job × peer runner) pair in the yield check.
@@ -57,8 +122,28 @@ func (s *Store) ClaimJob(ctx context.Context, runnerID uuid.UUID, lease time.Dur
 				CASE WHEN r.memory_bytes > 0 AND r.mem_used_bytes IS NOT NULL
 				     THEN GREATEST(0, LEAST(100, (r.mem_used_bytes::float8 / r.memory_bytes::float8) * 100.0))
 				     ELSE NULL END AS mem_pct,
+				CASE WHEN r.memory_bytes > 0
+				     THEN GREATEST(0, r.memory_bytes - COALESCE(r.mem_used_bytes, 0))
+				     ELSE NULL END AS free_mem_bytes,
 				(SELECT count(*) FROM jobs a
-				 WHERE a.runner_id = r.id AND a.status = 'in_progress') AS load
+				 WHERE a.runner_id = r.id AND a.status = 'in_progress') AS load,
+				-- Version policy (R5.1): compliant means at least
+				-- min_runner_version when configured and not a
+				-- quarantined dev stamp.
+				(CASE
+					WHEN me.min_runner_version !~ '^v?[0-9]+\.[0-9]+\.[0-9]+' THEN true
+					WHEN r.version !~ '^v?[0-9]+\.[0-9]+\.[0-9]+' THEN false
+					ELSE (
+						(regexp_match(r.version, '^v?([0-9]+)\.([0-9]+)\.([0-9]+)'))[1]::bigint * 1000000
+					  + (regexp_match(r.version, '^v?([0-9]+)\.([0-9]+)\.([0-9]+)'))[2]::bigint * 1000
+					  + (regexp_match(r.version, '^v?([0-9]+)\.([0-9]+)\.([0-9]+)'))[3]::bigint
+					) >= (
+						(regexp_match(me.min_runner_version, '^v?([0-9]+)\.([0-9]+)\.([0-9]+)'))[1]::bigint * 1000000
+					  + (regexp_match(me.min_runner_version, '^v?([0-9]+)\.([0-9]+)\.([0-9]+)'))[2]::bigint * 1000
+					  + (regexp_match(me.min_runner_version, '^v?([0-9]+)\.([0-9]+)\.([0-9]+)'))[3]::bigint
+					)
+				END
+				AND (NOT me.quarantine_dev OR lower(btrim(r.version)) <> 'dev')) AS compliant
 			FROM runners r, me
 			WHERE r.org_id = me.org_id
 			  AND r.status = 'online'
@@ -93,6 +178,47 @@ func (s *Store) ClaimJob(ctx context.Context, runnerID uuid.UUID, lease time.Dur
 			FROM api_tokens t
 			WHERE t.max_concurrent_jobs > 0
 			FOR UPDATE OF t
+		), cancelled AS (
+			-- Job-level concurrency: keep queue depth at 1 per
+			-- (project_id, concurrency_group) and cancel the older in-progress
+			-- job when a newer queued job sets cancel-in-progress: true.
+			-- Data-modifying CTEs share this statement's snapshot, so the
+			-- candidate query excludes RETURNING ids explicitly.
+			UPDATE jobs o SET
+				status = 'cancelled',
+				conclusion = 'cancelled',
+				completed_at = now(),
+				runner_id = NULL,
+				lease_expires_at = NULL,
+				error = CASE WHEN o.status = 'in_progress'
+					THEN 'cancelled by newer job in concurrency group (cancel-in-progress)'
+					ELSE 'superseded by newer queued job in concurrency group' END
+			FROM workflow_runs o_runs
+			CROSS JOIN me
+			JOIN projects p ON p.id = o_runs.project_id AND p.org_id = me.org_id
+			JOIN workflow_runs n_runs ON n_runs.project_id = o_runs.project_id
+			JOIN jobs n ON n.run_id = n_runs.id
+			WHERE o_runs.id = o.run_id
+			  AND o.concurrency_group <> ''
+			  AND o.status IN ('queued', 'in_progress')
+			  AND n.id <> o.id
+			  AND n.concurrency_group = o.concurrency_group
+			  AND n.status = 'queued'
+			  AND (n.queued_at, n.id) > (o.queued_at, o.id)
+			  AND (o.status = 'queued' OR n.cancel_in_progress)
+			RETURNING o.id
+		), cancelled_steps AS (
+			UPDATE steps SET status = 'cancelled', conclusion = 'cancelled', completed_at = now()
+			WHERE job_id IN (SELECT id FROM cancelled) AND status IN ('queued', 'running')
+			RETURNING 1
+		), cancelled_leases AS (
+			UPDATE job_leases SET released_at = now()
+			WHERE released_at IS NULL AND job_id IN (SELECT id FROM cancelled)
+			RETURNING 1
+		), cancelled_deploys AS (
+			UPDATE deployments SET status = 'failure', completed_at = now()
+			WHERE job_id IN (SELECT id FROM cancelled) AND status IN ('queued', 'in_progress')
+			RETURNING 1
 		), candidate AS (
 			SELECT j.id
 			FROM jobs j
@@ -107,6 +233,32 @@ func (s *Store) ClaimJob(ctx context.Context, runnerID uuid.UUID, lease time.Dur
 			LEFT JOIN proj_caps cap ON cap.project_id = r.project_id
 			LEFT JOIN token_caps tcap ON tcap.token_id = r.dispatch_token_id
 			WHERE j.status = 'queued'
+			  AND NOT EXISTS (SELECT 1 FROM cancelled c WHERE c.id = j.id)
+			  -- strategy.max-parallel: sibling matrix jobs share
+			  -- (run_id, matrix_group); only max_parallel may be in progress.
+			  AND (
+				j.max_parallel <= 0
+				OR (SELECT count(*) FROM jobs q
+					WHERE q.run_id = j.run_id
+					  AND q.matrix_group = j.matrix_group
+					  AND q.status = 'in_progress'
+					  AND NOT EXISTS (SELECT 1 FROM cancelled c WHERE c.id = q.id)
+				   ) < j.max_parallel
+			  )
+			  -- jobs.<id>.concurrency: at most one in-progress job per
+			  -- (project_id, concurrency_group).
+			  AND (
+				j.concurrency_group = ''
+				OR NOT EXISTS (
+					SELECT 1 FROM jobs q
+					JOIN workflow_runs qr ON qr.id = q.run_id
+					WHERE qr.project_id = r.project_id
+					  AND q.concurrency_group = j.concurrency_group
+					  AND q.status = 'in_progress'
+					  AND q.id <> j.id
+					  AND NOT EXISTS (SELECT 1 FROM cancelled c WHERE c.id = q.id)
+				)
+			  )
 			  -- Requeue backoff (#373): a transient retry waits out its
 			  -- jittered delay before re-entering the claim pool.
 			  AND (j.not_before IS NULL OR j.not_before <= now())
@@ -140,6 +292,21 @@ func (s *Store) ClaimJob(ctx context.Context, runnerID uuid.UUID, lease time.Dur
 					WHERE h.claims_paused = ''
 					  AND 'kern-docker' = ANY(h.labels)
 					  AND j.runs_on <@ h.eff_labels
+				)
+			  )
+			  -- Version quarantine (R5.1): a non-compliant or dev runner may
+			  -- claim only when no compliant peer covers the job's labels.
+			  -- If every eligible runner is non-compliant the job still runs
+			  -- (fallback only when zero compliant peers exist).
+			  AND (
+				me_f.compliant
+				OR NOT EXISTS (
+					SELECT 1 FROM fleet o
+					WHERE o.id <> me_f.id
+					  AND o.compliant
+					  AND o.claims_paused = ''
+					  AND j.runs_on <@ o.eff_labels
+					  AND (o.executor <> 'host' OR r.trust_level NOT IN ('fork', 'pull_request'))
 				)
 			  )
 			  -- Retry anti-affinity (#332): a job whose last attempt ran on
@@ -203,13 +370,43 @@ func (s *Store) ClaimJob(ctx context.Context, runnerID uuid.UUID, lease time.Dur
 				  -- packed hosts avoid OOM while cool peers sit idle.
 				  AND o.load < o.concurrency
 				  AND (
-					o.load * me_f.concurrency < me_f.load * o.concurrency
+					-- OOM-retry memory preference (R5.3): a boosted job
+					-- prefers the eligible peer with more free RAM
+					-- (memory_bytes - mem_used_bytes), even when the two
+					-- hosts' load ratios differ within their slots.
+					(j.mem_boost_factor > 1 AND r.trust_level NOT IN ('fork', 'pull_request')
+						AND o.free_mem_bytes IS NOT NULL AND me_f.free_mem_bytes IS NOT NULL
+						AND o.free_mem_bytes > me_f.free_mem_bytes)
+					OR o.load * me_f.concurrency < me_f.load * o.concurrency
 					OR (o.load * me_f.concurrency = me_f.load * o.concurrency
 						AND (
 							COALESCE(o.cpu_percent, 100) < COALESCE(me_f.cpu_percent, 100) - $3
 							OR (ABS(COALESCE(o.cpu_percent, 100) - COALESCE(me_f.cpu_percent, 100)) <= $3
 								AND o.mem_pct IS NOT NULL AND me_f.mem_pct IS NOT NULL
 								AND o.mem_pct < me_f.mem_pct - $3)
+							-- Cache-aware placement: when every utilization
+							-- tiebreak above is a wash, prefer the eligible
+							-- peer whose most recent job was the same project
+							-- (warm local cache, mirrors, BuildKit layers).
+							-- Still only reached for a peer with a free slot,
+							-- unpaused, online and non-draining.
+							OR (
+								COALESCE(o.cpu_percent, 100) >= COALESCE(me_f.cpu_percent, 100) - $3
+								AND NOT (
+									o.mem_pct IS NOT NULL AND me_f.mem_pct IS NOT NULL
+									AND o.mem_pct < me_f.mem_pct - $3
+								)
+								AND EXISTS (
+									SELECT 1 FROM runner_project_affinity wa
+									WHERE wa.runner_id = o.id
+									  AND wa.project_id = r.project_id
+									  AND wa.last_job_at > COALESCE((
+										SELECT ma.last_job_at FROM runner_project_affinity ma
+										WHERE ma.runner_id = me_f.id
+										  AND ma.project_id = r.project_id
+									  ), '-infinity'::timestamptz)
+								)
+							)
 						))
 				  )
 			  )
@@ -222,6 +419,9 @@ func (s *Store) ClaimJob(ctx context.Context, runnerID uuid.UUID, lease time.Dur
 				(j.queued_at < now() - make_interval(secs => $4)) DESC,
 				CASE WHEN j.queued_at < now() - make_interval(secs => $4) THEN 0 ELSE j.est_seconds END DESC,
 				j.queued_at
+			-- Lock the job row (existing claim race guard); the transaction
+			-- advisory lock taken before this statement serializes claims per
+			-- org so max-parallel and concurrency-group counts never race.
 			FOR UPDATE OF j SKIP LOCKED
 			LIMIT 1
 		), claimed AS (
@@ -249,6 +449,9 @@ func (s *Store) ClaimJob(ctx context.Context, runnerID uuid.UUID, lease time.Dur
 	if err != nil {
 		return nil, fmt.Errorf("claim job: %w", err)
 	}
+	if err := tx.Commit(ctx); err != nil {
+		return nil, fmt.Errorf("commit claim: %w", err)
+	}
 	// A claimed deployment job is now actually deploying.
 	if _, err := s.pool.Exec(ctx, `
 		UPDATE deployments SET status = 'in_progress'
@@ -265,16 +468,19 @@ func (s *Store) ClaimJob(ctx context.Context, runnerID uuid.UUID, lease time.Dur
 		       j.lease_expires_at, j.error, j.outputs, j.outputs_spec, j.environment, j.environment_url,
 		       j.inputs, j.services, j.permissions, j.classification,
 		       j.runner_name, j.runner_version, j.config_warnings,
+		       j.max_parallel, j.matrix_group, j.concurrency_group, j.cancel_in_progress,
+		       j.concurrency_group_expr, j.concurrency_cancel_expr, j.boundary, j.mem_boost_factor,
 		       r.id, r.project_id, r.workflow_id, r.workflow_version_id, r.run_number, r.event,
 		       r.ref, r.sha, r.commit_message, r.actor, r.status, r.conclusion, r.trust_level,
 		       r.source, r.concurrency_group, r.started_at, r.completed_at, r.created_at,
-		       w.name, w.path, p.slug, p.name, p.org_id,
-		       v.content
+		       w.name, w.path, p.slug, p.name, p.org_id, r.traceparent,
+		       CASE WHEN v.content_sha256 <> '' THEN vb.content ELSE v.content END
 		FROM jobs j
 		JOIN workflow_runs r ON r.id = j.run_id
 		JOIN workflows w ON w.id = r.workflow_id
 		JOIN projects p ON p.id = r.project_id
 		JOIN workflow_versions v ON v.id = r.workflow_version_id
+		LEFT JOIN workflow_version_bodies vb ON vb.content_sha256 = v.content_sha256 AND v.content_sha256 <> ''
 		WHERE j.id = $1`, jobID).
 		Scan(&out.Job.ID, &out.Job.RunID, &out.Job.JobKey, &out.Job.Key, &out.Job.Name, &out.Job.Status,
 			&out.Job.Conclusion, &out.Job.Needs, &out.Job.RunsOn, &out.Job.Image, &out.Job.Matrix,
@@ -284,12 +490,15 @@ func (s *Store) ClaimJob(ctx context.Context, runnerID uuid.UUID, lease time.Dur
 			&out.Job.Outputs, &out.Job.OutputsSpec, &out.Job.Environment, &out.Job.EnvironmentURL,
 			&out.Job.Inputs, &out.Job.Services, &out.Job.Permissions, &out.Job.Classification,
 			&out.Job.RunnerName, &out.Job.RunnerVersion, &out.Job.ConfigWarnings,
+			&out.Job.MaxParallel, &out.Job.MatrixGroup, &out.Job.ConcurrencyGroup,
+			&out.Job.CancelInProgress, &out.Job.ConcurrencyGroupExpr, &out.Job.ConcurrencyCancelExpr,
+			&out.Job.Boundary, &out.Job.MemBoostFactor,
 			&out.Run.ID, &out.Run.ProjectID, &runID, &versionID, &out.Run.RunNumber, &out.Run.Event,
 			&out.Run.Ref, &out.Run.SHA, &out.Run.CommitMessage, &out.Run.Actor, &out.Run.Status,
 			&out.Run.Conclusion, &out.Run.TrustLevel, &out.Run.Source, &out.Run.ConcurrencyGroup,
 			&out.Run.StartedAt, &out.Run.CompletedAt, &out.Run.CreatedAt,
 			&out.Run.WorkflowName, &out.Run.WorkflowPath, &out.Run.ProjectSlug, &out.Run.ProjectName,
-			&out.Run.OrgID, &out.WorkflowContent)
+			&out.Run.OrgID, &out.Traceparent, &out.WorkflowContent)
 	if err != nil {
 		return nil, fmt.Errorf("load claimed job: %w", err)
 	}
@@ -351,19 +560,67 @@ func (s *Store) Heartbeat(ctx context.Context, runnerID uuid.UUID, m HostMetrics
 	if m.MissingTools != nil {
 		missingTools = *m.MissingTools
 	}
-	_, err := s.pool.Exec(ctx, `
-		UPDATE runners SET last_heartbeat_at = now(),
-			status = CASE WHEN draining THEN 'draining' ELSE 'online' END,
-			cpu_percent = $2, mem_used_bytes = $3, disk_free_bytes = $4, metrics_at = now(),
-			version = COALESCE(NULLIF($5, ''), version),
-			disk_bytes = COALESCE($6, disk_bytes),
-			claims_paused = $7,
-			labels = COALESCE(NULLIF($8, '{}'::text[]), labels),
-			missing_tools = COALESCE($9, missing_tools),
-			concurrency = GREATEST(COALESCE($10, concurrency), 1)
-		WHERE id = $1`, runnerID, m.CPUPercent, m.MemUsedBytes, m.DiskFreeBytes,
-		m.Version, m.DiskBytes, m.ClaimsPaused, m.Labels, missingTools, m.Concurrency)
-	return err
+	// A runner that finished a rolling update releases its pool lock and
+	// resumes claiming as soon as its healthy heartbeat reports the target
+	// version (R5.1).
+	var clearedUpdate bool
+	var orgID uuid.UUID
+	var oldPaused, newPaused string
+	err := s.pool.QueryRow(ctx, `
+		WITH prev AS (
+			SELECT id, org_id, claims_paused, version AS old_version,
+			       update_state AS old_update_state, update_target_version
+			FROM runners WHERE id = $1
+		), incoming AS (
+			SELECT prev.*,
+			       COALESCE(NULLIF($5, ''), prev.old_version) AS new_version,
+			       (prev.old_update_state <> ''
+			        AND COALESCE(NULLIF($5, ''), prev.old_version) <> ''
+			        AND regexp_replace(COALESCE(NULLIF($5, ''), prev.old_version), '^v', '')
+			            = regexp_replace(prev.update_target_version, '^v', '')) AS matched
+			FROM prev
+		), updated AS (
+			UPDATE runners r SET last_heartbeat_at = now(),
+				version = incoming.new_version,
+				draining = CASE WHEN incoming.matched THEN false ELSE r.draining END,
+				status = CASE WHEN incoming.matched THEN 'online'
+				              WHEN r.draining THEN 'draining' ELSE 'online' END,
+				update_state = CASE WHEN incoming.matched THEN '' ELSE r.update_state END,
+				update_target_version = CASE WHEN incoming.matched THEN '' ELSE r.update_target_version END,
+				update_started_at = CASE WHEN incoming.matched THEN NULL ELSE r.update_started_at END,
+				update_error = CASE WHEN incoming.matched THEN '' ELSE r.update_error END,
+				cpu_percent = COALESCE($2, cpu_percent),
+				mem_used_bytes = COALESCE($3, mem_used_bytes),
+				disk_free_bytes = COALESCE($4, disk_free_bytes),
+				metrics_at = CASE WHEN $2 IS NOT NULL OR $3 IS NOT NULL OR $4 IS NOT NULL
+					THEN now() ELSE metrics_at END,
+				disk_bytes = COALESCE($6, disk_bytes),
+				claims_paused = $7,
+				labels = COALESCE(NULLIF($8, '{}'::text[]), labels),
+				missing_tools = COALESCE($9, missing_tools),
+				concurrency = GREATEST(COALESCE($10, concurrency), 1)
+			FROM incoming
+			WHERE r.id = incoming.id
+			RETURNING r.id, r.org_id, r.claims_paused, incoming.old_update_state, r.update_state
+		)
+		SELECT u.org_id, incoming.claims_paused, u.claims_paused,
+		       incoming.old_update_state <> '' AND u.update_state = ''
+		FROM updated u
+		JOIN incoming ON true`, runnerID, m.CPUPercent, m.MemUsedBytes, m.DiskFreeBytes,
+		m.Version, m.DiskBytes, m.ClaimsPaused, m.Labels, missingTools, m.Concurrency).
+		Scan(&orgID, &oldPaused, &newPaused, &clearedUpdate)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	// Claims resumed after a gate (disk, memory, overload, retire) cleared,
+	// or after a rolling self-update reached the target version.
+	if (oldPaused != "" && newPaused == "") || clearedUpdate {
+		notifyJobsReady(ctx, s.pool, orgID)
+	}
+	return nil
 }
 
 func (s *Store) StartStep(ctx context.Context, jobID uuid.UUID, number int) (Step, error) {
@@ -434,18 +691,26 @@ func (s *Store) FinishJob(ctx context.Context, runnerID, jobID uuid.UUID, conclu
 	}
 	defer tx.Rollback(ctx)
 
+	var orgID, projectID uuid.UUID
 	err = tx.QueryRow(ctx, `
-		UPDATE jobs SET
-			status = 'completed',
-			conclusion = $3,
-			completed_at = now(),
-			lease_expires_at = NULL,
-			error = $4,
-			outputs = $5,
-			metrics = COALESCE($6, metrics),
-			classification = $7
-		WHERE id = $1 AND runner_id = $2 AND status = 'in_progress'
-		RETURNING id`, jobID, runnerID, conclusion, errMsg, outputsJSON, metrics, classification).Scan(&jobID)
+		WITH done AS (
+			UPDATE jobs SET
+				status = 'completed',
+				conclusion = $3,
+				completed_at = now(),
+				lease_expires_at = NULL,
+				error = $4,
+				outputs = $5,
+				metrics = COALESCE($6, metrics),
+				classification = $7
+			WHERE id = $1 AND runner_id = $2 AND status = 'in_progress'
+			RETURNING id, run_id
+		)
+		SELECT done.id, p.org_id, p.id
+		FROM done
+		JOIN workflow_runs r ON r.id = done.run_id
+		JOIN projects p ON p.id = r.project_id`,
+		jobID, runnerID, conclusion, errMsg, outputsJSON, metrics, classification).Scan(&jobID, &orgID, &projectID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
 	}
@@ -454,6 +719,15 @@ func (s *Store) FinishJob(ctx context.Context, runnerID, jobID uuid.UUID, conclu
 	}
 	if _, err := tx.Exec(ctx, `
 		UPDATE job_leases SET released_at = now() WHERE job_id = $1 AND released_at IS NULL`, jobID); err != nil {
+		return false, err
+	}
+	// Remember which project this runner just warmed so ClaimJob's
+	// cache-aware tiebreak prefers it for the project's next job.
+	if _, err := tx.Exec(ctx, `
+		INSERT INTO runner_project_affinity (runner_id, project_id, last_job_at)
+		VALUES ($1, $2, now())
+		ON CONFLICT (runner_id, project_id)
+		DO UPDATE SET last_job_at = EXCLUDED.last_job_at`, runnerID, projectID); err != nil {
 		return false, err
 	}
 	depStatus := "failure"
@@ -465,6 +739,8 @@ func (s *Store) FinishJob(ctx context.Context, runnerID, jobID uuid.UUID, conclu
 		WHERE job_id = $1 AND status IN ('queued', 'in_progress')`, jobID, depStatus); err != nil {
 		return false, err
 	}
+	// A finished job frees a runner slot and may free a project/token cap.
+	notifyJobsReady(ctx, tx, orgID)
 	if err := tx.Commit(ctx); err != nil {
 		return false, err
 	}
@@ -501,6 +777,17 @@ func (s *Store) JobFailureKinds(ctx context.Context, jobID uuid.UUID) ([]string,
 // The caller decides eligibility (transient diagnosis, attempt budget);
 // attempt increments on the next claim, matching the lease-reaper.
 func (s *Store) RequeueJob(ctx context.Context, runnerID, jobID uuid.UUID, reason string) (bool, error) {
+	return s.requeueJob(ctx, runnerID, jobID, reason, 1)
+}
+
+// RequeueJobWithMemBoost is RequeueJob for an automatic oom retry: the
+// bounded memory multiplier is recorded on jobs.mem_boost_factor. Untrusted
+// fork/pull_request runs and out-of-range factors are ignored.
+func (s *Store) RequeueJobWithMemBoost(ctx context.Context, runnerID, jobID uuid.UUID, reason string, memBoost float64) (bool, error) {
+	return s.requeueJob(ctx, runnerID, jobID, reason, ClampMemBoostFactor(memBoost))
+}
+
+func (s *Store) requeueJob(ctx context.Context, runnerID, jobID uuid.UUID, reason string, memBoost float64) (bool, error) {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return false, err
@@ -509,19 +796,34 @@ func (s *Store) RequeueJob(ctx context.Context, runnerID, jobID uuid.UUID, reaso
 	// Jittered exponential backoff on the attempt count: 5s*2^attempt capped
 	// at 2m, scaled by 0.75-1.25 random — transient flaps stop hot-looping
 	// into the same failure instead of pinning a claim slot each retry (#373).
-	tag, err := tx.Exec(ctx, `
-		UPDATE jobs SET status = 'queued', queued_at = now(), runner_id = NULL,
-			lease_expires_at = NULL, started_at = NULL, completed_at = NULL,
-			conclusion = '', error = $3,
-			not_before = now() + (interval '1 second' *
-				LEAST(5 * pow(2, attempt), 120) * (0.75 + random() * 0.5))
-		WHERE id = $1 AND runner_id = $2 AND status = 'in_progress'`,
-		jobID, runnerID, reason)
+	var orgID uuid.UUID
+	var claimable bool
+	err = tx.QueryRow(ctx, `
+		WITH requeued AS (
+			UPDATE jobs SET status = 'queued', queued_at = now(), runner_id = NULL,
+				lease_expires_at = NULL, started_at = NULL, completed_at = NULL,
+				conclusion = '', error = $3,
+				mem_boost_factor = CASE
+					WHEN $4::float8 > 1
+					  AND (SELECT wr.trust_level FROM workflow_runs wr WHERE wr.id = jobs.run_id)
+					      NOT IN ('fork', 'pull_request')
+					THEN GREATEST(mem_boost_factor, LEAST($4::float8, 2))
+					ELSE mem_boost_factor END,
+				not_before = now() + (interval '1 second' *
+					LEAST(5 * pow(2, attempt), 120) * (0.75 + random() * 0.5))
+			WHERE id = $1 AND runner_id = $2 AND status = 'in_progress'
+			RETURNING id, run_id, not_before
+		)
+		SELECT p.org_id, (requeued.not_before IS NULL OR requeued.not_before <= now())
+		FROM requeued
+		JOIN workflow_runs r ON r.id = requeued.run_id
+		JOIN projects p ON p.id = r.project_id`,
+		jobID, runnerID, reason, memBoost).Scan(&orgID, &claimable)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
 	if err != nil {
 		return false, err
-	}
-	if tag.RowsAffected() == 0 {
-		return false, nil
 	}
 	if _, err := tx.Exec(ctx, `
 		UPDATE job_leases SET released_at = now() WHERE job_id = $1 AND released_at IS NULL`, jobID); err != nil {
@@ -539,6 +841,10 @@ func (s *Store) RequeueJob(ctx context.Context, runnerID, jobID uuid.UUID, reaso
 		UPDATE deployments SET status = 'queued', completed_at = NULL
 		WHERE job_id = $1 AND status IN ('queued', 'in_progress')`, jobID); err != nil {
 		return false, err
+	}
+	// Future backoff retries are woken by Orchestrator.Tick when due.
+	if claimable {
+		notifyJobsReady(ctx, tx, orgID)
 	}
 	return true, tx.Commit(ctx)
 }
@@ -565,22 +871,30 @@ func (s *Store) ReapExpiredLeases(ctx context.Context, maxAttempts int) ([]uuid.
 				completed_at = CASE WHEN e.attempt >= $1 THEN now() ELSE NULL END
 			FROM expired e
 			WHERE j.id = e.id
-			RETURNING j.id, j.run_id
+			RETURNING j.id, j.run_id, j.status
 		)
-		SELECT id, run_id FROM updated`, maxAttempts)
+		SELECT updated.id, updated.run_id, updated.status, p.org_id
+		FROM updated
+		JOIN workflow_runs r ON r.id = updated.run_id
+		JOIN projects p ON p.id = r.project_id`, maxAttempts)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	runSet := map[uuid.UUID]struct{}{}
+	readyOrgs := map[uuid.UUID]struct{}{}
 	var jobIDs []uuid.UUID
 	for rows.Next() {
-		var jobID, runID uuid.UUID
-		if err := rows.Scan(&jobID, &runID); err != nil {
+		var jobID, runID, orgID uuid.UUID
+		var status string
+		if err := rows.Scan(&jobID, &runID, &status, &orgID); err != nil {
 			return nil, err
 		}
 		jobIDs = append(jobIDs, jobID)
 		runSet[runID] = struct{}{}
+		if status == "queued" {
+			readyOrgs[orgID] = struct{}{}
+		}
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -613,6 +927,9 @@ func (s *Store) ReapExpiredLeases(ctx context.Context, maxAttempts int) ([]uuid.
 	out := make([]uuid.UUID, 0, len(runSet))
 	for id := range runSet {
 		out = append(out, id)
+	}
+	for orgID := range readyOrgs {
+		notifyJobsReady(ctx, s.pool, orgID)
 	}
 	return out, nil
 }
@@ -805,7 +1122,32 @@ func (s *Store) CancelOrphanedJobs(ctx context.Context) (int64, error) {
 
 func (s *Store) SetJobQueued(ctx context.Context, jobID uuid.UUID) error {
 	_, err := s.pool.Exec(ctx, `
-		UPDATE jobs SET status = 'queued', queued_at = now() WHERE id = $1 AND status = 'waiting'`, jobID)
+		WITH updated AS (
+			UPDATE jobs j SET status = 'queued', queued_at = now()
+			WHERE j.id = $1 AND j.status = 'waiting'
+			RETURNING j.run_id
+		)
+		SELECT pg_notify($2, p.org_id::text)
+		FROM updated
+		JOIN workflow_runs r ON r.id = updated.run_id
+		JOIN projects p ON p.id = r.project_id`, jobID, JobsReadyChannel)
+	return err
+}
+
+// SetJobQueuedWithConcurrency queues a waiting job with its resolved
+// job-level concurrency group and cancel-in-progress flag.
+func (s *Store) SetJobQueuedWithConcurrency(ctx context.Context, jobID uuid.UUID, group string, cancel bool) error {
+	_, err := s.pool.Exec(ctx, `
+		WITH updated AS (
+			UPDATE jobs j SET status = 'queued', queued_at = now(),
+				concurrency_group = $3, cancel_in_progress = $4
+			WHERE j.id = $1 AND j.status = 'waiting'
+			RETURNING j.run_id
+		)
+		SELECT pg_notify($2, p.org_id::text)
+		FROM updated
+		JOIN workflow_runs r ON r.id = updated.run_id
+		JOIN projects p ON p.id = r.project_id`, jobID, JobsReadyChannel, group, cancel)
 	return err
 }
 
@@ -835,6 +1177,131 @@ func (s *Store) SetJobSkipped(ctx context.Context, jobID uuid.UUID, reason strin
 		return err
 	}
 	return tx.Commit(ctx)
+}
+
+// SetJobFailed marks a waiting job failed before it could queue (for example a
+// dynamic matrix expression that cannot be evaluated) and cancels its pending
+// steps so the diagnostic surfaces on the job row.
+func (s *Store) SetJobFailed(ctx context.Context, jobID uuid.UUID, reason string) error {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	tag, err := tx.Exec(ctx, `
+		UPDATE jobs SET status = 'completed', conclusion = 'failure', completed_at = now(),
+			error = $2
+		WHERE id = $1 AND status = 'waiting'`, jobID, reason)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() > 0 {
+		if _, err := tx.Exec(ctx, `
+			UPDATE steps SET status = 'cancelled', conclusion = 'cancelled', completed_at = now()
+			WHERE job_id = $1 AND status IN ('queued', 'running')`, jobID); err != nil {
+			return err
+		}
+	}
+	return tx.Commit(ctx)
+}
+
+// SetJobCancelled marks a waiting job cancelled before it could queue (for
+// example a reusable-workflow boundary whose called jobs were cancelled).
+func (s *Store) SetJobCancelled(ctx context.Context, jobID uuid.UUID, reason string) error {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	tag, err := tx.Exec(ctx, `
+		UPDATE jobs SET status = 'cancelled', conclusion = 'cancelled', completed_at = now(),
+			error = $2
+		WHERE id = $1 AND status = 'waiting'`, jobID, reason)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() > 0 {
+		if _, err := tx.Exec(ctx, `
+			UPDATE steps SET status = 'cancelled', conclusion = 'cancelled', completed_at = now()
+			WHERE job_id = $1 AND status IN ('queued', 'running')`, jobID); err != nil {
+			return err
+		}
+	}
+	return tx.Commit(ctx)
+}
+
+// ReplaceDynamicMatrixJob atomically removes a waiting dynamic-matrix
+// placeholder and inserts its expanded child jobs (status waiting, queued by
+// the same AdvanceRun fixpoint) sharing the placeholder's logical job_key.
+// Returns false when the placeholder is gone or no longer waiting so callers
+// stay idempotent.
+func (s *Store) ReplaceDynamicMatrixJob(ctx context.Context, placeholderID uuid.UUID, children []JobSeed) (bool, error) {
+	if len(children) == 0 {
+		return false, fmt.Errorf("dynamic matrix expanded to zero jobs")
+	}
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback(ctx)
+	var runID uuid.UUID
+	var status string
+	err = tx.QueryRow(ctx, `
+		SELECT run_id, status FROM jobs WHERE id = $1 FOR UPDATE`, placeholderID).
+		Scan(&runID, &status)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if status != "waiting" {
+		return false, nil
+	}
+	if _, err := tx.Exec(ctx, `DELETE FROM jobs WHERE id = $1`, placeholderID); err != nil {
+		return false, err
+	}
+	for _, child := range children {
+		if _, err := insertJobSeedTx(ctx, tx, runID, child, 0, nil); err != nil {
+			return false, err
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+// DueRetryOrgs returns orgs with a backed-off queued job whose not_before has
+// elapsed after since. Tick calls it to wake claim long-polls for retries that
+// become claimable without a write-path notification.
+func (s *Store) DueRetryOrgs(ctx context.Context, since time.Time) ([]uuid.UUID, error) {
+	var sinceArg any
+	if !since.IsZero() {
+		sinceArg = since
+	}
+	rows, err := s.pool.Query(ctx, `
+		SELECT DISTINCT p.org_id
+		FROM jobs j
+		JOIN workflow_runs r ON r.id = j.run_id
+		JOIN projects p ON p.id = r.project_id
+		WHERE j.status = 'queued'
+		  AND j.not_before IS NOT NULL
+		  AND j.not_before <= now()
+		  AND ($1::timestamptz IS NULL OR j.not_before > $1)`, sinceArg)
+	if err != nil {
+		return nil, fmt.Errorf("due queued job orgs: %w", err)
+	}
+	defer rows.Close()
+	var out []uuid.UUID
+	for rows.Next() {
+		var orgID uuid.UUID
+		if err := rows.Scan(&orgID); err != nil {
+			return nil, err
+		}
+		out = append(out, orgID)
+	}
+	return out, rows.Err()
 }
 
 // UnmatchedJob is a queued job that no online runner can ever claim.
