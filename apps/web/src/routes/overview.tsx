@@ -242,7 +242,7 @@ export function OverviewPage() {
 					</h1>
 					<p>
 						{queued.length
-							? waitingReason(queued, runners)
+							? queued[0]?.queue_reason || waitingReason(queued, runners)
 							: `Nothing is waiting. ${plural(free, "slot")} free for the next push.`}
 					</p>
 				</div>

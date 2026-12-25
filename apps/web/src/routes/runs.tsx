@@ -411,7 +411,7 @@ export function RunsPage() {
 					<div className="dispatch-queue-dock" aria-label="Queued jobs">
 						<div className="dispatch-queue-head">
 							<b>Queue ({queued.length})</b>
-							<span>{waitingReason(queued, runners)}</span>
+							<span>{queued[0]?.queue_reason || waitingReason(queued, runners)}</span>
 						</div>
 						<div className="dispatch-queue-list">
 							{queued.slice(0, 8).map((q) => (
@@ -427,6 +427,7 @@ export function RunsPage() {
 									</small>
 									<code>{q.runs_on.join(", ") || "any"}</code>
 									<span>{relTime(q.queued_at)}</span>
+									{q.queue_reason && <em className="queue-reason">{q.queue_reason}</em>}
 								</Link>
 							))}
 						</div>

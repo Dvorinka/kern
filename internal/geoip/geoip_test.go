@@ -67,3 +67,15 @@ func TestLookupRateLimited(t *testing.T) {
 		t.Fatal("rate-limited lookup should fail")
 	}
 }
+
+func TestNewConfiguredOptIn(t *testing.T) {
+	for _, tc := range []struct{ url, mmdb string }{{"", ""}, {"off", "none"}, {"none", ""}, {"", "off"}} {
+		r, err := NewConfigured(tc.url, tc.mmdb)
+		if err != nil || r != nil {
+			t.Fatalf("NewConfigured(%q,%q) = %v,%v want nil,nil", tc.url, tc.mmdb, r, err)
+		}
+	}
+	if _, err := NewConfigured("", "/nonexistent/kern-geo.mmdb"); err == nil {
+		t.Fatal("missing MMDB path should error")
+	}
+}

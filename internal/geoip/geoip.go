@@ -1,17 +1,23 @@
 // Package geoip resolves public IP addresses to coarse city-level locations
-// via an external HTTP lookup (default ipwho.is; KERN_GEOIP_URL swaps or
-// disables it). Lookups are best-effort hints for the fleet map — a failure
-// leaves a runner without a location, never blocks registration or heartbeats.
+// either from a local MaxMind City .mmdb database or an explicitly configured
+// HTTP lookup template. Both are opt-in: with neither configured the resolver
+// is nil and no location data leaves the host.
 package geoip
 
 import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log"
+	"net"
 	"net/http"
 	"net/netip"
+	"os"
+	"sort"
 	"strings"
 	"time"
+
+	"github.com/oschwald/maxminddb-golang"
 )
 
 // Geo is a coarse location. Lat/Lng are WGS84 degrees.
@@ -22,21 +28,62 @@ type Geo struct {
 	Country string  `json:"country"`
 }
 
-// Resolver performs lookups against an ipapi.co-shaped JSON endpoint.
+// Resolver performs lookups against a local MMDB file and/or an
+// ipapi.co-shaped JSON endpoint.
 type Resolver struct {
 	url  string
+	mmdb *maxminddb.Reader
 	http *http.Client
 }
 
 // New returns a Resolver for the URL template ("{ip}" is replaced by the
-// address; an empty address queries the caller's own egress). "off", "none"
-// or an empty template returns nil — callers must nil-check.
+// address; an empty address queries the caller's own egress) and the local
+// MMDB path from KERN_GEOIP_MMDB when set. "off", "none" or an empty template
+// (with no MMDB) returns nil - callers must nil-check.
 func New(urlTemplate string) *Resolver {
-	urlTemplate = strings.TrimSpace(urlTemplate)
-	if urlTemplate == "" || urlTemplate == "off" || urlTemplate == "none" {
+	r, err := NewConfigured(urlTemplate, strings.TrimSpace(os.Getenv("KERN_GEOIP_MMDB")))
+	if err != nil {
+		log.Printf("geoip: local database unavailable, continuing without it: %v", err)
+		if u := strings.TrimSpace(urlTemplate); u != "" && u != "off" && u != "none" {
+			r, _ = NewConfigured(urlTemplate, "")
+			return r
+		}
 		return nil
 	}
-	return &Resolver{url: urlTemplate, http: &http.Client{Timeout: 8 * time.Second}}
+	return r
+}
+
+// NewConfigured builds a resolver from the opt-in remote template and/or a
+// local MaxMind City MMDB path. Both empty/"off"/"none" returns (nil, nil).
+func NewConfigured(urlTemplate, mmdbPath string) (*Resolver, error) {
+	urlTemplate = strings.TrimSpace(urlTemplate)
+	if urlTemplate == "off" || urlTemplate == "none" {
+		urlTemplate = ""
+	}
+	mmdbPath = strings.TrimSpace(mmdbPath)
+	if mmdbPath == "off" || mmdbPath == "none" {
+		mmdbPath = ""
+	}
+	if urlTemplate == "" && mmdbPath == "" {
+		return nil, nil
+	}
+	r := &Resolver{url: urlTemplate, http: &http.Client{Timeout: 8 * time.Second}}
+	if mmdbPath != "" {
+		reader, err := maxminddb.Open(mmdbPath)
+		if err != nil {
+			return nil, fmt.Errorf("open maxmind database: %w", err)
+		}
+		r.mmdb = reader
+	}
+	return r, nil
+}
+
+// Close releases the local database handles.
+func (r *Resolver) Close() error {
+	if r == nil || r.mmdb == nil {
+		return nil
+	}
+	return r.mmdb.Close()
 }
 
 // IsPublic reports whether ip is a routable public address worth resolving.
@@ -48,8 +95,84 @@ func IsPublic(ip string) bool {
 	return a.IsGlobalUnicast() && !a.IsPrivate()
 }
 
-// Lookup resolves ip; an empty ip resolves the caller's own egress address.
+type mmdbPlace struct {
+	Names map[string]string `maxminddb:"names"`
+}
+
+type mmdbCityRecord struct {
+	City struct {
+		Names map[string]string `maxminddb:"names"`
+	} `maxminddb:"city"`
+	Country           mmdbPlace `maxminddb:"country"`
+	RegisteredCountry mmdbPlace `maxminddb:"registered_country"`
+	Location          struct {
+		Latitude  float64 `maxminddb:"latitude"`
+		Longitude float64 `maxminddb:"longitude"`
+	} `maxminddb:"location"`
+}
+
+func placeName(names map[string]string) string {
+	if v := strings.TrimSpace(names["en"]); v != "" {
+		return v
+	}
+	keys := make([]string, 0, len(names))
+	for k := range names {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		if v := strings.TrimSpace(names[k]); v != "" {
+			return v
+		}
+	}
+	return ""
+}
+
+func (r *Resolver) lookupMMDB(ip string) (Geo, error) {
+	addr, err := netip.ParseAddr(ip)
+	if err != nil {
+		return Geo{}, fmt.Errorf("geoip lookup: invalid ip %q", ip)
+	}
+	var rec mmdbCityRecord
+	if err := r.mmdb.Lookup(net.IP(addr.AsSlice()), &rec); err != nil {
+		return Geo{}, fmt.Errorf("geoip lookup: %w", err)
+	}
+	city := placeName(rec.City.Names)
+	country := placeName(rec.Country.Names)
+	if country == "" {
+		country = placeName(rec.RegisteredCountry.Names)
+	}
+	if rec.Location.Latitude == 0 && rec.Location.Longitude == 0 && city == "" && country == "" {
+		return Geo{}, fmt.Errorf("geoip lookup: no location for %s", ip)
+	}
+	return Geo{
+		Lat:     rec.Location.Latitude,
+		Lng:     rec.Location.Longitude,
+		City:    city,
+		Country: country,
+	}, nil
+}
+
+// Lookup resolves ip; an empty ip resolves the caller's own egress address
+// and therefore needs an HTTP resolver. A local MMDB never makes a network
+// request; a missing/failed local record falls back to HTTP only when a
+// template was also configured.
 func (r *Resolver) Lookup(ctx context.Context, ip string) (Geo, error) {
+	if r == nil {
+		return Geo{}, fmt.Errorf("geoip disabled")
+	}
+	if ip != "" && r.mmdb != nil {
+		g, err := r.lookupMMDB(ip)
+		if err == nil {
+			return g, nil
+		}
+		if r.url == "" {
+			return Geo{}, err
+		}
+	}
+	if r.url == "" {
+		return Geo{}, fmt.Errorf("geoip lookup: no local record for %s", ip)
+	}
 	u := r.url
 	if ip == "" {
 		u = strings.Replace(u, "{ip}/", "", 1)

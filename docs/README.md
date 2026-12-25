@@ -10,6 +10,7 @@ KERN `v1.0.0`.
 | [../README.md](../README.md) | Overview, visual showcase, architecture diagram, and quickstart |
 | [connect.md](connect.md) | Bind a GitHub repository to a KERN fleet and match `runs-on` labels |
 | [deploy.md](deploy.md) | Production deployment checklist, GitHub App setup, TLS, HA, and auto-update |
+| [dependencies.md](dependencies.md) | Required and optional external dependencies, outage behavior, and air-gap checklist |
 | [airgap.md](airgap.md) | Air-gapped and sealed-network installation checklist |
 | [release-migration.md](release-migration.md) | Move tag-triggered release pipelines from GitHub runners to KERN |
 

@@ -1867,6 +1867,7 @@
 }
 .dispatch-queue-item {
 	display: inline-flex;
+	flex-wrap: wrap;
 	align-items: center;
 	gap: 7px;
 	padding: 6px 10px;

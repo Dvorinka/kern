@@ -140,6 +140,32 @@ describe("LogView", () => {
 		expect(document.querySelector("#L1")).toHaveClass("l-sel");
 	});
 
+	it("virtualizes a long log and still searches the whole set", async () => {
+		const lines = Array.from({ length: 5000 }, (_, i) => `line ${i + 1} steady output`);
+		lines[4321] = "line 4322 needle-rare-value";
+		const text = lines.join("\n") + "\n";
+		vi.stubGlobal(
+			"fetch",
+			vi.fn(
+				async () =>
+					new Response(JSON.stringify({ text, size: text.length, next_offset: text.length }), {
+						status: 200,
+						headers: { "Content-Type": "application/json" },
+					}),
+			),
+		);
+		render(<LogView stepId="step-big" active={false} header="big" />);
+		await screen.findByText(/line 1 steady output/);
+		const logRegion = screen.getByRole("log", { name: /big/ });
+		expect(logRegion).toHaveAttribute("data-virtualized", "1");
+		expect(logRegion.querySelectorAll(".l").length).toBeLessThan(300);
+
+		const filter = screen.getByLabelText("Filter log lines");
+		fireEvent.change(filter, { target: { value: "needle-rare-value" } });
+		expect(await screen.findByText(/needle-rare-value/)).toBeInTheDocument();
+		expect(screen.getByLabelText("1 matching lines")).toBeInTheDocument();
+	});
+
 	it("copy button announces via aria-live region", async () => {
 		vi.stubGlobal(
 			"fetch",

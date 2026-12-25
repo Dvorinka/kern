@@ -1019,7 +1019,7 @@ paths:
   /geo/reverse:
     get:
       tags: [instance]
-      summary: Server-proxied reverse geocode for runner map pins
+      summary: Server-proxied reverse geocode for runner map pins (opt-in via KERN_GEOCODE_URL)
       parameters:
         - { name: lat, in: query, required: true, schema: { type: number } }
         - { name: lon, in: query, required: true, schema: { type: number } }
@@ -2899,10 +2899,12 @@ components:
         source: { type: string }
     FleetMapResponse:
       type: object
-      required: [control, runners]
+      required: [control, runners, geo_enabled, geocode_enabled]
       properties:
         control: { allOf: [{ $ref: "#/components/schemas/ControlGeo" }], nullable: true }
         runners: { type: array, items: { $ref: "#/components/schemas/FleetMapPin" } }
+        geo_enabled: { type: boolean }
+        geocode_enabled: { type: boolean }
     Overview:
       type: object
       required: [runs_total, runs_success, runs_failure, runs_active, jobs_queued, jobs_running, runners_online, runners_total, avg_queue_seconds, avg_run_seconds, p95_queue_seconds, last_run_at]
@@ -3326,6 +3328,7 @@ components:
         runs_on: { type: array, items: { type: string } }
         priority: { type: integer }
         queued_at: { type: string, format: date-time }
+        queue_reason: { type: string }
     QueuedJobsResponse:
       type: object
       required: [jobs]
@@ -3448,6 +3451,12 @@ components:
         jobs: { type: array, items: { $ref: "#/components/schemas/Job" } }
         plan: {}
         deployments: { type: array, items: { $ref: "#/components/schemas/Deployment" } }
+        baseline:
+          allOf: [{ $ref: "#/components/schemas/RunBaseline" }]
+          nullable: true
+        similar_failures:
+          type: array
+          items: { $ref: "#/components/schemas/SimilarFailure" }
         workflow:
           type: object
           required: [id, path, name, commit_sha]
@@ -3456,6 +3465,25 @@ components:
             path: { type: string }
             name: { type: string }
             commit_sha: { type: string }
+    RunBaseline:
+      type: object
+      required: [run, jobs]
+      properties:
+        run: { $ref: "#/components/schemas/Run" }
+        jobs: { type: array, items: { $ref: "#/components/schemas/Job" } }
+    SimilarFailure:
+      type: object
+      required: [job_id, run_id, run_number, project_slug, workflow_name, job_name, classification, failure_step, completed_at]
+      properties:
+        job_id: { type: string, format: uuid }
+        run_id: { type: string, format: uuid }
+        run_number: { type: integer }
+        project_slug: { type: string }
+        workflow_name: { type: string }
+        job_name: { type: string }
+        classification: { type: string }
+        failure_step: { type: string }
+        completed_at: { type: string, format: date-time, nullable: true }
     RunResponse:
       type: object
       required: [run]

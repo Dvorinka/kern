@@ -115,4 +115,26 @@ func TestSecurityHeaders(t *testing.T) {
 			t.Fatalf("missing header %s", h)
 		}
 	}
+	csp := w.Header().Get("Content-Security-Policy")
+	for _, forbidden := range []string{
+		"cloudflareinsights.com", "fonts.googleapis.com", "fonts.gstatic.com", "nominatim.openstreetmap.org",
+	} {
+		if strings.Contains(csp, forbidden) {
+			t.Fatalf("default CSP must not allow %s: %s", forbidden, csp)
+		}
+	}
+	if !strings.Contains(csp, "font-src 'self' data:;") ||
+		!strings.Contains(csp, "connect-src 'self';") {
+		t.Fatalf("CSP must keep fonts/connect same-origin: %s", csp)
+	}
+
+	enabled := &Server{Cfg: &config.Config{CSPCloudflareInsights: true}}
+	r2 := gin.New()
+	r2.Use(enabled.securityHeaders())
+	r2.GET("/x", func(c *gin.Context) { c.Status(http.StatusOK) })
+	w2 := httptest.NewRecorder()
+	r2.ServeHTTP(w2, httptest.NewRequest(http.MethodGet, "/x", nil))
+	if got := w2.Header().Get("Content-Security-Policy"); !strings.Contains(got, "script-src 'self' https://static.cloudflareinsights.com;") {
+		t.Fatalf("configured CSP should allow Cloudflare Insights: %s", got)
+	}
 }

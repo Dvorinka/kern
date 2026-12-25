@@ -1287,6 +1287,8 @@ type QueuedJob struct {
 	RunsOn      []string  `json:"runs_on"`
 	Priority    int       `json:"priority"`
 	QueuedAt    time.Time `json:"queued_at"`
+	// QueueReason is advisory, computed at read time for queued jobs.
+	QueueReason string `json:"queue_reason,omitempty"`
 }
 
 // QueuedJobs returns jobs waiting for a runner, oldest first — the order

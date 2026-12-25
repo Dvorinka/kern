@@ -2369,7 +2369,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Server-proxied reverse geocode for runner map pins */
+        /** Server-proxied reverse geocode for runner map pins (opt-in via KERN_GEOCODE_URL) */
         get: {
             parameters: {
                 query: {
@@ -7141,6 +7141,8 @@ export interface components {
         FleetMapResponse: {
             control: components["schemas"]["ControlGeo"] | null;
             runners: components["schemas"]["FleetMapPin"][];
+            geo_enabled: boolean;
+            geocode_enabled: boolean;
         };
         Overview: {
             /** Format: int64 */
@@ -7563,6 +7565,7 @@ export interface components {
             priority: number;
             /** Format: date-time */
             queued_at: string;
+            queue_reason?: string;
         };
         QueuedJobsResponse: {
             jobs: components["schemas"]["QueuedJob"][];
@@ -7675,6 +7678,8 @@ export interface components {
             jobs: components["schemas"]["Job"][];
             plan: unknown;
             deployments: components["schemas"]["Deployment"][];
+            baseline?: components["schemas"]["RunBaseline"] | null;
+            similar_failures?: components["schemas"]["SimilarFailure"][];
             workflow: {
                 /** Format: uuid */
                 id: string;
@@ -7682,6 +7687,24 @@ export interface components {
                 name: string;
                 commit_sha: string;
             };
+        };
+        RunBaseline: {
+            run: components["schemas"]["Run"];
+            jobs: components["schemas"]["Job"][];
+        };
+        SimilarFailure: {
+            /** Format: uuid */
+            job_id: string;
+            /** Format: uuid */
+            run_id: string;
+            run_number: number;
+            project_slug: string;
+            workflow_name: string;
+            job_name: string;
+            classification: string;
+            failure_step: string;
+            /** Format: date-time */
+            completed_at: string | null;
         };
         RunResponse: {
             run: components["schemas"]["Run"];

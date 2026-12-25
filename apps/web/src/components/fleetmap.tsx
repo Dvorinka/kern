@@ -506,8 +506,9 @@ export function FleetMap({
 			)}
 			{unlocated > 0 && (
 				<span className="fm-note">
-					{unlocated} runner{unlocated === 1 ? "" : "s"} without a location — resolves on next
-					heartbeat or edit manually on the runners page
+					{data.geo_enabled
+						? `${unlocated} runner${unlocated === 1 ? "" : "s"} without a location - resolves on next heartbeat or edit manually on the runners page`
+						: `Location off - ${unlocated} runner${unlocated === 1 ? "" : "s"} unplaced; set KERN_GEOIP_URL or KERN_GEOIP_MMDB, or place them manually`}
 				</span>
 			)}
 		</div>

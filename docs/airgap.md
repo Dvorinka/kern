@@ -47,6 +47,13 @@ github.com; disable them or proxy the API. GITHUB_TOKEN minting fails
 without GitHub — workflows relying on `${{ secrets.GITHUB_TOKEN }}` for
 push-back do not work air-gapped.
 
+The console ships its own font subsets and map geometry; no Google Fonts,
+map-tile CDN, GeoIP lookup, or Cloudflare script is contacted by default.
+For fleet geography in a sealed network set `KERN_GEOIP_MMDB` to a local
+MaxMind City database (no network) and leave `KERN_GEOIP_URL` /
+`KERN_GEOCODE_URL` empty. See [dependencies.md](dependencies.md) for the
+complete external-dependency and outage matrix.
+
 ## Updates
 
 `KERN_RUNNER_UPDATE` and the release updater poll ghcr.io. Leave
