@@ -246,11 +246,13 @@ func TestClaimJobWakesOnEnqueue(t *testing.T) {
 	}
 	select {
 	case <-done:
-	case <-time.After(2 * time.Second):
+	case <-time.After(5 * time.Second):
 		t.Fatal("claimJob did not wake after enqueue")
 	}
-	if elapsed := time.Since(enqueued); elapsed >= time.Second {
-		t.Fatalf("claimJob woke in %v; want < 1s", elapsed)
+	// Still far below the 15s fallback, but leaves room for -race scheduling
+	// and Postgres work under parallel package test load.
+	if elapsed := time.Since(enqueued); elapsed >= 2*time.Second {
+		t.Fatalf("claimJob woke in %v; want < 2s", elapsed)
 	}
 	if w.Code != http.StatusOK {
 		t.Fatalf("claim status = %d body=%s", w.Code, w.Body.String())

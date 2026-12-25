@@ -130,23 +130,37 @@ func psiSomeAvg10(path string) (float64, bool) {
 	return 0, false
 }
 
+// cgroupPressuresAt returns the per-controller "some avg10" PSI values
+// present in dir. ok=true when at least one file was readable.
+func cgroupPressuresAt(dir string) (p cgroupPressureSample, ok bool) {
+	for _, ctl := range []struct {
+		name string
+		dst  *float64
+	}{
+		{"cpu", &p.CPU},
+		{"memory", &p.Memory},
+		{"io", &p.IO},
+	} {
+		if v, readable := psiSomeAvg10(filepath.Join(dir, ctl.name+".pressure")); readable {
+			*ctl.dst = v
+			ok = true
+		}
+	}
+	return p, ok
+}
+
 // cgroupPressureAt returns the worst "some avg10" across the cgroup v2 PSI
 // files present in dir.
 func cgroupPressureAt(dir string) (float64, bool) {
-	worst := -1.0
-	for _, ctl := range []string{"cpu", "memory", "io"} {
-		if v, ok := psiSomeAvg10(filepath.Join(dir, ctl+".pressure")); ok && v > worst {
-			worst = v
-		}
-	}
-	return worst, worst >= 0
+	p, ok := cgroupPressuresAt(dir)
+	return p.worst(), ok
 }
 
-// cgroupPressure returns the worst "some avg10" across the cgroup v2 PSI
-// files at the runner's workload scope. ok=false when none are readable —
-// cgroup v1, a runtime that does not delegate PSI, or a non-Linux build.
-func cgroupPressure() (float64, bool) {
-	return cgroupPressureAt(cgroupScopeDir())
+// cgroupPressures returns per-controller PSI at the runner's workload scope.
+// ok=false when none are readable — cgroup v1, a runtime that does not
+// delegate PSI, or a non-Linux build.
+func cgroupPressures() (cgroupPressureSample, bool) {
+	return cgroupPressuresAt(cgroupScopeDir())
 }
 
 // cpusVisible counts the processors the kernel reports via /proc/cpuinfo.

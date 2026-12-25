@@ -436,7 +436,29 @@ func (a *Agent) sweepBoundedCache() {
 // sweepBoundedCacheTo is sweepBoundedCache against the caller's floor —
 // critical disk pressure evicts to a tighter bound than the daily cap.
 func (a *Agent) sweepBoundedCacheTo(limit int64) {
-	if limit <= 0 || a.active.Load() > 0 {
+	if limit <= 0 {
+		return
+	}
+	a.sweepCache(func(total int64) int64 {
+		if total <= limit {
+			return 0
+		}
+		return total - limit
+	}, zap.Int64("cap_bytes", limit))
+}
+
+// sweepBoundedCacheForBytes evicts at least need bytes of cache (LRU units)
+// to raise free disk space. Used when a claim gate is latched above the base
+// cap fraction and the generic cap sweep would free nothing.
+func (a *Agent) sweepBoundedCacheForBytes(need int64) {
+	if need <= 0 {
+		return
+	}
+	a.sweepCache(func(int64) int64 { return need }, zap.Int64("need_bytes", need))
+}
+
+func (a *Agent) sweepCache(evictFor func(total int64) int64, limitField zap.Field) {
+	if a.active.Load() > 0 {
 		return
 	}
 	root := filepath.Join(a.cfg.WorkRoot, "_cache")
@@ -489,7 +511,11 @@ func (a *Agent) sweepBoundedCacheTo(limit int64) {
 		total += info.Size()
 		return nil
 	})
-	if err != nil || total <= limit {
+	if err != nil || total <= 0 {
+		return
+	}
+	need := evictFor(total)
+	if need <= 0 {
 		return
 	}
 	list := make([]*unit, 0, len(units))
@@ -499,7 +525,7 @@ func (a *Agent) sweepBoundedCacheTo(limit int64) {
 	sort.Slice(list, func(i, j int) bool { return list[i].mod.Before(list[j].mod) })
 	var freed int64
 	for _, u := range list {
-		if total <= limit {
+		if freed >= need {
 			break
 		}
 		var err error
@@ -519,7 +545,7 @@ func (a *Agent) sweepBoundedCacheTo(limit int64) {
 	if freed > 0 {
 		a.log.Info("cache bound: evicted oldest entries",
 			zap.Int64("freed_bytes", freed), zap.Int64("remaining_bytes", total),
-			zap.Int64("cap_bytes", limit))
+			limitField)
 	}
 }
 
@@ -746,15 +772,24 @@ func (a *Agent) sweepTmpStale(age time.Duration) {
 }
 
 func (a *Agent) maybePruneDisk(ctx context.Context) {
-	pct := a.cfg.DiskMinFreePct
-	if pct <= 0 {
+	basePct := a.cfg.DiskMinFreePct
+	if basePct <= 0 {
 		return
 	}
-	free, total := diskSpace(a.cfg.WorkRoot)
+	pct := basePct
+	if a.diskPaused.Load() {
+		// Claims stay latched until free climbs to threshold + resume margin;
+		// reclaim must use the same target or a runner between the two
+		// thresholds never runs the sweep that would let it recover.
+		pct += diskClaimResumeMarginPct
+	}
+	free, total := diskSpaceFn(a.cfg.WorkRoot)
 	critical := diskCritical(free, total, a.cfg.DiskCriticalFreePct, a.cfg.DiskCriticalFloorBytes)
 	if !diskUnderPressure(free, total, pct) && !critical {
 		return
 	}
+	targetPct := basePct + diskClaimResumeMarginPct
+	targetFree := diskFreeTargetBytes(total, targetPct)
 	// Docker prunes run whenever a daemon is reachable — host executors with
 	// the kern-docker capability share the filesystem and benefit the same
 	// (#373). They only touch stopped/unused objects — a running job's
@@ -785,7 +820,7 @@ func (a *Agent) maybePruneDisk(ctx context.Context) {
 			}
 			a.log.Info("disk prune", zap.Strings("args", args), zap.String("out", tailStr(strings.TrimSpace(string(out)), 200)))
 		}
-		if free2, _ := diskSpace(a.cfg.WorkRoot); free2 > free {
+		if free2, _ := diskSpaceFn(a.cfg.WorkRoot); free2 > free {
 			a.log.Info("disk prune complete",
 				zap.Int64("reclaimed_bytes", free2-free),
 				zap.Int64("free_before", free), zap.Int64("free_after", free2))
@@ -810,6 +845,7 @@ func (a *Agent) maybePruneDisk(ctx context.Context) {
 			zap.Float64("min_free_pct", pct), zap.Bool("critical", critical))
 		return
 	}
+	imagesPruned := false
 	if critical {
 		a.log.Warn("disk critical: escalating reclaim",
 			zap.Int64("free_bytes", free), zap.Int64("total_bytes", total),
@@ -818,6 +854,7 @@ func (a *Agent) maybePruneDisk(ctx context.Context) {
 		if hasDocker {
 			a.sweepImagesOlder(ctx, criticalImageAge)
 			a.pruneUnusedImages(ctx)
+			imagesPruned = true
 		}
 		a.sweepBoundedCacheTo(a.cfg.CacheMaxBytes / 2)
 	} else {
@@ -825,6 +862,21 @@ func (a *Agent) maybePruneDisk(ctx context.Context) {
 		// steady state; tightening those on warn pressure would churn hot
 		// caches for space docker prune may already recover.
 		a.sweepBoundedCacheTo(a.cfg.CacheMaxBytes * 3 / 4)
+	}
+	// The coarse caps above can free nothing even while a latched claim gate
+	// needs threshold + 3 points to resume (e.g. cache already under 3/4 of
+	// its cap). Evict just enough cache to hit that target, then prune unused
+	// images as the last idle-gated fallback.
+	if free2, _ := diskSpaceFn(a.cfg.WorkRoot); free2 < targetFree {
+		a.sweepBoundedCacheForBytes(targetFree - free2)
+		if free3, _ := diskSpaceFn(a.cfg.WorkRoot); free3 < targetFree && hasDocker && !imagesPruned {
+			a.pruneUnusedImages(ctx)
+		}
+		if free4, _ := diskSpaceFn(a.cfg.WorkRoot); free4 > free {
+			a.log.Info("disk pressure reclaim completed",
+				zap.Int64("free_before", free), zap.Int64("free_after", free4),
+				zap.Int64("target_free", targetFree))
+		}
 	}
 }
 
@@ -842,6 +894,16 @@ func (a *Agent) buildxKeep() string {
 // pct <= 0 disables the check; total == 0 means statfs failed.
 func diskUnderPressure(free, total int64, pct float64) bool {
 	return pct > 0 && total > 0 && float64(free)*100 < float64(total)*pct
+}
+
+// diskFreeTargetBytes is the byte count that satisfies pct percent free.
+// The +1 keeps integer truncation from landing a byte under the strict gate
+// comparison in diskUnderPressure.
+func diskFreeTargetBytes(total int64, pct float64) int64 {
+	if total <= 0 || pct <= 0 {
+		return 0
+	}
+	return int64(float64(total)*pct/100) + 1
 }
 
 // diskCritical reports the critical tier: free space below pct percent of

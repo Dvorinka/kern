@@ -9,7 +9,7 @@ func cpuCounters() (busy, total uint64, ok bool) { return 0, 0, false }
 
 func loadAvg1() (float64, bool) { return 0, false }
 
-func cgroupPressure() (float64, bool) { return 0, false }
+func cgroupPressures() (cgroupPressureSample, bool) { return cgroupPressureSample{}, false }
 
 func cpusVisible() int { return 1 }
 
