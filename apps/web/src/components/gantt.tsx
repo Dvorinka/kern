@@ -3,7 +3,7 @@ import type { Job, Run } from "../lib/types";
 import { duration } from "../lib/format";
 import { jobHue, jobTint } from "./fingerprint";
 
-// Pipeline trace — the mockup's .plate: one shared clock for every job.
+// Pipeline trace - .plate: one shared clock for every job.
 // Pattern bars carry job identity, blue means live, the stop-x marks a
 // failure, dashed is a job still parked on a need or a runner.
 

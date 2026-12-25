@@ -1815,7 +1815,7 @@ input:focus-visible {
 	}
 }
 
-/* ══ runner slots — the mockup's job-slot tracks ══ */
+/* ══ runner slots - job-slot tracks ══ */
 .big {
 	font-size: 56px;
 	line-height: 0.98;
@@ -1999,7 +1999,7 @@ input:focus-visible {
 	flex: none;
 }
 
-/* run rows: mockup metrics + selection mark */
+/* run rows: metrics + selection mark */
 .rw {
 	height: 68px;
 	border-radius: 18px;
@@ -2520,7 +2520,7 @@ input:focus-visible {
 	font-variant-numeric: tabular-nums;
 }
 
-/* log card tuning toward the mockup */
+/* log card tuning */
 .slog {
 	border-radius: 24px;
 }

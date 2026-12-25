@@ -1,13 +1,13 @@
 # Deploying KERN
 
-This is the checklist that produced the reference install (Proxmox CT, Docker
-Compose, cloudflared tunnel, GitHub App). Adjust names and URLs to taste; the
-order matters.
+This is the production deployment checklist (Linux host or container with
+Docker Compose, public ingress or tunnel, GitHub App). Adjust names and URLs to
+your environment; the order matters.
 
 ## Prerequisites
 
-- A Linux host or container with Docker. On an unprivileged LXC the CT needs
-  `nesting` and `keyctl` features enabled.
+- A Linux host or container with Docker. On an unprivileged LXC or container,
+  enable the nesting/keyctl or equivalent container features Docker needs.
 - A public ingress path for webhooks: a cloudflared named tunnel, a reverse
   proxy, or any stable URL that reaches the api on port 8080.
 - The repo checked out somewhere persistent, e.g. `/opt/kern/src`.
@@ -151,7 +151,7 @@ memberships with a Switch action.
   returns `403` and `/api/v1/meta` reports `allow_org_create: false`.
 - Roles, RBAC, secrets, runners, audit, and all project resources remain scoped
   to the session's active org; the exhaustive two-org isolation suite covers
-  every registered REST route, all 28 MCP tools, and MCP resources.
+  every registered REST route, all 30 MCP tools, and MCP resources.
 
 ## 2. Bring the stack up
 

@@ -24,7 +24,7 @@ export interface Site {
 	code: string;
 }
 
-// short site code like the mockup's hel/osl/fra — first three of the city
+// short site code (e.g. hel/osl/fra) - first three letters of the city
 export const siteCode = (city: string, fallback: string) =>
 	(city.trim() || fallback).replace(/\s.*/, "").slice(0, 3).toLowerCase();
 

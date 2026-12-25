@@ -284,7 +284,7 @@ Deep audit of `internal/orchestrator/*`, `internal/workflows/*`, `internal/expre
 
 ### Summary
 
-Real-world CI runs (e.g. Invico's multi-lane CI) spend significant wall-clock time on avoidable overhead: repeated full-history `git clone`, cold Go/Python/linter caches (re-downloading `golangci-lint` every run), unconditional `docker pull` + throwaway container probes, single-slot runner starvation, serial service boot, and host-port locking that serializes parallel Postgres/Redis jobs. Addressing these bottlenecks cuts typical job times dramatically and unlocks true horizontal & vertical parallelism.
+Real-world multi-lane CI runs spend significant wall-clock time on avoidable overhead: repeated full-history `git clone`, cold Go/Python/linter caches (re-downloading `golangci-lint` every run), unconditional `docker pull` + throwaway container probes, single-slot runner starvation, serial service boot, and host-port locking that serializes parallel Postgres/Redis jobs. Addressing these bottlenecks cuts typical job times dramatically and unlocks true horizontal & vertical parallelism.
 
 ---
 
@@ -459,8 +459,7 @@ Full audit of `cmd/kern/*`, `internal/runner/local.go`, `internal/api/handlers_l
   - Global flag & `--help` scanning never stops at `--`, hijacking remote flags in `kern ssh <id> ls --help` or `curl --json ...`.
 - **`kern ssh -c CMD` broken + raw-mode terminal corruption** (`cmd/kern/cmd_ssh.go:27-29, 149-159, 170-175`, `cmd/kern/cmd_auth.go:304`, `internal/runner/exec.go:67`, `internal/api/handlers_exec.go`):
   - `parseFlagsEx` only matches `--` prefixes, so documented `-c CMD` (`main.go:52`) is passed literally to `sh -c "-c <cmd>"`.
-  - `pumpSSHStdin` enables `term.MakeRaw` in a goroutine even though `runExec` runs `docker exec -i` without a PTY (`-t`), breaking Enter (`` vs `
-`), echo, and SIGINT, and `streamExec` exits via `os.Exit` without waiting for `term.Restore` (corrupting the user's terminal).
+  - `pumpSSHStdin` enables `term.MakeRaw` in a goroutine even though `runExec` runs `docker exec -i` without a PTY (`-t`), breaking Enter (`\r` vs `\n`), echo, and SIGINT, and `streamExec` exits via `os.Exit` without waiting for `term.Restore` (corrupting the user's terminal).
   - Ctrl-C exits locally with no server-side cancel endpoint (`DELETE /api/v1/exec/:id`), orphaning the remote `docker exec`.
 - **`kern testbox` kills unrelated host Docker containers & runs privileged by default** (`cmd/kern/cmd_testbox.go:61, 74, 79-89, 170-175`, `internal/runner/executor.go:591-593, 639, 757-765, 939-946, 968-970, 1168, 1201-1216`):
   - `Concurrency: 0` triggers `reapOrphanContainers`, running `docker rm -f` on **any** unrelated container created on the developer's machine while `testbox` ran.

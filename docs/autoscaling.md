@@ -100,7 +100,7 @@ The p95 gate has now been measured on production (host, `84fc9e4`,
 Reading: real queue pain exists, but its cause is finite runner CPU on a
 hand-managed fleet — adding runners relieves it directly, and no scaler
 code is needed to justify that. Kubernetes does not exist in this
-deployment (Proxmox CTs), so (a) remains inapplicable infrastructure-wise;
+deployment (container/VM hosts), so (a) remains inapplicable infrastructure-wise;
 (b) stays disproportionate for a problem solved by "run one more CT". The
 macOS VM scaler above is the same pattern applied to one specialty host.
 

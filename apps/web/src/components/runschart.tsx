@@ -53,7 +53,7 @@ export function runsPerDay(runs: Run[]): DayPoint[] {
 	return days;
 }
 
-// The mockup's .bars — a flex row of rounded columns, today in live blue.
+// .bars - a flex row of rounded columns, today in live blue.
 // A failed segment caps the column in red; hover shows the day breakdown.
 // Bars are real buttons so keyboard users can tab through days and activate
 // with Enter/Space, matching the mouse click behavior.

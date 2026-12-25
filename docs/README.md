@@ -7,7 +7,8 @@ KERN `v1.0.0`.
 
 | Guide | Purpose |
 | --- | --- |
-| [../README.md](../README.md) | Overview, visual showcase, architecture diagram, and quickstart |
+| [../README.md](../README.md) | Overview, complete visual showcase, architecture diagram, and quickstart |
+| [showcase/](showcase/) | Retina showcase artboards and brand architecture graphic |
 | [connect.md](connect.md) | Bind a GitHub repository to a KERN fleet and match `runs-on` labels |
 | [deploy.md](deploy.md) | Production deployment checklist, GitHub App setup, TLS, HA, and auto-update |
 | [dependencies.md](dependencies.md) | Required and optional external dependencies, outage behavior, and air-gap checklist |
@@ -58,8 +59,8 @@ KERN `v1.0.0`.
 | [architecture.md](architecture.md) | Process topology, scheduler, storage, previews, auth, and ADRs |
 | [audits/2026-11-21-platform-audit.md](audits/2026-11-21-platform-audit.md) | Historical platform audit and resolution ledger |
 | [../AGENTS.md](../AGENTS.md) | Engineering invariants and verification gates for contributors and agents |
-| [../ROADMAP.md](../ROADMAP.md) | Complete execution roadmap from `v0.30.0` to `v1.0.0` |
-| [../plan.md](../plan.md) | High-level milestone ledger |
+| [../ROADMAP.md](../ROADMAP.md) | Complete execution roadmap and phase ledger through `v1.0.0` |
+| [../plan.md](../plan.md) | Implemented architecture, milestone status, and release gate |
 | [../CHANGELOG.md](../CHANGELOG.md) | Release history |
 | [../CONTRIBUTING.md](../CONTRIBUTING.md) | Local setup, verification gates, and PR checklist |
 | [../SECURITY.md](../SECURITY.md) | Supported versions and private vulnerability reporting |
