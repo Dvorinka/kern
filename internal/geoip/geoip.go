@@ -128,6 +128,23 @@ func placeName(names map[string]string) string {
 	return ""
 }
 
+func geoFromMMDBRecord(rec mmdbCityRecord) (Geo, bool) {
+	city := placeName(rec.City.Names)
+	country := placeName(rec.Country.Names)
+	if country == "" {
+		country = placeName(rec.RegisteredCountry.Names)
+	}
+	if rec.Location.Latitude == 0 && rec.Location.Longitude == 0 && city == "" && country == "" {
+		return Geo{}, false
+	}
+	return Geo{
+		Lat:     rec.Location.Latitude,
+		Lng:     rec.Location.Longitude,
+		City:    city,
+		Country: country,
+	}, true
+}
+
 func (r *Resolver) lookupMMDB(ip string) (Geo, error) {
 	addr, err := netip.ParseAddr(ip)
 	if err != nil {
@@ -137,20 +154,11 @@ func (r *Resolver) lookupMMDB(ip string) (Geo, error) {
 	if err := r.mmdb.Lookup(net.IP(addr.AsSlice()), &rec); err != nil {
 		return Geo{}, fmt.Errorf("geoip lookup: %w", err)
 	}
-	city := placeName(rec.City.Names)
-	country := placeName(rec.Country.Names)
-	if country == "" {
-		country = placeName(rec.RegisteredCountry.Names)
-	}
-	if rec.Location.Latitude == 0 && rec.Location.Longitude == 0 && city == "" && country == "" {
+	g, ok := geoFromMMDBRecord(rec)
+	if !ok {
 		return Geo{}, fmt.Errorf("geoip lookup: no location for %s", ip)
 	}
-	return Geo{
-		Lat:     rec.Location.Latitude,
-		Lng:     rec.Location.Longitude,
-		City:    city,
-		Country: country,
-	}, nil
+	return g, nil
 }
 
 // Lookup resolves ip; an empty ip resolves the caller's own egress address

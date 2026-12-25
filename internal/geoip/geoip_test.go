@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"testing"
 )
 
@@ -77,5 +79,36 @@ func TestNewConfiguredOptIn(t *testing.T) {
 	}
 	if _, err := NewConfigured("", "/nonexistent/kern-geo.mmdb"); err == nil {
 		t.Fatal("missing MMDB path should error")
+	}
+	bad := filepath.Join(t.TempDir(), "bad.mmdb")
+	if err := os.WriteFile(bad, []byte("not a maxmind database"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := NewConfigured("", bad); err == nil {
+		t.Fatal("invalid MMDB file should error")
+	}
+}
+
+func TestMMDBRecordMapping(t *testing.T) {
+	var rec mmdbCityRecord
+	rec.City.Names = map[string]string{"de": "Wien", "en": "Vienna"}
+	rec.Country.Names = map[string]string{"en": "Austria"}
+	rec.Location.Latitude = 48.2
+	rec.Location.Longitude = 16.37
+	g, ok := geoFromMMDBRecord(rec)
+	if !ok || g.City != "Vienna" || g.Country != "Austria" || g.Lat != 48.2 || g.Lng != 16.37 {
+		t.Fatalf("geoFromMMDBRecord = %+v, %v", g, ok)
+	}
+	// Registered country is the fallback, and a non-English city name is used
+	// only when no English name exists.
+	rec.City.Names = map[string]string{"de": "Wien"}
+	rec.Country.Names = nil
+	rec.RegisteredCountry.Names = map[string]string{"fr": "Autriche"}
+	g, ok = geoFromMMDBRecord(rec)
+	if !ok || g.City != "Wien" || g.Country != "Autriche" {
+		t.Fatalf("fallback record = %+v, %v", g, ok)
+	}
+	if _, ok := geoFromMMDBRecord(mmdbCityRecord{}); ok {
+		t.Fatal("empty record should report no location")
 	}
 }

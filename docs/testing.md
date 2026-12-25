@@ -53,35 +53,47 @@ pnpm test:e2e   # needs a live local kern-api + scratch Postgres (see e2e/helper
 - Never mark a task complete with skipped tests for the surface that changed;
   see `ROADMAP.md` exit criteria.
 
-## Environment-gated skip inventory
+## Environment-gated skip inventory (verified 2026-12-25)
 
-The following tests contain explicit skips. With the scratch Postgres and
-migration DSNs above, every `KERN_TEST_DATABASE_URL` / `KERN_TEST_MIGRATIONS_URL`
-gated test runs; the remaining skips are capability-gated (S3, platform
-features, or optional host tools).
+Two runs were executed on the same tree:
 
-| Area / test | Gate | Why it exists | Verified in this environment |
+1. **Default suite** with both DSNs unset (`go test ./... -count=1 -json`):
+   211 tests skipped, every one gated by an environment variable below.
+2. **Scratch PostgreSQL 16** (`kern_test_console` and
+   `kern_test_console_mig`): with `KERN_TEST_DATABASE_URL` and
+   `KERN_TEST_MIGRATIONS_URL` set, all 210 Postgres/migration tests ran
+   (including `TestMigrationsApply` up/down/up), and the only remaining skip
+   was `TestS3LiveRoundTrip` in `internal/blobs` because `KERN_TEST_S3_ENDPOINT`
+   was unset and no MinIO/S3 service is available here.
+
+| Gate | Tests affected | When unset | Verified behavior |
 | --- | --- | --- | --- |
-| `migrations.TestMigrationsApply` | `KERN_TEST_MIGRATIONS_URL` | Needs an empty throwaway database; runs full up/down/up | Run with scratch DB |
-| `internal/store` DB integration (`testStore`) | `KERN_TEST_DATABASE_URL` | Truncates tables; refuses databases not named `*kern_test*` | Run with scratch DB |
-| `internal/api` DB integration (`TestCachedOrgSettingsInvalidatesOnWrite`, webhook filters, source upload, claim notify, `TestExecRBAC`, ghcache, quota, OIDC matrix, webhook detail, workflow readiness, orgs, SSO, tenant isolation, contributor invites, HA limits) | `KERN_TEST_DATABASE_URL` | Real store/API/replica behavior against Postgres; all skip together when the DSN is unset | Run with scratch DB |
-| `internal/orchestrator` DB integration (`advance_test.go`) | `KERN_TEST_DATABASE_URL` | Scheduler/advance behavior against Postgres | Run with scratch DB |
-| `internal/blobs.TestS3LiveRoundTrip` | `KERN_TEST_S3_ENDPOINT` + bucket | Live MinIO/S3 round-trip; needs a real object-store endpoint and credentials | Not run here (no S3/MinIO service); covered by filesystem driver tests |
-| `internal/archivex` / `internal/runner` openat2 + symlink tests | Linux kernel `openat2` / symlink support | Security regression tests only run where the OS primitives exist | Run on Linux reference host |
-| `internal/runner` fake-docker scripts (`services_parallel_test`, `hostnet_test`, `services_readiness_test`) | POSIX `sh` on `PATH` | Fake Docker CLI is a shell script; Windows has no POSIX shell | Run on Linux reference host |
-| `internal/runner/executor_test` git/sh/symlink tests | git, `sh`, POSIX symlink semantics | Exercise real worktree/mirror/env behavior | Run on Linux reference host |
-| `internal/runner.TestServiceTCPProbeIPv6Loopback` | IPv6 loopback available | TCP readiness probe against `::1` | Run when loopback IPv6 is enabled |
-| `internal/runner.TestNodeArchive` | Supported host/arch | Only Linux/macOS/Windows on amd64/arm64 are valid runner hosts | Run on supported host |
-| `internal/runner.TestInstallPlansParseAsShell` | `sh` available | Parses generated install plans with the shell | Run on Linux reference host |
-| `internal/blobs.TestFilesystemUsage` | Filesystem usage support | `statfs`-style free/total reporting | Run on Linux filesystem |
-| `cmd/kern.TestGeneratedPreviewTTLExpiresCleanly` | `timeout(1)` installed | Uses GNU `timeout` to prove preview expiry | Run when `timeout` is available |
+| `KERN_TEST_DATABASE_URL` | 209 tests across `internal/api` (65), `internal/orchestrator` (29), `internal/store` (115) | Skip because they truncate and query real Postgres tables | All 209 ran and passed against scratch Postgres |
+| `KERN_TEST_MIGRATIONS_URL` | `migrations.TestMigrationsApply` (1) | Skips full up/down/up migration cycle | Ran and passed (24.7s) against scratch Postgres |
+| `KERN_TEST_S3_ENDPOINT` | `TestS3LiveRoundTrip` in `internal/blobs` (1) | Skips live MinIO/S3 round-trip | Skipped here (no S3/MinIO service); filesystem driver tests pass |
+
+Capability-gated tests only skip when the host actually lacks the primitive
+(`sh` on `PATH`, `git`, Linux `openat2`/symlink support, IPv6 loopback,
+supported host/arch, filesystem usage, or GNU `timeout`). On this Linux
+reference host none of them skipped; they ran and passed.
+
+### Exact skip list from the default no-DB run (211 tests)
+
+| Package | Skipped tests in the default no-DB run |
+| --- | --- |
+| `internal/api` | `TestDispatchActionableFailureEmitsSignedWebhookAndSSE`, `TestDispatchSuppressesTransientFailures`, `TestEventsStreamSSE`, `TestMCPExecReproSandboxAndPatchValidation`, `TestClaimJobWakesOnEnqueue`, `TestClaimJobIdleWaitQueries`, `TestConsoleAdminRouteMatrixByRole`, `TestForkPRApprovalRequiresAdminRole`, `TestSecretVisibilityAndLogRedaction`, `TestDeploymentHealthSchedulingPersistsSuccessAndSkipsFailure`, `TestGitHubDeploymentSyncLifecycle`, `TestGitHubDeploymentSyncDegradesOn403`, `TestPRClosedWebhookTearsDownPreviewEnvironment`, `TestDeploymentRollbackTargetsLastGreenAndRespectsProtection`, `TestDeploymentRollbackRespectsBranchPolicy`, `TestDeploymentRollbackNoGreen`, `TestDeploymentPromotionRespectsApprovalsAndAudits`, `TestDeploymentPromoteBranchPolicyAndValidation`, `TestExecRBAC`, `TestExecTTYCreateResizeAndTrustGate`, `TestAdvanceRunBeforeGitHubCheck`, `TestDistributedLoginLimiterAcrossReplicas`, `TestOrgRunQuotaAPI`, `TestOrgBlobQuotaAPI`, `TestGHCacheReserveUploadCommitCycle`, `TestGHCacheReserveExistingKeySucceeds`, `TestGHCacheCommitEvictsOverflow`, `TestGHCacheLookupAndReserveHealMissingBlob`, `TestGHCacheHAUploadsAcrossReplicas`, `TestContributorInviteEndToEnd`, `TestMCPResolveWorkflow`, `TestOIDCJobTokenMintAndVerify`, `TestOIDCJobTokenEnvironmentSubjectAndAudience`, `TestOIDCJobTokenRefusals`, `TestOIDCJobTokenRunnerTokenAuth`, `TestOIDCClaimTokenOnlyWhenEligible`, `TestOrgsListCreateAndSwitch`, `TestUploadSourceRejectsOverLimitAndDeletesBlob`, `TestOIDCSSOHappyPathPKCEAndSession`, `TestOIDCSSOStateAndNonceRejection`, `TestOIDCSSOJWKSKidRotation`, `TestOIDCSSOUnverifiedEmailRefusesLinkAndBreakGlassStays`, `TestOIDCSSORolePrecedenceAndSync`, `TestOIDCSSOJITOffAndMeta`, `TestOIDCSSODisabledRoutesMetaAndLocalLogin`, `TestOIDCSSOOrgBindingIsolation`, `TestTestResultRoutesAuthAndFlakes`, `TestProjectSettingsFlakyQuarantineValidation`, `TestWebhookPullRequestPathFilters`, `TestWebhookPullRequestPathLookupErrorSkips`, `TestWebhookMergeGroupChecksRequestedAndDestroyed`, `TestMetricsEndpointRendersValidPrometheusText`, `TestCachedOrgSettingsInvalidatesOnWrite`, `TestArtifactQuotaBytes`, `TestReleaseWebhookRecordsLedgerAndListIsolation`, `TestArtifactProvenanceEndpointAccuracyAndIsolation`, `TestTenantIsolationExhaustiveREST`, `TestTenantIsolationExhaustiveMCP`, `TestAutoConnectReposOffByDefault`, `TestAutoConnectCreatesIdempotentlyAndHandlesSlugCollision`, `TestAutoConnectRemovalAuditsWithoutDeletingHistory`, `TestAutoConnectOrgIsolation`, `TestInstallationWebhookSignatureAndDeliveryOrg`, `TestGetWebhookDeliveryRendersTrimmedPayload`, `TestWorkflowReadinessReleaseShape` |
+| `internal/blobs` | `TestS3LiveRoundTrip` |
+| `internal/orchestrator` | `TestAdvanceRunSkipsDependentsAfterFailure`, `TestAdvanceRunContinueOnErrorReleasesDependents`, `TestAdvanceRunContinueOnErrorDoesNotFailTheRun`, `TestAdvanceRunAlwaysAndFailureConditions`, `TestAdvanceRunMissingNeedAndBadIfSkip`, `TestAdvanceRunFailFastCancelsSiblings`, `TestAdvanceRunCancelledNeedCancelsTheRun`, `TestAdvanceRunIgnoresQueuedRuns`, `TestAdvanceRunEnvironmentGates`, `TestStartRunDisabledWorkflow`, `TestRelieveDiskPressureEvictsGlobalLRU`, `TestAdvanceRunDynamicMatrixExpandsMatrixJobs`, `TestAdvanceRunDynamicMatrixIfFalseSkipsPlaceholder`, `TestAdvanceRunDynamicMatrixAlwaysAfterFailedNeed`, `TestAdvanceRunDynamicMatrixInvalidFailsPlaceholder/invalid_json`, `TestAdvanceRunDynamicMatrixInvalidFailsPlaceholder/empty_array`, `TestAdvanceRunDynamicMatrixInvalidFailsPlaceholder/over_256_cap`, `TestExpandEachRunner`, `TestDispatchInputsResolveRunsOn`, `TestZeroLabelJobFailsSeed`, `TestDispatchInputsLeaveUnresolvedLiteral`, `TestAdvanceRunResolvesJobConcurrencyAtEnqueue`, `TestAdvanceRunDynamicMatrixChildrenCarryConcurrencyAndMaxParallel`, `TestTagPushSeedsSelfHostedReleaseJob`, `TestReusableCallerFailureAndCancelPropagate/failure`, `TestReusableCallerFailureAndCancelPropagate/cancelled`, `TestStartRunReusableCallerMatrixAndConcurrency`, `TestStartRunDispatchInputDefaultsAndRequired`, `TestTickPhasesNonBlockingStatusHooks` |
+| `internal/store` | `TestActiveRunIDsOnlyAdvanceableRuns`, `TestArtifactQuotaConcurrent`, `TestArtifactQuotaOverwrite`, `TestClaimWarmAffinityTiebreak`, `TestClaimWarmAffinityNeverSuppressesWork/busy_warm_peer`, `TestClaimWarmAffinityNeverSuppressesWork/draining_warm_peer`, `TestClaimWarmAffinityNeverSuppressesWork/paused_warm_peer`, `TestClaimStarvationGuard`, `TestClaimYieldsToCoolerPeer`, `TestClaimCPUTieWithinMargin`, `TestClaimCPUUnknownTreatedAsBusy`, `TestClaimNotBlockedByPausedPeer`, `TestClaimNotBlockedByIneligibleHostPeer`, `TestClaimNotBlockedByNonDockerPeer`, `TestClaimStillYieldsOnJobCount`, `TestJobClassification`, `TestClaimRespectsProjectConcurrencyCap`, `TestClaimConcurrencyCapZeroIsUncapped`, `TestConcurrencyCappedJobs`, `TestDockerJobPrefersKernDockerRunner`, `TestDockerJobFallsBackWithoutCapableRunner`, `TestDockerJobForkRunUnaffected`, `TestPlainJobIgnoresKernDockerPreference`, `TestRunnerEgress24h`, `TestExecRequestLifecycle`, `TestHostExecutorTrustGate`, `TestHostExecutorPullRequestGate`, `TestHeartbeatPreservesMetricsWhenOmitted`, `TestScheduledWorkflowsLatestOnly`, `TestRunProjectsAndJobsForRunsInOrg`, `TestProjectSummariesAndRunnerActiveJobSummaries`, `TestHostRunnerCannotClaimUntrusted`, `TestClaimRace`, `TestLeaseReaping`, `TestCancelInProgress`, `TestCancelInProgressNoGroup`, `TestEnvironmentApprovalGate`, `TestDeploymentReject`, `TestEnvironmentRules`, `TestFleetSlots`, `TestRunApprovalHold`, `TestRunnerActiveJobs`, `TestCancelOrphanedJobs`, `TestProjectsByRepoFullNameCaseInsensitive`, `TestClaimJobEnforcesMaxParallel`, `TestClaimJobSerializesJobConcurrencyGroup`, `TestClaimJobJobConcurrencyCancelsInProgress`, `TestJobsReadyNotifications`, `TestUnmatchedQueuedJobs`, `TestUnmatchedQueuedJobsPaused`, `TestLeaderSessionLifecycle`, `TestClaimOOMRetryPrefersHigherFreeMemoryPeer`, `TestRequeueMemBoostClampsFactor`, `TestRequeueMemBoostSkipsUntrustedFork`, `TestMembersLifecycle`, `TestMultiOrgMembershipsAndSessionSwitch`, `TestRemoveMemberMultiOrgSessionRetention`, `TestOIDCFlowSingleUseAndExpiry`, `TestOIDCIdentityLinkJITAndLastOwnerGuard`, `TestOIDCIdentityOrgIsolation`, `TestLoginAttemptsBucketsResetAndPrune`, `TestOrgRunQuotaConcurrentAndIsolated`, `TestOrgBlobQuotaConcurrentAcrossProjects`, `TestOrgBlobQuotaOverwrite`, `TestTerminalJobEndsPreviews`, `TestRequeuedJobKeepsPreviewOffer`, `TestQueueReasonsPausedAndLabels`, `TestQueueReasonsDepthAndConcurrency`, `TestReleaseBoost`, `TestReleaseBoostWinsClaim`, `TestReleaseLedgerUpsertUpdateAndOrgScope`, `TestArtifactProvenanceAccuracyAndOrgScope`, `TestClaimRetryAntiAffinity`, `TestClaimRetryAntiAffinitySolo`, `TestClaimRetryAntiAffinityPingPong`, `TestClearedRunsHiddenFromLists`, `TestRunFiltersAndCounts`, `TestRunClassificationFilter`, `TestClearCancelledRunsScoped`, `TestPreviousGreenRunAndSimilarFailures`, `TestRunPrefix`, `TestRunnerRolloutOneAtATimePerPoolAndRelease`, `TestRunnerRolloutStartsOnClaimGatePausedRunner`, `TestRunnerRolloutDrainsActiveJobsBeforeSwap`, `TestRunnerRolloutTimeoutRollback`, `TestClaimJobMinRunnerVersionQuarantine`, `TestClaimJobQuarantineDevRunners`, `TestTimeoutOverdueJobs`, `TestCacheLookupAndEviction`, `TestCacheOverflowEviction`, `TestWebhookDeliveryIsIdempotent`, `TestClaimStaleGithubDeliveries`, `TestHeartbeatRefreshesVersionAndDisk`, `TestHeartbeatRefreshesLabels`, `TestMarkStaleRunnersOffline`, `TestStepMedians`, `TestClaimJobNeverCrossesOrgs`, `TestArtifactOrgScope`, `TestDeploymentApprovalOrgScope`, `TestRemediationOrgScope`, `TestWebhookDeliveryOrgScope`, `TestOverviewAndRunListsOrgScope`, `TestProjectFlakesSameSHAFlipAndOrgIsolation`, `TestTokenConcurrencyCap`, `TestTraceparentPersistedAndReturnedOnClaim`, `TestProjectVars`, `TestIgnoredWebhookPayloadTrimmedOnProcessed`, `TestPruneIgnoredWebhookDeliveries`, `TestPruneIgnoredWebhookDeliveriesBatches`, `TestWorkflowVersionDedupBodies`, `TestWorkflowVersionTrustIsolation`, `TestPruneWorkflowVersions`, `TestWorkflowVersionTrust`, `TestLatestWorkflowVersionTrustedOnly`, `TestScheduledWorkflowsTrustedOnly` |
+| `migrations` | `TestMigrationsApply` |
 
 ## Last verified run
 
-Run on the `feat/console-sovereignty-craft` branch with a local scratch
-PostgreSQL 16 container and `KERN_TEST_DATABASE_URL` /
-`KERN_TEST_MIGRATIONS_URL` pointing at isolated `kern_test*` databases. The
-exact skipped-test list from that run is recorded in the PR verification
-section; any test that still skipped for an environment reason is listed
-above. Real-time browser checks (1440 px and 390 px, light and dark) and the
-100k-line log measurement are recorded in the same PR.
+Run on the `feat/console-sovereignty-craft` branch on 2026-12-25 against a
+local scratch PostgreSQL 16 container. The final DB-enabled run passed with
+only `TestS3LiveRoundTrip` in `internal/blobs` skipped as recorded above. One
+earlier full run hit the timing-sensitive `TestStartServicesParallelFailures`
+under shared-host CPU contention; its targeted rerun passed (0.78s) and the
+subsequent full runs passed. Real-time browser checks (1440 px and 390 px,
+light and dark) and the 100k-line log measurement are recorded in the pull
+request.

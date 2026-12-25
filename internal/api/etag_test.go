@@ -24,7 +24,11 @@ func TestWriteCachedJSONConditional(t *testing.T) {
 	r.GET("/nostore", handler(true))
 	r.GET("/custom", func(c *gin.Context) {
 		c.Header("Cache-Control", "private, max-age=30")
+		c.Header("Vary", "Accept-Encoding")
 		writeCachedJSON(c, http.StatusOK, gin.H{"x": "y"})
+	})
+	r.GET("/bad", func(c *gin.Context) {
+		writeCachedJSON(c, http.StatusOK, gin.H{"bad": make(chan int)})
 	})
 	r.GET("/health", func(c *gin.Context) { c.Status(http.StatusOK) })
 
@@ -54,11 +58,19 @@ func TestWriteCachedJSONConditional(t *testing.T) {
 		t.Fatalf("no-store response = %d %v", w.Code, w.Header())
 	}
 
-	// An explicit Cache-Control from the handler is preserved.
+	// An explicit Cache-Control and Vary from the handler are preserved.
 	w = httptest.NewRecorder()
 	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/custom", nil))
-	if w.Header().Get("Cache-Control") != "private, max-age=30" || w.Header().Get("ETag") == "" {
+	if w.Header().Get("Cache-Control") != "private, max-age=30" ||
+		w.Header().Get("Vary") != "Accept-Encoding" || w.Header().Get("ETag") == "" {
 		t.Fatalf("custom response headers = %v", w.Header())
+	}
+
+	// Unmarshalable payloads fall back without panicking or emitting an ETag.
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/bad", nil))
+	if w.Code != http.StatusOK || w.Header().Get("ETag") != "" {
+		t.Fatalf("marshal failure = %d headers=%v", w.Code, w.Header())
 	}
 
 	// Unrelated routes are untouched (streaming/download/health responses do

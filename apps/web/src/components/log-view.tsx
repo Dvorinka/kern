@@ -230,9 +230,11 @@ export function LogView({
 				const first = d.text ?? "";
 				setText(first);
 				appendText(first);
-				flushPending();
 				let next = d.next_offset ?? 0;
 				let size = d.size ?? 0;
+				// A page boundary can split a line. Keep the partial line buffered
+				// while more pages remain; only flush it once the log is complete.
+				if (next >= size) flushPending();
 				if (next < size) setTrunc({ next, size });
 				// Keep the first page immediate, then fill the rest in the
 				// background so search and scroll cover the whole finished log
@@ -240,8 +242,11 @@ export function LogView({
 				// 256 KiB; stop if the cursor does not advance or the page cap
 				// is reached, leaving the manual button available.
 				const pump = async () => {
+					// Let the first page paint before fetching and parsing the rest,
+					// then yield between pages so scrolling and search stay responsive.
+					await new Promise((r) => setTimeout(r, 50));
 					for (let page = 0; page < 64 && !cancelled && next < size; page++) {
-						await new Promise((r) => setTimeout(r, 0));
+						await new Promise((r) => setTimeout(r, 8));
 						if (cancelled) return;
 						const r2 = await client.GET("/steps/{stepID}/logs", {
 							params: { path: { stepID: stepId }, query: { offset: next } },
@@ -256,6 +261,7 @@ export function LogView({
 						appendText(chunk);
 						next = newNext;
 						size = d2.size ?? size;
+						if (next >= size) flushPending();
 						setTrunc(next < size ? { next, size } : null);
 					}
 				};
@@ -356,6 +362,20 @@ export function LogView({
 	const endRow = virtual ? Math.min(shown.length, startRow + visibleRows) : shown.length;
 	const visibleLines = virtual ? shown.slice(startRow, endRow) : shown;
 
+	// Position a row by moving only the log container's scrollTop. Using
+	// element.scrollIntoView here would also scroll the page and hide the run
+	// header when a failed step auto-centers its first error.
+	const scrollLineInContainer = (el: HTMLDivElement, n: number, center: boolean) => {
+		const row = el.querySelector<HTMLElement>(`#L${CSS.escape(String(n))}`);
+		if (!row) return;
+		const topInView = row.getBoundingClientRect().top - el.getBoundingClientRect().top;
+		if (center) {
+			el.scrollTop += topInView - (el.clientHeight - row.getBoundingClientRect().height) / 2;
+		} else if (topInView < 0 || topInView + row.getBoundingClientRect().height > el.clientHeight) {
+			el.scrollTop += topInView;
+		}
+	};
+
 	const revealLine = (n: number, center = false) => {
 		const el = logRef.current;
 		if (!el || !virtual) return;
@@ -365,12 +385,14 @@ export function LogView({
 		el.scrollTop = top;
 		updateWindowFromEl(el, true, shown.length);
 		requestAnimationFrame(() => {
-			requestAnimationFrame(() => {
-				el.querySelector(`#L${CSS.escape(String(n))}`)?.scrollIntoView({
-					block: center ? "center" : "nearest",
-				});
-			});
+			scrollLineInContainer(el, n, center);
+			updateWindowFromEl(el, true, shown.length);
 		});
+	};
+
+	const revealRenderedLine = (el: HTMLDivElement | null, n: number, center: boolean) => {
+		if (!el) return;
+		scrollLineInContainer(el, n, center);
 	};
 
 	useEffect(() => {
@@ -421,12 +443,17 @@ export function LogView({
 		setSelLine(n);
 		setFollow(false);
 		if (virtual) revealLine(n);
-		else logRef.current?.querySelector(`#L${CSS.escape(String(n))}`)?.scrollIntoView();
+		else revealRenderedLine(logRef.current, n, false);
 	}, [parsed, virtual]);
 
-	// Jump to the first error line (fallback last line) when requested.
+	// Jump to the first error line (fallback last line) when requested. Run
+	// once per request so background page loading does not clear a search the
+	// operator started while the rest of the log is still arriving.
+	const handledFocusRef = useRef(0);
 	useEffect(() => {
 		if (!focusErrorSeq || focusErrorSeq <= 0 || parsed.length === 0) return;
+		if (handledFocusRef.current === focusErrorSeq) return;
+		handledFocusRef.current = focusErrorSeq;
 		const target = parsed.find((l) => l.lvl === "err") ?? parsed[parsed.length - 1]!;
 		setQ("");
 		setLvl("");
@@ -436,16 +463,15 @@ export function LogView({
 			revealLine(target.n, true);
 			return;
 		}
-		requestAnimationFrame(() => {
-			logRef.current?.querySelector(`#L${CSS.escape(String(target.n))}`)?.scrollIntoView({
-				block: "center",
-			});
-		});
+		requestAnimationFrame(() => revealRenderedLine(logRef.current, target.n, true));
 	}, [focusErrorSeq, parsed, virtual]);
 
 	// Seek proportionally into the loaded log when the timeline slider or click sets a share.
+	const handledSeekRef = useRef<number | null>(null);
 	useEffect(() => {
 		if (seekShare == null || parsed.length === 0) return;
+		if (handledSeekRef.current === seekShare) return;
+		handledSeekRef.current = seekShare;
 		const clamped = Math.max(0, Math.min(1, seekShare));
 		const lineNo = Math.max(
 			1,
@@ -457,11 +483,7 @@ export function LogView({
 			revealLine(lineNo, true);
 			return;
 		}
-		requestAnimationFrame(() => {
-			logRef.current?.querySelector(`#L${CSS.escape(String(lineNo))}`)?.scrollIntoView({
-				block: "center",
-			});
-		});
+		requestAnimationFrame(() => revealRenderedLine(logRef.current, lineNo, true));
 	}, [seekShare, parsed, virtual]);
 
 	const copyAll = async () => {
@@ -500,6 +522,7 @@ export function LogView({
 		setText((t) => t + chunk);
 		appendText(chunk);
 		if (newNext > trunc.next) {
+			if ((d.size ?? 0) <= newNext) flushPending();
 			setTrunc((d.size ?? 0) > newNext ? { next: newNext, size: d.size ?? trunc.size } : null);
 		}
 	};
@@ -653,11 +676,7 @@ export function LogView({
 							revealLine(next, true);
 							return;
 						}
-						requestAnimationFrame(() => {
-							logRef.current
-								?.querySelector(`#L${CSS.escape(String(next))}`)
-								?.scrollIntoView({ block: "center" });
-						});
+						requestAnimationFrame(() => revealRenderedLine(logRef.current, next, true));
 					}
 				}}
 				onScroll={(e) => {

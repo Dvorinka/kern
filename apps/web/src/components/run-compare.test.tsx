@@ -44,6 +44,7 @@ describe("RunCompare", () => {
 		expect(screen.getByText("success → failure")).toBeInTheDocument();
 		expect(screen.getByText("removed")).toBeInTheDocument();
 		expect(screen.getByText("new job")).toBeInTheDocument();
+		expect(screen.getAllByRole("listitem")[0]).toHaveTextContent("success → failure");
 	});
 
 	it("renders nothing without a baseline and handles identical timings", () => {

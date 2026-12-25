@@ -71,7 +71,14 @@ export function RunCompare({
 			changed = `${base.conclusion} → ${current.conclusion}`;
 		if (changed || Math.abs(delta) >= 1000) rows.push({ name, current, base, delta, changed });
 	}
-	rows.sort((a, b) => Math.abs(b.delta) - Math.abs(a.delta));
+	// Outcome changes (especially a failure) are always worth surfacing before
+	// a pure duration delta or an expected skipped job.
+	const rank = (r: Row) => {
+		if (r.changed.includes("failure")) return 3;
+		if (r.changed) return 2;
+		return 0;
+	};
+	rows.sort((a, b) => rank(b) - rank(a) || Math.abs(b.delta) - Math.abs(a.delta));
 	const totalDelta = runMs(run) - runMs(baseline.run);
 	const top = rows.slice(0, 6);
 	return (

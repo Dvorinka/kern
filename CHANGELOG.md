@@ -5,6 +5,24 @@ versions follow [SemVer](https://semver.org/) — minor bumps for features, patc
 
 ## [Unreleased]
 
+### Added
+
+- The console is self-contained by default: Archivo and JetBrains Mono are
+  self-hosted woff2 subsets with no Google Fonts request, GeoIP and reverse
+  geocoding are opt-in (`KERN_GEOIP_URL`, `KERN_GEOIP_MMDB`,
+  `KERN_GEOCODE_URL`) with a plain "Location off" state, and the Cloudflare
+  Insights CSP allowance is opt-in (`KERN_CSP_CLOUDFLARE_INSIGHTS`).
+- Large finished logs use windowed rendering with background page loading
+  (100k lines stays at ~140 DOM rows), keep search over the whole loaded log,
+  and preserve active searches while pages arrive. Failed steps open at their
+  first error line without scrolling the page away from the run header.
+- Run diagnostics now include queue reasons on queued jobs, a last-green
+  baseline comparison, and recent similar failures. Run/job/project list
+  endpoints support private ETag revalidation with 304 responses.
+- Added `internal/store` queue-reason and run-compare queries, admin/secret
+  redaction and log-masking authorization tests, `docs/dependencies.md`, and an
+  exact skipped-test inventory in `docs/testing.md`.
+
 ### Fixed
 
 - Self-update rollouts can start on online claim-gate-paused runners (for
