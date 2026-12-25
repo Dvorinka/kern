@@ -27,6 +27,10 @@ jobs:
         uses: Dvorinka/hexu@67f8e27a0a5ec30ed494eddd656b2e048ccc4f4c
         with:
           fail-on: critical
+          # Pin the Go toolchain used for stdlib image scanning to the fixed
+          # 1.27.5 patch (avoids GO-2026-7037/7038/7051/7052 false toolchain
+          # metadata from the action's 1.27.4 default).
+          go-version: "1.27.5"
           # External HEXU upload endpoint returns HTTP 404; keep the local
           # critical-finding gate and GitHub Code Scanning SARIF upload active.
           upload: false
