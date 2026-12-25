@@ -110,6 +110,49 @@ func markImagePulled(image string, at time.Time) {
 	imagePullState.last[image] = at
 }
 
+// pullSmartDecision splits imagePullNeeded into synchronous blocking pulls and
+// stale-while-revalidate background refreshes. Missing images and always-policy
+// refs pull synchronously; locally cached mutable tags under smart policy
+// start immediately and refresh in the background.
+func pullSmartDecision(policy, image string, exists bool, lastPull, now time.Time) (pullSync, refreshAsync bool) {
+	if !exists {
+		return true, false
+	}
+	switch NormalizePullPolicy(policy) {
+	case PullPolicyAlways:
+		return true, false
+	case PullPolicyIfNotPresent:
+		return false, false
+	default: // smart
+		if immutableImageRef(image) {
+			return false, false
+		}
+		if lastPull.IsZero() || now.Sub(lastPull) >= mutableTagPullTTL {
+			return false, true
+		}
+		return false, false
+	}
+}
+
+var bgPullInFlight sync.Map
+
+// triggerBackgroundPull starts a single-flight background refresh for image.
+// Duplicate calls while a refresh is already running return immediately.
+func triggerBackgroundPull(image string, pullFn func(context.Context) error) bool {
+	if _, loaded := bgPullInFlight.LoadOrStore(image, struct{}{}); loaded {
+		return false
+	}
+	go func() {
+		defer bgPullInFlight.Delete(image)
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+		defer cancel()
+		if err := pullFn(ctx); err == nil {
+			markImagePulled(image, time.Now())
+		}
+	}()
+	return true
+}
+
 // imageMetadata is the per-image-ID cache entry. The image ID is Docker's
 // content digest: when a mutable tag is repushed, the ID changes and the stale
 // entry is bypassed (and eventually evicted by the count bound).

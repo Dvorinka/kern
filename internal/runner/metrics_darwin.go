@@ -108,3 +108,5 @@ func vmStatPages() (map[string]uint64, bool) {
 func cgroupMemAvailable() (int64, bool) { return 0, false }
 
 func cgroupCurrent() (int64, bool) { return 0, false }
+
+func cgroupCPUQuotaCounters() (uint64, float64, bool) { return 0, 0, false }

@@ -397,6 +397,9 @@ func (s *Server) approveRun(c *gin.Context) {
 		fail(c, http.StatusConflict, "not_awaiting", err.Error())
 		return
 	}
+	if s.Orch != nil {
+		s.Orch.TriggerTick()
+	}
 	s.Store.Audit(c.Request.Context(), user.OrgID, &user.ID, "run.approve", id.String())
 	run, err := s.Store.Run(c.Request.Context(), id)
 	if err != nil {
@@ -441,6 +444,9 @@ func (s *Server) rerunRun(c *gin.Context) {
 		if err != nil {
 			fail(c, http.StatusConflict, "rerun_failed", err.Error())
 			return
+		}
+		if s.Orch != nil {
+			s.Orch.TriggerTick()
 		}
 		s.auditAs(c.Request.Context(), c, user, "run.rerun_jobs", orig.ID.String())
 		run, err := s.Store.Run(c.Request.Context(), orig.ID)

@@ -171,6 +171,7 @@ func listenAndServe(httpServer *http.Server, cfg *config.Config) error {
 func schedulerLoop(ctx context.Context, cfg *config.Config, orch *orchestrator.Orchestrator, log *zap.Logger) {
 	ticker := time.NewTicker(cfg.SchedulerTick)
 	defer ticker.Stop()
+	wake := orch.WakeTick()
 	for {
 		select {
 		case <-ctx.Done():
@@ -178,6 +179,16 @@ func schedulerLoop(ctx context.Context, cfg *config.Config, orch *orchestrator.O
 		case <-ticker.C:
 			// Tick creates independent per-phase deadlines (critical, cron,
 			// maintenance, notifications) derived from the loop's root ctx.
+			orch.Tick(ctx)
+		case <-wake:
+			// Coalesce bursts of starts/approvals/completions into one tick.
+			t := time.NewTimer(25 * time.Millisecond)
+			select {
+			case <-ctx.Done():
+				t.Stop()
+				return
+			case <-t.C:
+			}
 			orch.Tick(ctx)
 		}
 	}

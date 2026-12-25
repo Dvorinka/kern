@@ -143,6 +143,12 @@ func TestOverLoadedPSIGate(t *testing.T) {
 }
 
 func TestHostCPUUtilSampling(t *testing.T) {
+	oldWin := cpuSampleMinWindow
+	cpuSampleMinWindow = 0
+	defer func() { cpuSampleMinWindow = oldWin }()
+	oldCgroup := cgroupCPUQuotaCountersFn
+	cgroupCPUQuotaCountersFn = func() (uint64, float64, bool) { return 0, 0, false }
+	defer func() { cgroupCPUQuotaCountersFn = oldCgroup }()
 	samples := [][2]uint64{{50, 100}, {60, 200}, {80, 300}}
 	n := 0
 	old := cpuCountersFn
@@ -164,6 +170,172 @@ func TestHostCPUUtilSampling(t *testing.T) {
 	}
 	if pct, ok := a.hostCPUUtil(); !ok || pct != 20 {
 		t.Fatalf("hostCPUUtil = %v,%v want 20,true", pct, ok)
+	}
+}
+
+func TestHostCPUUtilCachesWithinWindow(t *testing.T) {
+	oldWin := cpuSampleMinWindow
+	oldNow := cpuNowFn
+	oldCgroup := cgroupCPUQuotaCountersFn
+	oldCounters := cpuCountersFn
+	defer func() {
+		cpuSampleMinWindow = oldWin
+		cpuNowFn = oldNow
+		cgroupCPUQuotaCountersFn = oldCgroup
+		cpuCountersFn = oldCounters
+	}()
+	cpuSampleMinWindow = 2 * time.Second
+	cgroupCPUQuotaCountersFn = func() (uint64, float64, bool) { return 0, 0, false }
+	now := time.Unix(1000, 0)
+	cpuNowFn = func() time.Time { return now }
+	samples := [][2]uint64{{0, 100}, {25, 200}, {25, 200}, {85, 300}}
+	idx := 0
+	cpuCountersFn = func() (uint64, uint64, bool) {
+		v := samples[idx]
+		if idx < len(samples)-1 {
+			idx++
+		}
+		return v[0], v[1], true
+	}
+	a := &Agent{log: zap.NewNop()}
+	if _, ok := a.hostCPUUtil(); ok {
+		t.Fatal("first sample should be unusable")
+	}
+	now = now.Add(2 * time.Second)
+	if pct, ok := a.hostCPUUtil(); !ok || pct != 25 {
+		t.Fatalf("second sample = %v,%v want 25,true", pct, ok)
+	}
+	// Inside cache window: must return cached 25 without consuming next counter.
+	now = now.Add(500 * time.Millisecond)
+	if pct, ok := a.hostCPUUtil(); !ok || pct != 25 {
+		t.Fatalf("cached sample = %v,%v want 25,true", pct, ok)
+	}
+	// Outside window with non-advancing counters (total == prev): retain last pct.
+	now = now.Add(2 * time.Second)
+	if pct, ok := a.hostCPUUtil(); !ok || pct != 25 {
+		t.Fatalf("stale counter sample = %v,%v want 25,true", pct, ok)
+	}
+	// Next advancing sample updates to 60.
+	now = now.Add(2 * time.Second)
+	if pct, ok := a.hostCPUUtil(); !ok || pct != 60 {
+		t.Fatalf("advanced sample = %v,%v want 60,true", pct, ok)
+	}
+}
+
+func TestBurstSlotAllowedAndEffectiveConcurrency(t *testing.T) {
+	defer func(p func() (cgroupPressureSample, bool), h func(*Agent) (float64, bool), m func() (int64, bool)) {
+		cgroupPressuresFn, hostCPUUtilFn, memAvailableFn = p, h, m
+	}(cgroupPressuresFn, hostCPUUtilFn, memAvailableFn)
+
+	psi := cgroupPressureSample{CPU: 5, Memory: 2, IO: 1}
+	cpuPct := 35.0
+	avail := int64(4 << 30)
+	cgroupPressuresFn = func() (cgroupPressureSample, bool) { return psi, true }
+	hostCPUUtilFn = func(*Agent) (float64, bool) { return cpuPct, true }
+	memAvailableFn = func() (int64, bool) { return avail, true }
+
+	a := &Agent{
+		cfg: Config{
+			Concurrency:     2,
+			MaxConcurrency:  4,
+			PsiGate:         20,
+			MemMinFreeBytes: 1 << 30,
+		},
+		log: zap.NewNop(),
+	}
+	if !a.burstSlotAllowed() {
+		t.Fatal("burst should be allowed when CPU, PSI, and memory have headroom")
+	}
+	if got := a.effectiveConcurrency(); got != 2 {
+		t.Fatalf("active=0 effectiveConcurrency = %d, want 2", got)
+	}
+	a.active.Store(2)
+	if got := a.effectiveConcurrency(); got != 3 {
+		t.Fatalf("active=2 effectiveConcurrency = %d, want 3", got)
+	}
+	a.active.Store(4)
+	if got := a.effectiveConcurrency(); got != 4 {
+		t.Fatalf("active=4 effectiveConcurrency = %d, want 4", got)
+	}
+	a.active.Store(2)
+
+	cpuPct = 60
+	if a.burstSlotAllowed() {
+		t.Fatal("burst must stop at CPU >= 60%")
+	}
+	cpuPct = 35
+
+	psi.Memory = 10 // PsiGate/2
+	if a.burstSlotAllowed() {
+		t.Fatal("burst must stop when memory PSI >= PsiGate/2")
+	}
+	psi.Memory = 2
+
+	psi.IO = 10 // PsiGate/2
+	if a.burstSlotAllowed() {
+		t.Fatal("burst must stop when IO PSI >= PsiGate/2")
+	}
+	psi.IO = 1
+
+	avail = (2 << 30) - 1
+	if a.burstSlotAllowed() {
+		t.Fatal("burst must stop when available memory < 2*MemMinFreeBytes")
+	}
+	avail = 4 << 30
+
+	a.cfg.MaxConcurrency = 2
+	if got := a.effectiveConcurrency(); got != 2 {
+		t.Fatalf("MaxConcurrency == Concurrency should return baseline 2, got %d", got)
+	}
+}
+
+func TestGateClearWakesWorkerAndHeartbeat(t *testing.T) {
+	defer func(d func(string) (int64, int64), m func() (int64, bool), l func() (float64, bool), c func() int) {
+		diskSpaceFn, memAvailableFn, loadAvg1Fn, cpusVisibleFn = d, m, l, c
+	}(diskSpaceFn, memAvailableFn, loadAvg1Fn, cpusVisibleFn)
+
+	a := New(Config{
+		WorkRoot:        t.TempDir(),
+		DiskMinFreePct:  10,
+		MemMinFreeBytes: 1 << 30,
+		MaxLoadPerCPU:   2,
+	}, zap.NewNop())
+
+	drain := func(ch chan struct{}) bool {
+		select {
+		case <-ch:
+			return true
+		default:
+			return false
+		}
+	}
+
+	a.diskPaused.Store(true)
+	diskSpaceFn = func(string) (int64, int64) { return 200, 1000 }
+	if a.diskClaimPaused() {
+		t.Fatal("disk gate should clear at 20% free")
+	}
+	if !drain(a.gateWakeCh) || !drain(a.hbWakeCh) {
+		t.Fatal("disk gate clear should wake worker and heartbeat")
+	}
+
+	a.memPaused.Store(true)
+	memAvailableFn = func() (int64, bool) { return 2 << 30, true }
+	if a.memClaimPaused() {
+		t.Fatal("mem gate should clear above floor")
+	}
+	if !drain(a.gateWakeCh) || !drain(a.hbWakeCh) {
+		t.Fatal("mem gate clear should wake worker and heartbeat")
+	}
+
+	a.loadPaused.Store(true)
+	loadAvg1Fn = func() (float64, bool) { return 1, true }
+	cpusVisibleFn = func() int { return 4 }
+	if a.overLoaded() {
+		t.Fatal("load gate should clear below threshold")
+	}
+	if !drain(a.gateWakeCh) || !drain(a.hbWakeCh) {
+		t.Fatal("load gate clear should wake worker and heartbeat")
 	}
 }
 

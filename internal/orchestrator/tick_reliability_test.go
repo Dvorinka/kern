@@ -182,3 +182,21 @@ func TestTickPhasesNonBlockingStatusHooks(t *testing.T) {
 		t.Fatal("status hooks were never invoked")
 	}
 }
+
+func TestTriggerTickCoalesces(t *testing.T) {
+	o := New(nil, zap.NewNop(), workflows.Compiler{})
+	wake := o.WakeTick()
+	o.TriggerTick()
+	o.TriggerTick()
+	o.TriggerTick()
+	select {
+	case <-wake:
+	default:
+		t.Fatal("expected WakeTick signal after TriggerTick")
+	}
+	select {
+	case <-wake:
+		t.Fatal("expected TriggerTick calls to coalesce into one signal")
+	default:
+	}
+}

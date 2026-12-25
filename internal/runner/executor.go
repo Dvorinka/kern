@@ -31,6 +31,7 @@ import (
 	"time"
 
 	"go.uber.org/zap"
+	"golang.org/x/sync/errgroup"
 
 	"github.com/dvorinka/kern/internal/secrets"
 )
@@ -42,6 +43,12 @@ const (
 	containerCacheDir  = "/kern/cache"
 	containerTmpDir    = "/kern/tmp"
 	jobUID             = 1000 // container process runs unprivileged
+
+	// privilegedKeepaliveCmd installs a passthrough sudo shim inline at
+	// container start (avoiding a separate docker exec roundtrip) and waits on
+	// sleep so SIGTERM exits promptly.
+	privilegedKeepaliveCmd = `command -v sudo >/dev/null || { printf '#!/bin/sh\nexec "$@"\n' > /usr/local/bin/sudo && chmod +x /usr/local/bin/sudo; }; trap 'exit 0' TERM INT; while true; do sleep 30 & wait $!; done`
+	sandboxKeepaliveCmd    = `trap 'exit 0' TERM INT; while true; do sleep 30 & wait $!; done`
 )
 
 // cacheDir is the runner-level persistent cache root on the host: it lives
@@ -184,7 +191,11 @@ type executor struct {
 	baseWorkRoot string
 	// metrics accumulates docker stats peaks while the job container runs;
 	// nil on the host executor and before the sampler starts (#134).
-	metrics *jobMetrics
+	metrics   *jobMetrics
+	onMetrics func(*jobMetrics)
+	// trashFn asynchronously deletes a renamed job work root so finishJob
+	// never waits on removing large node_modules/target trees.
+	trashFn func(string)
 	// phases records per-phase wall-clock timings (R4.5): image pull,
 	// checkout, services, cache restore, step exec. Always non-nil so host
 	// executors report phases too; merged into jobs.metrics at finish.
@@ -195,7 +206,8 @@ type executor struct {
 	// imagePath is the job image's baked-in PATH, probed at container
 	// create. The jobEnv PATH override must preserve it — toolchain images
 	// like golang: add /usr/local/go/bin on top of the base list.
-	imagePath string
+	imagePath       string
+	cachedImageMeta *imageMetadata
 	// imageInspectFn / imageProbeFn stub Docker metadata lookup and the
 	// one-time throwaway metadata probe in tests.
 	imageInspectFn func(context.Context, string) (string, string, error)
@@ -274,7 +286,9 @@ type executor struct {
 	svcForwarders []string
 	svcForwardMu  sync.Mutex
 	// svcSweepMu serializes orphan sweeps during parallel service starts.
-	svcSweepMu sync.Mutex
+	svcSweepMu     sync.Mutex
+	svcPullMu      sync.Mutex
+	servicesPulled bool
 
 	// sweepOrphans removes kern-svc-*/kern-job-* containers leaked by dead
 	// jobs before this job binds host ports; wired by the agent so the
@@ -528,6 +542,10 @@ func (e *executor) eventPath() string {
 // prepare provisions the workspace and starts the idle job container. Lease
 // renewal and the cancel watcher run throughout: a cold image pull can outlast
 // the lease, and a requeue would race a second executor for the same job.
+//
+// In Docker mode, independent I/O phases (checkout, job image pull + metadata,
+// baseline Node provisioning, egress/service network creation, service image
+// pulls, and remote action prefetch) run concurrently before container start.
 func (e *executor) prepare(ctx context.Context) error {
 	e.stopped.Add(2)
 	go func() {
@@ -538,62 +556,107 @@ func (e *executor) prepare(ctx context.Context) error {
 		defer e.stopped.Done()
 		e.watchCancel()
 	}()
-	e.phases.start("checkout")
-	if err := e.checkout(ctx); err != nil {
-		e.phases.stop("checkout")
-		e.goStop()
-		return fmt.Errorf("checkout: %w", err)
-	}
-	e.phases.stop("checkout")
-	e.ensureGradleMirror()
 	if e.host {
+		e.phases.start("checkout")
+		if err := e.checkout(ctx); err != nil {
+			e.phases.stop("checkout")
+			e.goStop()
+			return fmt.Errorf("checkout: %w", err)
+		}
+		e.phases.stop("checkout")
+		e.ensureGradleMirror()
 		return e.prepareHost(ctx)
 	}
-	// Steps run as jobUID but checkout ran as the runner user; hand the
-	// workspace over so steps can write inside it (node_modules, dist).
-	chownTree(filepath.Join(e.workRoot(), "workspace"), jobUID)
-	e.phases.start("image_pull")
-	if err := e.pullImage(ctx); err != nil {
-		e.phases.stop("image_pull")
-		e.goStop()
-		return fmt.Errorf("pull image: %w", err)
-	}
-	e.phases.stop("image_pull")
-	// Baseline toolset: the parity image ships curl/jq/git, and node rides
-	// the provisioned runtime so `node`/`npm` work in plain run steps even
-	// when no JS action runs first (GitHub's ubuntu image ships node on
-	// PATH). Best-effort — a failed download degrades to on-demand
-	// provisioning inside JS actions.
-	if err := e.ensureNode(ctx, "node20"); err != nil {
-		e.log.Warn("baseline node provision failed; JS actions will retry", zap.Error(err))
-	} else {
-		e.enc.persistPaths([]string{e.nodeBinDir("node20")})
-	}
-	if !e.privileged() {
-		if err := e.ensureEgress(ctx); err != nil {
-			e.goStop()
-			return fmt.Errorf("egress policy: %w", err)
+
+	g, gctx := errgroup.WithContext(ctx)
+	g.Go(func() error {
+		e.phases.start("checkout")
+		err := e.checkout(gctx)
+		e.phases.stop("checkout")
+		if err != nil {
+			return fmt.Errorf("checkout: %w", err)
 		}
+		e.ensureGradleMirror()
+		// Only unprivileged jobs run as jobUID; privileged jobs run as root
+		// and already own the cloned workspace when the runner is root.
+		if !e.privileged() {
+			chownTree(filepath.Join(e.workRoot(), "workspace"), jobUID)
+		}
+		return nil
+	})
+	g.Go(func() error {
+		e.phases.start("image_pull")
+		err := e.pullImage(gctx)
+		e.phases.stop("image_pull")
+		if err != nil {
+			return fmt.Errorf("pull image: %w", err)
+		}
+		meta := e.imageMetadata(gctx)
+		e.mu.Lock()
+		e.cachedImageMeta = &meta
+		e.mu.Unlock()
+		return nil
+	})
+	if e.privileged() {
+		g.Go(func() error {
+			e.ensureBuildxBuilder(gctx)
+			return nil
+		})
 	}
-	// Privileged jobs ride the per-job bridge too (#410) - the network must
-	// exist before docker create references it, same as the unprivileged path.
-	if err := e.ensureServiceNet(ctx); err != nil {
+	// Baseline toolset: node rides the provisioned runtime so `node`/`npm`
+	// work in plain run steps. Best-effort - failures degrade to on-demand
+	// provisioning inside JS actions.
+	g.Go(func() error {
+		if err := e.ensureNode(gctx, "node20"); err != nil {
+			e.log.Warn("baseline node provision failed; JS actions will retry", zap.Error(err))
+		} else {
+			e.enc.persistPaths([]string{e.nodeBinDir("node20")})
+		}
+		return nil
+	})
+	g.Go(func() error {
+		if !e.privileged() {
+			if err := e.ensureEgress(gctx); err != nil {
+				return fmt.Errorf("egress policy: %w", err)
+			}
+		}
+		if err := e.ensureServiceNet(gctx); err != nil {
+			return fmt.Errorf("service network: %w", err)
+		}
+		return nil
+	})
+	if len(e.claim.Job.Services) > 0 {
+		g.Go(func() error {
+			if err := e.pullServices(gctx); err != nil {
+				return fmt.Errorf("start services: %w", err)
+			}
+			return nil
+		})
+	}
+	g.Go(func() error {
+		e.prefetchRemoteActions(gctx)
+		return nil
+	})
+	if err := g.Wait(); err != nil {
 		e.goStop()
-		return fmt.Errorf("service network: %w", err)
+		return err
 	}
+
 	if err := e.startContainer(ctx); err != nil {
 		e.goStop()
 		return fmt.Errorf("start container: %w", err)
 	}
 	e.startMetricsSampler(ctx)
 	e.startDiskSampler(ctx)
-	e.phases.start("services")
-	if err := e.startServices(ctx); err != nil {
+	if len(e.claim.Job.Services) > 0 {
+		e.phases.start("services")
+		if err := e.startServices(ctx); err != nil {
+			e.phases.stop("services")
+			e.goStop()
+			return fmt.Errorf("start services: %w", err)
+		}
 		e.phases.stop("services")
-		e.goStop()
-		return fmt.Errorf("start services: %w", err)
 	}
-	e.phases.stop("services")
 	return nil
 }
 
@@ -738,8 +801,14 @@ func (e *executor) pullImage(ctx context.Context) error {
 	if policy != PullPolicyAlways {
 		exists = e.imageExists(ctx, image)
 	}
-	if !imagePullNeeded(policy, image, exists, lastImagePull(image), time.Now()) {
+	pullSync, refreshAsync := pullSmartDecision(policy, image, exists, lastImagePull(image), time.Now())
+	if !pullSync {
 		recordImageUse(e.cfg.WorkRoot, image)
+		if refreshAsync {
+			triggerBackgroundPull(image, func(bctx context.Context) error {
+				return e.docker(bctx, "pull", "-q", image)
+			})
+		}
 		return nil
 	}
 	if err := e.docker(ctx, "pull", "-q", image); err != nil {
@@ -770,12 +839,16 @@ func (e *executor) imageExists(ctx context.Context, image string) bool {
 // alias.
 func (e *executor) containerNetworkArgs() ([]string, bool) {
 	if e.privilegedBridgeJob() {
-		// Per-job bridge so ported services share this container's netns
-		// instead of serializing on hostPortLocks (#372). host-gateway keeps
-		// step-level `docker run -p` (which binds the daemon's host netns)
-		// reachable as host.docker.internal:port.
-		return []string{"--network", e.serviceNet(),
-			"--add-host", "host.docker.internal:host-gateway"}, false
+		// Service-backed jobs get a dedicated per-job bridge so ported
+		// services share this container's netns instead of serializing on
+		// hostPortLocks (#372). Serviceless jobs reuse Docker's default
+		// bridge (still an isolated netns per container) to avoid paying
+		// per-job network create/rm overhead.
+		if len(e.claim.Job.Services) > 0 {
+			return []string{"--network", e.serviceNet(),
+				"--add-host", "host.docker.internal:host-gateway"}, false
+		}
+		return []string{"--add-host", "host.docker.internal:host-gateway"}, false
 	}
 	if e.privilegedHostNetJob() {
 		return []string{"--network", "host"}, true
@@ -789,7 +862,7 @@ func (e *executor) containerNetworkArgs() ([]string, bool) {
 	return nil, false
 }
 
-// startContainer creates and starts the idle job container.
+// startContainer launches the idle job container in a single `docker run -d`.
 func (e *executor) startContainer(ctx context.Context) error {
 	if !e.cfg.Local && e.cfg.Concurrency <= 1 {
 		e.preJobContainers = containerIDs(ctx)
@@ -800,7 +873,15 @@ func (e *executor) startContainer(ctx context.Context) error {
 	if e.tryStartWarm(ctx) {
 		return nil
 	}
-	meta := e.imageMetadata(ctx)
+	e.mu.Lock()
+	cached := e.cachedImageMeta
+	e.mu.Unlock()
+	var meta imageMetadata
+	if cached != nil {
+		meta = *cached
+	} else {
+		meta = e.imageMetadata(ctx)
+	}
 	workRoot := e.workRoot()
 	// GITHUB_EVENT_PATH: third-party actions read github.event.* from this
 	// file. A write failure degrades to today's behaviour (no payload), so
@@ -815,7 +896,7 @@ func (e *executor) startContainer(ctx context.Context) error {
 	cmdHome := filepath.Join(workRoot, "cmd")
 	scriptDir := filepath.Join(workRoot, "scripts")
 	args := []string{
-		"create", "--rm", "--name", e.container,
+		"run", "-d", "--rm", "--name", e.container,
 	}
 	// Privileged docker jobs run on a per-job bridge by default (see
 	// containerNetworkArgs); KERN_RUNNER_HOST_NET=1 restores host networking
@@ -912,15 +993,17 @@ func (e *executor) startContainer(ctx context.Context) error {
 	if eventPath != "" {
 		args = append(args, "-e", "GITHUB_EVENT_PATH="+containerEventPath)
 	}
+	keepalive := sandboxKeepaliveCmd
+	if e.privileged() {
+		keepalive = privilegedKeepaliveCmd
+	}
 	args = append(args,
 		"--entrypoint", "/bin/sh",
-		e.claim.Job.Image, "-c", "while true; do sleep 30; done",
+		e.claim.Job.Image, "-c", keepalive,
 	)
 	cmd := exec.CommandContext(ctx, "docker", args...)
 	out, err := cmd.Output()
 	if err != nil {
-		// Output() leaves stderr on ExitError — docker create prints the
-		// container ID on stdout and diagnostics on stderr.
 		msg := strings.TrimSpace(string(out))
 		if ee, ok := err.(*exec.ExitError); ok {
 			if s := strings.TrimSpace(string(ee.Stderr)); s != "" {
@@ -930,18 +1013,15 @@ func (e *executor) startContainer(ctx context.Context) error {
 				msg += s
 			}
 		}
-		return fmt.Errorf("docker create: %s", msg)
+		return fmt.Errorf("docker run: %s", msg)
 	}
-	if err := e.docker(ctx, "start", e.container); err != nil {
-		return err
-	}
-	e.finishContainerStart(ctx, meta, strings.TrimSpace(string(out)))
+	e.finishContainerStart(ctx, meta, strings.TrimSpace(string(out)), true)
 	return nil
 }
 
 // finishContainerStart publishes container identity, picks the shell and
 // applies privileged post-start setup. Shared by fresh and warm containers.
-func (e *executor) finishContainerStart(ctx context.Context, meta imageMetadata, containerID string) {
+func (e *executor) finishContainerStart(ctx context.Context, meta imageMetadata, containerID string, sudoReady bool) {
 	// The container ID is the only handle a step has for docker-network
 	// fixtures that must join the job netns — persist it like a
 	// $GITHUB_ENV write so every later step and `env.` expression sees it.
@@ -954,10 +1034,10 @@ func (e *executor) finishContainerStart(ctx context.Context, meta imageMetadata,
 		e.shell = "/bin/bash"
 	}
 	if e.privileged() {
-		// Steps run as root; `sudo` only needs to pass the command through.
-		// Written into the ephemeral container — the image stays untouched.
-		_ = exec.CommandContext(ctx, "docker", "exec", e.container, "sh", "-c",
-			`command -v sudo >/dev/null || { printf '#!/bin/sh\nexec "$@"\n' > /usr/local/bin/sudo && chmod +x /usr/local/bin/sudo; }`).Run()
+		if !sudoReady {
+			_ = exec.CommandContext(ctx, "docker", "exec", e.container, "sh", "-c",
+				`command -v sudo >/dev/null || { printf '#!/bin/sh\nexec "$@"\n' > /usr/local/bin/sudo && chmod +x /usr/local/bin/sudo; }`).Run()
+		}
 		// docker-compose `./` volumes resolve client-side to the workspace
 		// path but the daemon mounts host-side. /github is a host dir
 		// bind-mounted into the runner; point per-job links at this job's
@@ -991,7 +1071,7 @@ func (e *executor) tryStartWarm(ctx context.Context) bool {
 	if wc == nil {
 		return false
 	}
-	if e.privilegedBridgeJob() {
+	if e.needsServiceNet() {
 		if err := e.docker(ctx, "network", "connect", e.serviceNet(), wc.name); err != nil {
 			e.log.Warn("warm container network attach failed; using fresh container",
 				zap.String("container", wc.name), zap.Error(err))
@@ -1012,9 +1092,17 @@ func (e *executor) tryStartWarm(ctx context.Context) bool {
 		e.warmWS = oldWS
 		return false
 	}
-	meta := e.imageMetadata(ctx)
+	e.mu.Lock()
+	cached := e.cachedImageMeta
+	e.mu.Unlock()
+	var meta imageMetadata
+	if cached != nil {
+		meta = *cached
+	} else {
+		meta = e.imageMetadata(ctx)
+	}
 	e.imagePath = meta.Path
-	e.finishContainerStart(ctx, meta, wc.id)
+	e.finishContainerStart(ctx, meta, wc.id, true)
 	return true
 }
 
@@ -1505,11 +1593,26 @@ func (e *executor) checkout(ctx context.Context) error {
 	return nil
 }
 
-// mirrorMu serializes mirror fetch/checkout across concurrent jobs — a
-// fetch pruning refs must not race a worktree add reading them.
-// ponytail: one global mirror lock; per-repo granularity if cross-repo
-// fetch contention shows up.
-var mirrorMu sync.Mutex
+// mirrorLocks serializes fetch/checkout per repository mirror so concurrent
+// jobs on different repos do not block each other.
+var mirrorLocks sync.Map
+
+func mirrorLock(mirror string) *sync.Mutex {
+	v, _ := mirrorLocks.LoadOrStore(mirror, &sync.Mutex{})
+	return v.(*sync.Mutex)
+}
+
+func mirrorConfigNeeds(mirror string) (hasExtraHeader, hasRepoVer, hasWorktreeCfg bool) {
+	data, err := os.ReadFile(filepath.Join(mirror, "config"))
+	if err != nil {
+		return true, false, false
+	}
+	lower := strings.ToLower(string(data))
+	hasExtraHeader = strings.Contains(lower, "extraheader")
+	hasRepoVer = strings.Contains(lower, "repositoryformatversion = 1")
+	hasWorktreeCfg = strings.Contains(lower, "worktreeconfig = true")
+	return hasExtraHeader, hasRepoVer, hasWorktreeCfg
+}
 
 // checkoutViaMirror keeps a bare mirror per repo under _cache/_repos,
 // fetches just the target ref/SHA into it, and materializes the workspace
@@ -1526,8 +1629,9 @@ func (e *executor) checkoutViaMirror(ctx context.Context, run ClaimRun, ws strin
 	sum := sha256.Sum256([]byte(run.RepoURL))
 	mirror := filepath.Join(e.cachePath(), "_repos", hex.EncodeToString(sum[:8])+".git")
 
-	mirrorMu.Lock()
-	defer mirrorMu.Unlock()
+	mu := mirrorLock(mirror)
+	mu.Lock()
+	defer mu.Unlock()
 	if fi, err := os.Stat(mirror); err != nil || !fi.IsDir() {
 		if err := os.MkdirAll(filepath.Dir(mirror), 0o755); err != nil {
 			return err
@@ -1539,14 +1643,54 @@ func (e *executor) checkoutViaMirror(ctx context.Context, run ClaimRun, ws strin
 			return fmt.Errorf("mirror remote: %w (%s)", err, tailStr(string(out), 300))
 		}
 	}
+	hasExtraHeader, hasRepoVer, hasWorktreeCfg := mirrorConfigNeeds(mirror)
 	// Older runners persisted a per-run CloneToken into the mirror config.
 	// Those tokens expire and then even public fetches fail, so reusable
 	// mirrors never keep auth headers: the current token rides -c below.
-	clearMirrorAuth(ctx, mirror)
+	if hasExtraHeader {
+		clearMirrorAuth(ctx, mirror)
+	}
 	// Enable per-worktree config so persistGitPushAuth isolates per-run tokens
 	// from the shared bare mirror.
-	_ = exec.CommandContext(ctx, "git", "-C", mirror, "config", "core.repositoryFormatVersion", "1").Run()
-	_ = exec.CommandContext(ctx, "git", "-C", mirror, "config", "extensions.worktreeConfig", "true").Run()
+	if !hasRepoVer {
+		_ = exec.CommandContext(ctx, "git", "-C", mirror, "config", "core.repositoryFormatVersion", "1").Run()
+	}
+	if !hasWorktreeCfg {
+		_ = exec.CommandContext(ctx, "git", "-C", mirror, "config", "extensions.worktreeConfig", "true").Run()
+	}
+
+	finishWorktree := func(ref string) error {
+		_ = exec.CommandContext(ctx, "git", "-C", mirror, "worktree", "prune").Run()
+		if out, err := exec.CommandContext(ctx, "git", mirrorWorktreeRefArgs(mirror, run.CloneToken, ws, ref)...).CombinedOutput(); err != nil {
+			return fmt.Errorf("mirror worktree: %w (%s)", err, tailStr(string(out), 400))
+		}
+		// A bare mirror's shared config says core.bare=true. Without a
+		// worktree-local override, in-job git commands treat the checkout as
+		// bare and Go builds fail while collecting VCS stamping metadata.
+		if out, err := exec.CommandContext(ctx, "git", "-C", ws, "config", "--worktree", "core.bare", "false").CombinedOutput(); err != nil {
+			return fmt.Errorf("mirror worktree config: %w (%s)", err, tailStr(string(out), 300))
+		}
+		// The worktree's origin is the local mirror path - restore the real
+		// remote so step git ops and push auth behave like a normal clone.
+		_ = exec.CommandContext(ctx, "git", "-C", ws, "remote", "set-url", "origin", run.RepoURL).Run()
+		e.fixWorktreeGitdir(ws, mirror)
+		return nil
+	}
+
+	// Same-SHA fast path: when the exact commit is already in the mirror (and
+	// this is not a tag/release checkout that needs fresh tag metadata), skip
+	// the network fetch completely and fall back to fetching only if worktree
+	// creation fails.
+	isTag := strings.HasPrefix(run.Ref, "refs/tags/") || (e.claim != nil && e.claim.Run.Event == "release")
+	if run.SHA != "" && !isTag {
+		if exec.CommandContext(ctx, "git", "-C", mirror, "cat-file", "-e", run.SHA+"^{commit}").Run() == nil {
+			if err := finishWorktree(run.SHA); err == nil {
+				return nil
+			}
+			_ = os.RemoveAll(ws)
+			_ = os.MkdirAll(ws, 0o777)
+		}
+	}
 
 	fetch := append([]string{"-C", mirror}, gitAuthArgs(run.CloneToken)...)
 	// --tags --force mirrors git clone's tag visibility so release tools
@@ -1564,26 +1708,11 @@ func (e *executor) checkoutViaMirror(ctx context.Context, run ClaimRun, ws strin
 			return fmt.Errorf("mirror fetch %s: %w (%s)", target, err2, tailStr(string(out)+string(out2), 400))
 		}
 	}
-	// FETCH_HEAD is not a ref — pin it so the worktree can name it, and
-	// drop stale worktree registrations left by reaped job dirs.
+	// FETCH_HEAD is not a ref - pin it so the worktree can name it.
 	if out, err := exec.CommandContext(ctx, "git", "-C", mirror, "update-ref", "refs/mirror/head", "FETCH_HEAD").CombinedOutput(); err != nil {
 		return fmt.Errorf("mirror pin: %w (%s)", err, tailStr(string(out), 300))
 	}
-	_ = exec.CommandContext(ctx, "git", "-C", mirror, "worktree", "prune").Run()
-	if out, err := exec.CommandContext(ctx, "git", mirrorWorktreeArgs(mirror, run.CloneToken, ws)...).CombinedOutput(); err != nil {
-		return fmt.Errorf("mirror worktree: %w (%s)", err, tailStr(string(out), 400))
-	}
-	// A bare mirror's shared config says core.bare=true. Without a
-	// worktree-local override, in-job git commands treat the checkout as
-	// bare and Go builds fail while collecting VCS stamping metadata.
-	if out, err := exec.CommandContext(ctx, "git", "-C", ws, "config", "--worktree", "core.bare", "false").CombinedOutput(); err != nil {
-		return fmt.Errorf("mirror worktree config: %w (%s)", err, tailStr(string(out), 300))
-	}
-	// The worktree's origin is the local mirror path — restore the real
-	// remote so step git ops and push auth behave like a normal clone.
-	_ = exec.CommandContext(ctx, "git", "-C", ws, "remote", "set-url", "origin", run.RepoURL).Run()
-	e.fixWorktreeGitdir(ws, mirror)
-	return nil
+	return finishWorktree("refs/mirror/head")
 }
 
 // clearMirrorAuth removes every persisted http.*extraheader from a reusable
@@ -1662,8 +1791,12 @@ func gitAuthArgs(token string) []string {
 }
 
 func mirrorWorktreeArgs(mirror, token, ws string) []string {
+	return mirrorWorktreeRefArgs(mirror, token, ws, "refs/mirror/head")
+}
+
+func mirrorWorktreeRefArgs(mirror, token, ws, ref string) []string {
 	args := append([]string{"-C", mirror}, gitAuthArgs(token)...)
-	return append(args, "worktree", "add", "--detach", ws, "refs/mirror/head")
+	return append(args, "worktree", "add", "--detach", ws, ref)
 }
 
 // persistGitPushAuth mirrors actions/checkout: on trust tiers that receive a
@@ -1878,8 +2011,17 @@ func (e *executor) kill() {
 	}
 }
 
-// cleanup removes the container, the work dir and stops background loops.
+// cleanup stops the container runtime immediately, then moves the job work root
+// into _trash/ so finishJob never blocks on removing large trees.
 func (e *executor) cleanup() {
+	e.stopRuntime()
+	e.trashDir(e.workRoot())
+	if e.baseWorkRoot != "" && e.baseWorkRoot != e.workRoot() {
+		e.trashDir(e.baseWorkRoot)
+	}
+}
+
+func (e *executor) stopRuntime() {
 	e.goStop()
 	e.stopPreviewTunnels()
 	e.previewWG.Wait()
@@ -1887,24 +2029,57 @@ func (e *executor) cleanup() {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	if !e.host {
-		_ = exec.CommandContext(ctx, "docker", "rm", "-f", e.container).Run()
-		e.stopServices(ctx)
+		var wg sync.WaitGroup
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_ = exec.CommandContext(ctx, "docker", "rm", "-f", e.container).Run()
+		}()
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			e.stopServices(ctx)
+		}()
+		wg.Wait()
 		if !e.cfg.Local {
 			e.reapOrphanContainers(ctx)
 		}
+		var imgWG sync.WaitGroup
 		for _, tag := range e.builtActionImages {
-			_ = exec.CommandContext(ctx, "docker", "rmi", "-f", tag).Run()
+			imgWG.Add(1)
+			go func(tag string) {
+				defer imgWG.Done()
+				_ = exec.CommandContext(ctx, "docker", "rmi", "-f", tag).Run()
+			}(tag)
 		}
+		imgWG.Wait()
 	} else if len(e.claim.Job.Services) > 0 {
 		e.stopServices(ctx)
-	}
-	_ = os.RemoveAll(e.workRoot())
-	if e.baseWorkRoot != "" && e.baseWorkRoot != e.workRoot() {
-		_ = os.RemoveAll(e.baseWorkRoot)
 	}
 	if !e.cfg.Local && !e.host && e.privileged() && dirExists("/github") {
 		_ = os.Remove(filepath.Join("/github", "workspaces", sanitizeID(e.claim.Job.ID)))
 	}
+}
+
+func (e *executor) trashDir(dir string) {
+	if dir == "" {
+		return
+	}
+	if e.trashFn == nil || e.cfg.WorkRoot == "" {
+		_ = os.RemoveAll(dir)
+		return
+	}
+	trashRoot := filepath.Join(e.cfg.WorkRoot, "_trash")
+	if err := os.MkdirAll(trashRoot, 0o755); err != nil {
+		_ = os.RemoveAll(dir)
+		return
+	}
+	dst := filepath.Join(trashRoot, fmt.Sprintf("%s-%d", sanitizeID(filepath.Base(dir)), time.Now().UnixNano()))
+	if err := os.Rename(dir, dst); err != nil {
+		_ = os.RemoveAll(dir)
+		return
+	}
+	e.trashFn(dst)
 }
 
 // containerIDs snapshots every container ID the daemon knows about.
@@ -1975,6 +2150,9 @@ func orphanedContainers(pre map[string]bool, psOut string) []string {
 // surfaces its own EACCES diagnosis. Lchown keeps repository symlinks from
 // reaching outside the workspace.
 func chownTree(root string, uid int) {
+	if uid == os.Geteuid() {
+		return
+	}
 	_ = filepath.Walk(root, func(p string, _ os.FileInfo, err error) error {
 		if err != nil {
 			return nil

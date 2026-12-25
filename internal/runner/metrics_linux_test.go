@@ -70,3 +70,19 @@ func TestPsiSomeAvg10(t *testing.T) {
 		t.Fatal("unparseable file reported readable")
 	}
 }
+
+func TestParseCPUQuotaCounters(t *testing.T) {
+	usage, cores, ok := parseCPUQuotaCounters("600000 100000\n", "user_usec 10\nusage_usec 123456\n")
+	if !ok || usage != 123456 || cores != 6 {
+		t.Fatalf("parseCPUQuotaCounters bounded = %d, %v, %v; want 123456, 6, true", usage, cores, ok)
+	}
+	if _, _, ok := parseCPUQuotaCounters("max 100000\n", "usage_usec 123\n"); ok {
+		t.Fatal("unbounded cpu.max should return ok=false")
+	}
+	if _, _, ok := parseCPUQuotaCounters("600000 0\n", "usage_usec 123\n"); ok {
+		t.Fatal("zero period should return ok=false")
+	}
+	if _, _, ok := parseCPUQuotaCounters("600000 100000\n", "user_usec 10\n"); ok {
+		t.Fatal("missing usage_usec should return ok=false")
+	}
+}

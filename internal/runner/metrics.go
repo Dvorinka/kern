@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/dvorinka/kern/internal/version"
@@ -53,16 +54,32 @@ type heartbeatMetrics struct {
 // The probes themselves are per-GOOS (metrics_linux.go, metrics_darwin.go,
 // metrics_windows.go) — a missing probe reports nil fields, which the
 // server stores as NULL.
+var cgroupCPUQuotaCountersFn = cgroupCPUQuotaCounters
+
 type hostSampler struct {
 	prevBusy, prevTotal uint64
 	hasPrev             bool
+	prevUsageUsec       uint64
+	prevWall            time.Time
+	hasCgroupPrev       bool
 }
 
 func (h *hostSampler) sample(workRoot string, activeJobs int) heartbeatMetrics {
 	var m heartbeatMetrics
 	m.ActiveJobs = activeJobs
-	if busy, total, ok := cpuCounters(); ok {
-		if h.hasPrev && total > h.prevTotal {
+	if usage, quotaCores, ok := cgroupCPUQuotaCountersFn(); ok && quotaCores > 0 {
+		now := time.Now()
+		if h.hasCgroupPrev && usage >= h.prevUsageUsec && now.After(h.prevWall) {
+			deltaWallUsec := float64(now.Sub(h.prevWall)) / float64(time.Microsecond)
+			if deltaWallUsec > 0 {
+				v := float64(usage-h.prevUsageUsec) / (deltaWallUsec * quotaCores) * 100
+				v = max(0, min(100, v))
+				m.CPUPercent = &v
+			}
+		}
+		h.prevUsageUsec, h.prevWall, h.hasCgroupPrev = usage, now, true
+	} else if busy, total, ok := cpuCounters(); ok {
+		if h.hasPrev && total > h.prevTotal && busy >= h.prevBusy {
 			v := float64(busy-h.prevBusy) / float64(total-h.prevTotal) * 100
 			m.CPUPercent = &v
 		}
@@ -226,6 +243,23 @@ type jobMetrics struct {
 	// Phases carries per-phase wall-clock timings (R4.5). Additive inside
 	// jobs.metrics; omitted when the executor recorded no phase data.
 	Phases *PhaseTimings `json:"phases,omitempty"`
+
+	// lastMem caches the latest container memory sample so Agent.memAvailable
+	// avoids spawning blocking `docker stats` calls on every worker loop tick.
+	lastMem   atomic.Int64
+	lastMemAt atomic.Int64
+}
+
+func (m *jobMetrics) recentMem(maxAge time.Duration) (int64, bool) {
+	mem := m.lastMem.Load()
+	at := m.lastMemAt.Load()
+	if mem <= 0 || at <= 0 {
+		return 0, false
+	}
+	if time.Since(time.Unix(0, at)) > maxAge {
+		return 0, false
+	}
+	return mem, true
 }
 
 func (m *jobMetrics) observeDisk(b int64) {
@@ -245,6 +279,10 @@ func (m *jobMetrics) observeEgress(rx, tx int64) {
 }
 
 func (m *jobMetrics) observe(cpu float64, mem int64) {
+	if mem > 0 {
+		m.lastMem.Store(mem)
+		m.lastMemAt.Store(time.Now().UnixNano())
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if cpu > m.CPUPeakPct {
@@ -267,14 +305,17 @@ func (m *jobMetrics) json() json.RawMessage {
 }
 
 // startMetricsSampler polls docker stats for the job container until ctx
-// ends. First sample is immediate; misses are ignored (container may not be
-// up yet, or already gone at teardown).
+// ends. The initial sample runs asynchronously so prepare() never blocks on
+// `docker stats --no-stream`.
 func (e *executor) startMetricsSampler(ctx context.Context) {
 	if e.host {
 		return
 	}
 	m := &jobMetrics{}
 	e.metrics = m
+	if e.onMetrics != nil {
+		e.onMetrics(m)
+	}
 	proxy := ""
 	if e.egressRestricted() {
 		proxy = e.egressProxyName()
@@ -298,10 +339,10 @@ func (e *executor) startMetricsSampler(ctx context.Context) {
 			}
 		}
 	}
-	sample()
 	e.stopped.Add(1)
 	go func() {
 		defer e.stopped.Done()
+		sample()
 		t := time.NewTicker(15 * time.Second)
 		defer t.Stop()
 		for {

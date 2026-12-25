@@ -15,7 +15,6 @@ package api
 // back a short-lived HMAC-signed URL on the public /cache-dl route instead.
 
 import (
-	"bytes"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/base64"
@@ -386,19 +385,31 @@ func (s *Server) ghCacheUpload(c *gin.Context) {
 	}
 	// Each chunk is its own immutable blob object keyed by offset: PATCHes
 	// are safe on any replica, resent chunks overwrite idempotently, and
-	// commit concatenates in offset order (#369).
-	data, err := io.ReadAll(http.MaxBytesReader(c.Writer, c.Request.Body, 256<<20))
-	if err != nil {
+	// commit concatenates in offset order (#369). Stream straight into blob
+	// storage instead of buffering up to 256MB in API heap.
+	expectedLen := end - start + 1
+	if expectedLen <= 0 {
+		fail(c, http.StatusBadRequest, "invalid_range", "Content-Range must be non-empty")
+		return
+	}
+	if expectedLen > 256<<20 {
 		fail(c, http.StatusRequestEntityTooLarge, "chunk_too_large", "chunk exceeds 256MB")
 		return
 	}
-	if int64(len(data)) != end-start+1 {
-		fail(c, http.StatusBadRequest, "invalid_range", "chunk size does not match Content-Range")
+	chunkRef := fmt.Sprintf("gh-incoming/%d/%d", up.ID, start)
+	written, _, err := s.blobStore(c.Request.Context()).Put(chunkRef, io.LimitReader(c.Request.Body, expectedLen+1))
+	if err != nil {
+		_ = s.blobStore(c.Request.Context()).Delete(chunkRef)
+		s.internalError(c, err)
 		return
 	}
-	chunkRef := fmt.Sprintf("gh-incoming/%d/%d", up.ID, start)
-	if _, _, err := s.blobStore(c.Request.Context()).Put(chunkRef, bytes.NewReader(data)); err != nil {
-		s.internalError(c, err)
+	if written != expectedLen {
+		_ = s.blobStore(c.Request.Context()).Delete(chunkRef)
+		if written > expectedLen {
+			fail(c, http.StatusRequestEntityTooLarge, "chunk_too_large", "chunk exceeds Content-Range")
+			return
+		}
+		fail(c, http.StatusBadRequest, "invalid_range", "chunk size does not match Content-Range")
 		return
 	}
 	if err := s.Store.InsertGHChunk(c.Request.Context(), up.ID, start, end, chunkRef); err != nil {

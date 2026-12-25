@@ -6,9 +6,9 @@ import (
 )
 
 func TestMaskerBreadth(t *testing.T) {
-	m := NewMasker([]string{"", "secret", "secret", "supersecret", "tok"})
+	m := NewMasker([]string{"", "secret", "secret", "supersecret", "tok", "secret_extended"})
 	// Longer values first, so a secret that contains another is not left half-masked.
-	if got := m.Mask("supersecret and secret and secret"); got != "*** and *** and ***" {
+	if got := m.Mask("supersecret and secret_extended and secret and secret"); got != "*** and *** and *** and ***" {
 		t.Fatalf("mask: %q", got)
 	}
 	if got := m.Mask("prefix tok\nmid secret end"); got != "prefix ***\nmid *** end" {
@@ -21,7 +21,7 @@ func TestMaskerBreadth(t *testing.T) {
 		t.Fatalf("untouched: %q", got)
 	}
 	// Empty input is dropped; a repeated value is stored once.
-	if len(m.values) != 3 {
+	if len(m.values) != 4 {
 		t.Fatalf("values: %#v", m.values)
 	}
 }
@@ -116,4 +116,19 @@ func TestCipherAAD(t *testing.T) {
 	if got, err := c.DecryptAAD(ct2, nonce2, "any|aad"); err != nil || got != "legacy" {
 		t.Fatalf("legacy fallback: %q %v", got, err)
 	}
+}
+
+func BenchmarkMaskerStream(b *testing.B) {
+	vals := make([]string, 32)
+	for i := range vals {
+		vals[i] = strings.Repeat("s", 12) + string(rune('a'+i%26)) + "tokenValue123456"
+	}
+	m := NewMasker(vals)
+	chunk := []byte(strings.Repeat("2026-12-25T12:00:00Z INFO running step build output ok\n", 128))
+	st := m.NewStream()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		_ = st.Write(chunk)
+	}
+	_ = st.Flush()
 }

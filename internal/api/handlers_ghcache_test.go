@@ -500,3 +500,54 @@ func TestGHIncomingID(t *testing.T) {
 		}
 	}
 }
+
+func TestGHCacheUploadStreamingValidation(t *testing.T) {
+	s, _, _, job, r, base := setupGHCacheTest(t, 0)
+	tok := s.cacheJobToken(job.ID)
+
+	req := httptest.NewRequest(http.MethodPost, base, strings.NewReader(`{"key":"stream-key","version":"v1","cacheSize":5}`))
+	req.Header.Set("Authorization", "Bearer "+tok)
+	req.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("reserve: %d %s", w.Code, w.Body)
+	}
+	var res struct {
+		CacheID int64 `json:"cacheId"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &res); err != nil || res.CacheID == 0 {
+		t.Fatalf("reserve decode: %v %s", err, w.Body)
+	}
+	upload := fmt.Sprintf("%s/%d", base, res.CacheID)
+
+	patch := func(contentRange, body string) *httptest.ResponseRecorder {
+		p := httptest.NewRequest(http.MethodPatch, upload, strings.NewReader(body))
+		p.Header.Set("Authorization", "Bearer "+tok)
+		p.Header.Set("Content-Range", contentRange)
+		pw := httptest.NewRecorder()
+		r.ServeHTTP(pw, p)
+		return pw
+	}
+
+	// Short body rejected and leaves no orphan chunk.
+	if pw := patch("bytes 0-4/*", "hi"); pw.Code != http.StatusBadRequest {
+		t.Fatalf("short chunk = %d %s, want 400", pw.Code, pw.Body)
+	}
+	if keys, err := s.Blobs.List("gh-incoming/"); err != nil || len(keys) != 0 {
+		t.Fatalf("short chunk leaked blobs: %v %v", keys, err)
+	}
+
+	// Oversized body rejected and leaves no orphan chunk.
+	if pw := patch("bytes 0-4/*", "123456"); pw.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("oversized chunk = %d %s, want 413", pw.Code, pw.Body)
+	}
+	if keys, err := s.Blobs.List("gh-incoming/"); err != nil || len(keys) != 0 {
+		t.Fatalf("oversized chunk leaked blobs: %v %v", keys, err)
+	}
+
+	// Exact body succeeds.
+	if pw := patch("bytes 0-4/*", "hello"); pw.Code != http.StatusOK {
+		t.Fatalf("exact chunk = %d %s, want 200", pw.Code, pw.Body)
+	}
+}

@@ -47,6 +47,8 @@ Flags (each has an environment fallback, listed with it):
 
 Environment only:
   KERN_RUNNER_LOAD_GATE     pause claims while loadavg1 > n * cpu count (0=off)
+  KERN_RUNNER_MAX_CONCURRENCY  elastic burst slot ceiling above --concurrency
+                            while CPU, PSI, memory, and disk have headroom (0=off)
   KERN_RUNNER_PSI_GATE      pause claims while cgroup PSI some-avg10 > n% (Linux
                             cgroup v2; replaces the loadavg gate, falls back to
                             it when PSI is unreadable, 0=off)
@@ -354,6 +356,11 @@ func agentConfig(o options) runner.Config {
 	}
 	if v := os.Getenv("KERN_RUNNER_PSI_GATE"); v != "" {
 		cfg.PsiGate, _ = strconv.ParseFloat(v, 64)
+	}
+	if v := os.Getenv("KERN_RUNNER_MAX_CONCURRENCY"); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n > 0 {
+			cfg.MaxConcurrency = n
+		}
 	}
 	if v := os.Getenv("KERN_RUNNER_IMAGE_MAX_AGE"); v != "" {
 		cfg.ImageMaxAge, _ = time.ParseDuration(v)

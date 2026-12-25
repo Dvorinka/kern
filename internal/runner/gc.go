@@ -165,6 +165,7 @@ const (
 // fires under pressure and only while no job is in flight, so a running job's
 // image layers and in-flight build cache are never pulled out from under it.
 func (a *Agent) diskGCLoop(ctx context.Context) {
+	a.sweepTrash()
 	a.sweepWorkspaces()
 	a.sweepBoundedCache()
 	a.sweepLegacyCacheDirs()
@@ -181,6 +182,7 @@ func (a *Agent) diskGCLoop(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-t.C:
+			a.sweepTrash()
 			a.sweepWorkspaces()
 			a.sweepBoundedCache()
 			a.sweepLegacyCacheDirs()
@@ -193,7 +195,26 @@ func (a *Agent) diskGCLoop(ctx context.Context) {
 		case <-a.pruneCh:
 			// Reactive reclaim: the claim gate just latched disk pressure —
 			// prune now instead of waiting out the 15m interval (#373).
+			a.sweepTrash()
 			a.maybePruneDisk(ctx)
+		}
+	}
+}
+
+// sweepTrash removes renamed job work roots queued for background deletion.
+func (a *Agent) sweepTrash() {
+	if a.cfg.WorkRoot == "" {
+		return
+	}
+	root := filepath.Join(a.cfg.WorkRoot, "_trash")
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		return
+	}
+	for _, e := range entries {
+		path := filepath.Join(root, e.Name())
+		if err := os.RemoveAll(path); err != nil && a.log != nil {
+			a.log.Warn("trash sweep: remove failed", zap.String("path", path), zap.Error(err))
 		}
 	}
 }
@@ -776,6 +797,7 @@ func (a *Agent) maybePruneDisk(ctx context.Context) {
 	if basePct <= 0 {
 		return
 	}
+	a.sweepTrash()
 	pct := basePct
 	if a.diskPaused.Load() {
 		// Claims stay latched until free climbs to threshold + resume margin;
@@ -876,6 +898,14 @@ func (a *Agent) maybePruneDisk(ctx context.Context) {
 			a.log.Info("disk pressure reclaim completed",
 				zap.Int64("free_before", free), zap.Int64("free_after", free4),
 				zap.Int64("target_free", targetFree))
+		}
+	}
+	if a.diskPaused.Load() {
+		if freeAfter, totalAfter := diskSpaceFn(a.cfg.WorkRoot); !diskUnderPressure(freeAfter, totalAfter, basePct+diskClaimResumeMarginPct) {
+			if a.diskPaused.CompareAndSwap(true, false) {
+				a.log.Info("disk pressure cleared after reclaim: resuming claims")
+				a.wakeGates()
+			}
 		}
 	}
 }

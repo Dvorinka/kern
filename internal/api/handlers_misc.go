@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"hash/fnv"
 	"io"
 	"net/http"
 	"net/url"
@@ -210,19 +211,43 @@ func (s *Server) githubWebhook(c *gin.Context) {
 	// calls that can outlive GitHub's 10s ack deadline — and a disconnect cancels
 	// the request context, which used to strand deliveries unprocessed (#374).
 	// The sweeper reclaims deliveries whose worker never finishes.
-	select {
-	case s.webhookQueue <- webhookTask{delivery: delivery, event: event, body: body, matchedOrg: matchedOrg}:
-	default:
-		s.Log.Warn("webhook queue full; sweeper will process", zap.String("delivery", delivery))
+	shard := webhookShard(body)
+	if ch := s.webhookQueues[shard]; ch != nil {
+		select {
+		case ch <- webhookTask{delivery: delivery, event: event, body: body, matchedOrg: matchedOrg}:
+		default:
+			s.Log.Warn("webhook queue full; sweeper will process", zap.String("delivery", delivery))
+		}
+	} else {
+		s.Log.Warn("webhook queue uninitialized; sweeper will process", zap.String("delivery", delivery))
 	}
 	s.Log.Info("github webhook received", zap.String("event", event), zap.String("delivery", delivery))
 	c.JSON(http.StatusAccepted, gin.H{"delivery": delivery, "event": event, "status": "queued"})
 }
 
-// webhookWorker drains queued deliveries in order. Sequential processing keeps
-// same-repo pushes, PR updates and cancellations applied in delivery order.
-func (s *Server) webhookWorker() {
-	for t := range s.webhookQueue {
+func webhookRepoKey(body []byte) string {
+	var p struct {
+		Repository struct {
+			FullName string `json:"full_name"`
+		} `json:"repository"`
+	}
+	if err := json.Unmarshal(body, &p); err == nil && p.Repository.FullName != "" {
+		return strings.ToLower(p.Repository.FullName)
+	}
+	return "_default"
+}
+
+func webhookShard(body []byte) int {
+	h := fnv.New32a()
+	_, _ = h.Write([]byte(webhookRepoKey(body)))
+	return int(h.Sum32() % webhookWorkerCount)
+}
+
+// webhookWorker drains its repository shard in FIFO order so same-repo pushes,
+// PR updates, and cancellations apply in arrival order while distinct repos
+// process concurrently.
+func (s *Server) webhookWorker(shard int) {
+	for t := range s.webhookQueues[shard] {
 		s.processWebhookTask(t)
 	}
 }
@@ -230,6 +255,9 @@ func (s *Server) webhookWorker() {
 // processWebhookTask runs one delivery with its own context — never the request
 // context, which dies with the client connection.
 func (s *Server) processWebhookTask(t webhookTask) {
+	mu := &s.webhookShardMu[webhookShard(t.body)]
+	mu.Lock()
+	defer mu.Unlock()
 	start := time.Now()
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
