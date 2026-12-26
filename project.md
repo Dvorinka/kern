@@ -34,15 +34,15 @@ execution ledger and historical milestones see [ROADMAP.md](ROADMAP.md) and
 | Layer | Implementation |
 | --- | --- |
 | Control plane | Go 1.27 modular monolith (`cmd/api`), Gin, `zap`, CGO-free binaries |
-| Database | PostgreSQL 16+, `pgx/v5` hand-written store, forward-only goose migrations `0001`..`0068` |
+| Database | PostgreSQL 16+, `pgx/v5` hand-written store, forward-only goose migrations `0001`..`0069` |
 | Queue | PostgreSQL only: `FOR UPDATE SKIP LOCKED`, leases, heartbeats, `not_before` retry backoff, `LISTEN/NOTIFY` claim wakeup |
 | Runners | `cmd/runner`: Docker executor, host executor (Linux/macOS/Windows), services, egress proxy, warm standby pool, self-update |
 | Workflow engine | YAML parser/validator/compiler, expression evaluator, matrices (static and runtime `fromJSON`), reusable workflows, splits, concurrency groups |
 | Storage | Filesystem and S3/MinIO blob drivers, streaming multipart `Put`, immutable part-manifest `Append` with compaction, zstd/gzip archives |
-| Web console | React 19 + Vite + TypeScript strict + Tailwind v4 + TanStack Query + Lucide, Fan design across 15 routes |
+| Web console | React 19 + Vite + TypeScript strict + Tailwind v4 + TanStack Query + Lucide, Fan design across 16 routes, self-hosted SUSE and Red Hat Mono fonts |
 | API contract | OpenAPI 3.1 (`openapi.yaml`) enforced by `TestOpenAPIRouteParity`, generated client `apps/web/src/lib/api.gen.ts` |
 | Auth | Local argon2id passwords, HMAC-signed HttpOnly sessions, hashed API/runner tokens, generic OIDC SSO with PKCE/S256 and JWKS rotation |
-| AI / automation | Streamable HTTP MCP (`/api/v1/mcp`, 30 tools), resources, prompts, `kern exec` offload, live previews |
+| AI / automation | Streamable HTTP MCP (`/api/v1/mcp`, 29 canonical task-shaped tools), resources, prompts, `kern exec` offload, live previews |
 | Observability | Structured logs, OTLP/HTTP tracing with `traceparent` propagation, Prometheus client registry, Sentry hooks |
 | Delivery | Single-replica Docker Compose, 2-replica HA Compose, signed updater sidecar, runner rolling self-update, `deployments/backup.sh` |
 
