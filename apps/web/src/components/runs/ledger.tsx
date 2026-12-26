@@ -87,7 +87,7 @@ function WorkflowRun({ run, jobs }: { run: Run; jobs: Job[] }) {
 }
 
 // RunAction offers the one thing a run in this state is waiting for.
-function RunAction({ run }: { run: Run }) {
+export function RunAction({ run }: { run: Run }) {
 	const qc = useQueryClient();
 	const { canAdmin, canWrite } = useAuth();
 	const kind =
@@ -110,9 +110,8 @@ function RunAction({ run }: { run: Run }) {
 			}
 		},
 		onSuccess: () => {
-			qc.invalidateQueries({ queryKey: ["runs"] });
-			qc.invalidateQueries({ queryKey: ["overview"] });
-			qc.invalidateQueries({ queryKey: ["queue"] });
+			for (const key of ["run", "runs", "runs-jobs", "overview", "queue"])
+				void qc.invalidateQueries({ queryKey: [key] });
 		},
 	});
 	if (!kind) return null;

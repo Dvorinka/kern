@@ -6,15 +6,16 @@ import {
 	Cpu,
 	Image as ImageIcon,
 	LocateFixed,
-	MapPin,
 	MoreHorizontal,
 	Pause,
 	Pencil,
 	Play,
 	Plus,
 	RefreshCw,
+	Search,
 	Terminal,
 	Trash2,
+	X,
 	Zap,
 } from "lucide-react";
 import { ADMIN_ONLY_TITLE } from "../lib/access";
@@ -22,11 +23,13 @@ import { useAuth } from "../lib/auth";
 import { client, unwrap } from "../lib/client";
 import { runBulkRunnerAction, type BulkRunnerOp } from "../lib/runner-actions";
 import type { ActiveJobSummary, Runner } from "../lib/types";
+import { useWide } from "../lib/use-wide";
 import type { ShellContext } from "../components/layout";
-import { Button, EmptyState, Input, PageHeader, RunnerIcon, Spinner, cn } from "../components/ui";
+import { Button, EmptyState, Input, RunnerIcon, Spinner, cn } from "../components/ui";
 import { CopyButton, Dialog } from "../components/fan/dialog";
 import { fmtSecs } from "../lib/fan-adapter";
 import { ProjectTile } from "../components/fan/marks";
+import { MachineTimeline } from "../components/timeline/machine-timeline";
 import { fleetSites, type Site } from "../components/fleet-sites";
 import { bytes, relTime } from "../lib/format";
 
@@ -76,8 +79,33 @@ function drainingSummary(r: Runner, now: number): string {
 	return `draining, ${active} ${active === 1 ? "job" : "jobs"} left`;
 }
 
+type RunnerTone = "ok" | "live" | "warn" | "err";
+
+function runnerState(r: Runner, now: number): { tone: RunnerTone; text: string } {
+	const jobs = r.active_jobs ?? 0;
+	const draining = r.draining || r.status === "draining";
+	const tone =
+		r.status === "offline"
+			? "err"
+			: draining || r.claims_paused || r.disk_alerted
+				? "warn"
+				: jobs > 0
+					? "live"
+					: "ok";
+	const text = draining
+		? drainingSummary(r, now)
+		: r.claims_paused
+			? `paused: ${r.claims_paused}`
+			: jobs > 0
+				? `${jobs} running`
+				: r.status === "online"
+					? "idle"
+					: r.status;
+	return { tone, text };
+}
+
 // A link to one runner (?runner=id) lands on its row.
-const scrollToRow = (el: HTMLElement | null) => el?.scrollIntoView({ block: "center" });
+const scrollToRow = (el: HTMLElement | null) => el?.scrollIntoView({ block: "nearest" });
 
 function newestRunnerVersion(runners: Runner[]): string | null {
 	const versions = [...new Set(runners.map((r) => r.version).filter(Boolean))];
@@ -89,7 +117,8 @@ function newestRunnerVersion(runners: Runner[]): string | null {
 export function RunnersPage() {
 	const { canAdmin } = useAuth();
 	const qc = useQueryClient();
-	const { paused, togglePlayback, pollMs } = useOutletContext<ShellContext>();
+	const wide = useWide();
+	const { paused, pollMs } = useOutletContext<ShellContext>();
 	const [params, setParams] = useSearchParams();
 	const selectedId = params.get("runner");
 	const setSelectedId = (id: string | null) => {
@@ -255,7 +284,7 @@ export function RunnersPage() {
 				counts.set(l, (counts.get(l) ?? 0) + 1);
 			}
 		}
-		return [...counts.entries()].sort((a, b) => b[1] - a[1]).slice(0, 10);
+		return [...counts.entries()].sort((a, b) => b[1] - a[1]);
 	}, [allRunners]);
 
 	const hasIssue = (r: Runner) =>
@@ -307,204 +336,410 @@ export function RunnersPage() {
 	);
 
 	const handleSelectSite = (site: Site) => {
-		setSiteFilter((cur) => (cur === site.key ? null : site.key));
+		const on = siteFilter !== site.key;
+		setSiteFilter(on ? site.key : null);
+		if (on) setSelectedId(site.runners[0]?.id ?? null);
+	};
+
+	const open =
+		visible.find((r) => r.id === selectedId) ??
+		allRunners.find((r) => r.id === selectedId) ??
+		(wide ? visible[0] : undefined);
+	const slotsUsed = fleet.totalSlots - fleet.freeSlots;
+
+	const machinePane = (r: Runner) => {
+		const slots = Math.max(1, r.concurrency || 1, r.active_jobs ?? 0);
+		const jobList = r.active_job_list ?? [];
+		const cpu = r.cpu_percent != null ? Math.round(r.cpu_percent) : null;
+		const mem =
+			r.mem_used_bytes != null && r.memory_bytes > 0
+				? Math.round((r.mem_used_bytes / r.memory_bytes) * 100)
+				: null;
+		const disk = runnerDiskPct(r) < 0 ? null : runnerDiskPct(r);
+		const state = runnerState(r, now);
+		const rowSkew = Boolean(
+			r.version && fleet.versionSkew && latestVersion && r.version !== latestVersion,
+		);
+		const envCount = Object.keys(r.env ?? {}).length;
+		const labels = r.labels ?? [];
+		const missing = r.missing_tools ?? [];
+		return (
+			<article className="machine" key={r.id} aria-label={r.name}>
+				<button type="button" className="fan-back" onClick={() => setSelectedId(null)}>
+					All runners
+				</button>
+				<header className="machine-head">
+					{r.icon && <RunnerIcon icon={r.icon} className="rricon rrname" />}
+					<div>
+						<h2>
+							{r.name} <span className={`rack-state ${state.tone}`}>{state.text}</span>
+						</h2>
+						<ul className="specs">
+							<li>
+								{r.os} {r.arch}
+							</li>
+							<li>{r.cpus} cores</li>
+							{r.executor && <li>{r.executor}</li>}
+							{r.geo_city && <li>{r.geo_city}</li>}
+							{r.hostname && r.hostname !== r.name && <li>{r.hostname}</li>}
+							<li title="Runner version">{r.version || "dev"}</li>
+							{(r.egress_24h_bytes ?? 0) > 0 && <li>{bytes(r.egress_24h_bytes)} sent today</li>}
+							<li>seen {relTime(r.last_heartbeat_at)}</li>
+						</ul>
+					</div>
+					{canAdmin && (
+						<div className="rack-acts">
+							<button
+								type="button"
+								className="btn"
+								disabled={drain.isPending}
+								aria-pressed={r.draining || r.status === "draining"}
+								onClick={() => drain.mutate({ id: r.id, draining: !r.draining })}
+							>
+								{r.draining ? <Play size={12} /> : <Pause size={12} />}
+								{r.draining ? "Undrain" : "Drain"}
+							</button>
+							<div className="fleet-menu-wrap">
+								<button
+									type="button"
+									className="icon-btn"
+									aria-label={`More actions for ${r.name}`}
+									aria-expanded={menuOpen === r.id}
+									onClick={() => setMenuOpen((cur) => (cur === r.id ? null : r.id))}
+								>
+									<MoreHorizontal size={17} />
+								</button>
+								{menuOpen === r.id && (
+									<div className="fleet-menu" role="menu">
+										<button
+											type="button"
+											role="menuitem"
+											onClick={() => {
+												setIconEdit((g) => (g === r.id ? null : r.id));
+												setMenuOpen(null);
+											}}
+										>
+											<ImageIcon size={14} /> Runner icon
+										</button>
+										<button
+											type="button"
+											role="menuitem"
+											onClick={() => {
+												setGeoEdit((g) => (g === r.id ? null : r.id));
+												setMenuOpen(null);
+											}}
+										>
+											<Pencil size={14} /> Location
+										</button>
+										<button
+											type="button"
+											role="menuitem"
+											onClick={() => {
+												setEnvEdit((g) => (g === r.id ? null : r.id));
+												setMenuOpen(null);
+											}}
+										>
+											<Terminal size={14} /> Env overrides ({envCount})
+										</button>
+										<button
+											type="button"
+											role="menuitem"
+											disabled={setUpdate.isPending}
+											onClick={() => {
+												setUpdate.mutate({ id: r.id, on: !r.auto_update });
+												setMenuOpen(null);
+											}}
+										>
+											<RefreshCw size={14} /> Auto-update: {r.auto_update ? "on" : "off"}
+										</button>
+										<button
+											type="button"
+											role="menuitem"
+											disabled={setWake.isPending}
+											onClick={() => {
+												setWake.mutate({ id: r.id, on: !r.wake_on_demand });
+												setMenuOpen(null);
+											}}
+										>
+											<Zap size={14} /> Wake on demand: {r.wake_on_demand ? "on" : "off"}
+										</button>
+										<button
+											type="button"
+											role="menuitem"
+											className="danger"
+											disabled={remove.isPending}
+											onClick={() => {
+												if (confirmDel === r.id) {
+													remove.mutate(r.id);
+													setConfirmDel(null);
+													setMenuOpen(null);
+												} else {
+													setConfirmDel(r.id);
+												}
+											}}
+										>
+											<Trash2 size={14} />{" "}
+											{confirmDel === r.id ? "Confirm delete?" : "Delete runner"}
+										</button>
+									</div>
+								)}
+							</div>
+						</div>
+					)}
+				</header>
+
+				{canAdmin && geoEdit === r.id && <GeoEditor runner={r} onDone={() => setGeoEdit(null)} />}
+				{canAdmin && envEdit === r.id && <EnvEditor runner={r} onDone={() => setEnvEdit(null)} />}
+				{canAdmin && iconEdit === r.id && (
+					<div className="rack-editor">
+						<IconEditor runner={r} onDone={() => setIconEdit(null)} />
+					</div>
+				)}
+
+				<div className="slot-grid" aria-label={`Slots on ${r.name}`}>
+					{Array.from({ length: Math.min(12, slots) }, (_, i) => {
+						const job = jobList[i];
+						if (job) {
+							return (
+								<Link
+									key={job.id}
+									to={`/runs/${job.run_id}?job=${encodeURIComponent(job.key)}`}
+									className="slot-busy"
+								>
+									<ProjectTile slug={job.project_slug} size={26} />
+									<span>
+										<b>{job.name}</b>
+										<small>{job.project_slug}</small>
+									</span>
+									<time>{activeElapsed(job, now)}</time>
+								</Link>
+							);
+						}
+						if (i < (r.active_jobs ?? 0)) {
+							return (
+								<div key={`busy-${i}`} className="slot-busy">
+									<span>
+										<b>Running job</b>
+									</span>
+								</div>
+							);
+						}
+						return (
+							<div key={`open-${i}`} className="slot-free">
+								{r.status === "offline" ? "Offline" : "Free"}
+							</div>
+						);
+					})}
+				</div>
+
+				<MachineTimeline runner={r} now={now} />
+
+				<div className="machine-foot">
+					<section>
+						<h3>Load</h3>
+						<Meter label="CPU" pct={cpu} sub={cpu != null ? "" : "No reading"} />
+						<Meter
+							label="Memory"
+							pct={mem}
+							sub={r.memory_bytes > 0 ? `${bytes(r.memory_bytes)} in total` : ""}
+						/>
+						<Meter
+							label="Disk"
+							pct={disk}
+							warnAt={70}
+							errAt={85}
+							sub={r.disk_free_bytes != null ? `${bytes(r.disk_free_bytes)} free` : ""}
+						/>
+						{(labels.length > 0 ||
+							envCount > 0 ||
+							missing.length > 0 ||
+							rowSkew ||
+							r.disk_alerted) && (
+							<>
+								<h3>Labels</h3>
+								<div className="machine-labels">
+									{labels.map((l) => (
+										<button
+											key={l}
+											type="button"
+											className={labelFilter === l ? "lbl-chip on" : "lbl-chip"}
+											onClick={() => setLabelFilter((cur) => (cur === l ? null : l))}
+										>
+											{l}
+										</button>
+									))}
+									{envCount > 0 && (
+										<span className="rpill ok">
+											{envCount} env override{envCount === 1 ? "" : "s"}
+										</span>
+									)}
+									{r.disk_alerted && (
+										<span className="rpill err">
+											<AlertTriangle size={12} /> Low disk
+										</span>
+									)}
+									{missing.length > 0 && (
+										<span
+											className="rpill warn"
+											title={`Host toolset drift - missing on PATH: ${missing.join(", ")}`}
+										>
+											<AlertTriangle size={11} /> Missing {missing.join(", ")}
+										</span>
+									)}
+									{rowSkew && (
+										<span
+											className="rpill warn"
+											title={`Version skew: runner is ${r.version}; latest online runner is ${latestVersion}`}
+										>
+											Behind {latestVersion}
+										</span>
+									)}
+								</div>
+							</>
+						)}
+					</section>
+					<div className="mapstage">
+						{mapData ? (
+							<Suspense fallback={<div className="mapstage-empty">Loading map...</div>}>
+								<FleetMap
+									data={mapData}
+									tone="stage"
+									activeSiteKey={siteFilter}
+									onSelectSite={handleSelectSite}
+								/>
+							</Suspense>
+						) : (
+							<div className="mapstage-empty">Loading map...</div>
+						)}
+					</div>
+				</div>
+			</article>
+		);
 	};
 
 	return (
-		<div className="fan-page">
-			<PageHeader
-				title="Fleet"
-				sub={
-					allRunners.length === 0
-						? undefined
-						: fleet.online === 0
-							? "Every runner is offline."
-							: fleet.freeSlots > 0
-								? `${fleet.freeSlots} of ${fleet.totalSlots} slots are free.`
-								: "Every slot is busy."
-				}
-				actions={
-					<>
-						<label className="fleet-heal">
-							<span>Self-heal</span>
-							<select
-								aria-label="Org self-heal mode"
-								value={settings?.self_heal ?? "off"}
-								disabled={setHeal.isPending || !canAdmin}
-								title={
-									!canAdmin
-										? ADMIN_ONLY_TITLE
-										: "What KERN does when it knows how to fix a broken runner"
-								}
-								onChange={(e) => setHeal.mutate(e.target.value as "off" | "approve" | "auto")}
-							>
-								<option value="off">Off</option>
-								<option value="auto">Automatic</option>
-								<option value="approve">Ask first</option>
-							</select>
-						</label>
-						<button type="button" className="btn" aria-pressed={paused} onClick={togglePlayback}>
-							{paused ? (
-								<Play size={14} aria-hidden="true" />
-							) : (
-								<Pause size={14} aria-hidden="true" />
-							)}
-							{paused ? "Resume updates" : "Pause updates"}
-						</button>
-						<button
-							type="button"
-							className="btn solid"
-							onClick={() => setEnrolling((e) => !e)}
-							disabled={!canAdmin}
-							title={!canAdmin ? ADMIN_ONLY_TITLE : undefined}
-						>
-							<Plus size={15} aria-hidden="true" />
-							Enroll runner
-						</button>
-					</>
-				}
-			/>
-
-			{enrolling && canAdmin && <EnrollCard onDone={() => setEnrolling(false)} />}
-
-			{canAdmin && stale.length > 0 && !staleDismissed && (
-				<section className="sheet stale-banner">
-					<span>
-						{stale.length} runner{stale.length === 1 ? "" : "s"} offline for over a week. Remove
-						them?
-					</span>
-					<div className="stale-chips">
-						{stale.map((r) => (
-							<button
-								key={r.id}
-								type="button"
-								className="btn"
-								title={`last seen ${relTime(r.last_heartbeat_at)}`}
-								onClick={() => {
-									if (confirmDel === r.id) {
-										remove.mutate(r.id);
-										setConfirmDel(null);
-									} else setConfirmDel(r.id);
-								}}
-							>
-								<Trash2 size={12} /> {confirmDel === r.id ? "confirm?" : r.name}
-							</button>
-						))}
-					</div>
-					<Button size="sm" variant="ghost" onClick={() => setStaleDismissed(true)}>
-						Dismiss
-					</Button>
-				</section>
-			)}
-
-			<div className="filters fleet-filters">
-				<div className="seg" role="tablist" aria-label="Filter runners">
-					{(
-						[
-							["all", `All (${allRunners.length})`],
-							["online", `Online (${allRunners.filter((r) => r.status === "online").length})`],
-							["busy", `Busy (${allRunners.filter((r) => (r.active_jobs ?? 0) > 0).length})`],
-							["issues", `Issues (${allRunners.filter(hasIssue).length})`],
-						] as [FleetFilter, string][]
-					).map(([key, label]) => (
-						<button
-							key={key}
-							type="button"
-							role="tab"
-							aria-selected={filter === key}
-							className={filter === key ? "on" : ""}
-							onClick={() => setFilter(key)}
-						>
-							{label}
-						</button>
-					))}
-				</div>
-				<select
-					aria-label="Sort runners"
-					value={sort}
-					onChange={(e) => setSort(e.target.value as FleetSort)}
-				>
-					<option value="name">Sort: Name</option>
-					<option value="active">Sort: Active jobs</option>
-					<option value="cpu">Sort: CPU load</option>
-					<option value="disk">Sort: Disk usage</option>
-					<option value="seen">Sort: Last seen</option>
-				</select>
-				<input
-					className="find"
-					placeholder="Filter name, label, host..."
-					aria-label="Filter runners by name, label, or host"
-					type="search"
-					value={search}
-					onChange={(e) => setSearch(e.target.value)}
-				/>
-				{(siteFilter || labelFilter) && (
+		<div className={selectedId || enrolling ? "desk reading" : "desk"}>
+			<section className="desk-list" aria-label="Runners">
+				<header>
+					<h1>Fleet</h1>
 					<button
 						type="button"
 						className="btn"
-						onClick={() => {
-							setSiteFilter(null);
-							setLabelFilter(null);
-						}}
+						onClick={() => setEnrolling((e) => !e)}
+						disabled={!canAdmin}
+						title={!canAdmin ? ADMIN_ONLY_TITLE : undefined}
 					>
-						Clear filters
+						<Plus size={15} aria-hidden="true" />
+						Enroll runner
 					</button>
-				)}
-			</div>
-
-			{topLabels.length + sites.length > 0 && (
-				<div className="label-strip" role="group" aria-label="Filter by place or label">
-					{sites.length > 1 &&
-						sites.map((s) => (
+					{fleet.totalSlots > 0 && (
+						<div className="fleet-use">
+							<span className="fleet-cells" aria-hidden="true">
+								{Array.from({ length: Math.min(48, fleet.totalSlots) }, (_, i) => (
+									<i key={i} className={i < slotsUsed ? "live" : undefined} />
+								))}
+							</span>
+							<p>
+								{fleet.freeSlots > 0
+									? `${fleet.freeSlots} of ${fleet.totalSlots} slots are free`
+									: "Every slot is busy"}
+							</p>
+						</div>
+					)}
+					<label className="desk-find">
+						<Search size={16} aria-hidden="true" />
+						<input
+							placeholder="Filter name, label, host..."
+							aria-label="Filter runners by name, label, or host"
+							type="search"
+							value={search}
+							onChange={(e) => setSearch(e.target.value)}
+						/>
+					</label>
+					<div className="desk-tabs" role="group" aria-label="State">
+						{(
+							[
+								["all", "All", allRunners.length],
+								["online", "Online", allRunners.filter((r) => r.status === "online").length],
+								["busy", "Busy", allRunners.filter((r) => (r.active_jobs ?? 0) > 0).length],
+								["issues", "Issues", allRunners.filter(hasIssue).length],
+							] as [FleetFilter, string, number][]
+						).map(([key, label, n]) => (
 							<button
-								key={s.key}
+								key={key}
 								type="button"
-								aria-pressed={siteFilter === s.key}
-								className={siteFilter === s.key ? "lbl-chip place on" : "lbl-chip place"}
-								onClick={() => handleSelectSite(s)}
+								aria-pressed={filter === key}
+								onClick={() => setFilter(key)}
 							>
-								<MapPin size={13} aria-hidden="true" />
-								{s.city}
-								<small>{s.runners.length}</small>
+								{label} <small>{n}</small>
 							</button>
 						))}
-					{topLabels.map(([label, count]) => (
-						<button
-							key={label}
-							type="button"
-							className={labelFilter === label ? "lbl-chip on" : "lbl-chip"}
-							onClick={() => setLabelFilter((cur) => (cur === label ? null : label))}
+					</div>
+					<div className="desk-filters">
+						<select
+							aria-label="Sort runners"
+							value={sort}
+							onChange={(e) => setSort(e.target.value as FleetSort)}
 						>
-							{label}
-							<small>{count}</small>
-						</button>
-					))}
-				</div>
-			)}
-
-			{isLoading ? (
-				<Spinner />
-			) : allRunners.length === 0 ? (
-				<section className="sheet">
-					<EmptyState
-						icon={<Cpu size={19} />}
-						title="No runners"
-						hint="Start `just runner` (or the kern-runner binary) on any host with Docker to register one."
-						action={
-							<Button
-								size="sm"
-								variant="primary"
-								onClick={() => setEnrolling(true)}
-								disabled={!canAdmin}
-								title={!canAdmin ? ADMIN_ONLY_TITLE : "Enroll a runner"}
+							<option value="name">By name</option>
+							<option value="active">Busiest first</option>
+							<option value="cpu">Highest CPU first</option>
+							<option value="disk">Fullest disk first</option>
+							<option value="seen">Last seen first</option>
+						</select>
+						{topLabels.length > 0 && (
+							<select
+								aria-label="Label"
+								value={labelFilter ?? ""}
+								onChange={(e) => setLabelFilter(e.target.value || null)}
 							>
-								<Plus size={12} /> Enroll runner
+								<option value="">Every label</option>
+								{topLabels.map(([l, n]) => (
+									<option key={l} value={l}>
+										{l} ({n})
+									</option>
+								))}
+							</select>
+						)}
+						{siteFilter && (
+							<button type="button" className="btn" onClick={() => setSiteFilter(null)}>
+								{sites.find((s) => s.key === siteFilter)?.city}
+								<X size={14} aria-hidden="true" />
+							</button>
+						)}
+					</div>
+				</header>
+
+				<div className="desk-scroll">
+					{canAdmin && stale.length > 0 && !staleDismissed && (
+						<section className="sheet stale-banner">
+							<span>
+								{stale.length} runner{stale.length === 1 ? "" : "s"} offline for over a week. Remove
+								them?
+							</span>
+							<div className="stale-chips">
+								{stale.map((r) => (
+									<button
+										key={r.id}
+										type="button"
+										className="btn"
+										title={`last seen ${relTime(r.last_heartbeat_at)}`}
+										onClick={() => {
+											if (confirmDel === r.id) {
+												remove.mutate(r.id);
+												setConfirmDel(null);
+											} else setConfirmDel(r.id);
+										}}
+									>
+										<Trash2 size={12} /> {confirmDel === r.id ? "confirm?" : r.name}
+									</button>
+								))}
+							</div>
+							<Button size="sm" variant="ghost" onClick={() => setStaleDismissed(true)}>
+								Dismiss
 							</Button>
-						}
-					/>
-				</section>
-			) : (
-				<div className="fleet-racks">
+						</section>
+					)}
 					{canAdmin && sel.size > 0 && (
 						<div className="sheet bulk-bar">
 							<span className="text-xs font-semibold">{sel.size} selected</span>
@@ -557,62 +792,14 @@ export function RunnersPage() {
 							</div>
 						</div>
 					)}
-
-					{visible.length === 0 && (
-						<section className="sheet">
-							<p className="fan-empty-inline">No runners match this filter.</p>
-						</section>
-					)}
-
-					{visible.map((r) => {
-						const busy = (r.active_jobs ?? 0) > 0;
-						const slots = Math.max(1, r.concurrency || 1, r.active_jobs ?? 0);
-						const jobList = r.active_job_list ?? [];
-						const cpu = r.cpu_percent != null ? Math.round(r.cpu_percent) : null;
-						const mem =
-							r.mem_used_bytes != null && r.memory_bytes > 0
-								? Math.round((r.mem_used_bytes / r.memory_bytes) * 100)
-								: null;
-						const disk =
-							r.disk_free_bytes != null && r.disk_bytes > 0
-								? Math.max(0, Math.round(100 - (r.disk_free_bytes / r.disk_bytes) * 100))
-								: null;
-						const isDraining = r.draining || r.status === "draining";
-						const statusClass =
-							r.status === "offline"
-								? "err"
-								: isDraining || r.claims_paused || r.disk_alerted
-									? "warn"
-									: busy
-										? "live"
-										: "ok";
-						const statusText = isDraining
-							? drainingSummary(r, now)
-							: r.claims_paused
-								? `paused: ${r.claims_paused}`
-								: busy
-									? `${r.active_jobs} active`
-									: r.status;
-						const rowSkew = Boolean(
-							r.version && fleet.versionSkew && latestVersion && r.version !== latestVersion,
-						);
-						const envCount = Object.keys(r.env ?? {}).length;
-						const labels = r.labels ?? [];
-						const missing = r.missing_tools ?? [];
-
-						return (
-							<article
-								key={r.id}
-								ref={selectedId === r.id ? scrollToRow : undefined}
-								className={
-									selectedId === r.id
-										? "rack-row selected"
-										: r.status === "offline"
-											? "rack-row off"
-											: "rack-row"
-								}
-							>
-								<div className="rack-top">
+					{isLoading ? (
+						<Spinner />
+					) : visible.length === 0 ? (
+						allRunners.length > 0 && <p className="desk-none">No runners match this filter.</p>
+					) : (
+						<ul className="fleet-list">
+							{visible.map((r) => (
+								<li key={r.id}>
 									{canAdmin && (
 										<input
 											type="checkbox"
@@ -621,264 +808,69 @@ export function RunnersPage() {
 											onChange={() => toggleSel(r.id)}
 										/>
 									)}
-									<div className="rack-id">
-										{r.icon && <RunnerIcon icon={r.icon} className="rricon rrname" />}
-										<div className="min-w-0">
-											<div className="rack-title">
-												<b>{r.name}</b>
-												<span className={`rack-state ${statusClass}`}>{statusText}</span>
-											</div>
-											<ul className="specs">
-												<li>
-													{r.os} {r.arch}
-												</li>
-												<li>{r.cpus} cores</li>
-												{r.executor && <li>{r.executor}</li>}
-												{r.geo_city && <li>{r.geo_city}</li>}
-												{r.hostname && r.hostname !== r.name && <li>{r.hostname}</li>}
-												<li title="Runner version">{r.version || "dev"}</li>
-												{(r.egress_24h_bytes ?? 0) > 0 && (
-													<li>{bytes(r.egress_24h_bytes)} sent today</li>
-												)}
-												<li>seen {relTime(r.last_heartbeat_at)}</li>
-											</ul>
-										</div>
-									</div>
-									{canAdmin && (
-										<div className="rack-acts">
-											<button
-												type="button"
-												className="btn"
-												disabled={drain.isPending}
-												aria-pressed={r.draining || r.status === "draining"}
-												onClick={() => drain.mutate({ id: r.id, draining: !r.draining })}
-											>
-												{r.draining ? <Play size={12} /> : <Pause size={12} />}
-												{r.draining ? "Undrain" : "Drain"}
-											</button>
-											<div className="fleet-menu-wrap">
-												<button
-													type="button"
-													className="icon-btn"
-													aria-label={`More actions for ${r.name}`}
-													aria-expanded={menuOpen === r.id}
-													onClick={() => setMenuOpen((cur) => (cur === r.id ? null : r.id))}
-												>
-													<MoreHorizontal size={17} />
-												</button>
-												{menuOpen === r.id && (
-													<div className="fleet-menu" role="menu">
-														<button
-															type="button"
-															role="menuitem"
-															onClick={() => {
-																setIconEdit((g) => (g === r.id ? null : r.id));
-																setMenuOpen(null);
-															}}
-														>
-															<ImageIcon size={14} /> Runner icon
-														</button>
-														<button
-															type="button"
-															role="menuitem"
-															onClick={() => {
-																setGeoEdit((g) => (g === r.id ? null : r.id));
-																setMenuOpen(null);
-															}}
-														>
-															<Pencil size={14} /> Location
-														</button>
-														<button
-															type="button"
-															role="menuitem"
-															onClick={() => {
-																setEnvEdit((g) => (g === r.id ? null : r.id));
-																setMenuOpen(null);
-															}}
-														>
-															<Terminal size={14} /> Env overrides ({envCount})
-														</button>
-														<button
-															type="button"
-															role="menuitem"
-															disabled={setUpdate.isPending}
-															onClick={() => {
-																setUpdate.mutate({ id: r.id, on: !r.auto_update });
-																setMenuOpen(null);
-															}}
-														>
-															<RefreshCw size={14} /> Auto-update: {r.auto_update ? "on" : "off"}
-														</button>
-														<button
-															type="button"
-															role="menuitem"
-															disabled={setWake.isPending}
-															onClick={() => {
-																setWake.mutate({ id: r.id, on: !r.wake_on_demand });
-																setMenuOpen(null);
-															}}
-														>
-															<Zap size={14} /> Wake on demand: {r.wake_on_demand ? "on" : "off"}
-														</button>
-														<button
-															type="button"
-															role="menuitem"
-															className="danger"
-															disabled={remove.isPending}
-															onClick={() => {
-																if (confirmDel === r.id) {
-																	remove.mutate(r.id);
-																	setConfirmDel(null);
-																	setMenuOpen(null);
-																} else {
-																	setConfirmDel(r.id);
-																}
-															}}
-														>
-															<Trash2 size={14} />{" "}
-															{confirmDel === r.id ? "Confirm delete?" : "Delete runner"}
-														</button>
-													</div>
-												)}
-											</div>
-										</div>
-									)}{" "}
-								</div>
-
-								<div className="rack-body">
-									<div className="slot-grid" aria-label={`Slots on ${r.name}`}>
-										{Array.from({ length: Math.min(12, slots) }, (_, i) => {
-											const job = jobList[i];
-											if (job) {
-												return (
-													<Link
-														key={job.id}
-														to={`/runs/${job.run_id}?job=${encodeURIComponent(job.key)}`}
-														className="slot-busy"
-													>
-														<ProjectTile slug={job.project_slug} size={24} />
-														<span>
-															<b>{job.name}</b>
-															<small>{job.project_slug}</small>
-														</span>
-														<time>{activeElapsed(job, now)}</time>
-													</Link>
-												);
-											}
-											if (i < (r.active_jobs ?? 0)) {
-												return (
-													<div key={`busy-${i}`} className="slot-busy">
-														<span>
-															<b>Running job</b>
-														</span>
-													</div>
-												);
-											}
-											return (
-												<div key={`open-${i}`} className="slot-free">
-													{r.status === "offline" ? "Offline" : "Free"}
-												</div>
-											);
-										})}
-									</div>
-
-									<div className="rack-vitals">
-										<Meter label="CPU" pct={cpu} sub={cpu != null ? "" : "No reading"} />
-										<Meter
-											label="Memory"
-											pct={mem}
-											sub={r.memory_bytes > 0 ? `${bytes(r.memory_bytes)} in total` : ""}
-										/>
-										<Meter
-											label="Disk"
-											pct={disk}
-											warnAt={70}
-											errAt={85}
-											sub={r.disk_free_bytes != null ? `${bytes(r.disk_free_bytes)} free` : ""}
-										/>
-									</div>
-								</div>
-
-								{(labels.length > 0 ||
-									envCount > 0 ||
-									missing.length > 0 ||
-									rowSkew ||
-									r.disk_alerted) && (
-									<div className="rack-foot">
-										{labels.map((l) => (
-											<button
-												key={l}
-												type="button"
-												className={labelFilter === l ? "lbl-chip on" : "lbl-chip"}
-												onClick={() => setLabelFilter((cur) => (cur === l ? null : l))}
-											>
-												{l}
-											</button>
-										))}
-										{envCount > 0 && (
-											<span className="rpill ok">
-												{envCount} env override{envCount === 1 ? "" : "s"}
-											</span>
-										)}
-										{r.disk_alerted && (
-											<span className="rpill err">
-												<AlertTriangle size={12} /> Low disk
-											</span>
-										)}
-										{missing.length > 0 && (
-											<span
-												className="rpill warn"
-												title={`Host toolset drift - missing on PATH: ${missing.join(", ")}`}
-											>
-												<AlertTriangle size={11} /> Missing {missing.join(", ")}
-											</span>
-										)}
-										{rowSkew && (
-											<span
-												className="rpill warn"
-												title={`Version skew: runner is ${r.version}; latest online runner is ${latestVersion}`}
-											>
-												Behind {latestVersion}
-											</span>
-										)}
-									</div>
-								)}
-
-								{canAdmin && geoEdit === r.id && (
-									<GeoEditor runner={r} onDone={() => setGeoEdit(null)} />
-								)}
-								{canAdmin && envEdit === r.id && (
-									<EnvEditor runner={r} onDone={() => setEnvEdit(null)} />
-								)}
-								{canAdmin && iconEdit === r.id && (
-									<div className="rack-editor">
-										<IconEditor runner={r} onDone={() => setIconEdit(null)} />
-									</div>
-								)}
-							</article>
-						);
-					})}
+									<RunnerRow
+										runner={r}
+										now={now}
+										open={r.id === open?.id}
+										onOpen={() => {
+											setEnrolling(false);
+											setSelectedId(r.id);
+										}}
+									/>
+								</li>
+							))}
+						</ul>
+					)}
 				</div>
-			)}
-			{allRunners.length > 0 && (
-				<section className="fleet-map">
-					<h2>Where they run</h2>
-					<div className="mapstage">
-						{mapData ? (
-							<Suspense fallback={<div className="mapstage-empty">Loading map...</div>}>
-								<FleetMap
-									data={mapData}
-									tone="stage"
-									activeSiteKey={siteFilter}
-									onSelectSite={handleSelectSite}
-								/>
-							</Suspense>
-						) : (
-							<div className="mapstage-empty">Loading map...</div>
-						)}
-					</div>
-				</section>
-			)}
+				<label className="fleet-heal">
+					<span>Fix broken runners</span>
+					<select
+						aria-label="Org self-heal mode"
+						value={settings?.self_heal ?? "off"}
+						disabled={setHeal.isPending || !canAdmin}
+						title={
+							!canAdmin
+								? ADMIN_ONLY_TITLE
+								: "What KERN does when it knows how to fix a broken runner"
+						}
+						onChange={(e) => setHeal.mutate(e.target.value as "off" | "approve" | "auto")}
+					>
+						<option value="off">Never</option>
+						<option value="auto">Automatically</option>
+						<option value="approve">Ask first</option>
+					</select>
+				</label>
+			</section>
+
+			<div className="desk-run">
+				{enrolling && canAdmin ? (
+					<EnrollCard onDone={() => setEnrolling(false)} />
+				) : open ? (
+					machinePane(open)
+				) : (
+					!isLoading &&
+					allRunners.length === 0 && (
+						<section className="sheet">
+							<EmptyState
+								icon={<Cpu size={19} />}
+								title="No runners"
+								hint="Start `just runner` (or the kern-runner binary) on any host with Docker to register one."
+								action={
+									<Button
+										size="sm"
+										variant="primary"
+										onClick={() => setEnrolling(true)}
+										disabled={!canAdmin}
+										title={!canAdmin ? ADMIN_ONLY_TITLE : "Enroll a runner"}
+									>
+										<Plus size={12} /> Enroll runner
+									</Button>
+								}
+							/>
+						</section>
+					)
+				)}
+			</div>
 			{bulkDeleteOpen && canAdmin && (
 				<Dialog title="Delete selected runners" onClose={() => setBulkDeleteOpen(false)}>
 					<p className="mb-3 text-xs text-[var(--dim)]">
@@ -901,6 +893,47 @@ export function RunnersPage() {
 				</Dialog>
 			)}
 		</div>
+	);
+}
+
+function RunnerRow({
+	runner: r,
+	now,
+	open,
+	onOpen,
+}: {
+	runner: Runner;
+	now: number;
+	open: boolean;
+	onOpen: () => void;
+}) {
+	const slots = Math.max(1, r.concurrency || 1, r.active_jobs ?? 0);
+	const state = runnerState(r, now);
+	const cpu = r.cpu_percent != null && r.status !== "offline" ? Math.round(r.cpu_percent) : null;
+	return (
+		<button
+			type="button"
+			ref={open ? scrollToRow : undefined}
+			className="desk-row rack-row"
+			aria-current={open ? "true" : undefined}
+			onClick={onOpen}
+		>
+			<span className="desk-row-main">
+				<b>{r.name}</b>
+				<small className={`rack-state ${state.tone}`}>{state.text}</small>
+			</span>
+			<span
+				className={r.status === "offline" ? "fleet-cells off" : "fleet-cells"}
+				aria-hidden="true"
+			>
+				{Array.from({ length: Math.min(12, slots) }, (_, i) => (
+					<i key={i} className={i < (r.active_jobs ?? 0) ? "live" : undefined} />
+				))}
+			</span>
+			<span className="desk-row-end">
+				<small title="CPU load">{cpu != null ? `${cpu}%` : ""}</small>
+			</span>
+		</button>
 	);
 }
 

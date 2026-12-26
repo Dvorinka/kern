@@ -4,7 +4,6 @@ import { Minus, Plus, RotateCcw } from "lucide-react";
 import type { FleetMapResponse } from "../lib/types";
 import { WORLD_DOTS } from "../lib/world-dots";
 import { WORLD_BORDERS_PATH, WORLD_GRATICULE_PATH, WORLD_LAND_PATH } from "../lib/world-land";
-import { jobTint } from "./fingerprint";
 import { LON, LAT, fleetSites, siteCode, type Site } from "./fleet-sites";
 
 // Dot-matrix world, rasterized from Natural Earth 110m land — the mockup's
@@ -387,26 +386,20 @@ export function FleetMap({
 									cy={s.y}
 									r={14 * mk}
 									fill="none"
-									stroke={tone === "stage" ? "var(--stage-live-soft)" : "var(--live)"}
+									stroke="var(--run-edge)"
 									strokeWidth={2.5 * mk}
 									strokeDasharray={`${4 * mk} ${3 * mk}`}
 								/>
 							)}
 							{s.st === "live" && (
 								<>
-									<circle
-										className="halosvg"
-										cx={s.x}
-										cy={s.y}
-										r={8 * mk}
-										fill={tone === "stage" ? "var(--stage-live-soft)" : "var(--live)"}
-									/>
+									<circle className="halosvg" cx={s.x} cy={s.y} r={8 * mk} fill="var(--run-edge)" />
 									<circle
 										cx={s.x}
 										cy={s.y}
 										r={8 * mk}
 										fill={markerBg}
-										stroke={tone === "stage" ? "var(--stage-live-soft)" : "var(--live)"}
+										stroke="var(--run-edge)"
 										strokeWidth={4 * mk}
 									/>
 								</>
@@ -449,9 +442,9 @@ export function FleetMap({
 									y={l.y}
 									textAnchor={l.an}
 									className="fm-label"
-									style={{ fontSize: 16 * mk }}
+									style={{ fontSize: 23 * mk }}
 								>
-									{s.code}
+									{s.city}
 								</text>
 							)}
 						</g>
@@ -485,8 +478,8 @@ export function FleetMap({
 									<i
 										className="jc-swatch"
 										style={{
-											background: jobTint(j.key || j.name),
-											borderColor: jobTint(j.key || j.name),
+											background: "var(--run)",
+											borderColor: "var(--run-edge)",
 										}}
 									/>
 									{j.name}

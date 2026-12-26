@@ -325,6 +325,8 @@ function step(
 	};
 }
 
+// When each job of a live run starts and ends, so tick() can move it along.
+const plan = new Map<string, { start: number; end: number }>();
 type Mode = "done" | "live" | "queued" | "approval" | "cancelled";
 function addRun(
 	p: Project,
@@ -349,6 +351,7 @@ function addRun(
 		const start = ready + rnd() * 9 * S;
 		const end = start + secs * S;
 		endOf.set(s.key, end);
+		plan.set(`${id}/${s.key}`, { start, end });
 		let status = "completed";
 		let conclusion = "success";
 		if (deps.some((d) => broken.has(d))) {
@@ -600,6 +603,26 @@ DEFS.forEach((d, pi) => {
 			"main",
 		);
 });
+// A working morning: enough recent traffic for the timeline to be worth reading.
+for (let i = 0; i < 46; i++) {
+	const d = DEFS[Math.floor(rnd() * DEFS.length)]!;
+	const p = projects.find((x) => x.slug === d.slug)!;
+	const wf = workflows.find((w) => w.project_id === p.id)!;
+	const num = Math.max(...runs.filter((r) => r.workflow_id === wf.id).map((r) => r.run_number));
+	const branch = rnd() < 0.6 ? pick(["feat/data-grid", "fix/session", "deps/pgx"]) : "main";
+	addRun(
+		p,
+		wf,
+		d.flows[0]![1],
+		num + 1,
+		now - (9 + rnd() * 170) * M,
+		"done",
+		branch !== "main" && rnd() < 0.16 ? pick(d.flows[0]![1]).key : null,
+		pick(MESSAGES),
+		branch,
+		branch === "main" ? "push" : "pull_request",
+	);
+}
 runs.sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at));
 
 // The broken auth-service run carries a real-looking diagnosis.
@@ -625,6 +648,120 @@ failStep.diagnosis = {
 	agent_prompt: "Fix TestForeignSession in internal/sessions.",
 	fixable: false,
 };
+
+/** Moves live runs forward to the present: jobs start, steps pass, runs finish. */
+export function tick() {
+	const t = Date.now();
+	for (const run of runs) {
+		if (run.status !== "in_progress") continue;
+		const jobs = jobsByRun[run.id]!;
+		for (const j of jobs) {
+			const p = plan.get(`${run.id}/${j.key}`);
+			if (!p || j.status === "completed" || j.status === "waiting_approval") continue;
+			if (j.status !== "in_progress") {
+				const ready = j.needs.every((n) => jobs.find((x) => x.key === n)?.conclusion === "success");
+				if (!ready || t < p.start) continue;
+				j.status = "in_progress";
+				j.started_at = iso(p.start);
+				const free = runners
+					.slice(0, 3)
+					.sort((a, b) => a.active_jobs / a.concurrency - b.active_jobs / b.concurrency)[0]!;
+				j.runner_id = free.id;
+				j.runner_name = free.name;
+			}
+			const steps = j.steps!;
+			const slice = (p.end - p.start) / steps.length;
+			steps.forEach((s, i) => {
+				const a = p.start + slice * i;
+				if (t < a) return;
+				s.started_at = iso(a);
+				s.log_bytes = 1800;
+				const over = t >= a + slice;
+				s.status = over ? "completed" : "in_progress";
+				s.conclusion = over ? "success" : "";
+				s.exit_code = over ? 0 : null;
+				s.completed_at = over ? iso(a + slice) : null;
+			});
+			if (t >= p.end) {
+				j.status = "completed";
+				j.conclusion = "success";
+				j.completed_at = iso(p.end);
+			}
+		}
+		if (jobs.every((j) => j.status === "completed")) {
+			run.status = "completed";
+			run.conclusion = "success";
+			run.completed_at = iso(Math.max(...jobs.map((j) => Date.parse(j.completed_at!))));
+			const sum = summaries[run.project_slug]!;
+			sum.active_runs = Math.max(0, sum.active_runs - 1);
+			sum.success_runs++;
+			if (run.ref.endsWith("/main")) sum.main_run = run;
+		}
+	}
+	for (const r of runners) {
+		const mine = runs
+			.filter((x) => x.status === "in_progress")
+			.flatMap((x) =>
+				jobsByRun[x.id]!.filter((j) => j.status === "in_progress" && j.runner_id === r.id).map(
+					(j) => ({ x, j }),
+				),
+			);
+		r.active_jobs = mine.length;
+		r.active_job_list = mine.map(({ x, j }) => activeJob(x, j));
+		if (r.status === "online") r.last_heartbeat_at = iso(t);
+	}
+}
+
+/** Puts jobs back to work from now on. */
+export function restart(run: Run, which: (j: Job) => boolean) {
+	const t = Date.now();
+	const ends = new Map<string, number>();
+	for (const j of jobsByRun[run.id]!) {
+		if (!which(j)) continue;
+		const from = Math.max(t + 1500, ...j.needs.map((n) => ends.get(n) ?? 0));
+		const end = from + (18 + rnd() * 20) * S;
+		ends.set(j.key, end);
+		plan.set(`${run.id}/${j.key}`, { start: from, end });
+		Object.assign(j, {
+			status: j.needs.some((n) => ends.has(n)) ? "waiting" : "queued",
+			conclusion: "",
+			classification: "",
+			started_at: null,
+			completed_at: null,
+			runner_name: "",
+			runner_id: null,
+			queued_at: iso(t),
+			attempt: j.attempt + 1,
+		});
+		for (const s of j.steps!) {
+			Object.assign(s, { status: "queued", conclusion: "", started_at: null, completed_at: null });
+			delete s.diagnosis;
+			s.annotations = [];
+		}
+	}
+	run.status = "in_progress";
+	run.conclusion = "";
+	run.started_at = iso(t);
+	run.completed_at = null;
+	summaries[run.project_slug]!.active_runs++;
+}
+
+/** A fresh run of a project's main workflow. */
+export function startRun(slug: string): Run {
+	const d = DEFS.find((x) => x.slug === slug) ?? DEFS[0]!;
+	const p = projects.find((x) => x.slug === d.slug)!;
+	const wf = workflows.find((w) => w.project_id === p.id)!;
+	const num = Math.max(...runs.filter((r) => r.workflow_id === wf.id).map((r) => r.run_number));
+	const specs = d.flows[0]![1].map((s) => ({ ...s, secs: s.secs / 5 }));
+	const run = addRun(p, wf, specs, num + 1, Date.now(), "live", null, pick(MESSAGES), "main");
+	runs.pop();
+	runs.unshift(run);
+	const sum = summaries[d.slug]!;
+	sum.active_runs++;
+	sum.total_runs++;
+	sum.recent_runs = [run, ...sum.recent_runs].slice(0, 10);
+	return run;
+}
 
 export const LOG_FAIL = `##[group]Start Postgres
 postgres:16-alpine is healthy
@@ -664,6 +801,19 @@ live.forEach(({ j }, i) => {
 	const ri = [0, 1, 0, 2, 1][i % 5]!;
 	j.runner_id = runnerIds[ri]!;
 	j.runner_name = RUNNER_DEFS[ri]!.name;
+});
+const activeJob = (r: Run, j: Job) => ({
+	id: j.id,
+	run_id: r.id,
+	job_key: j.job_key,
+	key: j.key,
+	name: j.name,
+	project_slug: r.project_slug,
+	workflow_name: r.workflow_name,
+	started_at: j.started_at,
+	queued_at: j.queued_at,
+	status: j.status,
+	environment: j.environment,
 });
 export const runners: Runner[] = RUNNER_DEFS.map((d, i) => {
 	const mine = live.filter(({ j }) => j.runner_id === runnerIds[i]);
@@ -706,19 +856,7 @@ export const runners: Runner[] = RUNNER_DEFS.map((d, i) => {
 		disk_alerted: false,
 		created_at: iso(now - 90 * D),
 		active_jobs: mine.length,
-		active_job_list: mine.map(({ r, j }) => ({
-			id: j.id,
-			run_id: r.id,
-			job_key: j.job_key,
-			key: j.key,
-			name: j.name,
-			project_slug: r.project_slug,
-			workflow_name: r.workflow_name,
-			started_at: j.started_at,
-			queued_at: j.queued_at,
-			status: j.status,
-			environment: j.environment,
-		})),
+		active_job_list: mine.map(({ r, j }) => activeJob(r, j)),
 		egress_24h_bytes: 3.2e9,
 		update_state: "",
 		update_target_version: "",
@@ -727,21 +865,22 @@ export const runners: Runner[] = RUNNER_DEFS.map((d, i) => {
 	};
 });
 
-export const queued: QueuedJob[] = runs.flatMap((r) =>
-	jobsByRun[r.id]!.filter((j) => j.status === "queued").map((j) => ({
-		id: j.id,
-		run_id: r.id,
-		run_number: r.run_number,
-		project_slug: r.project_slug,
-		job_key: j.job_key,
-		name: j.name,
-		status: j.status,
-		needs: j.needs,
-		runs_on: r.project_slug === "mobile-app" ? ["self-hosted", "macos"] : j.runs_on,
-		priority: 0,
-		queued_at: j.queued_at,
-	})),
-);
+export const queuedJobs = (): QueuedJob[] =>
+	runs.flatMap((r) =>
+		jobsByRun[r.id]!.filter((j) => j.status === "queued").map((j) => ({
+			id: j.id,
+			run_id: r.id,
+			run_number: r.run_number,
+			project_slug: r.project_slug,
+			job_key: j.job_key,
+			name: j.name,
+			status: j.status,
+			needs: j.needs,
+			runs_on: r.project_slug === "mobile-app" ? ["self-hosted", "macos"] : j.runs_on,
+			priority: 0,
+			queued_at: j.queued_at,
+		})),
+	);
 
 export const summaries: Record<string, ProjectSummary> = Object.fromEntries(
 	projects.map((p) => {

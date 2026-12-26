@@ -25,7 +25,7 @@ export function Button({
 				variant === "default" &&
 					"border border-[var(--line2)] bg-[var(--raise)] text-[var(--ink)] hover:border-[var(--ink)]",
 				variant === "primary" &&
-					"border border-[var(--action)] bg-[var(--action)] text-[var(--action-ink)] hover:border-[var(--action-hover)] hover:bg-[var(--action-hover)]",
+					"border border-[var(--ink)] bg-[var(--ink)] text-[var(--sheet)] hover:border-[var(--dim)] hover:bg-[var(--dim)]",
 				variant === "danger" &&
 					"border border-[var(--ctl)] bg-[var(--raise)] text-[var(--err)] hover:border-[var(--err)]",
 				variant === "ghost" && "text-[var(--dim)] hover:bg-[var(--raise2)] hover:text-[var(--ink)]",

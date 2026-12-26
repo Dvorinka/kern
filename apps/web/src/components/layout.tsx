@@ -10,6 +10,8 @@ import {
 	LogOut,
 	Menu,
 	Moon,
+	Pause,
+	Play,
 	Rocket,
 	Search,
 	Server,
@@ -67,8 +69,6 @@ const WORKSPACE_NAV = [
 	{ to: "/settings", label: "Settings", icon: Settings2 },
 ] as const;
 
-const RAIL_PROJECTS = 7;
-
 export function Layout() {
 	const { user, prefs, loading, logout } = useAuth();
 	const qc = useQueryClient();
@@ -79,7 +79,13 @@ export function Layout() {
 	const [paused, setPaused] = useState(false);
 	const [menuOpen, setMenuOpen] = useState(false);
 	const { pathname } = useLocation();
-	useEffect(() => setMenuOpen(false), [pathname]);
+	const accountRef = useRef<HTMLDetailsElement>(null);
+	useEffect(() => {
+		setMenuOpen(false);
+		accountRef.current?.removeAttribute("open");
+	}, [pathname]);
+	// These two are workspaces that fill the window; other pages are documents.
+	const full = pathname === "/" || /^\/(runs|runners|projects)\b/.test(pathname);
 
 	const [theme, setTheme] = useState<ThemeChoice>(() => {
 		const saved = localStorage.getItem("kern-theme");
@@ -212,14 +218,25 @@ export function Layout() {
 
 	useEffect(() => {
 		const onKey = (e: KeyboardEvent) => {
-			if (e.key === "Escape") setMenuOpen(false);
+			if (e.key === "Escape") {
+				setMenuOpen(false);
+				accountRef.current?.removeAttribute("open");
+			}
 			if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
 				e.preventDefault();
 				setDialog((d) => (d?.kind === "find" ? null : { kind: "find" }));
 			}
 		};
+		const onDown = (e: PointerEvent) => {
+			const menu = accountRef.current;
+			if (menu?.open && !menu.contains(e.target as Node)) menu.open = false;
+		};
 		window.addEventListener("keydown", onKey);
-		return () => window.removeEventListener("keydown", onKey);
+		window.addEventListener("pointerdown", onDown);
+		return () => {
+			window.removeEventListener("keydown", onKey);
+			window.removeEventListener("pointerdown", onDown);
+		};
 	}, []);
 
 	const runningCount = overview?.overview.jobs_running ?? 0;
@@ -238,23 +255,7 @@ export function Layout() {
 		).length;
 	}, [notifications]);
 
-	const railProjects = useMemo(() => {
-		assignColors(projectData?.projects ?? []);
-		const sums = projectData?.summaries ?? {};
-		const last = (slug: string) => Date.parse(sums[slug]?.recent_runs[0]?.created_at ?? "") || 0;
-		return [...(projectData?.projects ?? [])]
-			.sort((a, b) => last(b.slug) - last(a.slug))
-			.slice(0, RAIL_PROJECTS)
-			.map((p) => {
-				const sum = sums[p.slug];
-				const broken = sum?.main_run?.conclusion === "failure";
-				return {
-					...p,
-					icon: sum?.icon_path,
-					flag: broken ? "broken" : sum?.active_runs ? "live" : "",
-				};
-			});
-	}, [projectData]);
+	useMemo(() => assignColors(projectData?.projects ?? []), [projectData]);
 
 	if (loading || !user) {
 		return (
@@ -268,30 +269,30 @@ export function Layout() {
 		);
 	}
 
-	const navClass = ({ isActive }: { isActive: boolean }) => (isActive ? "on" : "");
 	const primary = (item: (typeof PRIMARY_NAV)[number] | (typeof WORKSPACE_NAV)[number]) => (
-		<NavLink key={item.to} to={item.to} end={item.to === "/"} className={navClass}>
-			<item.icon size={17} strokeWidth={1.9} aria-hidden="true" />
+		<NavLink
+			key={item.to}
+			to={item.to}
+			end={item.to === "/"}
+			className={({ isActive }) => (isActive ? "on" : "")}
+		>
+			<item.icon size={19} strokeWidth={1.8} aria-hidden="true" />
 			<span>{item.label}</span>
 			{item.to === "/" && needsCount > 0 && (
-				<em className="count hold" aria-label={`${needsCount} items need attention`}>
-					{needsCount}
-				</em>
+				<em className="count dot" aria-label={`${needsCount} items need attention`} />
 			)}
 			{item.to === "/runs" && runningCount > 0 && (
-				<em className="count live" aria-label={`${runningCount} jobs running`}>
+				<em className="count" aria-label={`${runningCount} jobs running`}>
 					{runningCount}
 				</em>
 			)}
 			{item.to === "/runners" && offlineCount > 0 && (
-				<em className="count hold" aria-label={`${offlineCount} runners need attention`}>
+				<em className="count" aria-label={`${offlineCount} runners need attention`}>
 					{offlineCount}
 				</em>
 			)}
 			{item.to === "/settings" && update?.available && (
-				<em className="count" title={`${update.latest} is available`}>
-					Update
-				</em>
+				<em className="count dot" title={`${update.latest} is available`} aria-label="Update" />
 			)}
 		</NavLink>
 	);
@@ -317,120 +318,111 @@ export function Layout() {
 				Skip to content
 			</a>
 			<aside className={menuOpen ? "rail open" : "rail"}>
-				<div className="rail-top">
-					<Link to="/" className="fan-brand" aria-label="KERN overview">
-						<span className="fan-brand-mark">
-							<Mark size={20} />
-						</span>
-						<b>KERN</b>
-					</Link>
-					<NotificationsBell />
-					<button
-						type="button"
-						className="icon-btn rail-menu"
-						aria-label={menuOpen ? "Close menu" : "Open menu"}
-						aria-expanded={menuOpen}
-						onClick={() => setMenuOpen((v) => !v)}
-					>
-						{menuOpen ? <X size={18} /> : <Menu size={18} />}
-					</button>
-				</div>
+				<Link to="/" className="fan-brand" aria-label="KERN overview">
+					<Mark size={26} />
+					<b>KERN</b>
+				</Link>
 				<div className="rail-body">
-					{orgs.length > 1 && (
-						<select
-							className="rail-org"
-							aria-label="Active organization"
-							value={user.org_id}
-							disabled={switchOrg.isPending}
-							onChange={(e) => {
-								const next = e.target.value;
-								if (next && next !== user.org_id) switchOrg.mutate(next);
-							}}
-						>
-							{orgs.map((o) => (
-								<option key={o.id} value={o.id}>
-									{o.name}
-								</option>
-							))}
-						</select>
-					)}
-					{switchOrg.isError && (
-						<p className="form-err" role="alert">
-							Could not switch organization: {switchOrg.error?.message}
-						</p>
-					)}
-					<button
-						type="button"
-						className="rail-search"
-						aria-label="Search or jump to"
-						onClick={() => setDialog({ kind: "find" })}
-					>
-						<Search size={15} aria-hidden="true" />
-						<span>Search</span>
-						<kbd>Ctrl K</kbd>
-					</button>
 					<nav className="rail-nav" aria-label="Main">
 						{PRIMARY_NAV.map(primary)}
-						{railProjects.length > 0 && (
-							<ul className="rail-projects">
-								{railProjects.map((p) => (
-									<li key={p.id}>
-										<NavLink to={`/projects/${p.slug}`} className={navClass}>
-											<ProjectTile
-												slug={p.slug}
-												size={18}
-												iconPath={p.icon}
-												repoFullName={p.repo_full_name}
-												defaultBranch={p.default_branch}
-												localPath={p.local_path}
-											/>
-											<span>{p.name}</span>
-											{p.flag && (
-												<i
-													className={p.flag}
-													title={p.flag === "live" ? "Running now" : "Failing on main"}
-												/>
-											)}
-										</NavLink>
-									</li>
-								))}
-							</ul>
-						)}
 					</nav>
 					<nav className="rail-nav" aria-label="Workspace">
 						{WORKSPACE_NAV.map(primary)}
 					</nav>
-					<div className="rail-foot">
-						<div className="rail-user">
-							<span title={user.email}>{user.name || user.email}</span>
-							<button
-								type="button"
-								className="icon-btn"
-								onClick={() => chooseTheme(dark ? "paper" : "ink")}
-								aria-label={dark ? "Use light theme" : "Use dark theme"}
-								title={dark ? "Light theme" : "Dark theme"}
-							>
+				</div>
+			</aside>
+			<header className="topbar">
+				<button
+					type="button"
+					className="icon-btn topbar-menu"
+					aria-label={menuOpen ? "Close menu" : "Open menu"}
+					aria-expanded={menuOpen}
+					onClick={() => setMenuOpen((v) => !v)}
+				>
+					{menuOpen ? <X size={20} /> : <Menu size={20} />}
+				</button>
+				{orgs.length > 1 && (
+					<select
+						className="topbar-org"
+						aria-label="Active organization"
+						value={user.org_id}
+						disabled={switchOrg.isPending}
+						onChange={(e) => {
+							const next = e.target.value;
+							if (next && next !== user.org_id) switchOrg.mutate(next);
+						}}
+					>
+						{orgs.map((o) => (
+							<option key={o.id} value={o.id}>
+								{o.name}
+							</option>
+						))}
+					</select>
+				)}
+				<button
+					type="button"
+					className="topbar-search"
+					aria-label="Search or jump to"
+					onClick={() => setDialog({ kind: "find" })}
+				>
+					<Search size={16} aria-hidden="true" />
+					<span>Search runs, projects and runners</span>
+					<kbd>Ctrl K</kbd>
+				</button>
+				{switchOrg.isError && (
+					<p className="form-err" role="alert">
+						Could not switch organization: {switchOrg.error?.message}
+					</p>
+				)}
+				<div className="topbar-end">
+					<button
+						type="button"
+						className="icon-btn"
+						aria-pressed={paused}
+						aria-label={paused ? "Resume updates" : "Pause updates"}
+						title={paused ? "Resume live updates" : "Pause live updates"}
+						onClick={() => setPaused((v) => !v)}
+					>
+						{paused ? <Play size={17} /> : <Pause size={17} />}
+					</button>
+					<NotificationsBell />
+					<button
+						type="button"
+						className="btn solid"
+						onClick={() => setDialog({ kind: "run" })}
+						aria-label="Run a workflow"
+					>
+						<Play size={14} aria-hidden="true" /> <span>Run a workflow</span>
+					</button>
+					<details className="account" ref={accountRef}>
+						<summary aria-label="Account" title={user.email}>
+							{(user.name || user.email).slice(0, 1).toUpperCase()}
+						</summary>
+						<div className="account-menu">
+							<p>
+								<b>{user.name || user.email}</b>
+								{user.name && <small>{user.email}</small>}
+							</p>
+							<button type="button" onClick={() => chooseTheme(dark ? "paper" : "ink")}>
 								{dark ? <Sun size={16} /> : <Moon size={16} />}
+								{dark ? "Use light theme" : "Use dark theme"}
 							</button>
 							<button
 								type="button"
-								className="icon-btn"
-								title="Sign out"
-								aria-label="Sign out"
 								onClick={async () => {
 									await logout();
 									nav("/login");
 								}}
 							>
-								<LogOut size={16} />
+								<LogOut size={16} /> Sign out
 							</button>
+							<SourceLink version={update?.current} />
 						</div>
-						<SourceLink version={update?.current} />
-					</div>
+					</details>
 				</div>
-			</aside>
+			</header>
 			<main className="fan-main" id="fan-main">
-				<div className="fan-container">
+				<div className={full ? "fan-container full" : "fan-container"}>
 					<Outlet context={shell} />
 				</div>
 			</main>
@@ -453,7 +445,7 @@ export function Layout() {
 }
 
 const ALL_PAGES = [
-	{ to: "/", label: "Overview", sub: "Recent runs by project, and what needs you" },
+	{ to: "/", label: "Overview", sub: "Issues, live timeline and project health" },
 	{ to: "/runs", label: "Runs", sub: "Every run, grouped by push" },
 	{ to: "/projects", label: "Projects", sub: "Repositories and their workflows" },
 	{ to: "/runners", label: "Fleet", sub: "Runners, slots and locations" },

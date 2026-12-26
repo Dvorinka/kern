@@ -4,24 +4,27 @@
 	--text-xs: 13px;
 	--text-xs--line-height: 1.45;
 }
-/* KERN console tokens. Neutral surfaces and one steel ramp (--j1..--j4) for the
-	 four kinds of job. Colour is information: blue is running, red is failed,
-	 amber is waiting on someone. --p1..--p8 identify projects and nothing else. */
+/* KERN console tokens. Greys are neutral; colour means status and nothing else:
+	 yellow is running, red failed, violet needs a decision, green passed.
+	 --p1..--p8 identify projects. --live is the ink-side partner of the yellow:
+	 use it for text and strokes, --run for fills. */
 @font-face {
-	font-family: "IBM Plex Sans";
-	font-weight: 100 700;
+	font-family: "Archivo";
+	font-weight: 100 900;
+	font-stretch: 62% 125%;
 	font-display: swap;
-	src: url("/fonts/plex-sans-latin-ext.woff2") format("woff2");
+	src: url("/fonts/archivo-latin-ext.woff2") format("woff2");
 	unicode-range:
 		U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329,
 		U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C4, U+2113, U+2C60-2C7F,
 		U+A720-A7FF;
 }
 @font-face {
-	font-family: "IBM Plex Sans";
-	font-weight: 100 700;
+	font-family: "Archivo";
+	font-weight: 100 900;
+	font-stretch: 62% 125%;
 	font-display: swap;
-	src: url("/fonts/plex-sans-latin.woff2") format("woff2");
+	src: url("/fonts/archivo-latin.woff2") format("woff2");
 	unicode-range:
 		U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329,
 		U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
@@ -47,45 +50,53 @@
 }
 :root {
 	color-scheme: light;
-	accent-color: var(--action);
-	--page: #f3f5f9;
+	accent-color: var(--ink);
+	--page: #f4f4f6;
 	--sheet: #ffffff;
-	--well: #f3f5f9;
-	--line: #e5e9f0;
-	--edge: #d0d7e3;
-	--ctl: #8b96a9;
-	--ink: #141b29;
-	--dim: #4a566b;
-	--faint: #667187;
-	--live: #2457d6;
-	--live-wash: #eaf0fd;
-	--ok: #141b29;
-	--ok-accent: #1d7a50;
-	--fail: #c4301f;
-	--fail-wash: #fdf1ef;
-	--hold: #8a5200;
-	--hold-l: #fbe2a4;
-	--amber: #e5a11a;
-	--hold-wash: #fdf6e4;
-	--action: #2457d6;
-	--action-ink: #ffffff;
-	--action-hover: #1c46b0;
+	--well: #f4f4f6;
+	--line: #e4e4e8;
+	--edge: #cfcfd6;
+	--ctl: #8f8f9a;
+	--ink: #131316;
+	--dim: #4b4b54;
+	--faint: #6b6b75;
+	--run: #ffcb1f;
+	--run-edge: #c99700;
+	--pass: #8fd3b6;
+	--ask: #6d4de6;
+	--ask-ink: #5f3fd6;
+	--ask-wash: #f3f0ff;
+	--idle: #e4e4e8;
+	--live: #131316;
+	--live-wash: #fff5cc;
+	--ok: #131316;
+	--ok-accent: #0f7a55;
+	--fail: #c9271b;
+	--fail-fill: #d92d20;
+	--fail-wash: #fef1ef;
+	--hold: #a8470a;
+	--hold-l: #ffd9b8;
+	--amber: #e07a1f;
+	--hold-wash: #fff4ea;
+	--action: #ffcb1f;
+	--action-ink: #131316;
+	--action-hover: #f7bd00;
 
-	/* jobs: darker the closer to shipping */
-	--j1: #b3c1d6;
-	--j2: #8399ba;
-	--j3: #526f9a;
-	--j4: #2b446e;
+	/* one fill for every kind of job; its state is what matters */
+	--j1: var(--pass);
+	--j2: var(--pass);
+	--j3: var(--pass);
+	--j4: var(--pass);
 
-	--p1: #3a5fb5;
-	--p2: #23796a;
-	--p3: #7b4c93;
-	--p4: #2b738c;
-	--p5: #6a6d2b;
-	--p6: #915833;
-	--p7: #96426a;
-	--p8: #5b57a8;
-	--pc: var(--j3);
+	--p1: #0f766e;
+	--p2: #b4431f;
+	--p3: #7c3f98;
+	--p4: #56651a;
+	--p5: #a32a5b;
+	--p6: #3f5d73;
+	--p7: #8a5a12;
+	--p8: #4a4a57;
+	--pc: var(--p8);
 
 	/* the "stage" was a dark slab; it is a sheet like any other now */
 	--stage: var(--sheet);
@@ -94,7 +105,7 @@
 	--stage-dim: var(--dim);
 	--stage-rail: var(--edge);
 	--stage-feed: var(--ink);
-	--stage-live-soft: var(--live);
+	--stage-live-soft: var(--ink);
 	--stage-live-wash: var(--live-wash);
 	--stage-fail: var(--fail);
 	--stage-fail-wash: var(--fail-wash);
@@ -108,9 +119,9 @@
 	--warn: var(--hold);
 	--info: var(--live);
 	--mark: var(--hold-l);
-	--mapdot: #c5cedd;
-	--lift: 0 1px 2px rgba(20, 30, 52, 0.05), 0 4px 12px -6px rgba(20, 30, 52, 0.1);
-	--deep: 0 16px 40px -12px rgba(20, 30, 52, 0.28), 0 0 0 1px var(--line);
+	--mapdot: #cbcbd2;
+	--lift: none;
+	--deep: 0 18px 44px -12px rgba(0, 0, 0, 0.26), 0 0 0 1px var(--line);
 	--r: 6px;
 	--r-sheet: 8px;
 	--ease-out: cubic-bezier(0.23, 1, 0.32, 1);
@@ -122,38 +133,46 @@
 	--h3: var(--j4);
 
 	--mono: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace;
-	--sans: "IBM Plex Sans", system-ui, -apple-system, sans-serif;
+	--sans: "Archivo", system-ui, -apple-system, sans-serif;
 }
 [data-theme="ink"] {
 	color-scheme: dark;
-	--page: #0e131d;
-	--sheet: #161d2a;
-	--well: #1d2635;
-	--line: #263143;
-	--edge: #37445b;
-	--ctl: #5f6d87;
-	--ink: #e9edf5;
-	--dim: #adb8ca;
-	--faint: #8792a7;
-	--live: #7ea3ff;
-	--live-wash: #1b2a4c;
-	--ok: #e9edf5;
-	--ok-accent: #55b98a;
-	--fail: #f58476;
-	--fail-wash: #2e1c20;
-	--hold: #f2c45a;
-	--hold-l: #5c4413;
-	--amber: #e0a93a;
-	--hold-wash: #292418;
-	--action: #3565dd;
-	--action-hover: #4676ec;
-	--j1: #3a4d6d;
-	--j2: #536f9b;
-	--j3: #7b97c4;
-	--j4: #b0c5e6;
-	--mapdot: #35415a;
-	--lift: 0 0 0 1px rgba(255, 255, 255, 0.02), 0 1px 2px rgba(0, 0, 0, 0.3);
-	--deep: 0 20px 48px -14px rgba(0, 0, 0, 0.8), 0 0 0 1px var(--edge);
+	--page: #0d0d0f;
+	--sheet: #151518;
+	--well: #1e1e22;
+	--line: #2a2a30;
+	--edge: #3d3d45;
+	--ctl: #6e6e79;
+	--ink: #f3f3f5;
+	--dim: #b9b9c2;
+	--faint: #8d8d98;
+	--run-edge: #ffcb1f;
+	--pass: #235f52;
+	--ask: #8a6cff;
+	--ask-ink: #b3a1ff;
+	--ask-wash: #221d38;
+	--idle: #2a2a30;
+	--live: #f3f3f5;
+	--live-wash: #2e2815;
+	--ok: #f3f3f5;
+	--ok-accent: #57c69d;
+	--fail: #ff8579;
+	--fail-fill: #e8493a;
+	--fail-wash: #2c1816;
+	--hold: #f5a462;
+	--hold-l: #5a3414;
+	--hold-wash: #2a1e14;
+	--action-hover: #ffd84f;
+	--p1: #1b8a81;
+	--p2: #c2542e;
+	--p3: #9152b0;
+	--p4: #6b7d24;
+	--p5: #b93a6c;
+	--p6: #4f728c;
+	--p7: #a06c1c;
+	--p8: #62626f;
+	--mapdot: #3a3a43;
+	--deep: 0 20px 48px -14px rgba(0, 0, 0, 0.85), 0 0 0 1px var(--edge);
 }
 .x {
 	font-weight: 800;
@@ -321,53 +340,6 @@ a.lnk:hover,
 	border-color: var(--ink);
 }
 /* ── fingerprint bar — jobs carry their hue, failures red, queued hatches ── */
-.pbar {
-	position: relative;
-	height: 10px;
-	width: 100%;
-	border-radius: 6px;
-	overflow: hidden;
-	background: var(--raise2);
-}
-.pbar.sm {
-	height: 8px;
-}
-.pb {
-	position: absolute;
-	top: 0;
-	bottom: 0;
-}
-.pb.l {
-	background: var(--plint);
-}
-.pb.b {
-	background: var(--pbuild);
-}
-.pb.w2 {
-	background: var(--pweb);
-}
-.pb.r {
-	background: var(--live);
-}
-.pb.e {
-	background: var(--err);
-}
-.pb.q {
-	background: var(--line2);
-	border: 1.5px dashed var(--faint);
-}
-.pb.d {
-	background: var(--line2);
-}
-.pb.h1 {
-	background: var(--h1);
-}
-.pb.h2 {
-	background: var(--h2);
-}
-.pb.h3 {
-	background: var(--h3);
-}
 /* ── tabs on a rule — the indicator is the only mark ── */
 .fsel {
 	display: inline-flex;
@@ -631,7 +603,6 @@ input:focus-visible {
 /* motion only where it means something — and never when asked not to */
 @media (prefers-reduced-motion: reduce) {
 	.sq.live::after,
-	.pb.r,
 	.cursor,
 	.seg.live,
 	.step.live .g::after,
@@ -864,7 +835,7 @@ input:focus-visible {
 .fleetmap {
 	position: relative;
 }
-.fleetmap svg {
+.fleetmap > svg {
 	display: block;
 	width: 100%;
 	height: auto;

@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
+import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { marked } from "marked";
 import DOMPurify from "dompurify";
@@ -26,20 +26,21 @@ import {
 	runFanState,
 } from "../lib/fan-adapter";
 import type { Annotation, Deployment, Job, Step } from "../lib/types";
+import { useRunDetail } from "../lib/use-run-details";
 import { useAuth } from "../lib/auth";
 import { LogView } from "../components/log-view";
 import { FanTrace } from "../components/fan/trace";
 import { RunGantt } from "../components/gantt";
-import { KindLegend, ProjectTile, RunGlyph, StateNode } from "../components/fan/marks";
+import { ProjectTile, RunGlyph, StateNode } from "../components/fan/marks";
 import { CopyButton } from "../components/fan/dialog";
 import { TestsPanel } from "../components/tests-panel";
 import { Button, Spinner, cn } from "../components/ui";
+import { listSearch } from "../lib/run-links";
 import { bytes, duration, refName, relTime, shortSha } from "../lib/format";
 
 type ConsoleTab = "logs" | "summary" | "annotations" | "tests" | "artifacts" | "details";
 
-export function RunDetailPage() {
-	const { id } = useParams<{ id: string }>();
+export function RunDetailPage({ id }: { id: string }) {
 	const { canAdmin, canWrite } = useAuth();
 	const qc = useQueryClient();
 	const nav = useNavigate();
@@ -61,15 +62,7 @@ export function RunDetailPage() {
 		[],
 	);
 
-	const { data, isLoading } = useQuery({
-		queryKey: ["run", id],
-		queryFn: async () =>
-			unwrap(await client.GET("/runs/{id}", { params: { path: { id: id ?? "" } } })),
-		refetchInterval: (q) => {
-			const s = q.state.data?.run.status;
-			return s === "completed" || s === "cancelled" ? false : 2000;
-		},
-	});
+	const { data, isLoading } = useRunDetail(id);
 	const { data: runnersData } = useQuery({
 		queryKey: ["runners"],
 		queryFn: async () => unwrap(await client.GET("/runners")),
@@ -125,7 +118,8 @@ export function RunDetailPage() {
 			qc.invalidateQueries({ queryKey: ["run", id] });
 			qc.invalidateQueries({ queryKey: ["runs"] });
 			const inPlace = Boolean(body?.failed || (body?.jobs && body.jobs.length > 0));
-			if (!inPlace && res.run?.id && res.run.id !== id) nav(`/runs/${res.run.id}`);
+			if (!inPlace && res.run?.id && res.run.id !== id)
+				nav({ pathname: `/runs/${res.run.id}`, search: listSearch(params) });
 		},
 	});
 
@@ -290,8 +284,8 @@ export function RunDetailPage() {
 
 	return (
 		<>
-			<Link className="fan-back" to="/runs">
-				<ArrowLeft size={15} aria-hidden="true" /> Runs
+			<Link className="fan-back" to={{ pathname: "/runs", search: listSearch(params) }}>
+				<ArrowLeft size={15} aria-hidden="true" /> All runs
 			</Link>
 			<header className={failedJob ? "fan-head runhead failed-head" : "fan-head runhead"}>
 				<div>
@@ -382,7 +376,7 @@ export function RunDetailPage() {
 					{siblings.map((r) => (
 						<Link
 							key={r.id}
-							to={`/runs/${r.id}`}
+							to={{ pathname: `/runs/${r.id}`, search: listSearch(params) }}
 							className={r.id === run.id ? "on" : ""}
 							aria-current={r.id === run.id ? "page" : undefined}
 						>
@@ -477,7 +471,6 @@ export function RunDetailPage() {
 										Gantt
 									</button>
 								</div>
-								<KindLegend />
 							</div>
 							{traceView === "trace" ? (
 								<FanTrace
@@ -528,7 +521,7 @@ export function RunDetailPage() {
 									{canRerunJob && (
 										<button
 											type="button"
-											className="btn ghost-stage tiny"
+											className="btn tiny"
 											disabled={rerun.isPending}
 											onClick={() => rerun.mutate({ jobs: [selectedJob.key] })}
 										>
@@ -717,7 +710,7 @@ export function RunDetailPage() {
 														{!bundleText && (
 															<button
 																type="button"
-																className="btn ghost-stage tiny"
+																className="btn tiny"
 																onClick={() => void loadDiagnose()}
 															>
 																Load bundle
@@ -895,7 +888,7 @@ function JobPreviews({ job, active }: { job: Job; active: boolean }) {
 						/>
 						<button
 							type="button"
-							className="btn stage-btn"
+							className="btn"
 							disabled={!canCreate || create.isPending}
 							onClick={() => create.mutate(portN)}
 						>
@@ -907,7 +900,7 @@ function JobPreviews({ job, active }: { job: Job; active: boolean }) {
 			{createdURL && (
 				<div className="preview-created">
 					<code>{createdURL}</code>
-					<a className="btn ghost-stage tiny" href={createdURL} target="_blank" rel="noreferrer">
+					<a className="btn tiny" href={createdURL} target="_blank" rel="noreferrer">
 						<ExternalLink size={12} aria-hidden="true" /> Open
 					</a>
 					<CopyButton text={createdURL} />
@@ -932,11 +925,7 @@ function JobPreviews({ job, active }: { job: Job; active: boolean }) {
 						<code>port {p.port}</code>
 						<small>created {relTime(p.created_at)}</small>
 						{p.state !== "revoked" && p.state !== "ended" && (
-							<button
-								type="button"
-								className="btn ghost-stage tiny"
-								onClick={() => revoke.mutate(p.id)}
-							>
+							<button type="button" className="btn tiny" onClick={() => revoke.mutate(p.id)}>
 								Revoke
 							</button>
 						)}
@@ -966,11 +955,7 @@ function RunArtifacts({ runId }: { runId: string }) {
 					<div key={a.id} className="preview-row">
 						<code className="truncate">{a.name}</code>
 						<small>{bytes(a.size_bytes)}</small>
-						<a
-							href={`/api/v1/artifacts/${a.id}/download`}
-							download
-							className="btn ghost-stage tiny"
-						>
+						<a href={`/api/v1/artifacts/${a.id}/download`} download className="btn tiny">
 							<Download size={12} aria-hidden="true" /> Download
 						</a>
 					</div>

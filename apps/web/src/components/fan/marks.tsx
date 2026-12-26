@@ -1,29 +1,9 @@
 import { useLayoutEffect, useRef, useState, type RefObject } from "react";
-import { runFanState, type FanKind, type FanState } from "../../lib/fan-adapter";
+import { type FanState } from "../../lib/fan-adapter";
 import type { Job, Run } from "../../lib/types";
 import { monogram, projectStyle } from "../../lib/project-color";
 import { RunStrip } from "../runs/run-strip";
 import { ProjectIcon } from "../ui";
-
-export const KINDS: { kind: FanKind; label: string }[] = [
-	{ kind: "check", label: "Check" },
-	{ kind: "test", label: "Test" },
-	{ kind: "build", label: "Build" },
-	{ kind: "ship", label: "Ship" },
-];
-
-export function KindLegend() {
-	return (
-		<ul className="legend" aria-label="What the shades mean">
-			{KINDS.map((k) => (
-				<li key={k.kind}>
-					<i className={`strip ${k.kind}`} aria-hidden="true" />
-					{k.label}
-				</li>
-			))}
-		</ul>
-	);
-}
 
 export function Mark({ size = 20 }: { size?: number }) {
 	return (
@@ -149,16 +129,6 @@ export function RunGlyph({
 	return (
 		<span className="ribbon" style={{ height, width }}>
 			<RunStrip run={run} jobs={jobs} />
-		</span>
-	);
-}
-
-export function StateLabel({ run, jobs }: { run: Run; jobs?: Job[] }) {
-	const s = runFanState(run, jobs);
-	return (
-		<span className={`state ${s}`}>
-			<StateNode state={s} decorative />
-			{STATE_WORD[s]}
 		</span>
 	);
 }

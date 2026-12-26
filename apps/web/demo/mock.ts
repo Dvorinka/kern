@@ -92,18 +92,29 @@ function route(method: string, path: string, q: URLSearchParams, body: unknown):
 		if (path === "/auth/login") session = true;
 		if (path === "/auth/logout") session = false;
 		if (path === "/auth/me/prefs") prefs = (body as { prefs: Record<string, unknown> }).prefs;
-		if (seg[0] === "runs" && seg[2] === "approve") {
-			const run = d.runs.find((r) => r.id === seg[1])!;
-			run.status = "in_progress";
-			const job = d.jobsByRun[run.id]!.find((j) => j.status === "waiting_approval");
-			if (job)
-				Object.assign(job, {
-					status: "in_progress",
-					started_at: iso(Date.now()),
-					runner_name: "linux-02",
-				});
+		const run = seg[0] === "runs" && d.runs.find((r) => r.id === seg[1]);
+		if (run && seg[2] === "approve") {
+			d.restart(run, (j) => j.status === "waiting_approval");
+			return { ok: true };
 		}
-		if (path === "/runs" || path.endsWith("/dispatch")) return { run: d.runs[0] };
+		if (run && seg[2] === "cancel") {
+			for (const j of d.jobsByRun[run.id]!)
+				if (j.status !== "completed") {
+					j.status = j.conclusion = "cancelled";
+					j.completed_at = iso(Date.now());
+				}
+			run.status = run.conclusion = "cancelled";
+			run.completed_at = iso(Date.now());
+			return { ok: true };
+		}
+		if (run && seg[2] === "rerun") {
+			const only = body as { failed?: boolean; jobs?: string[] } | undefined;
+			d.restart(run, (j) =>
+				only?.jobs ? only.jobs.includes(j.key) : only?.failed ? j.conclusion !== "success" : true,
+			);
+			return { run };
+		}
+		if (project && path.endsWith("/runs")) return { run: d.startRun(project.slug) };
 		return { ok: true };
 	}
 	switch (path) {
@@ -138,7 +149,11 @@ function route(method: string, path: string, q: URLSearchParams, body: unknown):
 		case "/runs/jobs":
 			return {
 				jobs: Object.fromEntries(
-					(q.get("ids") ?? "").split(",").map((id) => [id, d.jobsByRun[id] ?? []]),
+					(q.get("ids") ?? "").split(",").map((id) => [
+						id,
+						// Like the API, the list leaves the steps out.
+						(d.jobsByRun[id] ?? []).map((j) => ({ ...j, steps: undefined })),
+					]),
 				),
 			};
 		case "/runs/day-counts": {
@@ -182,7 +197,7 @@ function route(method: string, path: string, q: URLSearchParams, body: unknown):
 					runs_success: d.runs.length - fails.length,
 					runs_failure: fails.length,
 					runs_active: 4,
-					jobs_queued: d.queued.length,
+					jobs_queued: d.queuedJobs().length,
 					jobs_running: d.runners.reduce((n, r) => n + r.active_jobs, 0),
 					runners_online: 4,
 					runners_total: 5,
@@ -200,7 +215,7 @@ function route(method: string, path: string, q: URLSearchParams, body: unknown):
 			};
 		}
 		case "/jobs":
-			return { jobs: d.queued };
+			return { jobs: d.queuedJobs() };
 		case "/runners":
 			return { runners: d.runners };
 		case "/projects":
@@ -513,6 +528,7 @@ export function installMock() {
 		const url = new URL(req.url);
 		if (!url.pathname.startsWith("/api/v1")) return real(input, init);
 		const text = req.method === "GET" ? "" : await req.text();
+		d.tick();
 		const out = route(
 			req.method,
 			decodeURIComponent(url.pathname.slice(7)),

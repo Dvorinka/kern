@@ -129,25 +129,6 @@
 	background: var(--live);
 	color: #ffffff;
 }
-.btn.stage-btn {
-	border-color: var(--stage-line);
-	background: color-mix(in srgb, var(--stage-text) 6%, transparent);
-	color: var(--stage-text);
-}
-.btn.stage-btn:hover:not(:disabled) {
-	border-color: var(--stage-live-soft);
-	background: color-mix(in srgb, var(--stage-live-soft) 14%, transparent);
-	color: #ffffff;
-}
-.btn.ghost-stage {
-	border-color: var(--stage-line);
-	background: transparent;
-	color: var(--stage-dim);
-}
-.btn.ghost-stage:hover:not(:disabled) {
-	border-color: var(--stage-text);
-	color: var(--stage-text);
-}
 .btn.tiny {
 	min-height: 28px;
 	padding: 0 10px;
@@ -261,22 +242,22 @@
 	fill: var(--ok-accent);
 }
 .node.failed .disc {
-	fill: var(--fail);
-	stroke: var(--fail);
+	fill: var(--fail-fill);
+	stroke: var(--fail-fill);
 }
 .node.live .disc {
-	fill: var(--live);
-	stroke: var(--live);
+	fill: var(--run);
+	stroke: var(--run-edge);
 }
 .node.live .halo {
-	fill: var(--live);
-	opacity: 0.22;
+	fill: var(--run);
+	opacity: 0.35;
 	transform-origin: center;
 	animation: fan-pulse 1.9s ease-out infinite;
 }
 .node.approval .disc {
-	fill: var(--hold);
-	stroke: var(--hold);
+	fill: var(--ask);
+	stroke: var(--ask);
 }
 .node.cancelled .disc {
 	fill: var(--faint);
@@ -489,26 +470,6 @@
 	font-size: 11.5px;
 }
 /* ---------- Shared sheets, headings, filters ---------- */
-.fan-head {
-	display: flex;
-	align-items: flex-end;
-	justify-content: space-between;
-	flex-wrap: wrap;
-	gap: 12px 24px;
-	margin-bottom: 18px;
-}
-.fan-head h1 {
-	margin: 0;
-	font-size: clamp(26px, 3vw, 38px);
-	font-weight: 800;
-	line-height: 1.08;
-	letter-spacing: -0.025em;
-}
-.fan-head p {
-	margin: 6px 0 0;
-	color: var(--dim);
-	font-size: 14px;
-}
 .sheet {
 	overflow: hidden;
 	border: 1px solid var(--line);
@@ -614,14 +575,6 @@
 	outline: none;
 }
 /* ---------- Overview lower split ---------- */
-.overview-split {
-	display: grid;
-	grid-template-columns: minmax(0, 1fr) minmax(0, 1.35fr);
-	gap: 16px;
-}
-.overview-split .history-sheet {
-	grid-column: 1 / -1;
-}
 .need {
 	display: flex;
 	align-items: center;
@@ -669,71 +622,6 @@
 	align-items: center;
 	justify-content: flex-end;
 	gap: 6px;
-}
-.chartsay {
-	display: flex;
-	align-items: center;
-	gap: 8px;
-	margin: 0;
-	padding: 12px 20px 4px;
-	color: var(--dim);
-	font-size: 13px;
-}
-.chartsay b {
-	color: var(--ink);
-}
-.chart-usage-link {
-	margin-left: auto;
-	color: var(--live);
-	font-size: 12px;
-	font-weight: 600;
-	text-decoration: none;
-}
-.history-sheet .chart {
-	display: grid;
-	grid-template-columns: repeat(14, minmax(0, 1fr));
-	gap: 6px;
-	align-items: end;
-	height: 130px;
-	padding: 8px 20px 6px;
-}
-.history-sheet .chart button {
-	display: flex;
-	flex-direction: column;
-	justify-content: flex-end;
-	gap: 2px;
-	height: 100%;
-	padding: 0;
-	border: 0;
-	background: transparent;
-	cursor: pointer;
-	transition: opacity 140ms ease;
-}
-.history-sheet .chart button.off {
-	opacity: 0.35;
-}
-.history-sheet .chart button i {
-	display: block;
-	width: 100%;
-	border-radius: 5px 5px 2px 2px;
-	background: var(--ink);
-}
-.history-sheet .chart button i.bad {
-	background: var(--fail);
-}
-.history-sheet .chart button i.zero {
-	background: var(--line);
-}
-.history-sheet .chart button.on i {
-	box-shadow: 0 0 0 2px var(--live);
-}
-.chartaxis {
-	display: flex;
-	justify-content: space-between;
-	align-items: center;
-	padding: 4px 20px 14px;
-	color: var(--faint);
-	font-size: 11.5px;
 }
 .keys {
 	display: inline-flex;
@@ -958,8 +846,8 @@
 	transform: translateX(-50%);
 	padding: 5px 10px;
 	border-radius: var(--r);
-	background: #f8fafc;
-	color: #0b0f17;
+	background: var(--ink);
+	color: var(--sheet);
 	font-size: 11.5px;
 	font-weight: 600;
 	white-space: nowrap;
@@ -1207,17 +1095,17 @@
 	background: var(--well);
 }
 .fleetmap.fm-stage .fm-dot {
-	fill: #2d384c;
+	fill: var(--mapdot);
 }
 .fleetmap.fm-stage .fm-landpath {
 	fill: var(--well);
-	stroke: #263145;
+	stroke: var(--line);
 }
 .fleetmap.fm-stage .fm-grat {
 	stroke: var(--line);
 }
 .fleetmap.fm-stage .fm-borders {
-	stroke: #2d384c;
+	stroke: var(--line);
 }
 .fleetmap.fm-stage .fm-hub {
 	fill: var(--stage-text);
@@ -1262,11 +1150,6 @@
 	flex-wrap: wrap;
 	gap: 6px;
 }
-.fleet-racks {
-	display: flex;
-	flex-direction: column;
-	gap: 12px;
-}
 .bulk-bar {
 	display: flex;
 	flex-wrap: wrap;
@@ -1274,23 +1157,6 @@
 	justify-content: space-between;
 	gap: 10px;
 	padding: 10px 18px;
-}
-.rack-id .rricon.rrname:not(.rrimg) {
-	display: inline-grid;
-	place-items: center;
-	flex: none;
-	min-width: 42px;
-	height: 24px;
-	padding: 0 7px;
-	border: 1px solid var(--line);
-	border-radius: 7px;
-	background: var(--well);
-	color: var(--dim);
-	font-family: var(--mono);
-	font-size: 10px;
-	font-weight: 700;
-	letter-spacing: 0.04em;
-	text-transform: uppercase;
 }
 .rack-acts {
 	display: flex;
@@ -1333,11 +1199,6 @@
 .fleet-menu button.danger {
 	color: var(--fail);
 }
-.rack-vitals {
-	display: flex;
-	flex-direction: column;
-	gap: 7px;
-}
 .rack-editor {
 	margin-top: 12px;
 	padding-top: 12px;
@@ -1371,9 +1232,6 @@
 }
 /* ---------- Stage live/paused button ---------- */
 /* ---------- Compact density ---------- */
-[data-density="compact"] .fan-main {
-	padding: 14px 18px 40px;
-}
 [data-density="compact"] .sheethead {
 	padding: 10px 16px;
 }
@@ -1381,14 +1239,8 @@
 [data-density="compact"] .appearance-row {
 	padding: 9px 14px;
 }
-[data-density="compact"] .pcard-fan {
-	gap: 9px;
-}
 [data-density="compact"] .push {
 	padding: 6px 0;
-}
-[data-density="compact"] .rack-row {
-	padding: 11px 0;
 }
 /* ---------- Reduced motion ---------- */
 [data-reduce-motion] *,

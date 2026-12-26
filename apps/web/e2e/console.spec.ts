@@ -86,7 +86,8 @@ test("login, logout, and second-session revocation work through the live API", a
 	await expect(second.page).toHaveURL(/\/login/);
 	await second.context.close();
 
-	await page.getByRole("button", { name: "Sign out" }).click();
+	await page.getByLabel("Account", { exact: true }).click();
+	await page.getByRole("button", { name: "Sign out", exact: true }).click();
 	await expect(page).toHaveURL(/\/login/);
 	await page.goto("/");
 	await expect(page).toHaveURL(/\/login/);
@@ -96,7 +97,7 @@ test("overview and runs filters preserve project and day query parameters", asyn
 	await login(page);
 	await page.goto("/");
 	await expect(page.getByRole("heading", { level: 1 })).toBeVisible();
-	await expect(page.getByRole("button", { name: "Run a workflow" })).toBeVisible();
+	await expect(page.getByRole("button", { name: "Run a workflow", exact: true })).toBeVisible();
 
 	await page.goto(`/runs?project=${encodeURIComponent(seeded.slug)}`);
 	await expect(page.getByRole("heading", { name: "Runs", exact: true })).toBeVisible();
@@ -114,6 +115,22 @@ test("overview and runs filters preserve project and day query parameters", asyn
 	expect(params.get("project")).toBe(seeded.slug);
 	expect(params.get("day")).toBe(today);
 	expect(params.get("tab")).toBe("running");
+});
+
+test("an overview issue opens the failing log and picks the job on the timeline", async ({
+	page,
+}) => {
+	await login(page);
+	await expect(page.getByRole("heading", { level: 1 })).toContainText("to resolve");
+	const issue = page.locator(".issue").filter({ hasText: seeded.slug });
+	const head = issue.locator(".issue-head");
+	if ((await head.getAttribute("aria-expanded")) !== "true") await head.click();
+	await issue.getByRole("button", { name: "Show the log" }).click();
+	await expect(page).toHaveURL(/[?&]job=/);
+	await expect(page.locator(".con-log")).toContainText("boom e2e failure");
+	await expect(page.locator('.clip[aria-pressed="true"]')).toBeVisible();
+	await page.getByRole("button", { name: "Projects", exact: true }).click();
+	await expect(page).toHaveURL(/[?&]by=project/);
 });
 
 test("run detail selects jobs and steps, searches and copies logs, and reruns failed", async ({
@@ -159,11 +176,7 @@ test("projects list, detail, settings, and invites card work against the live AP
 	await login(page);
 	await page.goto("/projects");
 	await page.getByPlaceholder("Search projects, repos, branches...").fill(seeded.slug);
-	const card = page.locator(".pcard-fan").filter({
-		has: page.locator(`a[href="/projects/${seeded.slug}"]`),
-	});
-	await expect(card).toBeVisible();
-	await card.getByRole("link", { name: "Open" }).click();
+	await page.locator(`.desk-row[href="/projects/${seeded.slug}"]`).click();
 	await expect(page).toHaveURL(new RegExp(`/projects/${seeded.slug}$`));
 	await expect(page.getByRole("heading", { level: 1, name: /E2E/ })).toBeVisible();
 
@@ -216,23 +229,27 @@ test("fleet filters, drain toggles, and env editor validation work for a registe
 	try {
 		await page.goto("/runners");
 		const byName = () => page.locator(".rack-row").filter({ hasText: runnerName });
+		const machine = page.getByRole("article", { name: runnerName });
 		await expect(byName()).toBeVisible();
 
-		await page.getByRole("tab", { name: /^Online/ }).click();
+		await page.getByRole("button", { name: /^Online/ }).click();
 		await expect(byName()).toBeVisible();
 		const search = page.getByPlaceholder("Filter name, label, host...");
 		await search.fill(runnerName);
 		await expect(byName()).toBeVisible();
 		await search.fill("");
-		await page.getByRole("tab", { name: /^All/ }).click();
+		await page.getByRole("button", { name: /^All/ }).click();
+		await byName().click();
+		await expect(page).toHaveURL(new RegExp(`runner=${runner.id}`));
 
 		const drain = page.waitForResponse(
 			(r) =>
 				new URL(r.url()).pathname === `/api/v1/runners/${runner.id}/drain` &&
 				r.request().method() === "POST",
 		);
-		await byName().getByRole("button", { name: "Drain", exact: true }).click();
+		await machine.getByRole("button", { name: "Drain", exact: true }).click();
 		expect((await drain).ok()).toBeTruthy();
+		await expect(machine).toContainText("draining");
 		await expect(byName()).toContainText("draining");
 
 		const undrain = page.waitForResponse(
@@ -240,18 +257,16 @@ test("fleet filters, drain toggles, and env editor validation work for a registe
 				new URL(r.url()).pathname === `/api/v1/runners/${runner.id}/drain` &&
 				r.request().method() === "POST",
 		);
-		await byName().getByRole("button", { name: "Undrain", exact: true }).click();
+		await machine.getByRole("button", { name: "Undrain", exact: true }).click();
 		expect((await undrain).ok()).toBeTruthy();
 		await expect(byName()).not.toContainText("draining");
 
-		await byName()
-			.getByRole("button", { name: `More actions for ${runnerName}` })
-			.click();
+		await machine.getByRole("button", { name: `More actions for ${runnerName}` }).click();
 		await page.getByRole("menuitem", { name: /Env overrides/ }).click();
-		const textarea = byName().locator("textarea");
+		const textarea = machine.locator("textarea");
 		await textarea.fill("NOTVALID");
-		await byName().getByRole("button", { name: "Save env" }).click();
-		await expect(byName()).toContainText("line 1: expected KEY=value");
+		await machine.getByRole("button", { name: "Save env" }).click();
+		await expect(machine).toContainText("line 1: expected KEY=value");
 
 		await textarea.fill("NODE_ENV=e2e");
 		const saved = page.waitForResponse(
@@ -259,9 +274,9 @@ test("fleet filters, drain toggles, and env editor validation work for a registe
 				new URL(r.url()).pathname === `/api/v1/runners/${runner.id}` &&
 				r.request().method() === "PATCH",
 		);
-		await byName().getByRole("button", { name: "Save env" }).click();
+		await machine.getByRole("button", { name: "Save env" }).click();
 		expect((await saved).ok()).toBeTruthy();
-		await expect(byName()).toContainText("1 env override");
+		await expect(machine).toContainText("1 env override");
 	} finally {
 		await page.request.delete(`/api/v1/runners/${runner.id}`).catch(() => {});
 	}

@@ -7,13 +7,20 @@ versions follow [SemVer](https://semver.org/) — minor bumps for features, patc
 
 ### Changed
 
-- Redesigned the web console. The overview leads with run history: one row per
-  project, one cell per run and one segment per job, shaded by kind of job.
-  Blue, red and amber are reserved for running, failed and awaiting approval.
-  Runs are grouped by push, runners show a slot per job, and the run page has a
-  full-width timeline above the log. Every page shares one set of controls, new
-  light and dark themes with a dark navigation, and self-hosted IBM Plex Sans
-  and JetBrains Mono. The logo, routes and API are unchanged.
+- Redesigned the web console around one idea: see what is wrong and fix it on
+  the same screen. The overview is a full-window timeline of every job on every
+  runner, with a list of issues beside it. An issue opens in place and offers
+  its own fix: re-run the failed jobs, approve, or show the log. The timeline
+  can be dragged, zoomed, grouped by project and replayed, and picking a job
+  opens its steps and log underneath.
+- Runs, Fleet and Projects are split workspaces with the list on the left and
+  the open item on the right. A runner shows its slots, its own timeline, load
+  and location. A project shows its last 60 runs as a chart. Filters and the
+  open item are kept in the URL.
+- Colour now means status only: yellow running, green passed, red failed,
+  violet waiting for approval. Light and dark themes are new, and the interface
+  is set in self-hosted Archivo with JetBrains Mono for machine text. The logo,
+  routes and API are unchanged.
 
 ### Added
 
@@ -22,8 +29,8 @@ versions follow [SemVer](https://semver.org/) — minor bumps for features, patc
 
 ### Removed
 
-- The runner slot matrix, runner inspector panel and per-runner CPU sparkline;
-  the rack rows show the same jobs and load.
+- The runner slot matrix and per-runner CPU sparkline; the runner pane shows
+  the same jobs and load.
 
 ### Fixed
 

@@ -6,6 +6,7 @@ import "./index.css";
 import "./styles/fan.css";
 import "./styles/shell.css";
 import "./styles/pages.css";
+import "./styles/desk.css";
 import { AuthProvider } from "./lib/auth";
 import { Layout } from "./components/layout";
 import { Spinner } from "./components/ui";
@@ -21,13 +22,7 @@ const OverviewPage = lazy(() =>
 const ProjectsPage = lazy(() =>
 	import("./routes/projects").then((m) => ({ default: m.ProjectsPage })),
 );
-const ProjectDetailPage = lazy(() =>
-	import("./routes/projects").then((m) => ({ default: m.ProjectDetailPage })),
-);
 const RunsPage = lazy(() => import("./routes/runs").then((m) => ({ default: m.RunsPage })));
-const RunDetailPage = lazy(() =>
-	import("./routes/run-detail").then((m) => ({ default: m.RunDetailPage })),
-);
 const RunnersPage = lazy(() =>
 	import("./routes/runners").then((m) => ({ default: m.RunnersPage })),
 );
@@ -64,9 +59,9 @@ const router = createBrowserRouter([
 		children: [
 			{ index: true, element: load(<OverviewPage />) },
 			{ path: "projects", element: load(<ProjectsPage />) },
-			{ path: "projects/:slug", element: load(<ProjectDetailPage />) },
+			{ path: "projects/:slug", element: load(<ProjectsPage />) },
 			{ path: "runs", element: load(<RunsPage />) },
-			{ path: "runs/:id", element: load(<RunDetailPage />) },
+			{ path: "runs/:id", element: load(<RunsPage />) },
 			{ path: "runners", element: load(<RunnersPage />) },
 			{ path: "fleet", element: <Navigate to="/runners" replace /> },
 			{ path: "secrets", element: load(<SecretsPage />) },
