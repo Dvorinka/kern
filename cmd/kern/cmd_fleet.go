@@ -47,7 +47,7 @@ func (c *cli) resolveRunner(ctx context.Context, arg string) (runnerRow, error) 
 // combine; with none and no positionals it errors rather than acting on an
 // implicit fleet-wide set.
 func (c *cli) selectRunners(ctx context.Context, args []string) ([]runnerRow, map[string]string, error) {
-	opts, pos := parseFlagsEx(args, []string{"all", "outdated", "offline", "dry-run"}, "label")
+	opts, pos := parseFlagsEx(args, []string{"all", "outdated", "offline", "dry-run", "yes"}, "label")
 	var out struct {
 		Runners []runnerRow `json:"runners"`
 	}
@@ -130,6 +130,50 @@ func (c *cli) cmdRunners(ctx context.Context, args []string) error {
 	}
 	sub, rest := args[0], args[1:]
 	switch sub {
+	case "map":
+		var out map[string]any
+		if err := c.api().get(ctx, "/instance/map", nil, &out); err != nil {
+			return err
+		}
+		c.orJSON(out, func() {
+			rows := [][]string{}
+			if runners, ok := out["runners"].([]any); ok {
+				for _, raw := range runners {
+					if m, ok := raw.(map[string]any); ok {
+						rows = append(rows, []string{fmt.Sprint(m["name"]), fmt.Sprint(m["status"]), fmt.Sprint(m["city"]), fmt.Sprint(m["country"]), fmt.Sprint(m["lat"]), fmt.Sprint(m["lng"])})
+					}
+				}
+			}
+			table([]string{"RUNNER", "STATUS", "CITY", "COUNTRY", "LAT", "LNG"}, rows)
+		})
+	case "geo":
+		arg, err := strarg(rest, 0, "runner id|name")
+		if err != nil {
+			return err
+		}
+		r, err := c.resolveRunner(ctx, arg)
+		if err != nil {
+			return err
+		}
+		body, err := geoBody(rest[1:])
+		if err != nil {
+			return err
+		}
+		var out map[string]any
+		if err := c.api().patch(ctx, "/runners/"+r.ID+"/geo", body, &out); err != nil {
+			return err
+		}
+		c.orJSON(out, func() { fmt.Println(r.Name, "location updated") })
+	case "control-geo":
+		body, err := geoBody(rest)
+		if err != nil {
+			return err
+		}
+		var out map[string]any
+		if err := c.api().patch(ctx, "/instance/geo", body, &out); err != nil {
+			return err
+		}
+		c.orJSON(out, func() { fmt.Println("control-plane location updated") })
 	case "list":
 		var out struct {
 			Runners []runnerRow `json:"runners"`
@@ -179,11 +223,23 @@ func (c *cli) cmdRunners(ctx context.Context, args []string) error {
 		if err != nil {
 			return err
 		}
+		names := make([]string, 0, len(runners))
 		for _, r := range runners {
-			if opts["dry-run"] == "true" {
-				fmt.Println(r.Name, "would", sub)
-				continue
+			names = append(names, r.Name)
+		}
+		if sub != "undrain" {
+			preview := map[string]any{"action": "runner." + sub, "runners": names, "count": len(runners)}
+			proceed, gerr := c.destructiveGate(opts, sub+" "+strings.Join(names, ", "), preview)
+			if gerr != nil || !proceed {
+				return gerr
 			}
+		} else if opts["dry-run"] == "true" {
+			c.orJSON(map[string]any{"action": "runner.undrain", "runners": names, "dry_run": true}, func() {
+				fmt.Println("dry-run: would undrain", strings.Join(names, ", "))
+			})
+			return nil
+		}
+		for _, r := range runners {
 			var err error
 			if sub == "delete" {
 				err = c.api().del(ctx, "/runners/"+r.ID)
@@ -586,6 +642,11 @@ func (c *cli) cmdArtifacts(ctx context.Context, args []string) error {
 		if err != nil {
 			return err
 		}
+		opts, _ := parseFlagsEx(args[2:], []string{"yes", "dry-run"})
+		proceed, gerr := c.destructiveGate(opts, "delete artifact "+id, map[string]any{"action": "artifact.delete", "id": id})
+		if gerr != nil || !proceed {
+			return gerr
+		}
 		if err := c.api().del(ctx, "/artifacts/"+id); err != nil {
 			return err
 		}
@@ -662,6 +723,11 @@ func (c *cli) cmdCache(ctx context.Context, args []string) error {
 		id, err := strarg(args, 1, "cache id")
 		if err != nil {
 			return err
+		}
+		opts, _ := parseFlagsEx(args[2:], []string{"yes", "dry-run"})
+		proceed, gerr := c.destructiveGate(opts, "delete cache entry "+id, map[string]any{"action": "cache.delete", "id": id})
+		if gerr != nil || !proceed {
+			return gerr
 		}
 		if err := c.api().del(ctx, "/cache/"+id); err != nil {
 			return err
@@ -915,7 +981,7 @@ func (c *cli) cmdSecrets(ctx context.Context, args []string) error {
 	if err := c.requireAuth(); err != nil {
 		return err
 	}
-	opts, pos := parseFlags(args[1:], "project", "environment", "value")
+	opts, pos := parseFlagsEx(args[1:], []string{"yes", "dry-run"}, "project", "environment", "value")
 	project := first(opts["project"], c.project)
 	q := url.Values{}
 	if project != "" {
@@ -983,6 +1049,10 @@ func (c *cli) cmdSecrets(ctx context.Context, args []string) error {
 		if err != nil {
 			return err
 		}
+		proceed, gerr := c.destructiveGate(opts, "delete secret "+name, map[string]any{"action": "secret.delete", "name": name, "project": project, "environment": opts["environment"]})
+		if gerr != nil || !proceed {
+			return gerr
+		}
 		path := "/secrets/" + url.PathEscape(name)
 		if encoded := q.Encode(); encoded != "" {
 			path += "?" + encoded
@@ -1009,7 +1079,7 @@ func (c *cli) cmdVars(ctx context.Context, args []string) error {
 	if err := c.requireAuth(); err != nil {
 		return err
 	}
-	opts, pos := parseFlags(args[1:], "project", "value")
+	opts, pos := parseFlagsEx(args[1:], []string{"yes", "dry-run"}, "project", "value")
 	slug, err := c.projectSlug(opts)
 	if err != nil {
 		return err
@@ -1054,6 +1124,10 @@ func (c *cli) cmdVars(ctx context.Context, args []string) error {
 		name, err := strarg(pos, 0, "variable name")
 		if err != nil {
 			return err
+		}
+		proceed, gerr := c.destructiveGate(opts, "delete var "+name, map[string]any{"action": "var.delete", "name": name, "project": slug})
+		if gerr != nil || !proceed {
+			return gerr
 		}
 		path := "/vars/" + url.PathEscape(name) + "?" + q.Encode()
 		if err := c.api().del(ctx, path); err != nil {
@@ -1100,7 +1174,7 @@ func (c *cli) cmdEnvironments(ctx context.Context, args []string) error {
 	if err := c.requireAuth(); err != nil {
 		return err
 	}
-	opts, pos := parseFlags(args[1:], "project", "protected", "approvals", "reviewers", "wait", "branches")
+	opts, pos := parseFlagsEx(args[1:], []string{"yes", "dry-run"}, "project", "protected", "approvals", "reviewers", "wait", "branches")
 	slug, err := c.projectSlug(opts)
 	if err != nil {
 		return err
@@ -1222,6 +1296,10 @@ func (c *cli) cmdEnvironments(ctx context.Context, args []string) error {
 		if err != nil {
 			return err
 		}
+		proceed, gerr := c.destructiveGate(opts, "delete environment "+slug+"/"+name, map[string]any{"action": "environment.delete", "project": slug, "name": name})
+		if gerr != nil || !proceed {
+			return gerr
+		}
 		if err := c.api().del(ctx, base+"/"+url.PathEscape(name)); err != nil {
 			return err
 		}
@@ -1241,7 +1319,7 @@ func (c *cli) cmdDeployments(ctx context.Context, args []string) error {
 	if err := c.requireAuth(); err != nil {
 		return err
 	}
-	opts, pos := parseFlags(args[1:], "project", "env", "from", "to", "sha", "run", "health-url")
+	opts, pos := parseFlagsEx(args[1:], []string{"yes", "dry-run"}, "project", "env", "from", "to", "sha", "run", "health-url")
 	switch args[0] {
 	case "list", "history":
 		q := url.Values{}
@@ -1310,6 +1388,10 @@ func (c *cli) cmdDeployments(ctx context.Context, args []string) error {
 		if err != nil {
 			return err
 		}
+		proceed, gerr := c.destructiveGate(opts, args[0]+" deployment job "+id, map[string]any{"action": "deployment." + args[0], "job_id": id})
+		if gerr != nil || !proceed {
+			return gerr
+		}
 		var out map[string]any
 		if err := c.api().post(ctx, "/jobs/"+id+"/"+args[0], map[string]any{}, &out); err != nil {
 			return err
@@ -1321,6 +1403,10 @@ func (c *cli) cmdDeployments(ctx context.Context, args []string) error {
 		id, err := strarg(pos, 0, "deployment id")
 		if err != nil {
 			return err
+		}
+		proceed, gerr := c.destructiveGate(opts, "roll back deployment "+id, map[string]any{"action": "deployment.rollback", "deployment_id": id})
+		if gerr != nil || !proceed {
+			return gerr
 		}
 		body := map[string]any{}
 		if v := opts["health-url"]; v != "" {
@@ -1350,6 +1436,10 @@ func (c *cli) cmdDeployments(ctx context.Context, args []string) error {
 		if err != nil {
 			return err
 		}
+		proceed, gerr := c.destructiveGate(opts, "promote "+slug+" "+fromEnv+" -> "+toEnv, map[string]any{"action": "deployment.promote", "project": slug, "from_env": fromEnv, "to_env": toEnv})
+		if gerr != nil || !proceed {
+			return gerr
+		}
 		body := map[string]any{"from_env": fromEnv}
 		if v := opts["sha"]; v != "" {
 			body["sha"] = v
@@ -1378,6 +1468,36 @@ func (c *cli) cmdDeployments(ctx context.Context, args []string) error {
 		return fmt.Errorf("unknown deployments subcommand %q", args[0])
 	}
 	return nil
+}
+
+func geoBody(args []string) (map[string]any, error) {
+	opts, _ := parseFlagsEx(args, []string{"auto"}, "lat", "lng", "city", "country")
+	body := map[string]any{}
+	if opts["auto"] == "true" {
+		body["auto"] = true
+		return body, nil
+	}
+	if opts["lat"] == "" || opts["lng"] == "" {
+		if opts["auto"] != "true" {
+			return nil, fmt.Errorf("pass --auto or both --lat and --lng")
+		}
+	}
+	lat, err := strconv.ParseFloat(opts["lat"], 64)
+	if err != nil {
+		return nil, fmt.Errorf("--lat must be a number")
+	}
+	lng, err := strconv.ParseFloat(opts["lng"], 64)
+	if err != nil {
+		return nil, fmt.Errorf("--lng must be a number")
+	}
+	body["lat"], body["lng"] = lat, lng
+	if v := opts["city"]; v != "" {
+		body["city"] = v
+	}
+	if v := opts["country"]; v != "" {
+		body["country"] = v
+	}
+	return body, nil
 }
 
 func argAt(args []string, i int) string {

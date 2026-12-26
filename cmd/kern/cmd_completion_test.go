@@ -32,7 +32,8 @@ func TestSubCommandsCoverDispatchGroups(t *testing.T) {
 	// otherwise completion silently offers nothing for it.
 	for _, group := range []string{"runs", "projects", "token", "config", "secrets", "vars",
 		"artifacts", "cache", "environments", "deployments", "settings", "runners", "hooks",
-		"ssh", "testbox", "optimize"} {
+		"ssh", "testbox", "optimize", "mcp", "projects", "runs", "orgs", "members",
+		"sessions", "audit", "deliveries", "previews", "steps"} {
 		if _, ok := subCommands[group]; !ok {
 			t.Fatalf("subCommands missing group %q", group)
 		}

@@ -16,11 +16,13 @@ import (
 )
 
 const (
-	ctxUser      = "kern.user"
-	ctxAuthKind  = "kern.auth_kind"
-	ctxRunner    = "kern.runner"
-	ctxCacheJob  = "kern.cache_job"
-	ctxAPIScopes = "kern.api_scopes"
+	ctxUser        = "kern.user"
+	ctxAuthKind    = "kern.auth_kind"
+	ctxRunner      = "kern.runner"
+	ctxCacheJob    = "kern.cache_job"
+	ctxAPIScopes   = "kern.api_scopes"
+	ctxTokenName   = "kern.token_name"
+	ctxTokenPrefix = "kern.token_prefix"
 )
 
 func contextWithTimeout(c *gin.Context, d time.Duration) (context.Context, context.CancelFunc) {
@@ -41,6 +43,8 @@ func (s *Server) requireAuth() gin.HandlerFunc {
 			c.Set(ctxAuthKind, "api_token")
 			c.Set(ctxAPIScopes, grant.Scopes)
 			c.Set(ctxTokenID, grant.ID)
+			c.Set(ctxTokenName, grant.Name)
+			c.Set(ctxTokenPrefix, grant.Prefix)
 			c.Set(ctxTokenProjects, grant.Projects)
 			c.Set(ctxTokenLabels, grant.Labels)
 			c.Set(ctxTokenCap, grant.MaxConcurrent)
@@ -168,6 +172,49 @@ func (s *Server) securityHeaders() gin.HandlerFunc {
 		c.Header("Referrer-Policy", "no-referrer")
 		c.Header("Content-Security-Policy", csp)
 		c.Next()
+	}
+}
+
+// auditTokenWrites records every successful non-MCP write made with an API
+// token (CLI, scripts, direct HTTP) with the acting token identity. MCP tool
+// writes emit their own tool-specific rows via auditAsMeta.
+func (s *Server) auditTokenWrites() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		c.Next()
+		if c.Request.Method == http.MethodGet || c.Request.Method == http.MethodHead || c.Request.Method == http.MethodOptions {
+			return
+		}
+		if c.GetString(ctxAuthKind) != "api_token" || c.Writer.Status() >= 400 {
+			return
+		}
+		route := c.FullPath()
+		if strings.HasSuffix(route, "/mcp") {
+			return
+		}
+		user, ok := currentUser(c)
+		if !ok {
+			return
+		}
+		meta := map[string]any{"method": c.Request.Method, "route": route}
+		if id, ok := tokenID(c); ok {
+			meta["token_id"] = id.String()
+		}
+		if name := c.GetString(ctxTokenName); name != "" {
+			meta["token_name"] = name
+		}
+		if prefix := c.GetString(ctxTokenPrefix); prefix != "" {
+			meta["token_prefix"] = prefix
+		}
+		target := c.Param("project")
+		if target == "" {
+			target = c.Param("id")
+		}
+		if target == "" {
+			target = c.Param("name")
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		s.Store.AuditMeta(ctx, user.OrgID, &user.ID, "api.write", strings.TrimSpace(route+" "+target), meta)
 	}
 }
 

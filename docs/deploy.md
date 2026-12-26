@@ -151,7 +151,7 @@ memberships with a Switch action.
   returns `403` and `/api/v1/meta` reports `allow_org_create: false`.
 - Roles, RBAC, secrets, runners, audit, and all project resources remain scoped
   to the session's active org; the exhaustive two-org isolation suite covers
-  every registered REST route, all 30 MCP tools, and MCP resources.
+  every registered REST route, all 29 canonical MCP tools (plus legacy aliases), and MCP resources.
 
 ## 2. Bring the stack up
 

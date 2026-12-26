@@ -35,18 +35,36 @@ func actorFor(c *gin.Context, user store.User) string {
 	return user.Email
 }
 
-// auditAs records an action, tagging invite tokens with the GitHub account
-// and token that acted: the row's actor is the inviter who owns the token.
+// auditAs records an action with the acting credential's identity. API-token
+// writes always carry token_id, token_name and token_prefix so an operator can
+// attribute every agent write in the audit log; invite tokens additionally
+// carry the verified GitHub login (the row's actor remains the inviter).
 func (s *Server) auditAs(ctx context.Context, c *gin.Context, user store.User, action, target string) {
-	login := c.GetString(ctxTokenGitHub)
-	if login == "" {
+	s.auditAsMeta(ctx, c, user, action, target, nil)
+}
+
+func (s *Server) auditAsMeta(ctx context.Context, c *gin.Context, user store.User, action, target string, meta map[string]any) {
+	out := map[string]any{}
+	for k, v := range meta {
+		out[k] = v
+	}
+	if login := c.GetString(ctxTokenGitHub); login != "" {
+		out["github_login"] = login
+	}
+	if id, ok := tokenID(c); ok {
+		out["token_id"] = id.String()
+	}
+	if name := c.GetString(ctxTokenName); name != "" {
+		out["token_name"] = name
+	}
+	if prefix := c.GetString(ctxTokenPrefix); prefix != "" {
+		out["token_prefix"] = prefix
+	}
+	if len(out) == 0 {
 		s.Store.Audit(ctx, user.OrgID, &user.ID, action, target)
 		return
 	}
-	id, _ := tokenID(c)
-	s.Store.AuditMeta(ctx, user.OrgID, &user.ID, action, target, map[string]any{
-		"github_login": login, "token_id": id.String(),
-	})
+	s.Store.AuditMeta(ctx, user.OrgID, &user.ID, action, target, out)
 }
 
 // guestRuns hides email-shaped actors from invite tokens, as the public run

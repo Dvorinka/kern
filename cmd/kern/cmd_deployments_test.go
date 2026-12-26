@@ -52,10 +52,10 @@ func TestDeploymentsPromoteAndRollbackCLI(t *testing.T) {
 	c := &cli{server: srv.URL, token: "kern_test", project: "demo", json: true, cfg: loadConfig()}
 	ctx := context.Background()
 
-	if err := c.cmdDeployments(ctx, []string{"promote", "staging", "prod", "--sha", "abc123", "--health-url", "https://status.example/health"}); err != nil {
+	if err := c.cmdDeployments(ctx, []string{"promote", "staging", "prod", "--sha", "abc123", "--health-url", "https://status.example/health", "--yes"}); err != nil {
 		t.Fatalf("promote: %v", err)
 	}
-	if err := c.cmdDeployments(ctx, []string{"rollback", "dep-1", "--health-url", "https://status.example/health"}); err != nil {
+	if err := c.cmdDeployments(ctx, []string{"rollback", "dep-1", "--health-url", "https://status.example/health", "--yes"}); err != nil {
 		t.Fatalf("rollback: %v", err)
 	}
 	if err := c.cmdDeployments(ctx, []string{"list", "--project", "demo", "--env", "prod"}); err != nil {

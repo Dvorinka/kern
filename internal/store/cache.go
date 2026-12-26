@@ -239,6 +239,20 @@ func (s *Store) CacheEntries(ctx context.Context, orgID uuid.UUID, limit int) ([
 	return out, rows.Err()
 }
 
+// CacheEntryByID resolves one cache entry scoped to the caller's org.
+func (s *Store) CacheEntryByID(ctx context.Context, orgID, id uuid.UUID) (CacheEntry, error) {
+	e, err := scanCacheEntry(s.pool.QueryRow(ctx, `
+		SELECT c.id, c.project_id, c.key, c.version, c.scope, c.size_bytes, c.blob_ref,
+		       c.created_at, c.last_used_at, c.expires_at
+		FROM cache_entries c
+		JOIN projects p ON p.id = c.project_id
+		WHERE c.id = $1 AND p.org_id = $2`, id, orgID))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return CacheEntry{}, ErrNotFound
+	}
+	return e, err
+}
+
 // CacheEntryStats reports org-wide totals for the cache page — the entry
 // list is a bounded window, the KPIs must not be.
 func (s *Store) CacheEntryStats(ctx context.Context, orgID uuid.UUID) (count int, bytes int64, largest int64, projects int, err error) {

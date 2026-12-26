@@ -16,7 +16,9 @@ func TestCommandUsageCoversAllRoutedCommands(t *testing.T) {
 		"artifacts", "cache", "secrets", "vars", "environments",
 		"deployments", "settings", "exec", "ssh", "testbox",
 		"split", "optimize", "lint", "hooks", "completion",
-		"init", "top", "upgrade",
+		"init", "top", "upgrade", "mcp", "orgs", "members", "sessions",
+		"audit", "deliveries", "notifications", "usage", "github-app",
+		"previews", "steps", "metrics",
 	}
 	for _, cmd := range routed {
 		got := commandUsage(cmd)

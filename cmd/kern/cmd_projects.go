@@ -217,6 +217,96 @@ func (c *cli) cmdProjects(ctx context.Context, args []string) error {
 		if !out.Ready {
 			return fmt.Errorf("workflow is not release-ready")
 		}
+	case "disable":
+		opts, pos := parseFlagsEx(rest, []string{"yes", "dry-run", "enable"}, "project")
+		slug := first(opts["project"], c.project)
+		if slug == "" && len(pos) >= 1 {
+			slug = pos[0]
+			pos = pos[1:]
+		}
+		if slug == "" || len(pos) < 1 {
+			return fmt.Errorf("usage: kern projects disable <project> <workflow> [--enable] [--dry-run] [--yes]")
+		}
+		wfID, err := c.resolveWorkflow(ctx, slug, pos[0])
+		if err != nil {
+			return err
+		}
+		disabled := opts["enable"] != "true"
+		preview := map[string]any{"action": "workflow.disable", "project": slug, "workflow": pos[0], "workflow_id": wfID, "disabled": disabled}
+		if opts["dry-run"] == "true" {
+			c.orJSON(preview, func() {
+				fmt.Printf("dry-run: would set disabled=%v on %s/%s\n", disabled, slug, pos[0])
+			})
+			return nil
+		}
+		if opts["yes"] != "true" {
+			return fmt.Errorf("disabling or enabling a workflow changes dispatch behavior - preview with --dry-run, then re-run with --yes")
+		}
+		var out struct {
+			Workflow workflow `json:"workflow"`
+		}
+		if err := c.api().patch(ctx, "/projects/"+url.PathEscape(slug)+"/workflows/"+wfID, map[string]any{"disabled": disabled}, &out); err != nil {
+			return err
+		}
+		c.orJSON(out.Workflow, func() {
+			fmt.Printf("workflow %s disabled=%v\n", out.Workflow.Path, out.Workflow.Disabled)
+		})
+	case "source":
+		if len(rest) == 0 {
+			return fmt.Errorf("usage: kern projects source upload <project> <tar.gz> [--sha256 D] | resolve <project> --sha256 D")
+		}
+		op := rest[0]
+		switch op {
+		case "upload":
+			opts, pos := parseFlags(rest[1:], "sha256", "project")
+			slug := first(opts["project"], c.project)
+			if slug == "" && len(pos) > 0 {
+				slug = pos[0]
+				pos = pos[1:]
+			}
+			if slug == "" || len(pos) < 1 {
+				return fmt.Errorf("usage: kern projects source upload <project> <tar.gz> [--sha256 D]")
+			}
+			fh, err := os.Open(pos[0])
+			if err != nil {
+				return fmt.Errorf("open source bundle: %w", err)
+			}
+			defer fh.Close()
+			q := url.Values{}
+			if opts["sha256"] != "" {
+				q.Set("sha256", opts["sha256"])
+			}
+			path := "/projects/" + url.PathEscape(slug) + "/source"
+			if enc := q.Encode(); enc != "" {
+				path += "?" + enc
+			}
+			var out map[string]any
+			if err := c.api().putFile(ctx, path, fh, &out); err != nil {
+				return err
+			}
+			c.orJSON(out, func() {
+				fmt.Printf("uploaded source bundle %v (%v bytes)\n", out["bundle_ref"], out["size_bytes"])
+			})
+		case "resolve":
+			opts, pos := parseFlags(rest[1:], "sha256", "project")
+			slug := first(opts["project"], c.project)
+			if slug == "" && len(pos) > 0 {
+				slug = pos[0]
+			}
+			if slug == "" || opts["sha256"] == "" {
+				return fmt.Errorf("usage: kern projects source resolve <project> --sha256 D")
+			}
+			q := url.Values{"sha256": {opts["sha256"]}}
+			var out map[string]any
+			if err := c.api().get(ctx, "/projects/"+url.PathEscape(slug)+"/source/resolve", q, &out); err != nil {
+				return err
+			}
+			c.orJSON(out, func() {
+				fmt.Printf("resolved bundle %v (%v bytes, deduped=%v)\n", out["bundle_ref"], out["size_bytes"], out["deduped"])
+			})
+		default:
+			return fmt.Errorf("unknown projects source action %q - try upload or resolve", op)
+		}
 	default:
 		return fmt.Errorf("unknown projects subcommand %q", sub)
 	}
@@ -451,6 +541,12 @@ func (c *cli) cmdRuns(ctx context.Context, args []string) error {
 		if err != nil {
 			return err
 		}
+		opts, _ := parseFlagsEx(rest[1:], []string{"yes", "dry-run"})
+		preview := map[string]any{"action": "run." + sub, "run_id": id}
+		proceed, gerr := c.destructiveGate(opts, sub+" run "+id, preview)
+		if gerr != nil || !proceed {
+			return gerr
+		}
 		var out struct {
 			Run run `json:"run"`
 		}
@@ -484,6 +580,115 @@ func (c *cli) cmdRuns(ctx context.Context, args []string) error {
 			follow = ""
 		}
 		return c.runLogs(ctx, id, opts["job"], opts["step"], follow, opts["out"])
+	case "jobs":
+		if len(rest) == 0 {
+			return fmt.Errorf("usage: kern runs jobs <run-id...>")
+		}
+		ids := splitCSV(strings.Join(rest, ","))
+		q := url.Values{"ids": {strings.Join(ids, ",")}}
+		var out map[string]any
+		if err := c.api().get(ctx, "/runs/jobs", q, &out); err != nil {
+			return err
+		}
+		c.orJSON(out, func() {
+			rows := [][]string{}
+			if grouped, ok := out["jobs"].(map[string]any); ok {
+				for rid, raw := range grouped {
+					if list, ok := raw.([]any); ok {
+						for _, j := range list {
+							if m, ok := j.(map[string]any); ok {
+								rows = append(rows, []string{shortID(rid), fmt.Sprint(m["name"]), fmt.Sprint(m["status"]), fmt.Sprint(m["conclusion"])})
+							}
+						}
+					}
+				}
+			}
+			table([]string{"RUN", "JOB", "STATUS", "CONCLUSION"}, rows)
+		})
+	case "counts":
+		opts, _ := parseFlags(rest, "project", "days")
+		q := url.Values{}
+		if v := first(opts["project"], c.project); v != "" {
+			q.Set("project", v)
+		}
+		if opts["days"] != "" {
+			q.Set("days", opts["days"])
+		}
+		var out map[string]any
+		if err := c.api().get(ctx, "/runs/day-counts", q, &out); err != nil {
+			return err
+		}
+		c.orJSON(out, func() {
+			rows := [][]string{}
+			if days, ok := out["days"].([]any); ok {
+				for _, raw := range days {
+					if m, ok := raw.(map[string]any); ok {
+						rows = append(rows, []string{fmt.Sprint(m["day"]), fmt.Sprint(m["project"]), fmt.Sprint(m["total"]), fmt.Sprint(m["failed"])})
+					}
+				}
+			}
+			table([]string{"DAY", "PROJECT", "TOTAL", "FAILED"}, rows)
+		})
+	case "queued":
+		opts, _ := parseFlags(rest, "limit")
+		q := url.Values{}
+		if opts["limit"] != "" {
+			q.Set("limit", opts["limit"])
+		}
+		var out map[string]any
+		if err := c.api().get(ctx, "/jobs", q, &out); err != nil {
+			return err
+		}
+		c.orJSON(out, func() {
+			rows := [][]string{}
+			if jobs, ok := out["jobs"].([]any); ok {
+				for _, raw := range jobs {
+					if m, ok := raw.(map[string]any); ok {
+						rows = append(rows, []string{shortID(fmt.Sprint(m["id"])), fmt.Sprint(m["name"]), fmt.Sprint(m["status"]), fmt.Sprint(m["queue_reason"])})
+					}
+				}
+			}
+			table([]string{"ID", "JOB", "STATUS", "REASON"}, rows)
+		})
+	case "tests":
+		id, err := strarg(rest, 0, "run id")
+		if err != nil {
+			return err
+		}
+		var out map[string]any
+		if err := c.api().get(ctx, "/runs/"+url.PathEscape(id)+"/tests", nil, &out); err != nil {
+			return err
+		}
+		c.orJSON(out, func() {
+			rows := [][]string{}
+			if tests, ok := out["tests"].([]any); ok {
+				for _, raw := range tests {
+					if m, ok := raw.(map[string]any); ok {
+						rows = append(rows, []string{fmt.Sprint(m["name"]), fmt.Sprint(m["status"]), fmt.Sprint(m["job_key"]), fmt.Sprint(m["flaky"])})
+					}
+				}
+			}
+			table([]string{"TEST", "STATUS", "JOB", "FLAKY"}, rows)
+		})
+	case "clear-cancelled":
+		opts, _ := parseFlagsEx(rest, []string{"yes", "dry-run"}, "project")
+		slug := first(opts["project"], c.project)
+		preview := map[string]any{"action": "runs.clear_cancelled", "project": slug}
+		proceed, gerr := c.destructiveGate(opts, "clear cancelled runs", preview)
+		if gerr != nil || !proceed {
+			return gerr
+		}
+		q := url.Values{}
+		if slug != "" {
+			q.Set("project", slug)
+		}
+		var out struct {
+			Cleared int `json:"cleared"`
+		}
+		if err := c.api().do(ctx, "POST", "/runs/clear-cancelled", q, nil, &out); err != nil {
+			return err
+		}
+		c.orJSON(out, func() { fmt.Printf("%d cancelled run(s) cleared from default lists\n", out.Cleared) })
 	case "remediate":
 		opts, pos := parseFlagsEx(rest, []string{"dismiss"}, "step")
 		jobID, err := strarg(pos, 0, "job id")

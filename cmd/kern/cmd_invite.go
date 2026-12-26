@@ -88,9 +88,9 @@ func (c *cli) cmdInvite(ctx context.Context, args []string) error {
 			table([]string{"ID", "GITHUB", "PROFILE", "PR", "STATE", "CREATED", "EXPIRES"}, rows)
 		})
 	case "revoke":
-		opts, pos := parseFlags(args[1:], "project")
+		opts, pos := parseFlagsEx(args[1:], []string{"yes", "dry-run"}, "project")
 		if len(pos) == 0 {
-			return fmt.Errorf("usage: kern invite revoke <invite-id> --project S")
+			return fmt.Errorf("usage: kern invite revoke <invite-id> --project S [--yes]")
 		}
 		id := pos[0]
 		if err := c.requireAuth(); err != nil {
@@ -99,6 +99,10 @@ func (c *cli) cmdInvite(ctx context.Context, args []string) error {
 		project := first(opts["project"], c.project)
 		if project == "" {
 			return fmt.Errorf("--project is required")
+		}
+		proceed, gerr := c.destructiveGate(opts, "revoke invite "+id+" on "+project, map[string]any{"action": "invite.revoke", "id": id, "project": project})
+		if gerr != nil || !proceed {
+			return gerr
 		}
 		if err := c.api().del(ctx, "/projects/"+url.PathEscape(project)+"/invites/"+url.PathEscape(id)); err != nil {
 			return err

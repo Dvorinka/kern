@@ -7,6 +7,21 @@ versions follow [SemVer](https://semver.org/) — minor bumps for features, patc
 
 ### Added
 
+- Complete CLI and MCP operator/agent surface: generated API coverage map
+  (`docs/coverage.md`) enforced by `go test ./internal/agentdocs` in CI; 29
+  canonical task-shaped MCP tools with rich schemas/annotations/examples,
+  legacy `kern_*` aliases kept for one release; stdio transport via
+  `kern mcp serve` alongside streamable HTTP `/api/v1/mcp`; `kern mcp install
+  <claude|codex|cursor|opencode|vscode>` atomic config merge with diff preview;
+  preview-before-confirm for risky MCP writes and `--dry-run`/`--yes` for
+  destructive CLI commands; untrusted-data markers on logs; token-attributed
+  audit rows for every agent write; `/connect` console page for scoped tokens,
+  client snippets and last-connected timestamps; generated `docs/cli.md`,
+  `docs/mcp.md`, `docs/coverage.md` and `llms.txt`; CLI profile login via
+  stdin/env only (no token argument), new `orgs`, `members`, `sessions`,
+  `audit`, `deliveries`, `notifications`, `usage`, `github-app`, `previews`,
+  `steps`, `metrics`, `runs jobs/counts/queued/tests/clear-cancelled`,
+  `projects disable/source`, and `runners map/geo/control-geo` commands.
 - The console is self-contained by default: Archivo and JetBrains Mono are
   self-hosted woff2 subsets with no Google Fonts request, GeoIP and reverse
   geocoding are opt-in (`KERN_GEOIP_URL`, `KERN_GEOIP_MMDB`,

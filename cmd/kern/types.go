@@ -42,9 +42,10 @@ type project struct {
 }
 
 type workflow struct {
-	ID   string `json:"id"`
-	Path string `json:"path"`
-	Name string `json:"name"`
+	ID       string `json:"id"`
+	Path     string `json:"path"`
+	Name     string `json:"name"`
+	Disabled bool   `json:"disabled"`
 }
 
 type run struct {
