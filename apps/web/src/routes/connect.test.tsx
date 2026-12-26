@@ -1,7 +1,7 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { WRITE_ONLY_TITLE } from "../lib/access";
 import { AuthProvider } from "../lib/auth";
 import { ConnectPage, mcpSnippet } from "./connect";
@@ -120,15 +120,6 @@ function renderConnect() {
 }
 
 describe("ConnectPage", () => {
-	beforeEach(() => {
-		// jsdom does not implement HTMLDialogElement.showModal/close.
-		HTMLDialogElement.prototype.showModal = vi.fn(function (this: HTMLDialogElement) {
-			this.setAttribute("open", "");
-		});
-		HTMLDialogElement.prototype.close = vi.fn(function (this: HTMLDialogElement) {
-			this.removeAttribute("open");
-		});
-	});
 	afterEach(() => vi.unstubAllGlobals());
 
 	it("renders client config snippets for every client and switches to codex TOML", async () => {
