@@ -427,7 +427,7 @@ func (s *Server) mcpCall(c *gin.Context, req rpcRequest) *rpcResponse {
 			if conclusion == "skipped" || conclusion == "cancelled" {
 				text := "KERN: step " + conclusion + "\n"
 				out = map[string]any{"step": n, "offset": 0, "bytes": len(text),
-					"total_size": len(text), "next_offset": 0, "log": text}
+					"total_size": len(text), "next_offset": len(text), "log": text}
 			} else {
 				err = fmt.Errorf("step has no log")
 			}

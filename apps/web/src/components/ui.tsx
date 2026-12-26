@@ -64,9 +64,19 @@ export function Spinner() {
 }
 
 // One label and value inside <dl className="defs">.
-export function KV({ k, v, mono }: { k: string; v: ReactNode; mono?: boolean }) {
+export function KV({
+	k,
+	v,
+	mono,
+	className,
+}: {
+	k: string;
+	v: ReactNode;
+	mono?: boolean;
+	className?: string;
+}) {
 	return (
-		<div>
+		<div className={className}>
 			<dt>{k}</dt>
 			<dd>{mono ? <code>{v}</code> : v}</dd>
 		</div>

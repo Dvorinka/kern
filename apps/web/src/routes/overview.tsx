@@ -330,11 +330,7 @@ export function OverviewPage() {
 					/>
 				)}
 			</section>
-			<Link
-				className="hub"
-				to="/runs?tab=running"
-				aria-label={`${plural(running, "job")} running, ${queued.length} waiting. Open active runs`}
-			>
+			<Link className="hub" to="/runs?tab=running">
 				<b>{running}</b>
 				<span>running</span>
 				{queued.length > 0 && (
@@ -342,6 +338,12 @@ export function OverviewPage() {
 						{queued.length} waiting
 					</small>
 				)}
+			</Link>
+			<Link className="hub-mobile" to="/runs?tab=running">
+				<b>{running}</b>
+				<span>running</span>
+				<small>{queued.length} waiting</small>
+				<em>Open active runs</em>
 			</Link>
 			<section className="mach" aria-label="Machines">
 				{machines.map((m) => (

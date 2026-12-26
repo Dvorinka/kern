@@ -115,6 +115,21 @@ describe("Layout shell", () => {
 		expect(wordmark!.getAttribute("style")).toBeNull();
 	});
 
+	it("keeps dock landmarks and visible run label aligned with accessible names", () => {
+		mockUseAuth.mockReturnValue({
+			user: { email: "admin@kern.local", role: "admin" },
+			prefs: {},
+			loading: false,
+			logout: vi.fn(),
+		});
+		render(<Layout />, { wrapper });
+		const dock = document.querySelector(".dock");
+		expect(dock?.tagName).toBe("FOOTER");
+		expect(dock).toHaveAccessibleName("Console navigation");
+		const run = screen.getByRole("button", { name: "Run workflow" });
+		expect(run).not.toHaveAttribute("aria-label");
+	});
+
 	it("opens every page from the dock menu, so a phone reaches them all", () => {
 		mockUseAuth.mockReturnValue({
 			user: { email: "admin@kern.local", role: "admin" },

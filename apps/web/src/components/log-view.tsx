@@ -498,12 +498,16 @@ export function LogView({
 		const d = res.data;
 		const chunk = d.text ?? "";
 		const newNext = d.next_offset ?? trunc.next + new TextEncoder().encode(chunk).length;
+		if (newNext <= trunc.next) {
+			// No server-side progress: stop paging instead of repeating the
+			// same bytes and leaving a false truncation banner behind.
+			setTrunc(null);
+			return;
+		}
 		setText((t) => t + chunk);
 		appendText(chunk);
-		if (newNext > trunc.next) {
-			if ((d.size ?? 0) <= newNext) flushPending();
-			setTrunc((d.size ?? 0) > newNext ? { next: newNext, size: d.size ?? trunc.size } : null);
-		}
+		if ((d.size ?? 0) <= newNext) flushPending();
+		setTrunc((d.size ?? 0) > newNext ? { next: newNext, size: d.size ?? trunc.size } : null);
 	};
 
 	return (

@@ -1,9 +1,9 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState, type FormEvent } from "react";
-import { Check, Copy, KeyRound, RefreshCw, ShieldCheck, Trash2 } from "lucide-react";
+import { KeyRound, RefreshCw, ShieldCheck } from "lucide-react";
 import { Link } from "react-router-dom";
 import { Button, EmptyState, Input, KV, Spinner } from "../components/ui";
-import { CopyButton, CopyLine } from "../components/fan/dialog";
+import { ConfirmButton, CopyButton, CopyLine } from "../components/fan/dialog";
 import { useAuth } from "../lib/auth";
 import { WRITE_ONLY_TITLE } from "../lib/access";
 import { client, unwrap } from "../lib/client";
@@ -109,7 +109,7 @@ export function ConnectPage() {
 	const [creating, setCreating] = useState(false);
 	const [clientId, setClientId] = useState<ClientId>("claude");
 	const [minted, setMinted] = useState<{ id: string; token: string; name: string } | null>(null);
-	const [copied, setCopied] = useState(false);
+	const [notice, setNotice] = useState("");
 
 	const tokens = useQuery({
 		queryKey: ["tokens"],
@@ -132,18 +132,20 @@ export function ConnectPage() {
 				token: res.token,
 				name: String(record?.name ?? "agent"),
 			});
+			setNotice("");
 			setCreating(false);
 			void qc.invalidateQueries({ queryKey: ["tokens"] });
 		},
 	});
 
 	const revoke = useMutation({
-		mutationFn: async (id: string) => {
-			unwrap(await client.DELETE("/auth/tokens/{id}", { params: { path: { id } } }));
-			return id;
+		mutationFn: async (target: { id: string; name: string }) => {
+			unwrap(await client.DELETE("/auth/tokens/{id}", { params: { path: { id: target.id } } }));
+			return target;
 		},
-		onSuccess: (id) => {
-			setMinted((current) => (current?.id === id ? null : current));
+		onSuccess: (target) => {
+			setMinted((current) => (current?.id === target.id ? null : current));
+			setNotice(`Token ${target.name} revoked.`);
 			void qc.invalidateQueries({ queryKey: ["tokens"] });
 		},
 	});
@@ -170,15 +172,6 @@ export function ConnectPage() {
 	const rows: TokenRow[] = (tokens.data?.tokens ?? []) as TokenRow[];
 	const active = CLIENTS.find((c) => c.id === clientId) ?? CLIENTS[0]!;
 	const snippet = mcpSnippet(active.id, minted?.token ?? "");
-	const copySnippet = async () => {
-		try {
-			await navigator.clipboard.writeText(snippet);
-			setCopied(true);
-			setTimeout(() => setCopied(false), 1600);
-		} catch {
-			setCopied(false);
-		}
-	};
 
 	return (
 		<div className="pg">
@@ -197,7 +190,7 @@ export function ConnectPage() {
 				</div>
 			</header>
 
-			<div className="mb-4 grid gap-4 md:grid-cols-2">
+			<div className="mb-4 grid items-start gap-4 md:grid-cols-2">
 				<section className="panel pad" aria-label="Agent connection">
 					<header className="sec-head">
 						<h2 className="sec">Agent connection</h2>
@@ -207,9 +200,14 @@ export function ConnectPage() {
 						that runs <code>kern mcp serve</code>.
 					</p>
 					<dl className="defs">
-						<KV k="Manual HTTP endpoint" v={`${originBase()}/api/v1/mcp`} mono />
-						<KV k="CLI stdio bridge" v="kern mcp serve (active profile or KERN_TOKEN)" mono />
-						<KV k="CLI stdio installer" v={`kern mcp install ${active.id}`} mono />
+						<KV className="wide" k="Manual HTTP endpoint" v={`${originBase()}/api/v1/mcp`} mono />
+						<KV
+							className="wide"
+							k="CLI stdio bridge"
+							v="kern mcp serve (active profile or KERN_TOKEN)"
+							mono
+						/>
+						<KV className="wide" k="CLI stdio installer" v={`kern mcp install ${active.id}`} mono />
 					</dl>
 					<p className="muted-note pt-3">
 						Manual HTTP snippets below carry the bearer token in the client config file. CLI stdio
@@ -254,8 +252,8 @@ export function ConnectPage() {
 								<Input name="name" placeholder="agent session" required autoFocus />
 							</label>
 							<label className="field">
-								Days
-								<Input name="days" type="number" min={0} placeholder="30" />
+								Days until it ends
+								<Input name="days" type="number" min={0} placeholder="Never" />
 							</label>
 							<label className="field">
 								Only these projects
@@ -314,10 +312,6 @@ export function ConnectPage() {
 							{c.label}
 						</button>
 					))}
-					<Button variant="ghost" onClick={() => void copySnippet()}>
-						{copied ? <Check size={13} /> : <Copy size={13} />}
-						{copied ? "Copied" : active.id === "codex" ? "Copy TOML" : "Copy JSON"}
-					</Button>
 				</div>
 				{active.id === "codex" ? (
 					<p className="muted-note">
@@ -346,6 +340,9 @@ export function ConnectPage() {
 					</Button>
 				</header>
 				<p className="muted-note">Last connected updates when an agent initializes MCP.</p>
+				<p className={notice ? "muted-note" : "sr-only"} role="status" aria-live="polite">
+					{notice}
+				</p>
 				{tokens.isLoading ? (
 					<Spinner />
 				) : tokens.isError ? (
@@ -390,6 +387,7 @@ export function ConnectPage() {
 									{t.projects?.length ? ` - ${t.projects.join(", ")}` : ""}
 									{t.labels?.length ? ` - ${t.labels.join(", ")}` : ""}
 									{t.max_concurrent_jobs ? ` - cap ${t.max_concurrent_jobs}` : ""}
+									{t.expires_at ? ` - ends ${relTime(t.expires_at)}` : " - never expires"}
 								</span>
 								<span className="ml-auto text-right text-xs text-[var(--mute)]">
 									{t.last_used_at ? (
@@ -401,16 +399,18 @@ export function ConnectPage() {
 										"never connected"
 									)}
 								</span>
-								<Button
-									size="sm"
-									variant="ghost"
+								<ConfirmButton
+									className="btn sm"
+									ask={`Revoke ${t.name}?`}
+									hint="Everything that uses it stops working at once."
+									action="Revoke token"
 									aria-label={`Revoke token ${t.name}`}
 									disabled={revoke.isPending || !canWrite}
-									title={!canWrite ? WRITE_ONLY_TITLE : `Revoke token ${t.name}`}
-									onClick={() => revoke.mutate(t.id)}
+									title={canWrite ? undefined : WRITE_ONLY_TITLE}
+									onConfirm={() => revoke.mutate({ id: t.id, name: t.name })}
 								>
-									<Trash2 size={13} />
-								</Button>
+									Revoke
+								</ConfirmButton>
 							</div>
 						))}
 					</div>

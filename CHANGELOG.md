@@ -104,6 +104,15 @@ versions follow [SemVer](https://semver.org/) — minor bumps for features, patc
 
 ### Fixed
 
+- Final visual QA pass on the Fan console: canceled and skipped synthetic step
+  logs return a complete `next_offset` and load-more stops on non-progress
+  instead of duplicating lines or showing false truncation; Connect technical
+  definition rows span the card and minted tokens wrap readably, token creation
+  matches Settings lifetime/expiry semantics, revoke uses confirmation plus an
+  announced status, duplicate Copy controls are removed, and the closed Create
+  card keeps content height; Dock and hub landmarks/accessible names, mobile
+  Settings label wrapping, and the 390px Overview summary bar with
+  running/waiting counts and active-runs link are fixed.
 - Console polish across every route: raised failed-pill and log line-number
   contrast to WCAG AA, stopped long queue-reason notes overflowing the 390px
   overview, kept map labels inside the canvas on small screens, showed queue

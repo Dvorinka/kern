@@ -527,11 +527,11 @@ func (s *Server) stepLogs(c *gin.Context) {
 		if step.Conclusion == "skipped" || step.Conclusion == "cancelled" {
 			text = "KERN: step " + step.Conclusion
 			if job, jerr := s.Store.Job(c.Request.Context(), jobID); jerr == nil && job.Error != "" {
-				text += " — " + job.Error
+				text += " - " + job.Error
 			}
 			text += "\n"
 		}
-		c.JSON(http.StatusOK, gin.H{"text": text, "next_offset": 0, "size": int64(len(text)),
+		c.JSON(http.StatusOK, gin.H{"text": text, "next_offset": int64(len(text)), "size": int64(len(text)),
 			"status": step.Status, "conclusion": step.Conclusion})
 		return
 	}

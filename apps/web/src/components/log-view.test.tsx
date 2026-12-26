@@ -229,6 +229,49 @@ describe("LogView", () => {
 		expect(screen.queryByText("bet")).not.toBeInTheDocument();
 	});
 
+	it("does not show false truncation or duplicate text for canceled/skipped synthetic logs", async () => {
+		const text = "KERN: step cancelled\n";
+		vi.stubGlobal(
+			"fetch",
+			vi.fn(
+				async () =>
+					new Response(JSON.stringify({ text, size: text.length, next_offset: text.length }), {
+						status: 200,
+						headers: { "Content-Type": "application/json" },
+					}),
+			),
+		);
+		render(<LogView stepId="step-canceled" active={false} header="canceled" />);
+		expect(await screen.findByText(/KERN: step cancelled/)).toBeInTheDocument();
+		expect(screen.queryByText(/log truncated/)).not.toBeInTheDocument();
+		expect(screen.queryByRole("button", { name: "load more" })).not.toBeInTheDocument();
+	});
+
+	it("stops paging instead of duplicating when load more makes no progress", async () => {
+		let calls = 0;
+		vi.stubGlobal(
+			"fetch",
+			vi.fn(async () => {
+				calls++;
+				return new Response(
+					JSON.stringify(
+						calls === 1
+							? { text: "KERN: step cancelled\n", size: 100, next_offset: 21 }
+							: { text: "KERN: step cancelled\n", size: 100, next_offset: 21 },
+					),
+					{ status: 200, headers: { "Content-Type": "application/json" } },
+				);
+			}),
+		);
+		render(<LogView stepId="step-canceled-paged" active={false} header="canceled" />);
+		expect(await screen.findByText(/KERN: step cancelled/)).toBeInTheDocument();
+		const more = await screen.findByRole("button", { name: "load more" });
+		fireEvent.click(more);
+		await waitFor(() => expect(screen.queryByText(/log truncated/)).not.toBeInTheDocument());
+		expect(screen.getAllByText(/KERN: step cancelled/)).toHaveLength(1);
+		expect(screen.getByText(/^1 lines/)).toBeInTheDocument();
+	});
+
 	it("copy button announces via aria-live region", async () => {
 		vi.stubGlobal(
 			"fetch",

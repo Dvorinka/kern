@@ -96,7 +96,7 @@ test("overview and runs filters preserve project and day query parameters", asyn
 	await login(page);
 	await page.goto("/");
 	await expect(page.getByRole("heading", { level: 1 })).toBeVisible();
-	await expect(page.getByRole("button", { name: "Run a workflow", exact: true })).toBeVisible();
+	await expect(page.getByRole("button", { name: "Run workflow", exact: true })).toBeVisible();
 
 	await page.goto(`/runs?project=${encodeURIComponent(seeded.slug)}`);
 	await expect(page.getByRole("heading", { name: "Runs", exact: true })).toBeVisible();
@@ -399,6 +399,57 @@ test("responsive layout has zero horizontal overflow at desktop and mobile in bo
 			}
 		}
 	}
+});
+
+test("accessible dock and hub labels, mobile overview summary and settings wrapping", async ({
+	page,
+}) => {
+	await login(page);
+	await page.goto("/");
+	await expect(page.getByRole("heading", { level: 1 })).toBeVisible();
+	const dock = page.locator(".dock");
+	expect(await dock.evaluate((el) => el.tagName)).toBe("FOOTER");
+	const run = page.getByRole("button", { name: "Run workflow", exact: true });
+	await expect(run).toBeVisible();
+	expect(await run.getAttribute("aria-label")).toBeNull();
+	const hub = page.locator(".hub");
+	await expect(hub).toBeVisible();
+	expect(await hub.getAttribute("aria-label")).toBeNull();
+	await expect(hub).toHaveAccessibleName(/\d+\s*running/);
+
+	await page.setViewportSize({ width: 390, height: 844 });
+	await page.goto("/");
+	await expect(page.locator(".hub")).toBeHidden();
+	const mobileHub = page.locator(".hub-mobile");
+	await expect(mobileHub).toBeVisible();
+	await expect(mobileHub).toHaveAttribute("href", "/runs?tab=running");
+	await expect(mobileHub).toContainText(/\d+\s*running/);
+	await expect(mobileHub).toContainText(/\d+\s*waiting/);
+	await expect(mobileHub).toContainText("Open active runs");
+	await expect(mobileHub).toHaveAccessibleName(/\d+\s*running.*\d+\s*waiting.*Open active runs/);
+
+	for (const theme of ["paper", "ink"] as const) {
+		const pref = await page.request.put("/api/v1/auth/me/prefs", { data: { prefs: { theme } } });
+		expect(pref.ok()).toBeTruthy();
+		await page.goto("/settings");
+		await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
+		await expect(page.locator(".settings-pg .leaf-row b").first()).toBeVisible();
+		const labels = await page.locator(".settings-pg .leaf-row b").evaluateAll((els) =>
+			els.map((el) => ({
+				whiteSpace: getComputedStyle(el).whiteSpace,
+				scrollWidth: el.scrollWidth,
+				clientWidth: el.clientWidth,
+			})),
+		);
+		expect(labels.length).toBeGreaterThan(5);
+		for (const label of labels) {
+			expect(label.whiteSpace, `${theme} settings label should wrap`).not.toBe("nowrap");
+			expect(label.scrollWidth, `${theme} settings label clipped`).toBeLessThanOrEqual(
+				label.clientWidth + 1,
+			);
+		}
+	}
+	await page.setViewportSize({ width: 1280, height: 720 });
 });
 
 test("command palette handles keyboard open, arrows, focus trap, and escape", async ({ page }) => {

@@ -297,7 +297,7 @@ export function Layout() {
 			<main className="fan-main" id="fan-main">
 				<Outlet context={shell} />
 			</main>
-			<div className="dock">
+			<footer className="dock" aria-label="Console navigation">
 				<Link to="/" className="dock-brand" aria-label="KERN overview">
 					<Mark size={30} />
 					<b>KERN</b>
@@ -325,12 +325,7 @@ export function Layout() {
 					<Search size={20} strokeWidth={2.4} aria-hidden="true" />
 				</button>
 				<NotificationsBell />
-				<button
-					type="button"
-					className="dock-run"
-					onClick={() => setDialog({ kind: "run" })}
-					aria-label="Run a workflow"
-				>
+				<button type="button" className="dock-run" onClick={() => setDialog({ kind: "run" })}>
 					Run workflow
 				</button>
 				<details className="account" ref={accountRef}>
@@ -382,7 +377,7 @@ export function Layout() {
 						<SourceLink version={update?.current} />
 					</div>
 				</details>
-			</div>
+			</footer>
 			{dialog?.kind === "menu" && (
 				<Dialog title="Pages" onClose={() => setDialog(null)} sheet>
 					<nav className="sheet-pages" aria-label="All pages">

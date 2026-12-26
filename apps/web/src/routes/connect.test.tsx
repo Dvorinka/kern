@@ -1,7 +1,7 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { WRITE_ONLY_TITLE } from "../lib/access";
 import { AuthProvider } from "../lib/auth";
 import { ConnectPage, mcpSnippet } from "./connect";
@@ -12,6 +12,7 @@ type MockToken = {
 	prefix: string;
 	scopes: string[];
 	last_used_at?: string | null;
+	expires_at?: string | null;
 };
 
 type MockOptions = {
@@ -32,6 +33,7 @@ function mockApi(
 			prefix: "kern_agent",
 			scopes: ["read"],
 			last_used_at: "2026-12-26T00:00:00Z",
+			expires_at: new Date(Date.now() + 5 * 86_400_000).toISOString(),
 		},
 		{
 			id: "t-2",
@@ -39,6 +41,7 @@ function mockApi(
 			prefix: "kern_idle",
 			scopes: ["read", "write"],
 			last_used_at: null,
+			expires_at: null,
 		},
 	];
 	let failuresLeft = opts.failTokenFetches ?? 0;
@@ -75,13 +78,14 @@ function mockApi(
 					payload = { tokens: tokenList };
 				}
 			} else if (path === "/api/v1/auth/tokens" && input.method === "POST") {
-				const b = body as { name?: string; scopes?: string[] } | null;
+				const b = body as { name?: string; scopes?: string[]; days?: number } | null;
 				const record = {
 					id: "t-3",
 					name: b?.name ?? "agent session",
 					prefix: "kern_new",
 					scopes: b?.scopes ?? ["read"],
 					last_used_at: null,
+					expires_at: b?.days ? new Date(Date.now() + b.days * 86_400_000).toISOString() : null,
 				};
 				tokenList = [record, ...tokenList];
 				payload = {
@@ -116,6 +120,15 @@ function renderConnect() {
 }
 
 describe("ConnectPage", () => {
+	beforeEach(() => {
+		// jsdom does not implement HTMLDialogElement.showModal/close.
+		HTMLDialogElement.prototype.showModal = vi.fn(function (this: HTMLDialogElement) {
+			this.setAttribute("open", "");
+		});
+		HTMLDialogElement.prototype.close = vi.fn(function (this: HTMLDialogElement) {
+			this.removeAttribute("open");
+		});
+	});
 	afterEach(() => vi.unstubAllGlobals());
 
 	it("renders client config snippets for every client and switches to codex TOML", async () => {
@@ -128,14 +141,14 @@ describe("ConnectPage", () => {
 			"true",
 		);
 		expect(document.body.textContent).toContain("Manual HTTP JSON");
-		expect(screen.getAllByRole("button", { name: /Copy JSON/ }).length).toBeGreaterThan(0);
+		expect(screen.getAllByRole("button", { name: /Copy JSON/ })).toHaveLength(1);
 		fireEvent.click(screen.getByRole("button", { name: "Codex" }));
 		expect(screen.getByRole("button", { name: "Codex" })).toHaveAttribute("aria-pressed", "true");
 		expect(document.body.textContent).toContain("mcp_servers.kern");
 		expect(document.body.textContent).toContain("kern mcp install codex");
 		expect(document.body.textContent).toContain("CLI stdio TOML");
 		expect(document.body.textContent).toContain("KERN_TOKEN");
-		expect(screen.getAllByRole("button", { name: /Copy TOML/ }).length).toBeGreaterThan(0);
+		expect(screen.getAllByRole("button", { name: /Copy TOML/ })).toHaveLength(1);
 		expect(screen.queryByRole("button", { name: /Copy JSON/ })).not.toBeInTheDocument();
 	});
 
@@ -150,12 +163,14 @@ describe("ConnectPage", () => {
 		expect(mcpSnippet("codex", "")).not.toContain("<kern_api_token>");
 	});
 
-	it("shows last-connected timestamps and never-connected tokens", async () => {
+	it("shows last-connected timestamps, expiry and never-expiring tokens", async () => {
 		mockApi("owner");
 		renderConnect();
 		await screen.findByText("agent read-only");
 		expect(screen.getAllByText("never connected").length).toBeGreaterThanOrEqual(1);
 		expect(screen.getAllByText(/last connected/i).length).toBeGreaterThan(1);
+		expect(document.body.textContent).toMatch(/ends .*from now/);
+		expect(document.body.textContent).toContain("never expires");
 	});
 
 	it("disables token creation for a read-only API token grant", async () => {
@@ -193,6 +208,7 @@ describe("ConnectPage", () => {
 		renderConnect();
 		await screen.findByText("agent read-only");
 		fireEvent.click(screen.getByRole("button", { name: /New token/ }));
+		expect(screen.getByLabelText("Days until it ends")).toHaveAttribute("placeholder", "Never");
 		fireEvent.change(screen.getByPlaceholderText("agent session"), {
 			target: { value: "agent session" },
 		});
@@ -200,7 +216,7 @@ describe("ConnectPage", () => {
 		await waitFor(() => {
 			const post = calls.find((c) => c.method === "POST" && c.path === "/api/v1/auth/tokens");
 			expect(post).toBeTruthy();
-			expect(post!.body).toMatchObject({ name: "agent session", scopes: ["read"] });
+			expect(post!.body).toMatchObject({ name: "agent session", scopes: ["read"], days: 0 });
 		});
 		expect(await screen.findByText("kern_new_secret_token")).toBeInTheDocument();
 		expect(document.body.textContent).toContain("Bearer kern_new_secret_token");
@@ -215,14 +231,28 @@ describe("ConnectPage", () => {
 		);
 		expect(document.body.textContent).not.toContain("The snippets below now include this token");
 		fireEvent.click(screen.getByRole("button", { name: "Claude Code" }));
-		// The newly minted token row can be revoked without reloading; revoking
-		// clears the one-time secret from the snippet back to the placeholder.
+		// The newly minted token row can be revoked without reloading, but only
+		// after an explicit confirmation; cancellation must leave it intact.
 		const revokeButton = await screen.findByRole("button", { name: "Revoke token agent session" });
 		expect(revokeButton).not.toBeDisabled();
 		fireEvent.click(revokeButton);
+		const dialog = await screen.findByRole("dialog", { name: "Revoke agent session?" });
+		expect(calls.some((c) => c.method === "DELETE" && c.path === "/api/v1/auth/tokens/t-3")).toBe(
+			false,
+		);
+		fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+		await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+		expect(calls.some((c) => c.method === "DELETE" && c.path === "/api/v1/auth/tokens/t-3")).toBe(
+			false,
+		);
+		fireEvent.click(revokeButton);
+		const confirm = await screen.findByRole("dialog", { name: "Revoke agent session?" });
+		fireEvent.click(within(confirm).getByRole("button", { name: "Revoke token" }));
 		await waitFor(() =>
 			expect(document.body.textContent).not.toContain("Bearer kern_new_secret_token"),
 		);
+		expect(await screen.findByText("Token agent session revoked.")).toBeInTheDocument();
+		await waitFor(() => expect(screen.queryByText("agent session")).not.toBeInTheDocument());
 		expect(document.body.textContent).toContain("Bearer <kern_api_token>");
 		expect(calls.some((c) => c.method === "DELETE" && c.path === "/api/v1/auth/tokens/t-3")).toBe(
 			true,

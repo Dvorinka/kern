@@ -1318,6 +1318,13 @@ code.door-code {
 	.rows > li > * {
 		grid-column: 2;
 	}
+	.leaf-row b {
+		white-space: normal;
+		overflow: visible;
+		text-overflow: clip;
+		overflow-wrap: break-word;
+		line-height: 1.35;
+	}
 	.rows > li > :first-child {
 		grid-column: 1;
 	}

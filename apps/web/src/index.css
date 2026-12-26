@@ -599,8 +599,10 @@ input[type="radio"] {
 .copyline code {
 	flex: 1;
 	min-width: 0;
-	overflow-x: auto;
-	white-space: nowrap;
+	white-space: normal;
+	overflow-wrap: anywhere;
+	word-break: break-all;
+	line-height: 1.45;
 	font-size: 14px;
 }
 .copyline .btn {

@@ -183,6 +183,9 @@
 .hub:has(small) b {
 	font-size: 48px;
 }
+.hub-mobile {
+	display: none;
+}
 .m {
 	position: relative;
 	min-height: 70px;
@@ -497,6 +500,35 @@
 	}
 	.hub {
 		display: none;
+	}
+	.hub-mobile {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: baseline;
+		gap: 4px 8px;
+		margin: 14px 0 2px;
+		padding: 12px 18px;
+		border-radius: 24px;
+		background: var(--ink);
+		color: var(--ground);
+		line-height: 1.2;
+		text-decoration: none;
+	}
+	.hub-mobile b {
+		font-size: 20px;
+		font-weight: 700;
+		letter-spacing: -0.02em;
+	}
+	.hub-mobile small {
+		font-size: 13px;
+		opacity: 0.72;
+	}
+	.hub-mobile em {
+		margin-left: auto;
+		font-style: normal;
+		font-size: 13px;
+		font-weight: 600;
+		opacity: 0.85;
 	}
 	.s-node {
 		left: 8px;
