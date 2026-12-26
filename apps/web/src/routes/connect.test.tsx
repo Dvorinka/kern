@@ -204,6 +204,17 @@ describe("ConnectPage", () => {
 		});
 		expect(await screen.findByText("kern_new_secret_token")).toBeInTheDocument();
 		expect(document.body.textContent).toContain("Bearer kern_new_secret_token");
+		expect(document.body.textContent).toContain(
+			"Manual HTTP snippets below now include this token",
+		);
+		expect(document.body.textContent).not.toContain("The snippets below now include this token");
+		// Codex intentionally never embeds the bearer token in its TOML snippet.
+		fireEvent.click(screen.getByRole("button", { name: "Codex" }));
+		expect(document.querySelector("pre")?.textContent).not.toContain(
+			"Bearer kern_new_secret_token",
+		);
+		expect(document.body.textContent).not.toContain("The snippets below now include this token");
+		fireEvent.click(screen.getByRole("button", { name: "Claude Code" }));
 		// The newly minted token row can be revoked without reloading; revoking
 		// clears the one-time secret from the snippet back to the placeholder.
 		const revokeButton = await screen.findByRole("button", { name: "Revoke token agent session" });

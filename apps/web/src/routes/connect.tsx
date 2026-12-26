@@ -242,8 +242,8 @@ export function ConnectPage() {
 							<b>{minted.name} created - copy now, shown once</b>
 							<CopyLine text={minted.token} label="Copy token" />
 							<p>
-								The snippets below now include this token. Store it securely; revoke it here when
-								the agent no longer needs access.
+								Manual HTTP snippets below now include this token. Store it securely; revoke it here
+								when the agent no longer needs access.
 							</p>
 						</div>
 					)}
