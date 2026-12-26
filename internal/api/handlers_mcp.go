@@ -1381,6 +1381,11 @@ func (s *Server) mcpToolAllowed(c *gin.Context, canonical, action string, args m
 			return fmt.Errorf("tool %q action %q is not available to project-scoped tokens", canonical, action)
 		}
 	case "manage_tokens":
+		// Session management is a user-surface operation, not a project-bound
+		// one; scoped tokens must not reach it through MCP.
+		if action == "list_sessions" || action == "revoke_session" || action == "revoke_others" {
+			return fmt.Errorf("tool %q action %q is not available to project-scoped tokens", canonical, action)
+		}
 		// Narrowing happens in the handler — scoped tokens may only mint
 		// tokens for their own granted projects/labels and revoke themselves.
 	case "get_log":
@@ -1406,7 +1411,7 @@ func (s *Server) mcpToolAllowed(c *gin.Context, canonical, action string, args m
 		return fmt.Errorf("tool %q is not available to project-scoped tokens", canonical)
 	case "control_run":
 		if action == "clear_cancelled" {
-			if slug := projectOf(); slug != "" && !grantHas(granted, slug) {
+			if !grantHas(granted, projectOf()) {
 				return projectDenied
 			}
 			return nil

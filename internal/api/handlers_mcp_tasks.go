@@ -633,12 +633,20 @@ func (s *Server) mcpPreflight(c *gin.Context, user store.User, tool, action stri
 		}
 		return nil, fmt.Errorf("GitHub App not found")
 	case "manage_invites/revoke":
+		slug := mcpArgStringOr(args, "project")
+		if slug == "" {
+			return nil, fmt.Errorf("project is required")
+		}
+		p, err := s.Store.Project(ctx, user.OrgID, slug)
+		if err != nil {
+			return nil, fmt.Errorf("project not found")
+		}
 		id, err := uuid.Parse(mcpArgStringOr(args, "id"))
 		if err != nil {
 			return nil, fmt.Errorf("id must be a UUID")
 		}
 		inv, err := s.Store.Invite(ctx, id)
-		if err != nil || inv.OrgID != user.OrgID {
+		if err != nil || inv.OrgID != user.OrgID || inv.ProjectID != p.ID {
 			return nil, fmt.Errorf("invite not found")
 		}
 		return map[string]any{"invite_id": inv.ID, "project": inv.ProjectSlug, "profile": inv.Profile, "github_login": inv.GitHubLogin, "state": inv.State(time.Now())}, nil
