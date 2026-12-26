@@ -4,17 +4,55 @@ import { MemoryRouter } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { WRITE_ONLY_TITLE } from "../lib/access";
 import { AuthProvider } from "../lib/auth";
-import { ConnectPage } from "./connect";
+import { ConnectPage, mcpSnippet } from "./connect";
 
-function mockApi(role: "member" | "admin" | "owner", grant?: Record<string, unknown>) {
+type MockToken = {
+	id: string;
+	name: string;
+	prefix: string;
+	scopes: string[];
+	last_used_at?: string | null;
+};
+
+type MockOptions = {
+	tokens?: MockToken[];
+	failTokenFetches?: number;
+};
+
+function mockApi(
+	role: "member" | "admin" | "owner",
+	grant?: Record<string, unknown>,
+	opts: MockOptions = {},
+) {
 	const calls: { method: string; path: string; body?: unknown }[] = [];
+	let tokenList: MockToken[] = opts.tokens ?? [
+		{
+			id: "t-1",
+			name: "agent read-only",
+			prefix: "kern_agent",
+			scopes: ["read"],
+			last_used_at: "2026-12-26T00:00:00Z",
+		},
+		{
+			id: "t-2",
+			name: "never connected",
+			prefix: "kern_idle",
+			scopes: ["read", "write"],
+			last_used_at: null,
+		},
+	];
+	let failuresLeft = opts.failTokenFetches ?? 0;
 	vi.stubGlobal(
 		"fetch",
 		vi.fn(async (input: Request) => {
 			const path = new URL(input.url).pathname;
-			const body = input.method === "POST" ? await input.json().catch(() => null) : undefined;
+			const body =
+				input.method === "POST" || input.method === "PUT"
+					? await input.json().catch(() => null)
+					: undefined;
 			calls.push({ method: input.method, path, body });
 			let payload: unknown = {};
+			let status = 200;
 			if (path === "/api/v1/auth/me") {
 				payload = {
 					user: {
@@ -29,32 +67,34 @@ function mockApi(role: "member" | "admin" | "owner", grant?: Record<string, unkn
 					...(grant ? { grant } : {}),
 				};
 			} else if (path === "/api/v1/auth/tokens" && input.method === "GET") {
-				payload = {
-					tokens: [
-						{
-							id: "t-1",
-							name: "agent read-only",
-							prefix: "kern_agent",
-							scopes: ["read"],
-							last_used_at: "2026-12-26T00:00:00Z",
-						},
-						{
-							id: "t-2",
-							name: "never connected",
-							prefix: "kern_idle",
-							scopes: ["read", "write"],
-							last_used_at: null,
-						},
-					],
-				};
+				if (failuresLeft > 0) {
+					failuresLeft -= 1;
+					status = 500;
+					payload = { error: { code: "internal", message: "token list unavailable" } };
+				} else {
+					payload = { tokens: tokenList };
+				}
 			} else if (path === "/api/v1/auth/tokens" && input.method === "POST") {
+				const b = body as { name?: string; scopes?: string[] } | null;
+				const record = {
+					id: "t-3",
+					name: b?.name ?? "agent session",
+					prefix: "kern_new",
+					scopes: b?.scopes ?? ["read"],
+					last_used_at: null,
+				};
+				tokenList = [record, ...tokenList];
 				payload = {
 					token: "kern_new_secret_token",
-					record: { id: "t-3", name: "agent session", prefix: "kern_new" },
+					record,
 				};
+			} else if (path.startsWith("/api/v1/auth/tokens/") && input.method === "DELETE") {
+				const id = path.split("/").pop();
+				tokenList = tokenList.filter((t) => t.id !== id);
+				payload = {};
 			}
 			return new Response(JSON.stringify(payload), {
-				status: 200,
+				status,
 				headers: { "Content-Type": "application/json" },
 			});
 		}),
@@ -87,10 +127,27 @@ describe("ConnectPage", () => {
 			"aria-pressed",
 			"true",
 		);
+		expect(document.body.textContent).toContain("Manual HTTP JSON");
+		expect(screen.getAllByRole("button", { name: /Copy JSON/ }).length).toBeGreaterThan(0);
 		fireEvent.click(screen.getByRole("button", { name: "Codex" }));
 		expect(screen.getByRole("button", { name: "Codex" })).toHaveAttribute("aria-pressed", "true");
 		expect(document.body.textContent).toContain("mcp_servers.kern");
 		expect(document.body.textContent).toContain("kern mcp install codex");
+		expect(document.body.textContent).toContain("CLI stdio TOML");
+		expect(document.body.textContent).toContain("KERN_TOKEN");
+		expect(screen.getAllByRole("button", { name: /Copy TOML/ }).length).toBeGreaterThan(0);
+		expect(screen.queryByRole("button", { name: /Copy JSON/ })).not.toBeInTheDocument();
+	});
+
+	it("keeps Codex TOML free of tokens in comments while manual HTTP JSON embeds one", () => {
+		const codex = mcpSnippet("codex", "kern_secret_token");
+		expect(codex).toContain("[mcp_servers.kern]");
+		expect(codex).not.toContain("kern_secret_token");
+		expect(codex).not.toContain("Authorization");
+		const claude = mcpSnippet("claude", "kern_secret_token", "https://kern.example.test");
+		expect(claude).toContain("https://kern.example.test/api/v1/mcp");
+		expect(claude).toContain("Bearer kern_secret_token");
+		expect(mcpSnippet("codex", "")).not.toContain("<kern_api_token>");
 	});
 
 	it("shows last-connected timestamps and never-connected tokens", async () => {
@@ -111,7 +168,27 @@ describe("ConnectPage", () => {
 		expect(screen.getByText(new RegExp(WRITE_ONLY_TITLE))).toBeInTheDocument();
 	});
 
-	it("creates a read-only scoped token and injects it into the snippet once", async () => {
+	it("distinguishes token fetch errors with retry from empty results", async () => {
+		const calls = mockApi("owner", undefined, { failTokenFetches: 1 });
+		renderConnect();
+		expect(await screen.findByText("Could not load agent tokens")).toBeInTheDocument();
+		expect(screen.getByText("token list unavailable")).toBeInTheDocument();
+		expect(screen.queryByText("No agent tokens yet")).not.toBeInTheDocument();
+		fireEvent.click(screen.getByRole("button", { name: /Retry/ }));
+		expect(await screen.findByText("agent read-only")).toBeInTheDocument();
+		expect(
+			calls.filter((c) => c.method === "GET" && c.path === "/api/v1/auth/tokens").length,
+		).toBeGreaterThanOrEqual(2);
+	});
+
+	it("shows a distinct empty state when the token list is empty", async () => {
+		mockApi("owner", undefined, { tokens: [] });
+		renderConnect();
+		expect(await screen.findByText("No agent tokens yet")).toBeInTheDocument();
+		expect(screen.queryByText("Could not load agent tokens")).not.toBeInTheDocument();
+	});
+
+	it("creates a read-only scoped token, injects it once, and clears it on revoke", async () => {
 		const calls = mockApi("owner");
 		renderConnect();
 		await screen.findByText("agent read-only");
@@ -127,5 +204,17 @@ describe("ConnectPage", () => {
 		});
 		expect(await screen.findByText("kern_new_secret_token")).toBeInTheDocument();
 		expect(document.body.textContent).toContain("Bearer kern_new_secret_token");
+		// The newly minted token row can be revoked without reloading; revoking
+		// clears the one-time secret from the snippet back to the placeholder.
+		const revokeButton = await screen.findByRole("button", { name: "Revoke token agent session" });
+		expect(revokeButton).not.toBeDisabled();
+		fireEvent.click(revokeButton);
+		await waitFor(() =>
+			expect(document.body.textContent).not.toContain("Bearer kern_new_secret_token"),
+		);
+		expect(document.body.textContent).toContain("Bearer <kern_api_token>");
+		expect(calls.some((c) => c.method === "DELETE" && c.path === "/api/v1/auth/tokens/t-3")).toBe(
+			true,
+		);
 	});
 });

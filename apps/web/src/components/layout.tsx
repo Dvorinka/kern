@@ -43,6 +43,7 @@ const PAGES = [
 	{ to: "/secrets", label: "Secrets", group: 2, first: false },
 	{ to: "/deliveries", label: "Webhooks", group: 2, first: false },
 	{ to: "/settings", label: "Settings", group: 2, first: false },
+	{ to: "/connect", label: "Connect", group: 2, first: false },
 ] as const;
 
 export function Layout() {
@@ -415,6 +416,7 @@ const ALL_PAGES = [
 	{ to: "/projects", label: "Projects", sub: "Repositories and their workflows" },
 	{ to: "/runners", label: "Fleet", sub: "Your machines, their load and where they are" },
 	{ to: "/settings", label: "Settings", sub: "Your account, members, GitHub and tokens" },
+	{ to: "/connect", label: "Connect", sub: "MCP clients, scoped agent tokens and snippets" },
 	{ to: "/usage", label: "Usage", sub: "Machine time, cost and why runs fail" },
 	{ to: "/secrets", label: "Secrets", sub: "Encrypted secrets and project variables" },
 	{ to: "/environments", label: "Environments", sub: "Protection rules and deployment approvals" },
@@ -493,7 +495,7 @@ function CommandK({ onClose }: { onClose: () => void }) {
 				});
 			}
 		}
-		return out.slice(0, 12);
+		return out.slice(0, 20);
 	}, [q, projects, runs, runners]);
 
 	const active = Math.min(sel, Math.max(0, items.length - 1));

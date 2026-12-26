@@ -125,8 +125,26 @@ describe("Layout shell", () => {
 		render(<Layout />, { wrapper });
 		fireEvent.click(screen.getByRole("button", { name: /^More/ }));
 		const pages = screen.getByRole("navigation", { name: "All pages" });
-		for (const name of ["Overview", "Runs", "Fleet", "Secrets", "Settings"])
+		for (const name of ["Overview", "Runs", "Fleet", "Secrets", "Settings", "Connect"])
 			expect(within(pages).getByRole("link", { name })).toBeInTheDocument();
+	});
+
+	it("includes Connect in Ctrl+K search", () => {
+		Element.prototype.scrollIntoView = vi.fn();
+		mockUseAuth.mockReturnValue({
+			user: { email: "admin@kern.local", role: "admin" },
+			prefs: {},
+			loading: false,
+			logout: vi.fn(),
+		});
+		render(<Layout />, { wrapper });
+		fireEvent.keyDown(window, { key: "k", ctrlKey: true });
+		const input = screen.getByPlaceholderText("Page, project, machine, commit title or #number");
+		fireEvent.change(input, { target: { value: "connect" } });
+		const connect = screen.getByRole("button", { name: /Connect/ });
+		expect(connect).toHaveTextContent("Connect");
+		expect(connect).toHaveTextContent(/MCP clients/i);
+		fireEvent.click(connect);
 	});
 
 	it("shows the org switcher only for multi-org members and POSTs the switch", async () => {

@@ -16,7 +16,11 @@ const CLIENTS: { id: ClientId; label: string; where: string }[] = [
 	{ id: "claude", label: "Claude Code", where: "~/.claude.json" },
 	{ id: "cursor", label: "Cursor", where: "~/.cursor/mcp.json" },
 	{ id: "vscode", label: "VS Code", where: ".vscode/mcp.json" },
-	{ id: "opencode", label: "OpenCode", where: "~/.config/opencode/opencode.json" },
+	{
+		id: "opencode",
+		label: "OpenCode",
+		where: "$XDG_CONFIG_HOME/opencode/opencode.json (~/.config/...)",
+	},
 	{ id: "codex", label: "Codex", where: "~/.codex/config.toml" },
 ];
 
@@ -80,7 +84,9 @@ export function mcpSnippet(clientId: ClientId, token: string, origin = originBas
 				2,
 			);
 		case "codex":
-			return `[mcp_servers.kern]\ncommand = "kern"\nargs = ["mcp", "serve"]\n\n# HTTP alternative: ${url}\n# Authorization: Bearer ${tok}`;
+			// Codex uses TOML stdio: no bearer token is embedded in the file.
+			// kern mcp serve reads the active CLI profile or KERN_TOKEN.
+			return `[mcp_servers.kern]\ncommand = "kern"\nargs = ["mcp", "serve"]\n`;
 	}
 }
 
@@ -197,13 +203,20 @@ export function ConnectPage() {
 						<h2 className="sec">Agent connection</h2>
 					</header>
 					<p className="muted-note">
-						MCP over streamable HTTP or the <code>kern mcp serve</code> stdio bridge.
+						Two ways in: a manual HTTP config that embeds a bearer token, or the CLI stdio installer
+						that runs <code>kern mcp serve</code>.
 					</p>
 					<dl className="defs">
-						<KV k="MCP endpoint" v={`${originBase()}/api/v1/mcp`} mono />
-						<KV k="Local stdio" v="kern mcp serve" mono />
-						<KV k="Installer" v={`kern mcp install ${active.id}`} mono />
+						<KV k="Manual HTTP endpoint" v={`${originBase()}/api/v1/mcp`} mono />
+						<KV k="CLI stdio bridge" v="kern mcp serve (active profile or KERN_TOKEN)" mono />
+						<KV k="CLI stdio installer" v={`kern mcp install ${active.id}`} mono />
 					</dl>
+					<p className="muted-note pt-3">
+						Manual HTTP snippets below carry the bearer token in the client config file. CLI stdio
+						installation writes a <code>kern mcp serve</code> entry that uses the active{" "}
+						<code>kern</code> CLI profile or <code>KERN_TOKEN</code> at runtime, so no token is
+						stored in the client config.
+					</p>
 					<div className="flex flex-wrap items-center gap-2 pt-4">
 						<code className="chip">read-only by default</code>
 						<code className="chip">confirm=true for risky writes</code>
@@ -287,7 +300,7 @@ export function ConnectPage() {
 			<section className="panel pad mb-4" aria-label="Client config">
 				<header className="sec-head">
 					<h2 className="sec">Client config</h2>
-					<CopyButton text={snippet} label="Copy config" />
+					<CopyButton text={snippet} label={active.id === "codex" ? "Copy TOML" : "Copy JSON"} />
 				</header>
 				<div className="chips mb-3" role="group" aria-label="MCP client">
 					{CLIENTS.map((c) => (
@@ -303,14 +316,25 @@ export function ConnectPage() {
 					))}
 					<Button variant="ghost" onClick={() => void copySnippet()}>
 						{copied ? <Check size={13} /> : <Copy size={13} />}
-						{copied ? "Copied" : "Copy JSON"}
+						{copied ? "Copied" : active.id === "codex" ? "Copy TOML" : "Copy JSON"}
 					</Button>
 				</div>
-				<p className="muted-note">
-					{active.label} writes to <code>{active.where}</code>. Use{" "}
-					<code>kern mcp install {active.id} --dry-run</code> to preview the exact diff before
-					writing.
-				</p>
+				{active.id === "codex" ? (
+					<p className="muted-note">
+						<b>CLI stdio TOML.</b> Codex writes to <code>{active.where}</code> and runs{" "}
+						<code>kern mcp serve</code>, which uses the active <code>kern</code> CLI profile or{" "}
+						<code>KERN_TOKEN</code>. No token is stored in this file. Use{" "}
+						<code>kern mcp install codex --dry-run</code> to preview the exact entry before writing.
+					</p>
+				) : (
+					<p className="muted-note">
+						<b>Manual HTTP JSON.</b> {active.label} writes to <code>{active.where}</code>; this
+						snippet embeds the bearer token in the client config. For CLI stdio instead, run{" "}
+						<code>kern mcp install {active.id}</code> (or add <code>--dry-run</code>) to write a{" "}
+						<code>kern mcp serve</code> entry that uses the active profile or{" "}
+						<code>KERN_TOKEN</code>.
+					</p>
+				)}
 				<pre className="payload max-w-full whitespace-pre-wrap break-all">{snippet}</pre>
 			</section>
 
@@ -324,6 +348,26 @@ export function ConnectPage() {
 				<p className="muted-note">Last connected updates when an agent initializes MCP.</p>
 				{tokens.isLoading ? (
 					<Spinner />
+				) : tokens.isError ? (
+					<div role="alert">
+						<EmptyState
+							title="Could not load agent tokens"
+							hint={
+								tokens.error instanceof Error && tokens.error.message
+									? tokens.error.message
+									: "The token list could not be fetched. Check the connection and retry."
+							}
+							action={
+								<Button
+									variant="ghost"
+									onClick={() => void tokens.refetch()}
+									disabled={tokens.isFetching}
+								>
+									<RefreshCw size={13} /> Retry
+								</Button>
+							}
+						/>
+					</div>
 				) : rows.length === 0 ? (
 					<EmptyState
 						title="No agent tokens yet"
@@ -361,7 +405,7 @@ export function ConnectPage() {
 									size="sm"
 									variant="ghost"
 									aria-label={`Revoke token ${t.name}`}
-									disabled={revoke.isPending || !canWrite || minted?.id === t.id}
+									disabled={revoke.isPending || !canWrite}
 									title={!canWrite ? WRITE_ONLY_TITLE : `Revoke token ${t.name}`}
 									onClick={() => revoke.mutate(t.id)}
 								>

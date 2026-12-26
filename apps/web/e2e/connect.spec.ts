@@ -19,8 +19,13 @@ test("Connect page creates a scoped token, shows the snippet, and records last c
 	page,
 }, testInfo) => {
 	await login(page);
-	await page.goto("/connect");
+	// Ctrl+K finds and opens Connect.
+	await page.keyboard.press("Control+k");
+	await page.getByPlaceholder("Page, project, machine, commit title or #number").fill("connect");
+	await page.getByRole("button", { name: /Connect/ }).click();
 	await expect(page.getByRole("heading", { level: 1, name: "Connect an agent" })).toBeVisible();
+	await expect(page.getByText("Manual HTTP JSON").first()).toBeVisible();
+	await expect(page.getByText(/KERN_TOKEN/).first()).toBeVisible();
 
 	const name = `agent-e2e-${Date.now()}`;
 	await page.getByRole("button", { name: /New token/ }).click();
@@ -42,6 +47,9 @@ test("Connect page creates a scoped token, shows the snippet, and records last c
 	await expect(page.locator("pre")).toContainText('"servers"');
 	await page.getByRole("button", { name: "Codex" }).click();
 	await expect(page.locator("pre")).toContainText("mcp_servers.kern");
+	await expect(page.locator("pre")).not.toContainText(body.token);
+	await expect(page.locator("pre")).not.toContainText("Authorization");
+	await expect(page.getByRole("button", { name: "Copy TOML" }).first()).toBeVisible();
 
 	// Initialize MCP with the minted token: last_used_at refreshes immediately.
 	const init = await page.request.post("/api/v1/mcp", {
