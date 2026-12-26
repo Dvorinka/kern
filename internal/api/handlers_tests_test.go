@@ -185,16 +185,20 @@ func TestTestResultRoutesAuthAndFlakes(t *testing.T) {
 func TestMCPFlakesToolIsReadOnly(t *testing.T) {
 	found := false
 	for _, tool := range mcpTools() {
-		if tool.Name != "kern_list_flakes" {
+		if tool.Name != "analyze_project" {
 			continue
 		}
 		found = true
 		if tool.Annotations["readOnlyHint"] != true {
-			t.Fatalf("kern_list_flakes annotations = %v", tool.Annotations)
+			t.Fatalf("analyze_project annotations = %v", tool.Annotations)
 		}
 	}
 	if !found {
-		t.Fatal("kern_list_flakes tool missing")
+		t.Fatal("analyze_project tool missing")
+	}
+	// The legacy alias remains accepted.
+	if canonical, _, _, legacy, err := mcpNormalizeCall("kern_list_flakes", nil); err != nil || canonical != "analyze_project" || !legacy {
+		t.Fatalf("kern_list_flakes alias = %q legacy=%v err=%v", canonical, legacy, err)
 	}
 }
 

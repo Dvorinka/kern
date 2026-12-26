@@ -566,6 +566,8 @@ func (s *Store) DeleteAPIToken(ctx context.Context, userID, id uuid.UUID) error 
 // Empty Projects or Labels means unrestricted. ID is the token row.
 type TokenGrant struct {
 	ID            uuid.UUID
+	Name          string
+	Prefix        string
 	Scopes        []string
 	Projects      []string
 	Labels        []string
@@ -579,7 +581,7 @@ func (s *Store) UserByAPIToken(ctx context.Context, hash string) (User, TokenGra
 	var u User
 	var g TokenGrant
 	err := s.pool.QueryRow(ctx, `
-		SELECT t.id, u.id, u.email, u.name, u.password_hash, u.created_at,
+		SELECT t.id, t.name, t.prefix, u.id, u.email, u.name, u.password_hash, u.created_at,
 		       COALESCE(m.org_id, '00000000-0000-0000-0000-000000000000'::uuid),
 		       COALESCE(m.role, 'member'), t.scopes, t.projects, t.labels, t.max_concurrent_jobs,
 		       t.pull_request, t.github_login
@@ -589,7 +591,7 @@ func (s *Store) UserByAPIToken(ctx context.Context, hash string) (User, TokenGra
 		WHERE t.token_hash = $1 AND (t.expires_at IS NULL OR t.expires_at > now())
 		ORDER BY m.created_at
 		LIMIT 1`, hash).
-		Scan(&g.ID, &u.ID, &u.Email, &u.Name, &u.PasswordHash, &u.CreatedAt, &u.OrgID, &u.Role, &g.Scopes, &g.Projects, &g.Labels, &g.MaxConcurrent, &g.PullRequest, &g.GitHubLogin)
+		Scan(&g.ID, &g.Name, &g.Prefix, &u.ID, &u.Email, &u.Name, &u.PasswordHash, &u.CreatedAt, &u.OrgID, &u.Role, &g.Scopes, &g.Projects, &g.Labels, &g.MaxConcurrent, &g.PullRequest, &g.GitHubLogin)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return User{}, TokenGrant{}, ErrNotFound
 	}
@@ -601,6 +603,17 @@ func (s *Store) UserByAPIToken(ctx context.Context, hash string) (User, TokenGra
 	_, _ = s.pool.Exec(ctx, `UPDATE api_tokens SET last_used_at = now()
 		WHERE token_hash = $1 AND (last_used_at IS NULL OR last_used_at < now() - interval '1 hour')`, hash)
 	return u, g, nil
+}
+
+// TouchAPIToken stamps last_used_at immediately. Used when an agent connects
+// over MCP initialize so the Connect page shows the real last-connected time
+// instead of waiting for the hourly throttled touch in UserByAPIToken.
+func (s *Store) TouchAPIToken(ctx context.Context, id uuid.UUID) error {
+	if id == uuid.Nil {
+		return nil
+	}
+	_, err := s.pool.Exec(ctx, `UPDATE api_tokens SET last_used_at = now() WHERE id = $1`, id)
+	return err
 }
 
 func (s *Store) Audit(ctx context.Context, orgID uuid.UUID, actor *uuid.UUID, action, target string) {

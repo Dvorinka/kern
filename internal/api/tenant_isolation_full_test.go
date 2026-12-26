@@ -1200,9 +1200,19 @@ func TestTenantIsolationExhaustiveMCP(t *testing.T) {
 		{"kern_exec_job", map[string]any{"job_id": A.job.ID.String(), "command": "id"}, true},
 		{"kern_exec_repro", map[string]any{"project": A.project.Slug, "patch_diff": "--- a/x\n+++ b/x\n@@ -1 +1 @@\n-a\n+b\n", "command": "true"}, true},
 		{"kern_mint_agent_token", map[string]any{"name": "iso-agent-token"}, false},
+		{"whoami", map[string]any{}, false},
+		{"manage_settings", map[string]any{"action": "get"}, false},
+		{"manage_invites", map[string]any{"action": "list", "project": A.project.Slug}, true},
+		{"list_webhooks", map[string]any{"view": "webhook_deliveries"}, false},
+		{"get_usage", map[string]any{}, false},
+		{"list_audit", map[string]any{"action": "list"}, false},
+		{"manage_org", map[string]any{"action": "list_orgs"}, false},
 	}
 	for _, p := range probes {
 		toolsCalled[p.name] = true
+		if canonical, _, _, _, nerr := mcpNormalizeCall(p.name, nil); nerr == nil {
+			toolsCalled[canonical] = true
+		}
 		raw, text, isErr := e.mcp(e.b.apiToken, "tools/call",
 			map[string]any{"name": p.name, "arguments": p.args})
 		if strings.Contains(raw, A.marker) {

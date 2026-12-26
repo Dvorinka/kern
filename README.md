@@ -7,7 +7,7 @@
   <a href="go.mod"><img src="https://img.shields.io/badge/go-1.27-1d4ed8?style=flat-square" alt="Go 1.27"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-364156?style=flat-square" alt="MIT License"></a>
   <a href="openapi.yaml"><img src="https://img.shields.io/badge/OpenAPI-3.1-0f131b?style=flat-square" alt="OpenAPI 3.1"></a>
-  <a href="docs/connect.md"><img src="https://img.shields.io/badge/MCP-Streamable_HTTP-1d4ed8?style=flat-square" alt="MCP Streamable HTTP"></a>
+  <a href="docs/mcp.md"><img src="https://img.shields.io/badge/MCP-HTTP%20%2B%20stdio-1d4ed8?style=flat-square" alt="MCP Streamable HTTP and stdio"></a>
 </p>
 
 # KERN
@@ -27,7 +27,7 @@ location lookups by default, and no repository code leaving your machines.
 | Secrets & logs | AES-256-GCM at rest, server/runner masked, FS or S3 | GitHub cloud | GitHub cloud |
 | Untrusted fork/PR isolation | Sandboxed container, ro root, no secrets, egress proxy | Ephemeral VM | Shared host risk unless custom infra |
 | Fleet management & updates | Machine hub, world map, Ed25519 rolling updates | Managed | Manual per host |
-| AI agent integration | Streamable HTTP MCP, `kern exec`, live previews | Third-party | Third-party |
+| AI agent integration | Task-shaped MCP over HTTP and stdio, 29 tools, `kern mcp install`, `kern exec`, live previews | Third-party | Third-party |
 
 ## Showcase
 
@@ -97,10 +97,10 @@ caches, webhook deliveries, and contributor invites.
 | --- | --- |
 | `cmd/api` | Control plane: HTTP API, auth/OIDC, static compiler, scheduler, orchestrator, webhooks, MCP |
 | `cmd/runner` | Outbound-only runner agent: Docker and host executors, egress proxy, GC, self-update |
-| `cmd/kern` | Operator CLI: auth, projects, runs, logs, `diagnose`, `exec`, `ssh`, `optimize`, `invite`, `doctor` |
+| `cmd/kern` | Operator CLI: auth, projects, runs, logs, `diagnose`, `exec`, `ssh`, `optimize`, `invite`, `doctor`, `mcp serve`, `mcp install` |
 | `cmd/migrate` | Standalone goose schema migrator (also runs automatically on `cmd/api` boot) |
 | `internal/` | Core Go packages - see [docs/architecture.md](docs/architecture.md) |
-| `apps/web` | React 19 + Vite + Tailwind v4 console powered by generated OpenAPI 3.1 types |
+| `apps/web` | React 19 + Vite + Tailwind v4 Fan console powered by generated OpenAPI 3.1 types |
 | `migrations/` | Forward-only versioned PostgreSQL schema (`goose`) |
 | `deployments/` | Single-node and 2-replica HA Docker Compose, Dockerfiles, updater, scaler, and backup scripts |
 
@@ -137,7 +137,30 @@ irm https://raw.githubusercontent.com/Dvorinka/kern/master/install.ps1 | iex
 Set `KERN_VERSION` to pin a release or `KERN_INSTALL_DIR` to pick the target
 directory. Use `kern upgrade` to update an existing installation in place.
 
-### 3. Local Development
+### 3. Connect an AI agent over MCP
+
+```sh
+# Create a read-only scoped token in the console Connect page (/connect),
+# or from the CLI:
+kern token create --name agent --scopes read
+
+# Install the stdio bridge into your client config (diff preview first):
+kern mcp install claude --dry-run
+kern mcp install claude          # also: codex, cursor, opencode, vscode
+
+# Or point a streamable-HTTP MCP client at:
+#   https://your-kern-host/api/v1/mcp  with Authorization: Bearer <token>
+kern mcp serve                   # stdio server on stdin/stdout
+```
+
+The Connect page (`/connect`) creates scoped tokens, copies the right config
+snippet for each client, and shows when each token last connected. The full
+tool catalog, resources, prompts and safety contract are in [docs/mcp.md](docs/mcp.md);
+the CLI reference is in [docs/cli.md](docs/cli.md), and every API operation's
+CLI/MCP coverage decision is checked in CI and published in
+[docs/coverage.md](docs/coverage.md).
+
+### 4. Local Development
 
 Requires Go 1.27+, Docker, PostgreSQL 16+, Node.js 24+/pnpm, and
 [`just`](https://github.com/casey/just).
@@ -180,7 +203,11 @@ cd apps/web && pnpm demo                       # sample-data console with no API
   with memory-boost retries, and Ed25519-signed rolling runner updates.
 - **CLI & agentic tooling:** `kern exec` remote offload, `kern ssh` admin live
   shell, shared live previews, `kern diagnose`, `kern optimize --profile`,
-  GitHub device-flow contributor invites, and Streamable HTTP `/api/v1/mcp`.
+  GitHub device-flow contributor invites, and a task-shaped MCP server over
+  streamable HTTP (`/api/v1/mcp`) and stdio (`kern mcp serve`) with 29 canonical
+  tools, legacy `kern_*` aliases, previews for risky writes and token-attributed
+  audit rows. `kern mcp install <client>` writes Claude Code, Codex, Cursor,
+  OpenCode and VS Code configs safely.
 
 The full honest GitHub Actions feature matrix lives in
 [docs/compatibility.md](docs/compatibility.md).
@@ -190,6 +217,10 @@ The full honest GitHub Actions feature matrix lives in
 Browse the full index at [docs/README.md](docs/README.md). High-traffic guides:
 
 - [docs/deploy.md](docs/deploy.md) - production checklist, GitHub App, TLS, HA, auto-update
+- [docs/cli.md](docs/cli.md) - generated CLI reference, profiles, exit codes, confirmations
+- [docs/mcp.md](docs/mcp.md) - generated MCP tool catalog, transports, safety contract
+- [docs/coverage.md](docs/coverage.md) - generated API operation coverage map
+- [llms.txt](llms.txt) - agent-oriented documentation index
 - [docs/connect.md](docs/connect.md) - bind repositories and configure `runs-on` labels
 - [docs/compatibility.md](docs/compatibility.md) - GitHub Actions compatibility matrix
 - [docs/security-isolation.md](docs/security-isolation.md) - trust tiers, sandboxing, egress, OIDC, masking

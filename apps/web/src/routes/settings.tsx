@@ -576,6 +576,9 @@ function TokensFold() {
 				</form>
 			) : (
 				<div className="acts">
+					<Link to="/connect" className="lnk">
+						Connect an agent (MCP)
+					</Link>
 					<Button
 						onClick={() => setCreating(true)}
 						disabled={!canWrite}

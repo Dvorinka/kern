@@ -26,6 +26,26 @@ import (
 // picks the archive for GOOS/GOARCH, verifies it against the release's
 // SHA256SUMS, extracts the kern binary and swaps it in for the running one.
 func (c *cli) cmdUpgrade(ctx context.Context, args []string) error {
+	opts, _ := parseFlagsEx(args, []string{"check"})
+	if opts["check"] == "true" {
+		if err := c.requireAuth(); err != nil {
+			return err
+		}
+		var out map[string]any
+		if err := c.api().get(ctx, "/instance/update", nil, &out); err != nil {
+			return err
+		}
+		c.orJSON(out, func() {
+			current, _ := out["current"].(string)
+			latest, _ := out["latest"].(string)
+			available, _ := out["update_available"].(bool)
+			if latest == "" {
+				latest = fmt.Sprint(out["version"])
+			}
+			fmt.Printf("current %s latest %s update_available=%v\n", first(current, version.Version), latest, available)
+		})
+		return nil
+	}
 	const repo = "Dvorinka/kern"
 	var rel struct {
 		TagName string `json:"tag_name"`

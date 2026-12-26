@@ -31,6 +31,21 @@ versions follow [SemVer](https://semver.org/) — minor bumps for features, patc
 
 - `pnpm demo` in `apps/web` runs the console on sample data without an API, and
   `pnpm demo:build` writes it to a single HTML file.
+- Complete CLI and MCP operator/agent surface: generated API coverage map
+  (`docs/coverage.md`) enforced by `go test ./internal/agentdocs` in CI; 29
+  canonical task-shaped MCP tools with rich schemas/annotations/examples,
+  legacy `kern_*` aliases kept for one release; stdio transport via
+  `kern mcp serve` alongside streamable HTTP `/api/v1/mcp`; `kern mcp install
+  <claude|codex|cursor|opencode|vscode>` atomic config merge with diff preview;
+  preview-before-confirm for risky MCP writes and `--dry-run`/`--yes` for
+  destructive CLI commands; untrusted-data markers on logs; token-attributed
+  audit rows for every agent write; `/connect` console page for scoped tokens,
+  client snippets and last-connected timestamps; generated `docs/cli.md`,
+  `docs/mcp.md`, `docs/coverage.md` and `llms.txt`; CLI profile login via
+  stdin/env only (no token argument), new `orgs`, `members`, `sessions`,
+  `audit`, `deliveries`, `notifications`, `usage`, `github-app`, `previews`,
+  `steps`, `metrics`, `runs jobs/counts/queued/tests/clear-cancelled`,
+  `projects disable/source`, and `runners map/geo/control-geo` commands.
 - Large finished logs use windowed rendering with background page loading
   (100k lines stays at ~140 DOM rows), keep search over the whole loaded log,
   and preserve active searches while pages arrive. Failed steps open at their

@@ -165,10 +165,13 @@ count stays in the jobs table — the payload field only corroborates it.
   clients without tight DB polling.
 - **MCP server:** `/api/v1/mcp` implements Streamable HTTP (`2025-06-18` /
   `2025-03-26`) with `POST`/`GET`/`DELETE`, sessions (`Mcp-Session-Id`),
-  resources, prompts, tool annotations, and 28+ tools covering projects, runs,
-  diagnosis, logs, test flakes, artifacts, provenance, previews, runners,
-  remediation, deployments, secrets metadata, live exec, and scoped agent token
-  minting.
+  resources, prompts, tool annotations, and 29 canonical task-shaped tools
+  (legacy `kern_*` names remain aliases for one release). `kern mcp serve` is a
+  stdio bridge to the same endpoint with the same auth/scopes; risky writes
+  preview until `confirm=true`; every write is audited with the token identity;
+  MCP initialize refreshes `last_used_at` for the console Connect page
+  (`/connect`). The tool catalog and API coverage map are generated and
+  CI-checked (`docs/mcp.md`, `docs/cli.md`, `docs/coverage.md`).
 - **Remote offload (`kern exec`) and live exec (`kern ssh`):** Content-addressed
   workspace tarballs replace `git clone` for ad-hoc or registered workflows;
   live exec runs `docker exec -i` inside trusted running Docker jobs via

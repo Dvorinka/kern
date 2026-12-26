@@ -43,6 +43,9 @@ const SettingsPage = lazy(() =>
 	import("./routes/settings").then((m) => ({ default: m.SettingsPage })),
 );
 const UsagePage = lazy(() => import("./routes/usage").then((m) => ({ default: m.UsagePage })));
+const ConnectPage = lazy(() =>
+	import("./routes/connect").then((m) => ({ default: m.ConnectPage })),
+);
 const EnvironmentsPage = lazy(() =>
 	import("./routes/environments").then((m) => ({ default: m.EnvironmentsPage })),
 );
@@ -79,7 +82,8 @@ const router = createBrowserRouter([
 					{ path: "deliveries", element: load(<DeliveriesPage />) },
 					{ path: "usage", element: load(<UsagePage />) },
 					{ path: "settings", element: load(<SettingsPage />) },
-					{ path: "*", element: <NotFoundPage /> },
+					{ path: "connect", element: load(<ConnectPage />) },
+				{ path: "*", element: <NotFoundPage /> },
 				],
 			},
 		],
