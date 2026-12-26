@@ -82,7 +82,7 @@ dark (`Ink`) modes, with keyboard focus and reduced motion.
   <img src="docs/showcase/05-control-plane-surfaces.png" width="100%" alt="KERN Sign-in with OIDC SSO, protected environments, usage analytics, and settings">
 </p>
 
-All 15 console routes ship in the same Go binary: generic OIDC SSO with local
+All 16 console routes ship in the same Go binary: generic OIDC SSO with local
 break-glass login, multi-org switching, protected environments with promotion
 and rollback lineage, usage analytics, artifacts with SLSA metadata provenance,
 caches, webhook deliveries, and contributor invites.

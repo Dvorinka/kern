@@ -83,7 +83,7 @@ const router = createBrowserRouter([
 					{ path: "usage", element: load(<UsagePage />) },
 					{ path: "settings", element: load(<SettingsPage />) },
 					{ path: "connect", element: load(<ConnectPage />) },
-				{ path: "*", element: <NotFoundPage /> },
+					{ path: "*", element: <NotFoundPage /> },
 				],
 			},
 		],

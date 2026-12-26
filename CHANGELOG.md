@@ -26,6 +26,11 @@ versions follow [SemVer](https://semver.org/) — minor bumps for features, patc
   opt-in (`KERN_GEOIP_URL`, `KERN_GEOIP_MMDB`, `KERN_GEOCODE_URL`) with a plain
   "Location off" state, and the Cloudflare Insights CSP allowance is opt-in
   (`KERN_CSP_CLOUDFLARE_INSIGHTS`).
+- Integrated the Fan console branch with the complete CLI/MCP operator surface
+  (`#533`) and the engine speed/concurrency work (`#529`): the Connect page now
+  uses the Fan design, all three project-scope MCP guards and token-attributed
+  audit rows are kept, and migration `0069` plus the claim/cap behavior remain
+  intact.
 - Runner cache archive extraction (`archivex.ExtractSplitAuto`) now extracts
   directly into the workspace and home roots in a single pass with lazy home
   directory creation instead of re-compressing and triple-passing cache tars;

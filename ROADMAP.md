@@ -1024,3 +1024,29 @@ Adds the complete, tested, CI-enforced CLI and MCP operator/agent surface while 
 - **Exit criteria:** all checks on latest head green; no deploy/release/merge.
 - **Verified:** recorded in the PR body and final report.
 
+---
+
+## Phase 3 Integration (`feat/phase3-kern-integration`, PR #534)
+
+Integration branch based on `feat/console-fan-unify-polish` (PR #532, `581568d10ff8b952f32fb91f2b0f00b0f9496dd5`). Inputs and merge order, preserving every author branch and history:
+
+1. Base: `origin/feat/console-fan-unify-polish` at `581568d` (includes #531 `c9f2c71` and #530 `4f9546b`).
+2. Merge `origin/feat/phase2-cli-mcp` (PR #533, verified head `2fcd8555d21d38793f1bb923cb069b5941e83a48`, includes `ed4c566` and reviewed project-scope follow-up) at merge commit `fdb6439`.
+3. Merge `origin/perf/engine-speed-concurrency` (PR #529, verified head `cbb8d626348fc035927ba6415cf4776af3c72806`, includes `bed1d90`, `b18c34c`, `cbb8d62`) at merge commit `cf2b085`.
+
+Conflict resolution keeps the Fan console, six showcase panels, virtualized logs, CSP, queue reasons, token management, Connect route, audit records, machine vocabulary and opt-in GeoIP; removes duplicate navigation and obsolete font claims; keeps #533 project-scope fixes with #529 claim/cap behavior, migration 0069 and scheduler tick triggers.
+
+### [ ] IN.1 - Resolve integration conflicts and keep all three branches intact
+- **Spec:** Merge #533 then #529 into a fresh branch based on #532 with merge commits; resolve conflicts manually; keep author branches untouched.
+- **Exit:** both merge commits present; no author branch modified; no duplicate navigation or obsolete references; Connect route uses Fan styling; roadmap records exact input SHAs and ordering.
+- **Verified:** pending final gate.
+
+### [ ] IN.2 - Verify #533 follow-up scope fixes, #529 claim/cap behavior and migration 0069
+- **Spec:** Run focused MCP project-scope session/token/invite/clear-cancelled tests, project token cap and invite/session permission regressions, queue claim/cancel suites, clean DB migration up/down/up and upgrade path for 0069.
+- **Exit:** all focused and database-backed tests pass with isolated scratch Postgres; migration 0069 applies cleanly on a fresh DB and on an upgrade from migration 0068.
+- **Verified:** pending final gate.
+
+### [ ] IN.3 - Run API, CLI, console, Playwright and production build gates
+- **Spec:** Run Go build/vet/unit with isolated scratch Postgres, OpenAPI parity, agentdocs coverage/docs freshness, race on touched packages, web lint/format/typecheck/unit tests/build, Playwright Connect and console/mobile/theme checks, docsync, isolated CLI HOME/XDG checks and secret scan.
+- **Exit:** every applicable gate passes on latest head; six showcase panels match the real Fan console; CLI coverage data is generated and accurate (167/167 OpenAPI decisions); Connect, Settings, Overview, log search and cancellation verified at 1440px and 390px in Paper and Ink.
+- **Verified:** pending final gate.
