@@ -73,14 +73,14 @@ func TestMCPVisibleToolsForPRToken(t *testing.T) {
 	c.Set(ctxTokenProjects, []string{"herald"})
 	c.Set(ctxTokenPR, 120)
 	for _, tool := range mcpVisibleTools(c) {
-		if !mcpPRTools[tool.Name] {
+		if !mcpPRToolListed(tool.Name) {
 			t.Errorf("PR token is offered %s", tool.Name)
 		}
 	}
 	c.Set(ctxTokenPR, 0)
 	for _, tool := range mcpVisibleTools(c) {
-		if tool.Name == "kern_exec_job" {
-			t.Error("project-scoped token is offered kern_exec_job")
+		if tool.Name == "exec_job" {
+			t.Error("project-scoped token is offered exec_job")
 		}
 	}
 }
@@ -323,7 +323,7 @@ func TestContributorInviteEndToEnd(t *testing.T) {
 		b, _ := json.Marshal(out)
 		return string(b)
 	}
-	if got := mcp(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`); strings.Contains(got, "kern_trigger_run") || !strings.Contains(got, "kern_rerun_run") {
+	if got := mcp(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`); strings.Contains(got, "start_run") || !strings.Contains(got, "control_run") {
 		t.Fatalf("tools/list for PR token: %s", got)
 	}
 	for _, m := range []string{"resources/list", "resources/templates/list"} {

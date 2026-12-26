@@ -947,3 +947,44 @@ Exit criteria apply to every item below: code and docs updated together, measure
 - **Spec:** Run full local gate, live app checks, build, e2e/screenshot pass; record measured before/after; push branch and open PR with measured numbers and residual risk.
 - **Exit:** PR checks green except known Mira quota failure; report linked with head SHA.
 - **Verified:** Full local gate green: build/vet, scratch-Postgres `go test ./...`, race on api/config/geoip/store, web lint/format/99 tests/build, Playwright E2E, 16+ screenshots, docsync, and measured before/after numbers; branch pushed and PR opened.
+
+---
+
+## CLI and MCP Surface Completion (`feat/phase2-cli-mcp`, stacked on `feat/console-sovereignty-craft`)
+
+Adds the complete, tested, CI-enforced CLI and MCP operator/agent surface while keeping app shell/layout/CSS changes out of scope.
+
+### [x] P2.1 - Generated API coverage map and CI check (P0)
+- **Spec:** Generate a row for every OpenAPI operation mapping it to a CLI command, canonical MCP tool, or explicit design exclusion; fail CI when a new operation has no decision or generated docs drift.
+- **Exit criteria:** `internal/agentdocs` parses `openapi.yaml`, validates 167/167 decisions, checks legacy aliases and tool catalog shape, renders `docs/coverage.md`, `docs/cli.md`, `docs/mcp.md`, `llms.txt`, and the `go` CI job runs the coverage check explicitly.
+- **Verified:** `go run ./cmd/docgen`; `go test ./internal/agentdocs -count=1`; CI step `api coverage map` added to `.github/workflows/kern.yml`.
+
+### [x] P2.2 - Human-grade CLI parity, safety, and operators' commands (P0)
+- **Spec:** Noun/verb commands for all non-excluded operations, `--json` everywhere, stable exit codes and actionable errors, non-interactive defaults, profiles/token from env or stdin (never `--token`), shell completion, `doctor`, `--dry-run`/`--yes` on destructive commands, streaming logs/watch/wait.
+- **Exit criteria:** New commands for orgs, members, sessions, audit, deliveries, notifications, usage, github-app, previews, steps, metrics, project source/disable, runner map/geo/control-geo, run jobs/counts/queued/tests/clear-cancelled, upgrade `--check`; destructive gates; token env/stdin login; tests cover install/completion/usage and live commands.
+- **Verified:** `go test ./cmd/kern -count=1`; live E2E CLI flow `runs list -> diagnose -> runs rerun --failed` plus `--dry-run`/`--yes` gates and `--token` rejection.
+
+### [x] P2.3 - Task-shaped MCP server with stdio and streamable HTTP (P0)
+- **Spec:** Consolidate to 20-40 task-shaped tools with descriptions, enums, examples, readOnly/destructive/idempotent annotations, resources for workflows/logs/artifacts/audit, workflow prompts, bounded paginated output with UI links and continuation, keeping all old `kern_*` names as aliases for one release; add `kern mcp serve` stdio bridge using the same auth/scopes.
+- **Exit criteria:** 29 canonical tools; aliases resolve; stdio and HTTP transports share the same handler; tool schemas validated; resources/prompts exposed; docs generated.
+- **Verified:** live E2E against local `cmd/api` over streamable HTTP and stdio; tool count 29; `go test ./internal/api ./internal/agentdocs -count=1`.
+
+### [x] P2.4 - Scope, tenant isolation, confirmations, untrusted data, and audit (P0)
+- **Spec:** Same auth/`org_id` path as REST (404 on foreign ids), read-only default tokens and opt-in writes, preview + explicit `confirm=true` for risky writes (`drain`, `cancel`, `approve`, `revoke`, `delete`, deploy actions), clearly marked untrusted logs, never return secret values, audit every agent write with token identity.
+- **Exit criteria:** Read-only token cannot write through CLI, MCP HTTP, or MCP stdio; one org cannot reach another through CLI, MCP HTTP, or MCP stdio; risky tools return preview before `confirm=true`; `audit_events` rows carry `token_id`/`token_name`/`token_prefix`; `last_used_at` updates on MCP initialize.
+- **Verified:** live E2E `TestE2ESafetyReadOnlyTenantAndAudit`; tenant isolation unit suite updated to canonical catalog; API token write middleware audit; MCP auditAsMeta rows.
+
+### [x] P2.5 - Onboarding: `kern mcp install`, Connect UI, generated docs, `llms.txt` (P1)
+- **Spec:** Safe client config installer for claude/codex/cursor/opencode/vscode with preview diff and preservation; isolated Connect page creating scoped tokens, copying client config, showing last-connected timestamps; generated docs and llms index; README/roadmap/dependencies updates.
+- **Exit criteria:** `kern mcp install <client> --dry-run` previews and real install preserves existing config atomically; `/connect` works at 1440/390 in Paper and Ink with zero overflow and readable token rows; generated docs fresh; README/llms/docs linked.
+- **Verified:** `go test ./cmd/kern -run TestMCPInstallPreservesExistingConfig`; `apps/web` lint/format/unit/build; Playwright `e2e/connect.spec.ts` (2 tests, 5 screenshots at 1440/390 Paper/Ink) and `e2e/console.spec.ts` (8 tests); screenshot review fixed mobile token row wrapping.
+
+### [x] P2.6 - Real E2E proof and measured before/after metrics (P0)
+- **Spec:** Drive a real local `cmd/api` against scratch Postgres through "find a failed run, diagnose, rerun" using only stdio MCP, only streamable HTTP MCP, and only the CLI; keep as tests; report MCP tool count, API coverage %, and tool-list byte/token size.
+- **Exit criteria:** Three E2E tests pass against scratch Postgres; metrics recorded.
+- **Verified:** `KERN_E2E_DATABASE_URL=... go test ./cmd/kern -run TestE2E -count=1` (HTTP, stdio, CLI, safety); metrics: tools 30 -> 29; enforced decision coverage 0/no map -> 167/167 (100%); tool-list bytes 16,636 -> 30,764 (estimated tokens at 4 bytes/token 4,159 -> 7,691).
+
+### [x] P2.7 - Full local gate, docs sync, PR green (P0)
+- **Spec:** Run Go build/vet/tests with scratch Postgres, migration tests, race on touched packages, web lint/format/test/build, docsync, PR against `feat/console-sovereignty-craft`, link PR, fix CI failures.
+- **Exit criteria:** all checks on latest head green; no deploy/release/merge.
+- **Verified:** recorded in the PR body and final report.

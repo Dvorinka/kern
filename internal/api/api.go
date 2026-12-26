@@ -659,7 +659,7 @@ func (s *Server) buildRouter() *gin.Engine {
 	r.POST("/api/v1/invites/:id/start", s.startInviteClaim)
 	r.POST("/api/v1/invites/:id/claim", s.claimInvite)
 
-	api := r.Group("/api/v1")
+	api := r.Group("/api/v1", s.auditTokenWrites())
 	// auth: any org member; API tokens need the read scope.
 	// write: member write operations; tokens need the write scope.
 	// admin: org admin or owner role AND the admin token scope. Sessions
@@ -680,7 +680,7 @@ func (s *Server) buildRouter() *gin.Engine {
 		write.POST("/auth/tokens", s.createToken)
 		write.DELETE("/auth/tokens/:id", s.deleteToken)
 		auth.GET("/auth/sessions", s.listSessions)
-		auth.DELETE("/auth/sessions/:id", s.revokeSession)
+		write.DELETE("/auth/sessions/:id", s.revokeSession)
 		write.POST("/auth/sessions/revoke-others", s.revokeOtherSessions)
 
 		auth.GET("/overview", s.overview)

@@ -352,7 +352,7 @@ func (c *cli) loginWithBrowser(ctx context.Context, ctxName string, opts map[str
 }
 
 func (c *cli) loginWithToken(ctx context.Context, ctxName, project string, reader *bufio.Reader, isTTY bool) error {
-	tok := strings.TrimSpace(c.token)
+	tok := strings.TrimSpace(first(c.token, os.Getenv("KERN_TOKEN")))
 	if tok == "" {
 		if isTTY {
 			var err error
@@ -849,6 +849,11 @@ func (c *cli) cmdToken(ctx context.Context, args []string) error {
 		}
 		if err := c.requireAuth(); err != nil {
 			return err
+		}
+		opts, _ := parseFlagsEx(args[2:], []string{"yes", "dry-run"})
+		proceed, gerr := c.destructiveGate(opts, "delete API token "+id, map[string]any{"action": "token.delete", "id": id})
+		if gerr != nil || !proceed {
+			return gerr
 		}
 		if err := c.api().del(ctx, "/auth/tokens/"+id); err != nil {
 			return err

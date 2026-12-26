@@ -49,6 +49,7 @@ build. While `github.com` / `api.github.com` are unreachable:
 | Cloudflare Web Analytics beacon CSP allowance | `KERN_CSP_CLOUDFLARE_INSIGHTS=true` (off by default) | Only relevant if you add the Cloudflare Insights script yourself; KERN does not inject it | Console unaffected | Leave false (default); the CSP allows only same-origin scripts |
 | GitHub project icons/avatars | Remote URLs already allowed in `img-src` (`raw.githubusercontent.com`, `avatars.githubusercontent.com`) | Browser requests icon/avatar URLs | Icons fall back to generated marks | Host icon files locally or avoid external icon paths |
 | Fonts | Self-hosted under `/fonts` (Archivo, JetBrains Mono woff2 subsets) in the KERN binary | Nothing; no Google Fonts request | Console falls back to system sans/mono | No configuration needed |
+| MCP client (Claude Code, Codex, Cursor, OpenCode, VS Code) | Optional; `kern mcp install <client>` writes the local stdio/HTTP entry, or connect a client directly to `/api/v1/mcp` | No effect on KERN itself; agents cannot connect until a client is configured | Do not install; use the `kern` CLI or REST/OpenAPI surface instead | Server needs nothing installed beyond its own binary |
 
 The console CSP is same-origin for scripts, styles, fonts, and network calls;
 `KERN_CSP_CLOUDFLARE_INSIGHTS=true` is the only switch that adds a third-party

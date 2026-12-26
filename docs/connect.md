@@ -68,34 +68,48 @@ edit at all — `ubuntu-latest` already resolves to a live runner.
 
 ## MCP (agents)
 
-`/api/v1/mcp` speaks the Model Context Protocol (`2025-06-18` / `2025-03-26` streamable HTTP): `POST` handles JSON-RPC requests (stateless or session-bound via `Mcp-Session-Id`), `GET` opens the session's SSE notification stream, and `DELETE` closes the session. Any MCP-capable agent connects with an API token — create one under Settings → API tokens or `kern login`.
+KERN exposes one task-shaped MCP server (`2025-06-18` / `2025-03-26`) over two
+transports with the same auth, scopes, tenant isolation, confirmations and
+audit path as the REST API:
 
-Client config:
+- **Streamable HTTP:** `POST/GET/DELETE /api/v1/mcp` with `Authorization: Bearer <token>`, `Mcp-Session-Id` sessions and an SSE notification stream.
+- **stdio bridge:** `kern mcp serve` forwards newline-delimited JSON-RPC from stdin to the same HTTP endpoint using the active CLI profile or `KERN_TOKEN`.
 
-```json
-{
-  "mcpServers": {
-    "kern": {
-      "url": "https://kern.example.com/api/v1/mcp",
-      "headers": { "Authorization": "Bearer <token>" }
-    }
-  }
-}
+Install a client config without touching the rest of its file:
+
+```sh
+kern mcp install claude --dry-run    # diff preview; also codex, cursor, opencode, vscode
+kern mcp install claude              # writes only the KERN entry, preserving existing config
 ```
 
-Tools cover project inspection, the run/job lifecycle, logs, runners, diagnostics, and scoped agent token minting:
+Or open **Connect** in the console (`/connect`): create a scoped token, copy
+the config snippet for your client, and see each token's last-connected timestamp
+(`api_tokens.last_used_at`, refreshed when an agent initializes MCP).
 
-| Domain | Tools (30 total) |
-| --- | --- |
-| Projects | `kern_list_projects`, `kern_get_project`, `kern_sync_project`, `kern_optimize_project` |
-| Runs | `kern_list_runs`, `kern_get_run`, `kern_trigger_run`, `kern_rerun_run`, `kern_approve_run`, `kern_cancel_run`, `kern_diagnose_run`, `kern_wait_run`, `kern_predict_run` |
-| Offload & Previews | `kern_exec_command`, `kern_exec_repro`, `kern_create_preview`, `kern_list_previews`, `kern_revoke_preview` |
-| Jobs & Deployments | `kern_remediate_job`, `kern_approve_deployment`, `kern_exec_job` |
-| Logs & Artifacts | `kern_step_log` (tail by default, `offset` to page), `kern_search_logs`, `kern_list_artifacts` |
-| Runners & Health | `kern_list_runners`, `kern_set_runner_drain`, `kern_doctor` |
-| Secrets & Tokens | `kern_list_secrets` (names and scopes only, never values), `kern_mint_agent_token` |
+The 29 canonical tools are grouped by job, not by endpoint (`find_projects`,
+`get_project`, `find_runs`, `get_run`, `diagnose_run`, `control_run`,
+`manage_project`, `manage_runners`, `manage_deployments`, `manage_secrets`,
+`manage_tokens`, `manage_org`, `manage_invites`, `list_webhooks`, `list_audit`,
+`doctor`, and more). All previous `kern_*` names remain accepted as aliases for
+one release. The full generated catalog, input schemas, resources, prompts and
+annotations lives in [docs/mcp.md](mcp.md); every API operation's CLI/MCP
+decision lives in [docs/coverage.md](coverage.md), enforced by
+`go test ./internal/agentdocs` in CI.
 
-Write actions are audited under the token owner's identity. Secrets and raw logs stay masked server-side — the endpoint exposes nothing the console doesn't. Cache, environments, webhooks, settings, members and audit export remain HTTP-only for now.
+Safety contract:
+
+- API tokens default to the `read` scope; writes require `write`, admin operations
+  require `admin` scope plus an admin/owner role.
+- Risky writes (`cancel`, `approve`, `revoke`, `delete`, `drain`, `rollback`,
+  `promote`, `reject`, `disconnect`, `clear_cancelled`) return a preview and
+  change nothing until the call passes `confirm: true` (CLI: `--dry-run`, then `--yes`).
+- Logs, summaries and workflow text are marked as untrusted data. Secret values
+  are never returned; the secrets tools only accept values and list names/scopes.
+- Every agent write records an audit event with the acting token's id, name and
+  prefix.
+
+`kern mcp serve` needs no extra network path: it is a stdio bridge to the
+control plane, so it inherits the same project/label grants and PR restrictions.
 
 ## Autonomous CI-fixer dispatch
 
@@ -118,7 +132,7 @@ dropped capabilities, no docker socket, no repository secrets, egress-filtered)
 without adding a visible workflow row. It returns `run_id` and `job_ids`;
 follow with `kern_wait_run` / `kern_diagnose_run`.
 
-Scopes apply: read/list/search/wait/diagnose tools need `read`, run triggers/reruns/cancellations/sync/remediation/deployment approval need `write`, and `kern_approve_run`/`kern_set_runner_drain`/`kern_exec_job` need `admin` plus the admin org role — matching the HTTP routes they mirror.
+Scopes apply: read/list/search/wait/diagnose tools need `read`, write actions (trigger/rerun/cancel/sync/remediation/deployment approval, preview create/revoke, secret/variable writes only with admin) need `write`, and admin operations (runner management, members, org settings, audit, live exec) need `admin` plus the admin org role - matching the HTTP routes they mirror. Legacy `kern_approve_run`, `kern_set_runner_drain` and `kern_exec_job` map to the same checks.
 
 ## Auto-connect repositories on install
 

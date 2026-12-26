@@ -81,6 +81,8 @@ jobs:
         run: go vet ./...
       - name: test
         run: go test ./... -count=1
+      - name: api coverage map
+        run: go test ./internal/agentdocs -run 'TestCoverageDecisionsComplete|TestGeneratedDocsFresh|TestToolCatalogShape' -count=1
   web:
     needs: changes
     if: needs.changes.outputs.web == 'true'

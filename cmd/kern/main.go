@@ -32,7 +32,8 @@ Setup & Navigation:
   status [--watch]      control-plane dashboard: meta, queue, runner counts
   top [--interval 2s]   live top view of runners, load, and active jobs
   doctor                control-plane + fleet health check
-  upgrade               self-update kern from the latest GitHub release
+  upgrade [--check]     self-update kern from the latest GitHub release
+  metrics               print the Prometheus text exposition endpoint
   version               print the CLI version
 
 Auth shortcuts (aliases):
@@ -41,8 +42,13 @@ Auth shortcuts (aliases):
   invite create|list|revoke|accept  GitHub-verified contributor access to a project or PR
   config list|get|set|unset|path local CLI config (~/.config/kern/config.json)
 
+MCP & agent onboarding:
+  mcp serve             stdio MCP bridge to the control plane (profile or KERN_TOKEN)
+  mcp install <client>  claude|codex|cursor|opencode|vscode: preview diff, write safely
+                        --dry-run prints the config change without writing
+
 Projects:
-  projects list|show|create|sync|workflows|readiness
+  projects list|show|create|sync|workflows|readiness|disable|source upload|resolve
   init [--slug S] [--name N] [--branch B] [--no-sync]
                         bootstrap a project in KERN for the current git repo
   migrate <owner/name|github-url>        import workflows into a new/existing project
@@ -55,7 +61,14 @@ Runs:
   runs cancel|approve|rerun <run-id> [--failed | --job K]
   runs logs <run-id> [--job KEY] [--step N] [--follow|-f] [--out DIR]
   runs wait <run-id> [--interval 5s] [--timeout 30m]   block until the run concludes
+  runs jobs <run-id...>                                jobs for a comma-separated run id list
+  runs counts [--project S] [--days N]                 per-day run counts
+  runs queued [--limit N]                              queued/waiting jobs in claim order
+  runs tests <run-id>                                  ingested test results for a run
+  runs clear-cancelled [--project S] --yes             hide cancelled runs from default lists
   runs remediate <job-id> --step N [--dismiss]         approve or dismiss autoheal fix
+  steps summary <step-id>                              Markdown step summary
+  previews create <job-id> --port N | list <job-id> | revoke <preview-id> --yes
   logs <run-id> [-f]                      alias for runs logs
   diagnose <run-id> [--tail N] [--job K] [-i]  pasteable failure bundle
 
@@ -79,6 +92,8 @@ Settings:
 
 Runners:
   runners list
+  runners map|control-geo [--auto | --lat LAT --lng LNG --city C --country C]
+  runners geo <id|name> [--auto | --lat LAT --lng LNG --city C --country C]
   runners drain|undrain|self-update|wake|delete <id|name|--all|--label L|--outdated|--offline>
   runners install [--name N] [--labels a,b] [--ttl MIN]
                         enroll this host and install the systemd user unit
@@ -95,6 +110,17 @@ Environments:
   environments list|set|delete [--project S]
   deployments list|history|approve|reject|promote|rollback [--project S]
 
+Organization, access & observability:
+  orgs list|create [--slug S --name N]
+  members list|create|update|delete          org membership (admin)
+  sessions list|revoke <id>|revoke-others    browser login sessions
+  invite list|create|revoke|accept|claim     contributor invites
+  audit list|export [--from T --to T] [--out FILE]   audit trail (admin)
+  deliveries webhooks|webhook <id>|notifications      webhook and notification deliveries
+  notifications list                         attention feed
+  github-app status|disconnect <id>          GitHub App connection
+  usage [--days N]                           usage and hosted-equivalent cost
+
 Advisory:
   tests flakes [--project P]   flaky tests ranked by same-SHA flips and flip rate
   split --pattern GLOB --shards N [--root DIR]   suggest strategy.split and file buckets
@@ -103,8 +129,9 @@ Advisory:
   hooks install [--dry-run] [--force]             pre-push hook that runs kern lint
   completion <bash|zsh|fish>  print a shell completion script
 
-Globals: -u/--url (--server), -c/--context, -p/--project, --token, -j/--json.
+Globals: -u/--url (--server), -c/--context, -p/--project, -j/--json.
 Env vars: KERN_URL (or KERN_SERVER), KERN_CONTEXT, KERN_TOKEN, KERN_PROJECT.
+Tokens come from KERN_TOKEN, the saved profile, browser login, or stdin - never a CLI argument.
 `
 
 // commandUsage returns focused help for `kern <cmd> --help`; unknown or
@@ -145,6 +172,16 @@ Use -c/--context <name> on any command to target a context without switching.
   open usage|secrets|cache|artifacts|environments|webhooks|settings
   open --print             print the URL without opening a browser
 `
+	case "mcp":
+		return `kern mcp - MCP server bridge and client installers
+
+  mcp serve [--transport stdio]         run a stdio MCP server on stdin/stdout that
+                                        forwards JSON-RPC to /api/v1/mcp with the
+                                        active profile's token or KERN_TOKEN
+  mcp install <client> [--dry-run]      client: claude | codex | cursor | opencode | vscode
+                                        previews the diff, writes only the KERN entry,
+                                        and preserves existing client config
+`
 	case "runs", "logs":
 		return `kern runs — workflow runs
 
@@ -157,7 +194,14 @@ Use -c/--context <name> on any command to target a context without switching.
             [--split N | --split-auto] [--watch|-w] [--open]
   runs cancel|approve|rerun <run-id> [--failed | --job KEY]
   runs logs <run-id> [--job KEY] [--step N] [--follow|-f] [--out DIR]
+  runs jobs <run-ids comma-separated>
+  runs counts [--project S] [--days N]
+  runs queued [--limit N]
+  runs tests <run-id>
+  runs clear-cancelled [--project S] --yes
   runs remediate <job-id> --step N [--dismiss]   approve or dismiss autoheal fix
+  steps summary <step-id>
+  previews create|list|revoke ...                live preview URLs
   logs <run-id> [-f]                   alias for runs logs
   diagnose <run-id> [--tail N] [--job K] [-i]
 `
@@ -192,14 +236,20 @@ Project keys: self_heal (inherit|off|auto|approve), auto_concurrency (inherit|on
   projects sync <slug>                re-read workflows from the repo
   projects workflows <slug>           list discovered workflows
   projects readiness <slug> <wf>      release/tag cutover preflight
+  projects disable <slug> <wf> [--enable] --yes   disable/enable a workflow
+  projects source upload <slug> <file> [--sha256 D]   upload a tar.gz source bundle
+  projects source resolve <slug> --sha256 D           resolve a content-addressed bundle
   migrate <owner/name|github-url>     import workflows into a project
 `
 	case "runners":
 		return `kern runners — self-hosted runner fleet
 
   runners list                        online/offline, load, disk, version
-  runners drain <id>                  stop claiming new jobs
-  runners delete <id>
+  runners map                         fleet map pins and live job arcs
+  runners geo <runner> [--auto | --lat L --lng L --city C --country C]
+  runners control-geo [--auto | --lat L --lng L --city C --country C]
+  runners drain <runner> --yes [--dry-run]     stop claiming new jobs
+  runners delete <runner> --yes [--dry-run]    delete a runner
 `
 	case "secrets", "vars":
 		return `kern ` + name + ` — project configuration
@@ -381,6 +431,68 @@ conclusion. Examples:
 	case "completion":
 		return `kern completion <bash|zsh|fish> — print a shell completion script
 `
+	case "orgs":
+		return `kern orgs - organizations the caller belongs to
+
+  orgs list
+  orgs create --slug S --name N
+`
+	case "members":
+		return `kern members - org membership (admin)
+
+  members list
+  members create --email E --name N --password P --role member|admin|owner
+  members update <member-id> --role ROLE
+  members delete <member-id> --yes [--dry-run]
+`
+	case "sessions":
+		return `kern sessions - browser login sessions
+
+  sessions list
+  sessions revoke <session-id> --yes
+  sessions revoke-others --yes
+`
+	case "audit":
+		return `kern audit - org audit trail (admin)
+
+  audit list [--limit N]
+  audit export [--from RFC3339|YYYY-MM-DD] [--to ...] [--out FILE]   JSONL oldest first
+`
+	case "deliveries":
+		return `kern deliveries - webhook and notification deliveries
+
+  deliveries webhooks [--status S] [--event E] [--limit N]
+  deliveries webhook <delivery-id>
+  deliveries notifications [--limit N]
+`
+	case "notifications":
+		return `kern notifications list - derived attention feed
+`
+	case "usage":
+		return `kern usage [--days N] - usage totals and hosted-equivalent cost
+`
+	case "github-app":
+		return `kern github-app - GitHub App connection
+
+  github-app status
+  github-app disconnect <app-id> --yes [--dry-run]
+`
+	case "previews":
+		return `kern previews - shared live-preview URLs
+
+  previews create <job-id> --port N [--json]    capability URL shown once
+  previews list <job-id>
+  previews revoke <preview-id> --yes [--dry-run]
+`
+	case "steps":
+		return `kern steps - single step views
+
+  steps summary <step-id>             Markdown summary for one step
+`
+	case "metrics":
+		return `kern metrics - raw Prometheus text exposition (auth read)
+`
+
 	case "whoami":
 		return `kern whoami — print the authenticated user for the active context
 `
@@ -394,7 +506,8 @@ conclusion. Examples:
 		return `kern top [--interval D] — live runner and active-job dashboard (default interval: 2s)
 `
 	case "upgrade":
-		return `kern upgrade — download and install the latest kern CLI release from GitHub
+		return `kern upgrade [--check] - download and install the latest kern CLI release from GitHub
+  --check   query the active server's /instance/update instead of installing
 `
 	case "version", "--version", "-v":
 		return `kern version — print the kern CLI version (` + "`kern version --json`" + ` for structured output)
@@ -443,7 +556,6 @@ func extractGlobals(args []string, c *cli) []string {
 		"server":  func(v string) { c.server = v },
 		"url":     func(v string) { c.server = v },
 		"context": func(v string) { c.context = v },
-		"token":   func(v string) { c.token = v },
 		"project": func(v string) { c.project = v },
 	}
 	shortValue := map[string]string{
@@ -462,6 +574,10 @@ func extractGlobals(args []string, c *cli) []string {
 		if a == "--json" || a == "-j" {
 			c.json = true
 			continue
+		}
+		if a == "--token" || strings.HasPrefix(a, "--token=") {
+			c.emitError(2, "tokens are never accepted as a CLI argument - set KERN_TOKEN, use `kern auth login`, or pipe the token to `kern auth login --with-token`")
+			os.Exit(2)
 		}
 		if longKey, ok := shortValue[a]; ok {
 			// Keep -c untouched for `kern ssh -c CMD`!
@@ -532,6 +648,10 @@ func dispatch(c *cli, args []string) int {
 	}
 	var err error
 	switch name {
+	case "mcp":
+		mctx, mstop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer mstop()
+		err = c.cmdMCP(mctx, rest)
 	case "version", "--version", "-v":
 		c.orJSON(map[string]any{"version": version.Version}, func() {
 			fmt.Println("kern " + version.Version)
@@ -569,7 +689,9 @@ func dispatch(c *cli, args []string) int {
 	case "config":
 		err = c.cmdConfig(rest)
 	case "projects":
-		err = c.cmdProjects(ctx, rest)
+		pctx, pstop := signal.NotifyContext(context.Background(), os.Interrupt)
+		defer pstop()
+		err = c.cmdProjects(pctx, rest)
 	case "runs", "logs":
 		// wait/logs -f can run for the full --timeout/--follow budget.
 		rctx, rstop := signal.NotifyContext(context.Background(), os.Interrupt)
@@ -642,6 +764,30 @@ func dispatch(c *cli, args []string) int {
 		err = c.cmdHooks(rest)
 	case "completion":
 		err = c.cmdCompletion(rest)
+	case "orgs":
+		err = c.cmdOrgs(ctx, rest)
+	case "members":
+		err = c.cmdMembers(ctx, rest)
+	case "sessions":
+		err = c.cmdSessions(ctx, rest)
+	case "audit":
+		aictx, aistop := signal.NotifyContext(context.Background(), os.Interrupt)
+		defer aistop()
+		err = c.cmdAudit(aictx, rest)
+	case "deliveries":
+		err = c.cmdDeliveries(ctx, rest)
+	case "notifications":
+		err = c.cmdNotifications(ctx, rest)
+	case "usage":
+		err = c.cmdUsage(ctx, rest)
+	case "github-app":
+		err = c.cmdGithubApp(ctx, rest)
+	case "previews":
+		err = c.cmdPreviews(ctx, rest)
+	case "steps":
+		err = c.cmdSteps(ctx, rest)
+	case "metrics":
+		err = c.cmdMetrics(ctx, rest)
 	case "init":
 		err = c.cmdInit(ctx, rest)
 	case "top":
