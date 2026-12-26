@@ -26,7 +26,8 @@ below in order, verifying each task before marking it `[x]`.
 | Phase 6 | P2 | Publishing, releases & deployment engine (M7 completion) | 3 (`R6.1`..`R6.3`) | 3/3 | Done |
 | Phase 7 | P2 | Enterprise auth, multi-org, HA & observability (M8 completion) | 4 (`R7.1`..`R7.4`) | 4/4 | Done |
 | Phase 8 | P2 | Agentic CI superpowers & `v1.0.0` release gate | 4 (`R8.1`..`R8.4`) | 4/4 | Done |
-| **Total** | - | - | **36 tasks** | **36/36** | **100%** |
+| Phase 9 | P2 | Unified runtime settings, ENV writeback and CLI/MCP/UI parity | 5 (`R9.1`..`R9.5`) | 0/5 | Planned |
+| **Total** | - | - | **41 tasks** | **36/41** | **88%** |
 
 ## Execution Rules
 
@@ -1062,3 +1063,130 @@ Conflict resolution keeps the Fan console, six showcase panels, virtualized logs
 - **Spec:** Fix all seven should-fix visual findings and four nits without disturbing prior history or other worktrees: canceled/skipped step log offset and load-more progress guard; Connect full-width technical definition rows; minted token wrap/focusable full text; Connect revoke confirmation and announced feedback; Connect lifetime label/never-expiry semantics and token expiry display; dock-run and hub accessible-name alignment; mobile Settings label wrapping; duplicate Connect Copy controls; closed Create card content height; dock landmark; compact 390 Overview running/waiting summary link. Add regression tests and refresh verification screenshots.
 - **Exit criteria:** no axe serious/moderate violations in the reviewed matrix, no overflow, keyboard focus works, tokens readable, logs no false truncation/duplication, duplicate controls removed, mobile labels wrap, mobile overview counts visible; web, Go/DB, Playwright and docsync gates pass; evidence screenshots kept under `~/.cache/kern-visual-final/shots/`.
 - **Verified:** browser/axe pass against built API + isolated scratch Postgres (`kern_test_web`) and isolated HOME/XDG: 16 screens (1440/390, Paper/Ink, Connect base/minted/revoked, Overview, Settings, canceled run) with 0 axe violations (0 serious/moderate), 0 horizontal overflow, 71/71 interaction assertions, 0 page errors, 0 external requests; refreshed evidence in `~/.cache/kern-visual-final/shots/after-*.png` and `~/.cache/kern-visual-final/report-after.json` (prior evidence untouched); Go `go build ./...`, `go vet ./...`, `go test ./internal/api -run TestStepLogsSynthesizedCanceledSkippedOffsets -count=1` and `go test -race ./internal/api -count=1` passed on fresh scratch DBs; fresh-DB serial `go test -p 1 ./... -count=1` passed `cmd/kern`, `internal/api` and all non-DB packages, with only three pre-existing shared-DB test-order cases in `internal/store` (`TestMembersLifecycle`, `TestOIDCIdentityLinkJITAndLastOwnerGuard`, `TestDeploymentApprovalOrgScope`) that CI skips without `KERN_TEST_DATABASE_URL`; web `oxfmt --check` 108 files, `oxlint --threads=1`, `vitest run` 24 files/108 tests and `pnpm build` passed; Playwright `e2e/connect.spec.ts` + `e2e/console.spec.ts` 13/13 passed; `docsync check --baseline .docsync-baseline.txt` 0 findings; diff scan clean.
+
+## Phase 9 (P2) - Unified Runtime Settings, ENV Writeback & CLI/MCP/UI Parity
+
+Contract: [settings contract](docs/settings-contract.md). Goal: every
+non-bootstrap runtime setting is controllable from the KERN console, `kern`
+CLI, and MCP; persisted app/CLI/MCP settings override ENV and atomically update
+the managed ENV file. Existing org/project policy settings stay in place and
+adopt the same source/precedence model.
+
+### [ ] R9.1 - Typed runtime settings registry and precedence resolver (Priority: P2)
+- **Depends on:** None
+- **Why / Problem:** `internal/config/config.go` reads `KERN_*` variables at
+  startup, while `orgs.settings`/project settings only expose policy fields.
+  Setup that needs OIDC, GitHub App, blob/S3, quotas, cache/retention, CORS,
+  image overrides, or alert settings requires editing `/opt/kern/.env`.
+- **Files & Symbols:** `internal/config/config.go`, new
+  `internal/settings/registry.go`, `cmd/api/main.go`, `internal/api/api.go`.
+- **Implementation Specification:**
+  1. Define one typed registry entry per non-bootstrap `KERN_*` variable: key,
+     type, scope (instance/org/project), default, ENV variable, secret flag,
+     validation, hot-reload vs restart-required, bootstrap-only flag, and
+     allowed enum/range.
+  2. Keep bootstrap-only values read-only: `KERN_DATABASE_URL`,
+     `KERN_SESSION_SECRET`, `KERN_SECRET_KEY`, `KERN_HTTP_ADDR`, `KERN_WEB_DIR`,
+     `KERN_BOOTSTRAP_*`, `KERN_VERSION`/release repo, and per-runner host
+     bootstrap variables.
+  3. Resolve effective values as persisted override > ENV > default; add a
+     short-lived resolver cache invalidated on write. Expose
+     `GET /api/v1/settings/schema` with grouped metadata and redacted values.
+- **Acceptance Criteria & Verification:** table-driven tests cover every
+  non-bootstrap env key, unknown/missing registry entries, override, unset, ENV
+  drift, secret flags, and hot vs restart behavior; `go test ./internal/config
+  ./internal/settings ./internal/api -count=1` and `go build ./...`.
+- **Guardrails / Non-Goals:** do not move bootstrap secrets into the database;
+  do not let project settings change instance-wide values.
+
+### [ ] R9.2 - Persisted instance settings schema and migration (Priority: P2)
+- **Depends on:** R9.1
+- **Why / Problem:** ENV has no revision, audit, or per-key override history,
+  and a settings write must survive restart without editing `/opt/kern/.env`.
+- **Files & Symbols:** new migration after
+  `migrations/0068_scheduler_active_run_indexes.sql`, `internal/store/settings.go` (or new
+  `settings_runtime.go`), `internal/api/handlers_misc.go`.
+- **Implementation Specification:**
+  1. Add `instance_settings` keyed by setting key with encrypted secret value
+     (existing `Cipher`), non-secret value, revision, `updated_by`, timestamps,
+     and `source`. Load stored overrides after ENV at startup and resolve
+     effective values through the registry.
+  2. Record `settings.<key>` audit entries with redacted secrets and preserve
+     org/project settings in `orgs.settings`/project settings with source
+     metadata.
+- **Acceptance Criteria & Verification:** migration up/down and store tests;
+  restart persistence, secret sealing/redaction, concurrent update conflict
+  tests; `go test ./migrations ./internal/store ./internal/api -count=1`.
+- **Guardrails / Non-Goals:** no plaintext secrets in DB, audit, API, or logs.
+
+### [ ] R9.3 - Runtime settings API and atomic ENV writeback (Priority: P2)
+- **Depends on:** R9.2
+- **Why / Problem:** Setting values must be effective immediately and stored
+  settings must project back into `/opt/kern/.env` for restarts and Compose.
+- **Files & Symbols:** new `internal/api/handlers_settings_runtime.go`,
+  `internal/settings/envfile.go`, `internal/api/api.go`, `openapi.yaml`,
+  `apps/web/src/routes/settings.tsx`, `apps/web/src/lib/api.gen.ts`.
+- **Implementation Specification:**
+  1. Add GET/PATCH runtime settings, DELETE/unset by key, POST sync, and GET
+     schema with owner/admin RBAC, `write`/`admin` scopes, CSRF/origin checks,
+     dry-run preview, audit, and restart-required response metadata.
+  2. Implement atomic managed ENV writeback for `KERN_ENV_FILE` (default
+     `/opt/kern/.env`): per-file lock, temp file mode `0600`, fsync/rename,
+     bounded backups, refuse symlinks, preserve comments/order/unmanaged lines,
+     detect drift, and return `env_sync` status; failed write must fail the
+     save or return an explicit error rather than silent success.
+  3. Add a schema-driven Runtime tab/section in `apps/web/src/routes/settings.tsx`
+     with source badges, secret write-only fields, reset/sync/preview controls,
+     and restart markers.
+- **Acceptance Criteria & Verification:** API tests for precedence, writeback,
+  drift, read-only path, symlink, concurrent writers, CSRF/scope/RBAC and
+  audit; generated OpenAPI parity test; UI tests build and browser checks for
+  1440/390 light/dark; `go test ./internal/api ./internal/settings -count=1`
+  and `pnpm --dir apps/web test && pnpm --dir apps/web build`.
+- **Guardrails / Non-Goals:** never rewrite bootstrap or release-managed env
+  entries; no plaintext secret in audit/log/response.
+
+### [ ] R9.4 - Registry-driven CLI and MCP settings surfaces (Priority: P2)
+- **Depends on:** R9.3
+- **Why / Problem:** `kern settings` supports only a subset of org/project
+  policy keys; the MCP server has no settings tools; an agent cannot complete
+  setup without direct env edits.
+- **Files & Symbols:** `cmd/kern/cmd_fleet.go`, `cmd/kern/main.go`,
+  `cmd/kern/cmd_completion.go`, `internal/api/handlers_mcp.go`,
+  `internal/api/mcp_resources.go`, `docs/connect.md`, generated docs.
+- **Implementation Specification:**
+  1. Replace the hard-coded CLI switch with registry-driven `kern settings
+     list|get|set|unset|sync|diff|schema`, `--json`, `--dry-run`, `--yes`,
+     secret input via prompt/stdin, source/restart/env-sync output, and
+     completion updates.
+  2. Add MCP tools `kern_get_settings`, `kern_set_settings`,
+     `kern_unset_setting`, `kern_sync_settings_env` with preview-first writes,
+     explicit confirm, same scopes/RBAC/audit/redaction, and a
+     `kern://settings/schema` resource. Read-only tokens cannot write.
+  3. Register every new route/tool in the API coverage map and generated help.
+- **Acceptance Criteria & Verification:** CLI command tests, MCP tool parity
+  tests, read-only refusal tests, schema/resource tests, completion tests,
+  `TestOpenAPIRouteParity`; `go test ./cmd/kern ./internal/api -count=1`.
+- **Guardrails / Non-Goals:** keep existing settings commands working as
+  aliases; no approval-only human action in MCP.
+
+### [ ] R9.5 - End-to-end proof, docs and ENV-only cleanup (Priority: P2)
+- **Depends on:** R9.1-R9.4
+- **Why / Problem:** The contract is only complete when fresh install setup
+  works from UI, CLI, and MCP without hand-edited ENV and stays consistent
+  across restart and drift.
+- **Files & Symbols:** `docs/deploy.md`, `docs/connect.md`,
+  `deployments/docker-compose.yml`, `deployments/.env.example`, CI/E2E fixtures.
+- **Implementation Specification:**
+  1. Add an E2E starting with bootstrap ENV only that configures OIDC/GitHub
+     App/blob/quota/cache settings through UI, CLI, and MCP, verifies ENV
+     writeback, restarts and confirms persistence, injects ENV drift, runs
+     sync, unsets a key, and verifies secret redaction.
+  2. Remove manual ENV editing steps for runtime settings from docs; keep
+     bootstrap and release env documented as exceptions.
+- **Acceptance Criteria & Verification:** E2E passes in CI; docs freshness and
+  secret scans clean; `go test ./... -count=1`, `go test -race ./internal/api
+  ./internal/store -count=1`, web lint/test/build and E2E as applicable.
+- **Guardrails / Non-Goals:** do not require a restart for hot settings; report
+  genuinely unconfigured managed env paths explicitly.
+

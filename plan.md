@@ -120,3 +120,13 @@ Post-M5 waves shipped through `v0.30.0` (PRs `#380`-`#523`): tenant `org_id` iso
 | W5 | Self-healing runner + diagnostics | Optional `allow_fix` ladder: off / auto / approve. Fixable step failures produce a remediation proposal — deterministic, allow-listed, audit-logged, never secrets. Every failure carries a structured `diagnosis` shown in run detail and the CLI. Settings in org/project `settings` JSONB + UI toggle. | DONE (2026-11-03) — migration 0005 (`steps.diagnosis`, `settings` on orgs+projects); deterministic diagnosis on every failed step (runner-side rules: missing_binary, timeout, oom, disk, permission, network, script_failure) surfaced in getRun/`kern runs show`/web; `self_heal` policy per org+project; auto retries once after an allow-listed install; approve stores a proposal and `POST /jobs/:id/remediate` requeues the job with the fix delivered at claim. Verified live: missing_binary diagnosed, auto fix attempted and honestly reported. |
 
 Non-negotiables stand: diagnostics never fake success; remediation is opt-in, logged to audit_events, and never receives secrets. W2/W3 precede W4/W5 — enrollment and metrics are the substrate.
+
+## 5. Phase 9 (planned): unified runtime settings
+
+Runtime configuration will move from raw `KERN_*` environment reads to a typed
+settings registry with database overrides, ENV fallback, atomic managed ENV
+writeback, and equal surfaces in the web Settings page, `kern` CLI, and MCP.
+The implementation slices `R9.1`..`R9.5` and acceptance criteria are in
+[ROADMAP.md](ROADMAP.md#phase-9-p2---unified-runtime-settings-env-writeback--climcpui-parity);
+the behavioral contract is [docs/settings-contract.md](docs/settings-contract.md).
+Bootstrap and release lifecycle values remain ENV-only.
