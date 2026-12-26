@@ -18,9 +18,9 @@ Settled architecture (authoritative - supersedes earlier notes in `project.md`):
 | Queue | PostgreSQL only (`FOR UPDATE SKIP LOCKED`, leases, heartbeats, `not_before` retry backoff). No Redis/NATS |
 | Blob storage | `internal/blobs`: filesystem driver (`KERN_BLOB_DIR`) and S3/MinIO driver (`internal/blobs/s3.go`, streaming multipart `Put`, presigned transfers) |
 | Auth | Local argon2id passwords, HMAC-signed HttpOnly cookie sessions (`kern_session`), hashed API tokens (`kern_...`), hashed runner tokens (`kernr_...`). No Better Auth. Generic OIDC SSO (`internal/oidc/client.go`, `R7.1`) with discovery/JWKS rotation validation, org-bound `auth_identities`, optional JIT (`auth_source=oidc`), and local break-glass login |
-| Frontend | `apps/web`: React 19.3.1, Vite 8.4.4, TypeScript ~7.1.2, Tailwind v4, TanStack Query v5, Lucide, `openapi-fetch` (`apps/web/src/lib/api.gen.ts`), unified console design across 15 routes. **NOT SolidJS** |
+| Frontend | `apps/web`: React 19.3.1, Vite 8.4.4, TypeScript ~7.1.2, Tailwind v4, TanStack Query v5, Lucide, `openapi-fetch` (`apps/web/src/lib/api.gen.ts`), unified console design across 16 routes. **NOT SolidJS** |
 | API contract | `openapi.yaml` (OpenAPI 3.1), enforced by `TestOpenAPIRouteParity`, generated client in `apps/web/src/lib/api.gen.ts` |
-| AI / MCP | Streamable HTTP `/api/v1/mcp` (`2025-06-18` / `2025-03-26`), `POST`/`GET`/`DELETE`, sessions, resources, prompts, tool annotations, **30 tools** |
+| AI / MCP | Streamable HTTP `/api/v1/mcp` (`2025-06-18` / `2025-03-26`), `POST`/`GET`/`DELETE`, sessions, resources, prompts, tool annotations, **29 canonical task-shaped tools** (legacy `kern_*` aliases) plus `kern mcp serve` stdio bridge |
 | Observability | `zap` JSON logs, Prometheus `/api/v1/metrics` (behind auth), Sentry/Rustrak (`internal/telemetry/sentry.go`), OTLP/HTTP Maple (`internal/telemetry/tracing.go`) |
 | Updates | Ed25519-signed `kern-update.json` manifest; control-plane sidecar `deployments/kern-updater.sh`; runner self-update (`KERN_RUNNER_UPDATE=1`) |
 

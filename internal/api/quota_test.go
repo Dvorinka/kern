@@ -6,6 +6,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
@@ -34,10 +35,20 @@ func lockTestDB(t *testing.T, ctx context.Context, dsn string) {
 		pool.Close()
 		t.Fatalf("lock acquire: %v", err)
 	}
-	if _, err := conn.Exec(ctx, `SELECT pg_advisory_lock($1)`, testDBLockKey); err != nil {
-		conn.Release()
-		pool.Close()
-		t.Fatalf("lock: %v", err)
+	// Poll with pg_try_advisory_lock instead of blocking inside
+	// pg_advisory_lock so waiters do not hold active snapshots that block
+	// CREATE INDEX CONCURRENTLY in migration 0069.
+	for {
+		var got bool
+		if err := conn.QueryRow(ctx, `SELECT pg_try_advisory_lock($1)`, testDBLockKey).Scan(&got); err != nil {
+			conn.Release()
+			pool.Close()
+			t.Fatalf("lock: %v", err)
+		}
+		if got {
+			break
+		}
+		time.Sleep(100 * time.Millisecond)
 	}
 	t.Cleanup(func() {
 		_, _ = conn.Exec(context.Background(), `SELECT pg_advisory_unlock($1)`, testDBLockKey)

@@ -102,7 +102,7 @@ export function ConnectPage() {
 	const qc = useQueryClient();
 	const [creating, setCreating] = useState(false);
 	const [clientId, setClientId] = useState<ClientId>("claude");
-	const [minted, setMinted] = useState<{ token: string; name: string } | null>(null);
+	const [minted, setMinted] = useState<{ id: string; token: string; name: string } | null>(null);
 	const [copied, setCopied] = useState(false);
 
 	const tokens = useQuery({
@@ -120,9 +120,11 @@ export function ConnectPage() {
 			max_concurrent: number;
 		}) => unwrap(await client.POST("/auth/tokens", { body })),
 		onSuccess: (res) => {
+			const record = res.record as { id?: string; name?: string } | undefined;
 			setMinted({
+				id: String(record?.id ?? ""),
 				token: res.token,
-				name: String((res.record as { name?: string } | undefined)?.name ?? "agent"),
+				name: String(record?.name ?? "agent"),
 			});
 			setCreating(false);
 			void qc.invalidateQueries({ queryKey: ["tokens"] });
@@ -130,9 +132,14 @@ export function ConnectPage() {
 	});
 
 	const revoke = useMutation({
-		mutationFn: async (id: string) =>
-			unwrap(await client.DELETE("/auth/tokens/{id}", { params: { path: { id } } })),
-		onSuccess: () => void qc.invalidateQueries({ queryKey: ["tokens"] }),
+		mutationFn: async (id: string) => {
+			unwrap(await client.DELETE("/auth/tokens/{id}", { params: { path: { id } } }));
+			return id;
+		},
+		onSuccess: (id) => {
+			setMinted((current) => (current?.id === id ? null : current));
+			void qc.invalidateQueries({ queryKey: ["tokens"] });
+		},
 	});
 
 	const submit = (e: FormEvent<HTMLFormElement>) => {
@@ -354,7 +361,7 @@ export function ConnectPage() {
 									size="sm"
 									variant="ghost"
 									aria-label={`Revoke token ${t.name}`}
-									disabled={revoke.isPending || !canWrite || minted?.name === t.name}
+									disabled={revoke.isPending || !canWrite || minted?.id === t.id}
 									title={!canWrite ? WRITE_ONLY_TITLE : `Revoke token ${t.name}`}
 									onClick={() => revoke.mutate(t.id)}
 								>

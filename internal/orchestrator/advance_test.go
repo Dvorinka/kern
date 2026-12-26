@@ -29,9 +29,19 @@ func lockTestDB(t *testing.T, ctx context.Context, pool *pgxpool.Pool) {
 	if err != nil {
 		t.Fatalf("acquire test db lock: %v", err)
 	}
-	if _, err := conn.Exec(ctx, `SELECT pg_advisory_lock($1)`, testDBLock); err != nil {
-		conn.Release()
-		t.Fatalf("lock test db: %v", err)
+	// Poll with pg_try_advisory_lock instead of blocking inside
+	// pg_advisory_lock so waiters do not hold active snapshots that block
+	// CREATE INDEX CONCURRENTLY in migration 0069.
+	for {
+		var got bool
+		if err := conn.QueryRow(ctx, `SELECT pg_try_advisory_lock($1)`, testDBLock).Scan(&got); err != nil {
+			conn.Release()
+			t.Fatalf("lock test db: %v", err)
+		}
+		if got {
+			break
+		}
+		time.Sleep(100 * time.Millisecond)
 	}
 	t.Cleanup(func() {
 		_, _ = conn.Exec(context.Background(), `SELECT pg_advisory_unlock($1)`, testDBLock)

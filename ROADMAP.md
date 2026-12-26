@@ -1036,15 +1036,15 @@ Integration branch based on `feat/console-fan-unify-polish` (PR #532, `581568d10
 
 Conflict resolution keeps the Fan console, six showcase panels, virtualized logs, CSP, queue reasons, token management, Connect route, audit records, machine vocabulary and opt-in GeoIP; removes duplicate navigation and obsolete font claims; keeps #533 project-scope fixes with #529 claim/cap behavior, migration 0069 and scheduler tick triggers.
 
-### [ ] IN.1 - Resolve integration conflicts and keep all three branches intact
+### [x] IN.1 - Resolve integration conflicts and keep all three branches intact
 - **Spec:** Merge #533 then #529 into a fresh branch based on #532 with merge commits; resolve conflicts manually; keep author branches untouched.
 - **Exit:** both merge commits present; no author branch modified; no duplicate navigation or obsolete references; Connect route uses Fan styling; roadmap records exact input SHAs and ordering.
-- **Verified:** pending final gate.
+- **Verified:** Base 581568d, merge commits fdb6439 (#533 at 2fcd855) and cf2b085 (#529 at cbb8d62); author branches untouched; Connect route rebuilt with Fan components and linked from the Settings header; old Card/PageHeader and obsolete 15-route/30-tool references removed.
 
-### [ ] IN.2 - Verify #533 follow-up scope fixes, #529 claim/cap behavior and migration 0069
+### [x] IN.2 - Verify #533 follow-up scope fixes, #529 claim/cap behavior and migration 0069
 - **Spec:** Run focused MCP project-scope session/token/invite/clear-cancelled tests, project token cap and invite/session permission regressions, queue claim/cancel suites, clean DB migration up/down/up and upgrade path for 0069.
 - **Exit:** all focused and database-backed tests pass with isolated scratch Postgres; migration 0069 applies cleanly on a fresh DB and on an upgrade from migration 0068.
-- **Verified:** pending final gate.
+- **Verified:** Full `go test ./... -count=1` against isolated scratch Postgres passed (all packages ok; only S3 live test env-skipped); focused verbose API scope tests passed with no skips (`TestMCPProjectScopedSessionActionsDeniedBeforePreflight`, `TestMCPProjectScopedControlRunClearCancelledRequiresGrantedProject`, `TestMCPManageInvitesRevokeDryRunParity`, `TestMCPProjectScopedSessionActionsHaveNoSideEffects`, `TestMCPProjectScopedClearCancelledRequiresGrantedProjectDB`, `TestContributorInviteEndToEnd`, `TestConsoleAdminRouteMatrixByRole`, `TestTenantIsolationExhaustiveMCP`, `TestOpenAPIRouteParity`); fresh database up/down/up passed `migrations.TestMigrationsApply` (0069 applied, rolled back, re-applied); separate upgrade check applied 0001..0068, then 0069, rolled back 0069, re-applied 0069 with both indexes present. Fixed test-only advisory-lock waiter snapshots with `pg_try_advisory_lock` polling so parallel DB suites no longer deadlock migration 0069.
 
 ### [ ] IN.3 - Run API, CLI, console, Playwright and production build gates
 - **Spec:** Run Go build/vet/unit with isolated scratch Postgres, OpenAPI parity, agentdocs coverage/docs freshness, race on touched packages, web lint/format/typecheck/unit tests/build, Playwright Connect and console/mobile/theme checks, docsync, isolated CLI HOME/XDG checks and secret scan.

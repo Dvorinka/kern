@@ -69,6 +69,11 @@ export function SettingsPage() {
 		<div className="pg settings-pg">
 			<header className="ph">
 				<h1>Settings</h1>
+				<div className="pha">
+					<Link className="btn" to="/connect">
+						Connect an agent
+					</Link>
+				</div>
 			</header>
 			{!canAdmin && (
 				<p className="muted-note lead-note" role="note">
@@ -576,9 +581,6 @@ function TokensFold() {
 				</form>
 			) : (
 				<div className="acts">
-					<Link to="/connect" className="lnk">
-						Connect an agent (MCP)
-					</Link>
 					<Button
 						onClick={() => setCreating(true)}
 						disabled={!canWrite}

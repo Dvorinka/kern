@@ -119,6 +119,10 @@ versions follow [SemVer](https://semver.org/) — minor bumps for features, patc
   `ghcache` PATCH bodies return 400 with detached orphan cleanup, and
   migration `0069` builds both indexes with `CREATE INDEX CONCURRENTLY`
   outside a transaction.
+- Database integration suites waiting for the shared test-database advisory
+  lock now poll `pg_try_advisory_lock` instead of blocking inside a query, so
+  waiters no longer hold snapshots that stall migration `0069` under parallel
+  `go test ./...` with `KERN_TEST_DATABASE_URL` set.
 - Self-update rollouts can start on online claim-gate-paused runners (for
   example disk-latched runners) so they receive the runner binary that repairs
   their reclaim path; active jobs still drain before the swap.
