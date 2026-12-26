@@ -11,15 +11,15 @@ the project detail page's Invites card (admin role and admin token scope).
 
 ```sh
 # maintainer (or their agent)
-kern invite create --project herald --pr 120
-#   invite for @vestyxdev (contributor, herald PR #120), expires ...
+kern invite create --project acme-app --pr 42
+#   invite for @octocat (contributor, acme-app PR #42), expires ...
 #   kern invite accept 'https://kern.example/invite/<id>#<secret>'
 
 # contributor (or their agent)
 kern invite accept 'https://kern.example/invite/<id>#<secret>'
-#   Open https://github.com/login/device and enter code ABCD-1234, signed in as @vestyxdev.
-kern whoami                      # token limited to herald PR #120 (read,write) as @vestyxdev
-kern runs list --project herald --pr 120
+#   Open https://github.com/login/device and enter code ABCD-1234, signed in as @octocat.
+kern whoami                      # token limited to acme-app PR #42 (read,write) as @octocat
+kern runs list --project acme-app --pr 42
 kern diagnose <run-id>
 kern runs rerun <run-id> --failed
 ```

@@ -1,13 +1,13 @@
 # Deploying KERN
 
-This is the checklist that produced the reference install (Proxmox CT, Docker
-Compose, cloudflared tunnel, GitHub App). Adjust names and URLs to taste; the
-order matters.
+This is the production deployment checklist (Linux host or container with
+Docker Compose, public ingress or tunnel, GitHub App). Adjust names and URLs to
+your environment; the order matters.
 
 ## Prerequisites
 
-- A Linux host or container with Docker. On an unprivileged LXC the CT needs
-  `nesting` and `keyctl` features enabled.
+- A Linux host or container with Docker. On an unprivileged LXC or container,
+  enable the nesting/keyctl or equivalent container features Docker needs.
 - A public ingress path for webhooks: a cloudflared named tunnel, a reverse
   proxy, or any stable URL that reaches the api on port 8080.
 - The repo checked out somewhere persistent, e.g. `/opt/kern/src`.
@@ -69,12 +69,24 @@ Copy `.env.example` to `/opt/kern/.env` and fill in:
   not run aggregate queries. A job opts into several runners with
   `strategy.split` (a count, or `auto` for the sum of free slots matching
   `runs-on`). Each shard is a full checkout.
-- `KERN_GEOIP_URL` — egress-IP lookup for the dashboard fleet map (default
-  `https://ipwho.is/{ip}`; ipapi.co-shaped endpoints also parse). The API
-  resolves each runner's connecting
-  IP plus its own egress once; both are coarse city-level fixes the operator
-  can override on the runners page. Set to `off` to disable — lookups are the
-  only traffic that sends runner IPs to a third party.
+- `KERN_GEOIP_URL` (opt-in, empty by default) - egress-IP lookup template for
+  the dashboard fleet map, for example `https://ipwho.is/{ip}` (ipapi.co-shaped
+  endpoints also parse). The API resolves each runner's connecting IP plus its
+  own egress once; both are coarse city-level fixes the operator can override
+  on the runners page. Leave empty, or set `off`/`none`, to disable remote
+  lookups; runner IPs are never sent to a third party unless this is set.
+- `KERN_GEOIP_MMDB` (opt-in, empty by default) - path to a local MaxMind City
+  `.mmdb` file. Resolves runner IPs without any network request and is the
+  preferred choice for air-gapped installs.
+- `KERN_GEOCODE_URL` (opt-in, empty by default) - reverse-geocoding template
+  with `{lat}` and `{lon}`, for example
+  `https://nominatim.openstreetmap.org/reverse?format=jsonv2&zoom=10&lat={lat}&lon={lon}`.
+  The server proxies the request; leave empty to keep reverse geocoding off
+  (city/country can still be typed manually).
+- `KERN_CSP_CLOUDFLARE_INSIGHTS=true` (default false) - adds
+  `https://static.cloudflareinsights.com` to `script-src` only if you inject
+  the Cloudflare Insights beacon yourself. The default CSP is same-origin for
+  scripts/styles/fonts/connect; console fonts are self-hosted.
 
 ### GitHub App repository auto-connect
 
@@ -139,7 +151,7 @@ memberships with a Switch action.
   returns `403` and `/api/v1/meta` reports `allow_org_create: false`.
 - Roles, RBAC, secrets, runners, audit, and all project resources remain scoped
   to the session's active org; the exhaustive two-org isolation suite covers
-  every registered REST route, all 28 MCP tools, and MCP resources.
+  every registered REST route, all 30 MCP tools, and MCP resources.
 
 ## 2. Bring the stack up
 

@@ -103,6 +103,13 @@ function withHits(text: string, nodes: ReactNode[], q: string): ReactNode[] {
 	return out;
 }
 
+// Large logs are windowed: only the rows near the viewport enter the DOM.
+// A 100k-line log then stays a few hundred nodes instead of millions.
+const LOG_VIRTUALIZE_AT = 600;
+const LOG_ROW_H = 21;
+const LOG_OVERSCAN = 24;
+const LOG_WINDOW = 140;
+
 export function LogView({
 	stepId,
 	active,
@@ -130,6 +137,23 @@ export function LogView({
 	const [copied, setCopied] = useState(false);
 	const logRef = useRef<HTMLDivElement>(null);
 	const [away, setAway] = useState(false);
+	const [viewStart, setViewStart] = useState(0);
+	const viewStartRef = useRef(0);
+	const syncWindowStart = (n: number) => {
+		if (n === viewStartRef.current) return;
+		viewStartRef.current = n;
+		setViewStart(n);
+	};
+	const updateWindowFromEl = (el: HTMLDivElement, virtual: boolean, total: number) => {
+		if (!virtual) return;
+		const rows = Math.max(
+			LOG_WINDOW,
+			Math.ceil((el.clientHeight || 420) / LOG_ROW_H) + LOG_OVERSCAN * 2,
+		);
+		const maxStart = Math.max(0, total - rows);
+		const raw = Math.floor(el.scrollTop / LOG_ROW_H) - LOG_OVERSCAN;
+		syncWindowStart(Math.min(maxStart, Math.max(0, raw)));
+	};
 
 	// Incremental parse: each appended chunk classifies only its own
 	// completed lines — the old useMemo re-stripped ANSI and re-classified
@@ -186,6 +210,9 @@ export function LogView({
 		setQ("");
 		setLvl("");
 		setSelLine(null);
+		setViewStart(0);
+		viewStartRef.current = 0;
+		if (logRef.current) logRef.current.scrollTop = 0;
 		let cancelled = false;
 		let es: EventSource | null = null;
 
@@ -200,14 +227,45 @@ export function LogView({
 					return;
 				}
 				const d = res.data;
-				setText(d.text ?? "");
-				appendText(d.text ?? "");
-				flushPending();
-				// The endpoint caps at 256 KiB — flag truncation and offer
-				// paged continuation instead of silently dropping the rest.
-				if ((d.size ?? 0) > (d.next_offset ?? 0)) {
-					setTrunc({ next: d.next_offset, size: d.size });
-				}
+				const first = d.text ?? "";
+				setText(first);
+				appendText(first);
+				let next = d.next_offset ?? 0;
+				let size = d.size ?? 0;
+				// A page boundary can split a line. Keep the partial line buffered
+				// while more pages remain; only flush it once the log is complete.
+				if (next >= size) flushPending();
+				if (next < size) setTrunc({ next, size });
+				// Keep the first page immediate, then fill the rest in the
+				// background so search and scroll cover the whole finished log
+				// without delaying first paint. The server caps each page at
+				// 256 KiB; stop if the cursor does not advance or the page cap
+				// is reached, leaving the manual button available.
+				const pump = async () => {
+					// Let the first page paint before fetching and parsing the rest,
+					// then yield between pages so scrolling and search stay responsive.
+					await new Promise((r) => setTimeout(r, 50));
+					for (let page = 0; page < 64 && !cancelled && next < size; page++) {
+						await new Promise((r) => setTimeout(r, 8));
+						if (cancelled) return;
+						const r2 = await client.GET("/steps/{stepID}/logs", {
+							params: { path: { stepID: stepId }, query: { offset: next } },
+						});
+						if (cancelled) return;
+						if (r2.error !== undefined || !r2.response.ok || !r2.data) break;
+						const d2 = r2.data;
+						const chunk = d2.text ?? "";
+						const newNext = d2.next_offset ?? next + new TextEncoder().encode(chunk).length;
+						if (!chunk || newNext <= next) break;
+						setText((t) => t + chunk);
+						appendText(chunk);
+						next = newNext;
+						size = d2.size ?? size;
+						if (next >= size) flushPending();
+						setTrunc(next < size ? { next, size } : null);
+					}
+				};
+				void pump();
 				return;
 			}
 			let retries = 0;
@@ -296,10 +354,83 @@ export function LogView({
 		);
 	}, [parsed, q, lvl, collapsed]);
 
+	const virtual = shown.length > LOG_VIRTUALIZE_AT;
+	const visibleRows = Math.max(LOG_WINDOW, LOG_OVERSCAN * 2 + Math.ceil(420 / LOG_ROW_H));
+	const startRow = virtual
+		? Math.min(Math.max(0, viewStart), Math.max(0, shown.length - visibleRows))
+		: 0;
+	const endRow = virtual ? Math.min(shown.length, startRow + visibleRows) : shown.length;
+	const visibleLines = virtual ? shown.slice(startRow, endRow) : shown;
+
+	// Position a row by moving only the log container's scrollTop. Using
+	// element.scrollIntoView here would also scroll the page and hide the run
+	// header when a failed step auto-centers its first error.
+	const scrollLineInContainer = (el: HTMLDivElement, n: number, center: boolean) => {
+		const row = el.querySelector<HTMLElement>(`#L${CSS.escape(String(n))}`);
+		if (!row) return;
+		const topInView = row.getBoundingClientRect().top - el.getBoundingClientRect().top;
+		if (center) {
+			el.scrollTop += topInView - (el.clientHeight - row.getBoundingClientRect().height) / 2;
+		} else if (topInView < 0 || topInView + row.getBoundingClientRect().height > el.clientHeight) {
+			el.scrollTop += topInView;
+		}
+	};
+
+	const revealLine = (n: number, center = false) => {
+		const el = logRef.current;
+		if (!el || !virtual) return;
+		const idx = shown.findIndex((l) => l.n === n);
+		if (idx < 0) return;
+		const top = Math.max(0, idx * LOG_ROW_H - (center ? (el.clientHeight || 420) / 2 : 0));
+		el.scrollTop = top;
+		updateWindowFromEl(el, true, shown.length);
+		requestAnimationFrame(() => {
+			scrollLineInContainer(el, n, center);
+			updateWindowFromEl(el, true, shown.length);
+		});
+	};
+
+	const revealRenderedLine = (el: HTMLDivElement | null, n: number, center: boolean) => {
+		if (!el) return;
+		scrollLineInContainer(el, n, center);
+	};
+
 	useEffect(() => {
 		const el = logRef.current;
-		if (follow && !filtering && el) el.scrollTop = el.scrollHeight;
-	}, [text, follow, filtering]);
+		if (follow && !filtering && el) {
+			if (virtual) {
+				const rows = Math.max(
+					LOG_WINDOW,
+					Math.ceil((el.clientHeight || 420) / LOG_ROW_H) + LOG_OVERSCAN * 2,
+				);
+				syncWindowStart(Math.max(0, shown.length - rows));
+			}
+			el.scrollTop = el.scrollHeight;
+		}
+	}, [text, follow, filtering, shown.length, virtual]);
+
+	// A new filter starts from the top of the matching rows.
+	useEffect(() => {
+		const el = logRef.current;
+		if (!el) return;
+		el.scrollTop = 0;
+		syncWindowStart(0);
+	}, [q, lvl]);
+
+	// Keep the window aligned when groups collapse or the row set resizes.
+	useEffect(() => {
+		if (!virtual) return;
+		const el = logRef.current;
+		if (!el) return;
+		const rows = Math.max(
+			LOG_WINDOW,
+			Math.ceil((el.clientHeight || 420) / LOG_ROW_H) + LOG_OVERSCAN * 2,
+		);
+		const maxStart = Math.max(0, shown.length - rows);
+		syncWindowStart(
+			Math.min(maxStart, Math.max(0, Math.floor(el.scrollTop / LOG_ROW_H) - LOG_OVERSCAN)),
+		);
+	}, [collapsed, virtual, shown.length]);
 
 	// #L<n> deep links: once lines land, jump to the hashed row and mark it.
 	const didHashRef = useRef(false);
@@ -311,27 +442,36 @@ export function LogView({
 		didHashRef.current = true;
 		setSelLine(n);
 		setFollow(false);
-		logRef.current?.querySelector(`#L${CSS.escape(String(n))}`)?.scrollIntoView();
-	}, [parsed]);
+		if (virtual) revealLine(n);
+		else revealRenderedLine(logRef.current, n, false);
+	}, [parsed, virtual]);
 
-	// Jump to the first error line (fallback last line) when requested.
+	// Jump to the first error line (fallback last line) when requested. Run
+	// once per request so background page loading does not clear a search the
+	// operator started while the rest of the log is still arriving.
+	const handledFocusRef = useRef(0);
 	useEffect(() => {
 		if (!focusErrorSeq || focusErrorSeq <= 0 || parsed.length === 0) return;
+		if (handledFocusRef.current === focusErrorSeq) return;
+		handledFocusRef.current = focusErrorSeq;
 		const target = parsed.find((l) => l.lvl === "err") ?? parsed[parsed.length - 1]!;
 		setQ("");
 		setLvl("");
 		setSelLine(target.n);
 		setFollow(false);
-		requestAnimationFrame(() => {
-			logRef.current?.querySelector(`#L${CSS.escape(String(target.n))}`)?.scrollIntoView({
-				block: "center",
-			});
-		});
-	}, [focusErrorSeq, parsed]);
+		if (virtual) {
+			revealLine(target.n, true);
+			return;
+		}
+		requestAnimationFrame(() => revealRenderedLine(logRef.current, target.n, true));
+	}, [focusErrorSeq, parsed, virtual]);
 
 	// Seek proportionally into the loaded log when the timeline slider or click sets a share.
+	const handledSeekRef = useRef<number | null>(null);
 	useEffect(() => {
 		if (seekShare == null || parsed.length === 0) return;
+		if (handledSeekRef.current === seekShare) return;
+		handledSeekRef.current = seekShare;
 		const clamped = Math.max(0, Math.min(1, seekShare));
 		const lineNo = Math.max(
 			1,
@@ -339,12 +479,12 @@ export function LogView({
 		);
 		setSelLine(lineNo);
 		setFollow(false);
-		requestAnimationFrame(() => {
-			logRef.current?.querySelector(`#L${CSS.escape(String(lineNo))}`)?.scrollIntoView({
-				block: "center",
-			});
-		});
-	}, [seekShare, parsed]);
+		if (virtual) {
+			revealLine(lineNo, true);
+			return;
+		}
+		requestAnimationFrame(() => revealRenderedLine(logRef.current, lineNo, true));
+	}, [seekShare, parsed, virtual]);
 
 	const copyAll = async () => {
 		try {
@@ -377,9 +517,14 @@ export function LogView({
 			return;
 		}
 		const d = res.data;
-		setText((t) => t + (d.text ?? ""));
-		appendText(d.text ?? "");
-		setTrunc((d.size ?? 0) > (d.next_offset ?? 0) ? { next: d.next_offset, size: d.size } : null);
+		const chunk = d.text ?? "";
+		const newNext = d.next_offset ?? trunc.next + new TextEncoder().encode(chunk).length;
+		setText((t) => t + chunk);
+		appendText(chunk);
+		if (newNext > trunc.next) {
+			if ((d.size ?? 0) <= newNext) flushPending();
+			setTrunc((d.size ?? 0) > newNext ? { next: newNext, size: d.size ?? trunc.size } : null);
+		}
 	};
 
 	return (
@@ -518,6 +663,7 @@ export function LogView({
 				role="log"
 				aria-label={`Log output for ${header ?? "step"}`}
 				tabIndex={0}
+				data-virtualized={virtual ? "1" : undefined}
 				onKeyDown={(e) => {
 					if (e.key === "ArrowDown" || e.key === "ArrowUp") {
 						e.preventDefault();
@@ -526,11 +672,11 @@ export function LogView({
 						const next = Math.max(1, Math.min(parsed.length, cur + dir));
 						setSelLine(next);
 						setFollow(false);
-						requestAnimationFrame(() => {
-							logRef.current
-								?.querySelector(`#L${CSS.escape(String(next))}`)
-								?.scrollIntoView({ block: "center" });
-						});
+						if (virtual) {
+							revealLine(next, true);
+							return;
+						}
+						requestAnimationFrame(() => revealRenderedLine(logRef.current, next, true));
 					}
 				}}
 				onScroll={(e) => {
@@ -538,6 +684,9 @@ export function LogView({
 					const d = el.scrollHeight - el.scrollTop - el.clientHeight;
 					setAway(d > 80);
 					setFollow(d <= 80);
+					if (shown.length > LOG_VIRTUALIZE_AT) {
+						updateWindowFromEl(el, true, shown.length);
+					}
 				}}
 			>
 				{parsed.length === 0 && !err && (
@@ -552,7 +701,10 @@ export function LogView({
 						<span className="lm">No lines match.</span>
 					</div>
 				)}
-				{shown.map((l) => {
+				{virtual && startRow > 0 && (
+					<div aria-hidden="true" style={{ height: startRow * LOG_ROW_H }} />
+				)}
+				{visibleLines.map((l) => {
 					const nodes = l.lvl === "err" || l.lvl === "warn" ? [l.text] : toks(l.text);
 					return (
 						<div
@@ -597,6 +749,9 @@ export function LogView({
 						</div>
 					);
 				})}
+				{virtual && endRow < shown.length && (
+					<div aria-hidden="true" style={{ height: (shown.length - endRow) * LOG_ROW_H }} />
+				)}
 				{partial &&
 					(() => {
 						const c = classify(partial);

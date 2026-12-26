@@ -7,7 +7,7 @@ import { WORLD_BORDERS_PATH, WORLD_GRATICULE_PATH, WORLD_LAND_PATH } from "../li
 import { jobTint } from "./fingerprint";
 import { LON, LAT, fleetSites, siteCode, type Site } from "./fleet-sites";
 
-// Dot-matrix world, rasterized from Natural Earth 110m land — the mockup's
+// Dot-matrix world map built from low-resolution land geometry - the design
 // map verbatim. Equirectangular, cropped above 83°N and below 58°S.
 const MW = 1200;
 const MH = 470;
@@ -24,7 +24,7 @@ const LAND_TF = "matrix(1.2 0 0 1.2 0 -23.3333333)";
 
 const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
 
-// one <circle> per "1" cell — the same dot grid the mockup renders
+// one <circle> per "1" cell - the same dot grid the Fan UI renders
 const DOTS: { x: number; y: number }[] = [];
 {
 	const cols = WORLD_DOTS[0]!.length;
@@ -506,8 +506,9 @@ export function FleetMap({
 			)}
 			{unlocated > 0 && (
 				<span className="fm-note">
-					{unlocated} runner{unlocated === 1 ? "" : "s"} without a location — resolves on next
-					heartbeat or edit manually on the runners page
+					{data.geo_enabled
+						? `${unlocated} runner${unlocated === 1 ? "" : "s"} without a location - resolves on next heartbeat or edit manually on the runners page`
+						: `Location off - ${unlocated} runner${unlocated === 1 ? "" : "s"} unplaced; set KERN_GEOIP_URL or KERN_GEOIP_MMDB, or place them manually`}
 				</span>
 			)}
 		</div>

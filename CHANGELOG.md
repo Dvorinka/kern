@@ -5,6 +5,24 @@ versions follow [SemVer](https://semver.org/) — minor bumps for features, patc
 
 ## [Unreleased]
 
+### Added
+
+- The console is self-contained by default: Archivo and JetBrains Mono are
+  self-hosted woff2 subsets with no Google Fonts request, GeoIP and reverse
+  geocoding are opt-in (`KERN_GEOIP_URL`, `KERN_GEOIP_MMDB`,
+  `KERN_GEOCODE_URL`) with a plain "Location off" state, and the Cloudflare
+  Insights CSP allowance is opt-in (`KERN_CSP_CLOUDFLARE_INSIGHTS`).
+- Large finished logs use windowed rendering with background page loading
+  (100k lines stays at ~140 DOM rows), keep search over the whole loaded log,
+  and preserve active searches while pages arrive. Failed steps open at their
+  first error line without scrolling the page away from the run header.
+- Run diagnostics now include queue reasons on queued jobs, a last-green
+  baseline comparison, and recent similar failures. Run/job/project list
+  endpoints support private ETag revalidation with 304 responses.
+- Added `internal/store` queue-reason and run-compare queries, admin/secret
+  redaction and log-masking authorization tests, `docs/dependencies.md`, and an
+  exact skipped-test inventory in `docs/testing.md`.
+
 ### Fixed
 
 - Self-update rollouts can start on online claim-gate-paused runners (for
@@ -98,6 +116,13 @@ versions follow [SemVer](https://semver.org/) — minor bumps for features, patc
   `.kern/exec/` workflow, rejecting escaping/`.git` paths and never adding a
   visible workflow row. Transient `flake`/`infra`/retrying failures are
   suppressed. MCP surface is now 30 tools.
+- Added `v1.0.0` branded showcase artboards and architecture diagram under
+  `docs/showcase/` and `docs/brand/architecture.svg`, fully embedded in a
+  rewritten open-source README; refreshed CONTRIBUTING, SECURITY, issue/PR
+  templates, docs index, `project.md`, `plan.md`, porting, deployment,
+  production, and KPI guides, removed stale design mockups and flat v0.29
+  screenshots, scrubbed private project/host references, and updated the Usage
+  daily chart to accessible buttons so bars render correctly.
 
 - Hardened observability (`R7.4`): `/api/v1/metrics` now renders via
   `prometheus/client_golang` (`prometheus.NewRegistry` + `promhttp.HandlerFor`)
@@ -1112,14 +1137,14 @@ versions follow [SemVer](https://semver.org/) — minor bumps for features, patc
   home (`<WorkRoot>/home/.docker`) that job containers mount at
   `/github/home`. Previously the instance lived in the agent's own
   home, so `BUILDX_BUILDER=kern` failed inside every privileged job
-  with `no builder "kern" found` (observed: cloudreve Release `server`
+  with `no builder "kern" found` (observed: a real-world Release `server`
   GoReleaser docker builds). Orphaned `buildx_buildkit_kern0`
   containers from agent-home registrations are removed on recreate.
 - Mirror checkout now passes `--tags --force` when fetching, matching
   `git clone` tag visibility. GoReleaser and other release tooling
   require tags to exist locally; the mirror previously fetched only the
   target ref, so release jobs failed with `git doesn't contain any
-  tags` (observed: cloudreve Release `server` job). Worktrees share
+  tags` (observed: a real-world Release `server` job). Worktrees share
   mirror refs, so fetched tags are visible inside the job.
 
 ## [0.19.2] - 2026-11-22
@@ -1130,7 +1155,7 @@ versions follow [SemVer](https://semver.org/) — minor bumps for features, patc
   hosts where the agent is not itself containerized resolved to a stale
   unrelated directory — mirrors and worktree admin dirs never reached
   the tree job containers mount, so every in-job git command failed with
-  `fatal: not a git repository` (observed: cloudreve Release
+  `fatal: not a git repository` (observed: a real-world Release
   prepare/server jobs, CI `dorny/paths-filter`). The agent now links
   `/kern/cache` to `<WorkRoot>/_cache` at startup; stale real
   directories are moved aside, never deleted.

@@ -28,6 +28,7 @@ import {
 import type { Annotation, Deployment, Job, Step } from "../lib/types";
 import { useAuth } from "../lib/auth";
 import { LogView } from "../components/log-view";
+import { RunCompare } from "../components/run-compare";
 import { FanTrace } from "../components/fan/trace";
 import { RunGantt } from "../components/gantt";
 import { KindLegend, ProjectTile, RunGlyph, StateNode, Swatch } from "../components/fan/marks";
@@ -177,6 +178,14 @@ export function RunDetailPage() {
 			{ replace: true },
 		);
 	};
+
+	// A failed step opens at its first error line instead of scrolling to the
+	// bottom of the tail, so the relevant lines are visible without hunting.
+	useEffect(() => {
+		if (consoleTab === "logs" && selectedStep?.conclusion === "failure") {
+			setFocusErrorSeq((n) => n + 1);
+		}
+	}, [selectedJob?.id, selectedStep?.id, selectedStep?.conclusion, consoleTab]);
 
 	const focusLog = () => {
 		setConsoleTab("logs");
@@ -401,6 +410,8 @@ export function RunDetailPage() {
 				onDone={() => qc.invalidateQueries({ queryKey: ["run", id] })}
 			/>
 
+			<RunCompare baseline={data.baseline} run={run} jobs={jobs} />
+
 			{failedJob && (
 				<section className="answer" aria-label="Why it failed">
 					<div className="failure-status">
@@ -422,6 +433,22 @@ export function RunDetailPage() {
 						{failedStep?.diagnosis?.suggestion && <pre>{failedStep.diagnosis.suggestion}</pre>}
 						{failedStep?.diagnosis?.remediation && (
 							<RemediationBar job={failedJob} step={failedStep} />
+						)}
+						{(data.similar_failures?.length ?? 0) > 0 && (
+							<div className="similar-failures">
+								<b>Same failure seen recently</b>
+								<ul>
+									{data.similar_failures!.map((f) => (
+										<li key={`${f.run_id}-${f.job_id}`}>
+											<Link to={`/runs/${f.run_id}?job=${encodeURIComponent(f.job_id)}`}>
+												{f.workflow_name} #{f.run_number} / {f.job_name}
+											</Link>
+											{f.failure_step ? ` / ${f.failure_step}` : ""} /{" "}
+											{relTime(f.completed_at ?? undefined)}
+										</li>
+									))}
+								</ul>
+							</div>
 						)}
 					</div>
 					<div>
