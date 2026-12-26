@@ -16,3 +16,7 @@ func extractSecureLinux(tr *tar.Reader, dest string) (int, error) {
 func extractSecureLinuxWithin(tr *tar.Reader, root, rel string) (int, error) {
 	return 0, fmt.Errorf("secure linux extraction unavailable on this platform")
 }
+
+func extractSecureLinuxSplit(tr *tar.Reader, defaultDest, prefix, prefixedDest string) (int, error) {
+	return 0, fmt.Errorf("secure linux extraction unavailable on this platform")
+}

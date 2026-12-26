@@ -360,7 +360,7 @@ func Tools() []Tool {
 		},
 		{
 			Name: "manage_tokens", Title: "Manage API tokens and sessions", Category: "auth",
-			Description: "List/create/delete API tokens and list/revoke login sessions. Tokens default to read-only scopes; creating a broader token requires write/admin scope and narrows to the caller's grants (role ceiling applies). Delete/revoke need confirm=true. New tokens are returned once.",
+			Description: "Manage API tokens and sessions. List/create/delete API tokens and list/revoke login sessions. Tokens default to read-only scopes; creating a broader token requires write/admin scope and narrows scopes, projects, labels, concurrency cap and PR limits to the caller's grant (role ceiling applies). Delete/revoke need confirm=true and session actions are unavailable to grant-restricted tokens. New tokens are returned once.",
 			ReadOnly:    false, Destructive: true, Idempotent: false,
 			InputSchema: schema([]string{"action"}, map[string]map[string]any{
 				"action":         enumProp("operation", "list", "create", "delete", "list_sessions", "revoke_session", "revoke_others"),

@@ -86,8 +86,8 @@ func TestWarmPoolNeverServesUntrusted(t *testing.T) {
 		t.Fatalf("docker run calls = %d, want 1", len(created))
 	}
 	joined := strings.Join(created[0], " ")
-	if !strings.Contains(joined, "sleep infinity") || !strings.Contains(joined, cfg.WarmPoolImage) {
-		t.Fatalf("warm container args missing sleep infinity/image: %s", joined)
+	if !strings.Contains(joined, privilegedKeepaliveCmd) || !strings.Contains(joined, cfg.WarmPoolImage) {
+		t.Fatalf("warm container args missing keepalive/image: %s", joined)
 	}
 
 	c := p.idle[0]

@@ -78,8 +78,8 @@ audit path as the REST API:
 Install a client config without touching the rest of its file:
 
 ```sh
-kern mcp install claude --dry-run    # diff preview; also codex, cursor, opencode, vscode
-kern mcp install claude              # writes only the KERN entry, preserving existing config
+kern mcp install claude --dry-run    # sanitized KERN-entry preview; codex, cursor, opencode, vscode too
+kern mcp install claude              # writes only the KERN entry, preserving existing config (0600/previous mode)
 ```
 
 Or open **Connect** in the console (`/connect`): create a scoped token, copy
@@ -161,9 +161,9 @@ kern token create --name pool-team-a --scopes read,write \
   --concurrency 4
 ```
 
-`projects` limits every read and dispatch to those slugs. Runs, artifacts and steps outside the list look like a missing resource. Secrets, runners, org settings and MCP stay on a session or an unrestricted token. `labels` is checked when a run is dispatched or rerun: each job's `runs-on` must be a subset of the list, and a job with no `runs-on` is refused. Empty `projects` or `labels` means no limit, which is how existing tokens behave.
+`projects` limits every read and dispatch to those slugs. Runs, artifacts and steps outside the list look like a missing resource. Secrets, runners, org settings, audit, webhooks, usage, live exec and cache stay on a session or an unrestricted token; restricted tokens cannot reach them over REST or MCP (their MCP `tools/list` hides the tools and resources). `labels` is checked when a run is dispatched or rerun: each job's `runs-on` must be a subset of the list, and a job with no `runs-on` is refused. Empty `projects` or `labels` means no limit on that dimension (so a label- or cap-only token can still do project/run work across the org), which is how existing tokens behave, but the token remains confined to the restricted surface.
 
-A scoped token cannot mint a wider one and can revoke only itself, so rotating a tenant does not rotate the instance token. A capped token likewise cannot mint a higher or unlimited cap.
+A scoped token cannot mint a wider one and can revoke only itself, so rotating a tenant does not rotate the instance token. Child tokens (REST, MCP `manage_tokens`, legacy `kern_mint_agent_token`, and invites) cannot widen scopes, projects, labels or the concurrency cap; a capped or PR-limited caller cannot mint an unlimited or broader child.
 
 `--concurrency` caps the in-progress jobs a token's dispatches may hold across the whole fleet. Runs record the dispatching token, and the claim query skips a capped token's queued jobs once its in-progress count reaches the cap — one tenant's burst queues behind itself instead of starving the pool. `0` (the default) is uncapped, and runs from sessions, webhooks and cron are never token-capped.
 

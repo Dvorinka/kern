@@ -18,16 +18,11 @@ export function Button({
 	return (
 		<button
 			className={cn(
-				"inline-flex cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap rounded-full font-medium transition-colors",
-				"disabled:cursor-not-allowed disabled:opacity-50",
-				size === "sm" ? "h-7 px-3 text-xs" : "h-8 px-3.5 text-xs",
-				variant === "default" &&
-					"border border-[var(--line2)] bg-[var(--raise)] text-[var(--ink)] hover:border-[var(--ink)]",
-				variant === "primary" &&
-					"bg-[var(--ink)] text-[var(--paper)] border border-[var(--ink)] hover:bg-[var(--live)] hover:border-[var(--live)] hover:text-white",
-				variant === "danger" &&
-					"border border-[var(--ctl)] bg-[var(--raise)] text-[var(--err)] hover:border-[var(--err)]",
-				variant === "ghost" && "text-[var(--dim)] hover:bg-[var(--raise2)] hover:text-[var(--ink)]",
+				"btn",
+				size === "sm" && "sm",
+				variant === "primary" && "solid",
+				variant === "danger" && "danger",
+				variant === "ghost" && "lnk-btn",
 				className,
 			)}
 			{...props}
@@ -36,93 +31,20 @@ export function Button({
 }
 
 export function Input({ className, ...props }: InputHTMLAttributes<HTMLInputElement>) {
-	return (
-		<input
-			className={cn(
-				"h-9 w-full rounded-full border border-[var(--line2)] bg-[var(--raise)] px-4 font-mono text-xs",
-				"text-[var(--ink)] placeholder:font-sans placeholder:text-[var(--faint)] outline-none",
-				"focus:border-[var(--ink)]",
-				className,
-			)}
-			{...props}
-		/>
-	);
+	return <input className={cn("fld w-full", className)} {...props} />;
 }
 
-export function Card({ className, children }: { className?: string; children: ReactNode }) {
-	return <div className={cn("panel", className)}>{children}</div>;
-}
-
-export function CardHeader({
-	title,
-	sub,
-	actions,
-}: {
-	title: string;
-	sub?: string;
-	actions?: ReactNode;
-}) {
-	return (
-		<div className="phead">
-			<span className="pt">{title}</span>
-			<span className="r">
-				{sub && <span>{sub}</span>}
-				{actions}
-			</span>
-		</div>
-	);
-}
-
-export function PageHeader({
-	title,
-	sub,
-	actions,
-	mark,
-}: {
-	title: string;
-	sub?: ReactNode;
-	actions?: ReactNode;
-	// mark gives each page its own tile — a pattern for pipeline-shaped
-	// pages, a state square for the rest.
-	mark?: "lint" | "build" | "web" | "live" | "err" | "ok";
-}) {
-	return (
-		<div className="ph">
-			<span
-				className={cn(
-					"phm",
-					mark === "lint" || mark === "build" || mark === "web"
-						? `pat-${mark}`
-						: mark
-							? `sqm ${mark}`
-							: "pat-build",
-				)}
-			/>
-			<div className="phb">
-				<h1>{title}</h1>
-				{sub && <p>{sub}</p>}
-			</div>
-			{actions && <div className="pha">{actions}</div>}
-		</div>
-	);
-}
-
-// Honest empty states keep their frame: a dashed sheet, a state square,
-// one title, one hint, an optional action.
 export function EmptyState({
-	icon,
 	title,
 	hint,
 	action,
 }: {
-	icon?: ReactNode;
 	title: string;
 	hint?: string;
 	action?: ReactNode;
 }) {
 	return (
 		<div className="empty">
-			<span className="empty-tile">{icon ?? <i className="sq dim" />}</span>
 			<b>{title}</b>
 			{hint && <p>{hint}</p>}
 			{action && <div className="empty-act">{action}</div>}
@@ -130,7 +52,7 @@ export function EmptyState({
 	);
 }
 
-// Loading reads as the page it will become: three shimmering rows.
+// Loading reads as the page it will become: three wires.
 export function Spinner() {
 	return (
 		<div className="skel" role="status" aria-label="Loading">
@@ -141,25 +63,27 @@ export function Spinner() {
 	);
 }
 
-// Label-over-value for padded cards. For divided cell strips use .cells/.cell
-// markup directly; for side-by-side rows use the .kv CSS pattern.
-export function KV({ k, v, mono }: { k: string; v: ReactNode; mono?: boolean }) {
+// One label and value inside <dl className="defs">.
+export function KV({
+	k,
+	v,
+	mono,
+	className,
+}: {
+	k: string;
+	v: ReactNode;
+	mono?: boolean;
+	className?: string;
+}) {
 	return (
-		<div className="min-w-0 py-1">
-			<div className="text-[11px] text-[var(--faint)]">{k}</div>
-			<div
-				className={cn(
-					"mt-0.5 text-xs text-[var(--ink)]",
-					mono && "font-mono break-all text-[var(--dim)]",
-				)}
-			>
-				{v}
-			</div>
+		<div className={className}>
+			<dt>{k}</dt>
+			<dd>{mono ? <code>{v}</code> : v}</dd>
 		</div>
 	);
 }
 
-// RunnerIcon — the operator-set runner glyph. An http(s) URL, protocol-
+// RunnerIcon: the operator-set runner glyph. An http(s) URL, protocol-
 // relative URL or root-relative path renders as an image; anything else
 // (emoji, short label) renders as a text glyph.
 export function RunnerIcon({
@@ -176,7 +100,7 @@ export function RunnerIcon({
 	return <span className={className}>{icon}</span>;
 }
 
-// ProjectIcon — the project-chosen image from the repo, falling back to the
+// ProjectIcon: the project-chosen image from the repo, falling back to the
 // pattern tile. GitHub repos load via raw.githubusercontent.com; local
 // checkouts via the /icon endpoint.
 export function ProjectIcon({

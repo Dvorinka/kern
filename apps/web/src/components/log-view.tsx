@@ -17,9 +17,10 @@ interface LogChunk {
 
 // Strip CSI, OSC (hyperlinks, clipboard writes), charset/single escapes and
 // stray C0 controls — runner logs are attacker-adjacent text, not a terminal.
-// oxlint-disable-next-line no-control-regex -- stripping ANSI escapes is the point
+/* oxlint-disable no-control-regex -- stripping ANSI escapes is the point */
 const ANSI =
 	/\x1b\[[0-9;?]*[A-Za-z]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[()][0-2]?|\x1b[=>M78DHc]|[\x00-\x08\x0b-\x1f\x7f]/g;
+/* oxlint-enable no-control-regex */
 
 // jarvis: token scan is O(lines × one regex pass); fine to ~10k lines, beyond
 // that the viewer stays usable but highlighting costs a frame on big pastes.
@@ -106,7 +107,7 @@ function withHits(text: string, nodes: ReactNode[], q: string): ReactNode[] {
 // Large logs are windowed: only the rows near the viewport enter the DOM.
 // A 100k-line log then stays a few hundred nodes instead of millions.
 const LOG_VIRTUALIZE_AT = 600;
-const LOG_ROW_H = 21;
+const LOG_ROW_H = 24;
 const LOG_OVERSCAN = 24;
 const LOG_WINDOW = 140;
 
@@ -115,13 +116,11 @@ export function LogView({
 	active,
 	header,
 	focusErrorSeq,
-	seekShare,
 }: {
 	stepId: string;
 	active: boolean;
 	header?: string;
 	focusErrorSeq?: number;
-	seekShare?: number | null;
 }) {
 	const [text, setText] = useState("");
 	const [lines, setLines] = useState<LLine[]>([]);
@@ -466,26 +465,6 @@ export function LogView({
 		requestAnimationFrame(() => revealRenderedLine(logRef.current, target.n, true));
 	}, [focusErrorSeq, parsed, virtual]);
 
-	// Seek proportionally into the loaded log when the timeline slider or click sets a share.
-	const handledSeekRef = useRef<number | null>(null);
-	useEffect(() => {
-		if (seekShare == null || parsed.length === 0) return;
-		if (handledSeekRef.current === seekShare) return;
-		handledSeekRef.current = seekShare;
-		const clamped = Math.max(0, Math.min(1, seekShare));
-		const lineNo = Math.max(
-			1,
-			Math.min(parsed.length, Math.round(clamped * (parsed.length - 1)) + 1),
-		);
-		setSelLine(lineNo);
-		setFollow(false);
-		if (virtual) {
-			revealLine(lineNo, true);
-			return;
-		}
-		requestAnimationFrame(() => revealRenderedLine(logRef.current, lineNo, true));
-	}, [seekShare, parsed, virtual]);
-
 	const copyAll = async () => {
 		try {
 			await navigator.clipboard.writeText(text.replace(ANSI, ""));
@@ -519,30 +498,27 @@ export function LogView({
 		const d = res.data;
 		const chunk = d.text ?? "";
 		const newNext = d.next_offset ?? trunc.next + new TextEncoder().encode(chunk).length;
+		if (newNext <= trunc.next) {
+			// No server-side progress: stop paging instead of repeating the
+			// same bytes and leaving a false truncation banner behind.
+			setTrunc(null);
+			return;
+		}
 		setText((t) => t + chunk);
 		appendText(chunk);
-		if (newNext > trunc.next) {
-			if ((d.size ?? 0) <= newNext) flushPending();
-			setTrunc((d.size ?? 0) > newNext ? { next: newNext, size: d.size ?? trunc.size } : null);
-		}
+		if ((d.size ?? 0) <= newNext) flushPending();
+		setTrunc((d.size ?? 0) > newNext ? { next: newNext, size: d.size ?? trunc.size } : null);
 	};
 
 	return (
 		<div className="slog">
 			<div className="lh">
 				<b>{header ?? "log"}</b>
-				{active ? (
-					<span className="ltag2">live</span>
-				) : (
-					<span style={{ color: "#777" }}>finished</span>
-				)}
-				<span style={{ color: "#555" }}>
-					{parsed.length} lines{counts.err ? ` · ${counts.err} errors` : ""}
+				{active ? <span className="ltag2">live</span> : <span>finished</span>}
+				<span>
+					{parsed.length} lines{counts.err ? `, ${counts.err} errors` : ""}
 				</span>
-				<span
-					className="r"
-					style={{ display: "flex", gap: 6, alignItems: "center", flexWrap: "wrap" }}
-				>
+				<span className="r">
 					<button
 						type="button"
 						className={cn("lchip", lvl === "" && "on")}
@@ -637,7 +613,7 @@ export function LogView({
 				</span>
 			</div>
 			{trunc && (
-				<div className="ltrunc" style={{ padding: "4px 10px", color: "#a80", fontSize: 12 }}>
+				<div className="ltrunc">
 					log truncated - showing {trunc.next.toLocaleString()} of {trunc.size.toLocaleString()}{" "}
 					bytes{" "}
 					<button
@@ -691,13 +667,13 @@ export function LogView({
 			>
 				{parsed.length === 0 && !err && (
 					<div className="l">
-						<span className="lnum">·</span>
+						<span className="lnum" />
 						<span className="lm">No log output yet.</span>
 					</div>
 				)}
 				{parsed.length > 0 && shown.length === 0 && (
 					<div className="l">
-						<span className="lnum">·</span>
+						<span className="lnum" />
 						<span className="lm">No lines match.</span>
 					</div>
 				)}
@@ -782,7 +758,7 @@ export function LogView({
 				{err && (
 					<div className="l">
 						<span className="lnum">!</span>
-						<span className="lm" style={{ color: "#ff5a47" }}>
+						<span className="lm" style={{ color: "#ff8a7b" }}>
 							{err}
 						</span>
 					</div>

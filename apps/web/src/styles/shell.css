@@ -1,0 +1,742 @@
+/* ---- frame ---- */
+.fan-shell {
+	min-height: 100vh;
+}
+.fan-main {
+	min-height: 100vh;
+}
+.fan-main > .skel {
+	max-width: 620px;
+	padding: 90px var(--pad);
+}
+.fan-skip-link {
+	position: fixed;
+	z-index: 60;
+	top: -80px;
+	left: 20px;
+	padding: 12px 22px;
+	border-radius: 24px;
+	background: var(--ink);
+	color: var(--panel);
+	font-weight: 650;
+}
+.fan-skip-link:focus {
+	top: 16px;
+}
+.shell-err {
+	position: fixed;
+	z-index: 40;
+	top: 16px;
+	left: 50%;
+	transform: translateX(-50%);
+	padding: 12px 22px;
+	border-radius: 24px;
+	background: var(--fail);
+	color: var(--fail-ink);
+	font-weight: 600;
+}
+.fan-loading {
+	min-height: 100vh;
+	display: grid;
+	place-content: center;
+	justify-items: center;
+}
+.fan-loading-word {
+	margin-top: 18px;
+	font-size: 26px;
+	font-weight: 700;
+	letter-spacing: -0.01em;
+}
+.fan-loading-hint {
+	color: var(--mute);
+}
+
+/* ---- dock: one bar, always the same width, nothing in it opens or slides ---- */
+.dock {
+	position: fixed;
+	z-index: 30;
+	left: 50%;
+	bottom: 22px;
+	transform: translateX(-50%);
+	display: flex;
+	align-items: center;
+	gap: 2px;
+	height: 60px;
+	padding: 0 8px 0 18px;
+	border-radius: 30px;
+	background: var(--dock);
+	color: var(--dock-ink);
+	/* Keeps its edge over a log, which is as black as it is. */
+	box-shadow: 0 0 0 4px var(--ground);
+	white-space: nowrap;
+}
+.dock-brand {
+	display: flex;
+	align-items: center;
+	gap: 10px;
+	margin-right: 10px;
+	border-radius: 12px;
+	color: inherit;
+	text-decoration: none;
+}
+.dock-brand b {
+	display: none;
+}
+.dock nav {
+	display: flex;
+	align-items: center;
+}
+.dock nav a,
+.dock-more {
+	position: relative;
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	height: 44px;
+	padding: 0 12px;
+	border: 0;
+	border-radius: 22px;
+	background: none;
+	color: var(--dock-mute);
+	font-weight: 600;
+	text-decoration: none;
+}
+.dock nav a:hover,
+.dock-more:hover {
+	color: var(--dock-ink);
+}
+.dock nav a.on,
+.dock-more.on {
+	background: var(--dock-on);
+	color: var(--dock-ink);
+}
+.dock .dock-gap {
+	margin-left: 14px;
+}
+.dock nav a i {
+	position: absolute;
+	top: 8px;
+	right: 5px;
+	width: 8px;
+	height: 8px;
+	border-radius: 50%;
+	background: var(--hold);
+}
+.dock nav a i.live,
+.sheet-pages a i.live {
+	background: var(--live);
+}
+.dock-more,
+.dock-more-small {
+	display: none;
+}
+.dock-icon {
+	position: relative;
+	display: grid;
+	place-items: center;
+	flex: none;
+	width: 42px;
+	height: 44px;
+	border: 0;
+	border-radius: 22px;
+	background: none;
+	color: var(--dock-mute);
+}
+.dock-icon:hover,
+.dock-icon[aria-expanded="true"] {
+	color: var(--dock-ink);
+}
+.dock-icon i {
+	position: absolute;
+	top: 9px;
+	right: 8px;
+	width: 9px;
+	height: 9px;
+	border-radius: 50%;
+	background: var(--hold);
+	box-shadow: 0 0 0 3px var(--dock);
+}
+.dock-run {
+	height: 44px;
+	margin-left: 8px;
+	padding: 0 20px;
+	border: 0;
+	border-radius: 22px;
+	background: var(--live);
+	color: #04332d;
+	font-weight: 700;
+}
+.dock-run:hover {
+	background: color-mix(in srgb, var(--live) 86%, var(--dock-ink));
+}
+.dock :focus-visible {
+	outline-offset: -3px;
+	outline-color: var(--live);
+}
+.dock-run:focus-visible {
+	outline-color: var(--dock-ink);
+}
+
+/* ---- what opens above the dock ---- */
+.account summary {
+	display: grid;
+	place-items: center;
+	width: 44px;
+	height: 44px;
+	margin-left: 6px;
+	border-radius: 50%;
+	background: var(--dock-on);
+	font-weight: 700;
+	list-style: none;
+}
+.account summary::-webkit-details-marker {
+	display: none;
+}
+.account-menu,
+.ndrop {
+	position: absolute;
+	right: 0;
+	bottom: 72px;
+	width: 320px;
+	max-height: calc(100vh - 120px);
+	overflow: auto;
+	padding: 14px;
+	border-radius: 32px;
+	background: var(--dock);
+	color: var(--dock-ink);
+	white-space: normal;
+}
+.account-menu > p {
+	display: grid;
+	padding: 8px 12px 12px;
+	margin: 0;
+	overflow-wrap: anywhere;
+}
+.account-menu small {
+	color: var(--dock-mute);
+	font-size: 14px;
+}
+.account-menu > button,
+.account-menu .source-link {
+	display: flex;
+	align-items: center;
+	gap: 12px;
+	width: 100%;
+	min-height: 46px;
+	padding: 0 12px;
+	border: 0;
+	border-radius: 23px;
+	background: none;
+	color: inherit;
+	font-weight: 600;
+	text-decoration: none;
+}
+.account-menu > button:hover,
+.account-menu .source-link:hover {
+	background: var(--dock-on);
+}
+.account-menu .source-link code {
+	margin-left: auto;
+	color: var(--dock-mute);
+	font-size: 13px;
+}
+.account-org {
+	display: grid;
+	gap: 6px;
+	padding: 0 12px 12px;
+	font-weight: 600;
+}
+.account-org select {
+	height: 42px;
+	width: 100%;
+	padding: 0 14px;
+	border: 0;
+	border-radius: 21px;
+	background: var(--dock-on);
+	color: var(--dock-ink);
+}
+.ndrop {
+	right: 0;
+	width: 460px;
+}
+.ndrop h2 {
+	padding: 8px 12px 10px;
+	font-size: 22px;
+}
+.nrow {
+	display: grid;
+	grid-template-columns: 28px minmax(0, 1fr);
+	gap: 4px 12px;
+	padding: 12px;
+	border-radius: 24px;
+}
+.nrow:hover {
+	background: var(--dock-on);
+}
+.nrow > a {
+	color: inherit;
+	font-weight: 650;
+	text-decoration: none;
+	background: none;
+	border: 0;
+	padding: 3px 0;
+}
+.nrow .ns {
+	color: var(--dock-mute);
+	font-size: 14px;
+}
+.nrow .nfix {
+	display: block;
+	margin: 6px 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	font-size: 13.5px;
+	color: var(--dock-mute);
+}
+.nrow .na {
+	display: flex;
+	gap: 8px;
+	margin-top: 8px;
+}
+.nrow .na button {
+	height: 34px;
+	padding: 0 14px;
+	border: 0;
+	border-radius: 17px;
+	background: var(--dock-ink);
+	color: var(--dock);
+	font-weight: 650;
+}
+.nrow .na button + button {
+	background: var(--dock-on);
+	color: var(--dock-ink);
+}
+.nrow .nd {
+	grid-row: 1 / 4;
+}
+.nrow .nd.queued,
+.nrow .nd.cancelled {
+	background: var(--dock-on);
+	color: var(--dock-mute);
+	box-shadow: none;
+}
+.nempty {
+	padding: 0 12px 14px;
+	color: var(--dock-mute);
+}
+
+/* ---- dialogs ---- */
+.fan-dialog {
+	width: min(620px, calc(100vw - 32px));
+	max-height: calc(100vh - 48px);
+	margin: auto;
+	padding: 0;
+	border: 0;
+	border-radius: 34px;
+	background: var(--panel);
+	color: var(--ink);
+	overflow: auto;
+}
+.fan-dialog::backdrop {
+	background: rgb(16 22 21 / 0.45);
+}
+[data-theme="ink"] .fan-dialog::backdrop {
+	background: rgb(8 10 10 / 0.6);
+}
+.fan-dialog-body {
+	padding: 26px 30px 30px;
+}
+.fan-dialog-head {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 16px;
+	margin: -4px -10px 16px 0;
+}
+.fan-dialog-head h2 {
+	font-size: 26px;
+}
+.fan-dialog.sheet {
+	width: min(760px, calc(100vw - 24px));
+	margin: auto auto 22px;
+	background: var(--dock);
+	color: var(--dock-ink);
+	animation: rise 0.24s cubic-bezier(0.2, 0.9, 0.3, 1);
+}
+.fan-dialog.sheet .fan-dialog-body {
+	padding: 20px;
+}
+@keyframes rise {
+	from {
+		clip-path: inset(calc(100% - 60px) 0 0 0 round 34px);
+	}
+	to {
+		clip-path: inset(0 0 0 0 round 34px);
+	}
+}
+.sheet-title {
+	padding: 6px 12px 14px;
+	font-size: 26px;
+}
+.finder-input {
+	width: 100%;
+	height: 56px;
+	padding: 0 14px;
+	border: 0;
+	outline: 0;
+	background: none;
+	color: inherit;
+	font-size: 23px;
+	font-weight: 600;
+	letter-spacing: -0.01em;
+}
+.finder-input::placeholder {
+	color: var(--dock-mute);
+}
+.found-list {
+	height: min(456px, 56vh);
+	margin: 8px 0 0;
+	padding: 0;
+	overflow: auto;
+	list-style: none;
+}
+.found-list button {
+	display: flex;
+	align-items: center;
+	gap: 14px;
+	width: 100%;
+	min-height: 52px;
+	padding: 0 14px;
+	border: 0;
+	border-radius: 26px;
+	background: none;
+	color: inherit;
+}
+.found-list button.on {
+	background: var(--dock-on);
+}
+.found-list button:focus-visible {
+	outline-offset: -3px;
+}
+.found-list .tile {
+	background: var(--dock-ink);
+	color: var(--dock);
+}
+.found-list .nd.done,
+.found-list .nd.cancelled {
+	background: var(--dock-on);
+	color: var(--dock-mute);
+}
+.found-dot {
+	width: 28px;
+	height: 28px;
+	flex: none;
+	border-radius: 50%;
+	box-shadow: inset 0 0 0 4px var(--dock-on);
+}
+.found-list button.on .found-dot,
+.found-list button.on .nd.done,
+.found-list button.on .nd.cancelled {
+	background: color-mix(in srgb, var(--dock-ink) 22%, var(--dock));
+	box-shadow: none;
+}
+.found-text {
+	display: flex;
+	align-items: baseline;
+	gap: 14px;
+	min-width: 0;
+	flex: 1;
+}
+.found-text b {
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	font-weight: 600;
+	font-size: 16.5px;
+}
+.found-text small {
+	margin-left: auto;
+	flex: 0 1 auto;
+	max-width: 48%;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	color: var(--dock-mute);
+	font-size: 15px;
+}
+.found-empty {
+	padding: 16px 14px;
+	color: var(--dock-mute);
+}
+.sheet-pages {
+	display: grid;
+	grid-template-columns: repeat(3, 1fr);
+	gap: 4px;
+}
+.sheet-pages a {
+	position: relative;
+	display: flex;
+	align-items: center;
+	gap: 10px;
+	min-height: 50px;
+	padding: 0 16px;
+	border-radius: 25px;
+	color: inherit;
+	font-size: 17px;
+	font-weight: 600;
+	text-decoration: none;
+}
+.sheet-pages a:hover,
+.sheet-pages a.on {
+	background: var(--dock-on);
+}
+.sheet-pages a i {
+	width: 9px;
+	height: 9px;
+	border-radius: 50%;
+	background: var(--hold);
+}
+.sheet-pages + .dock-run {
+	display: none;
+	width: 100%;
+	height: 52px;
+	margin: 14px 0 0;
+	border-radius: 26px;
+	text-align: center;
+}
+
+/* ---- forms in dialogs; the same markup sits on the dark sheet ---- */
+.fan-form {
+	display: grid;
+	gap: 20px;
+}
+.picks {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 6px;
+	max-height: 228px;
+	overflow: auto;
+	margin: 0;
+	padding: 3px;
+	border: 0;
+}
+.picks legend {
+	padding: 0 0 8px 2px;
+	font-weight: 600;
+}
+.picks label {
+	display: flex;
+	align-items: center;
+	gap: 9px;
+	height: 42px;
+	padding: 0 17px;
+	border-radius: 21px;
+	background: var(--ground);
+	font-weight: 600;
+}
+.picks label:has(.tile) {
+	padding-left: 9px;
+}
+.picks input {
+	position: absolute;
+	opacity: 0;
+	pointer-events: none;
+}
+.picks label:has(input:checked) {
+	background: var(--ink);
+	color: var(--panel);
+}
+.picks label:has(input:checked) .tile {
+	background: var(--panel);
+	color: var(--ink);
+}
+.picks label:has(input:focus-visible) {
+	outline: 3px solid var(--live);
+	outline-offset: 2px;
+}
+.pick-flags {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 10px 26px;
+}
+.pick-flags label {
+	display: flex;
+	align-items: center;
+	gap: 9px;
+}
+.sheet .picks {
+	padding: 3px 10px;
+}
+.sheet .picks legend,
+.sheet .pick-flags,
+.sheet .fan-form > .field,
+.sheet .form-err,
+.sheet .muted-note {
+	padding-left: 12px;
+	padding-right: 12px;
+}
+.sheet .picks legend {
+	padding: 0 0 8px 2px;
+	color: var(--dock-mute);
+}
+.sheet .fan-form > .field {
+	color: var(--dock-mute);
+}
+.sheet .picks label,
+.sheet .field > input {
+	background-color: var(--dock-on);
+	color: var(--dock-ink);
+}
+.sheet .field > input::placeholder,
+.sheet .muted-note {
+	color: var(--dock-mute);
+}
+.sheet .picks label:has(input:checked) {
+	background: var(--dock-ink);
+	color: var(--dock);
+}
+.sheet .picks label .tile {
+	background: var(--dock-ink);
+	color: var(--dock);
+}
+.sheet .picks label:has(input:checked) .tile {
+	background: var(--dock);
+	color: var(--dock-ink);
+}
+.sheet .pick-flags input {
+	accent-color: var(--live);
+}
+.sheet .form-err {
+	color: var(--fail);
+}
+.sheet .acts {
+	padding: 0 10px 4px;
+}
+.sheet .acts .btn {
+	height: 50px;
+	border-radius: 25px;
+	background: var(--dock-on);
+	color: var(--dock-ink);
+}
+.sheet .acts .btn.solid {
+	background: var(--live);
+	color: #04332d;
+	padding: 0 28px;
+}
+
+/* ---- document pages ---- */
+.pg {
+	max-width: 1440px;
+	margin: 0 auto;
+	padding: 52px var(--pad) 140px;
+}
+.ph {
+	display: flex;
+	align-items: flex-end;
+	justify-content: space-between;
+	flex-wrap: wrap;
+	gap: 18px 28px;
+	margin-bottom: 30px;
+}
+.ph h1 {
+	font-size: 46px;
+	line-height: 1.04;
+	letter-spacing: -0.03em;
+}
+.ph p {
+	margin: 10px 0 0;
+	max-width: 66ch;
+	color: var(--mute);
+	font-size: 17px;
+}
+.pha {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 8px;
+}
+.pha .btn:not(.solid),
+.pha .fld,
+.pha .fsel {
+	background-color: var(--panel);
+}
+
+@media (max-width: 1320px) {
+	.dock .dock-later {
+		display: none;
+	}
+	.dock-more {
+		display: flex;
+	}
+}
+@media (max-width: 900px) {
+	.dock {
+		left: 12px;
+		right: 12px;
+		bottom: 12px;
+		transform: none;
+		padding-left: 14px;
+	}
+	.dock nav {
+		flex: 1;
+		min-width: 0;
+	}
+	.dock nav a,
+	.dock > .dock-run,
+	.dock-more-wide {
+		display: none;
+	}
+	.dock-more,
+	.dock-more.on {
+		padding: 0 16px;
+		background: var(--dock-on);
+		color: var(--dock-ink);
+	}
+	.dock-more-small {
+		display: inline;
+	}
+	.dock-more svg {
+		color: var(--dock-mute);
+	}
+	.account-menu,
+	.ndrop {
+		width: auto;
+		left: 0;
+		right: 0;
+	}
+	.fan-dialog.sheet {
+		margin-bottom: 12px;
+	}
+	.sheet-pages {
+		grid-template-columns: 1fr 1fr;
+	}
+	.sheet-pages > div:last-child {
+		grid-column: 1 / -1;
+		display: grid;
+		grid-template-columns: 1fr 1fr;
+	}
+	.sheet-pages + .dock-run {
+		display: block;
+	}
+	.pg {
+		padding-top: 26px;
+		padding-bottom: 110px;
+	}
+	.ph {
+		margin-bottom: 20px;
+	}
+	.ph h1 {
+		font-size: 34px;
+	}
+	.found-text {
+		display: block;
+		padding: 7px 0;
+	}
+	.found-text b,
+	.found-text small {
+		display: block;
+		max-width: none;
+		margin: 0;
+	}
+}

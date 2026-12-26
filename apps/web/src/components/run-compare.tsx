@@ -82,7 +82,7 @@ export function RunCompare({
 	const totalDelta = runMs(run) - runMs(baseline.run);
 	const top = rows.slice(0, 6);
 	return (
-		<section className="sheet compare-sheet" aria-label="Compared with last green run">
+		<section className="panel pad compare-sheet" aria-label="Compared with last green run">
 			<div className="compare-head">
 				<h2>Compared with last green</h2>
 				<Link to={`/runs/${baseline.run.id}`}>

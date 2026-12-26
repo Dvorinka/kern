@@ -245,7 +245,7 @@ func (p *warmPool) containerArgs(name, workRoot, ws string) []string {
 		"-v", filepath.Join(workRoot, "tmp")+":"+containerTmpDir,
 		"-v", filepath.Join(workRoot, "event.json")+":"+containerEventPath+":ro",
 		"--entrypoint", "/bin/sh",
-		p.image, "-c", "sleep infinity",
+		p.image, "-c", privilegedKeepaliveCmd,
 	)
 	return args
 }

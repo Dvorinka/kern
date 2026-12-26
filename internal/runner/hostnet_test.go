@@ -19,9 +19,22 @@ func TestContainerNetworkArgsPrivilegedBridge(t *testing.T) {
 		e.claim.Job.ID = "job-1"
 		args, hostNet := e.containerNetworkArgs()
 		joined := strings.Join(args, " ")
-		want := "--network kern-svc-job-1 --add-host host.docker.internal:host-gateway"
-		if hostNet || joined != want {
-			t.Errorf("%s default network args = %q (hostNet=%v), want %q", tier, joined, hostNet, want)
+		wantNoSvc := "--add-host host.docker.internal:host-gateway"
+		if hostNet || joined != wantNoSvc {
+			t.Errorf("%s serviceless default network args = %q (hostNet=%v), want %q", tier, joined, hostNet, wantNoSvc)
+		}
+		if e.needsServiceNet() {
+			t.Errorf("%s serviceless job should not create a per-job bridge", tier)
+		}
+		e.claim.Job.Services = []ClaimService{{Name: "pg", Image: "postgres:16"}}
+		args, hostNet = e.containerNetworkArgs()
+		joined = strings.Join(args, " ")
+		wantSvc := "--network kern-svc-job-1 --add-host host.docker.internal:host-gateway"
+		if hostNet || joined != wantSvc {
+			t.Errorf("%s service-backed network args = %q (hostNet=%v), want %q", tier, joined, hostNet, wantSvc)
+		}
+		if !e.needsServiceNet() {
+			t.Errorf("%s service-backed job must create a per-job bridge", tier)
 		}
 	}
 }

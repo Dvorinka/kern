@@ -135,7 +135,10 @@ count stays in the jobs table — the payload field only corroborates it.
   long image pulls expire the lease mid-job.
 - Placement extensions: `runners.concurrency` enables slot-aware yield
   (`load / concurrency`), `est_seconds` enables longest-pole-first ordering
-  with a 600s FIFO starvation guard, and `not_before` provides jittered backoff
+  with a 180s FIFO starvation guard (the maximum wait for longest-pole
+  precedence: past 180s a job drops out of DAG/longest-first ordering and
+  claims FIFO ahead of fresher work at equal priority; higher priority and
+  eligibility gates still apply first), and `not_before` provides jittered backoff
   on transient retries. `claimJob` makes one immediate `ClaimJob` attempt, then
   parks on Postgres `LISTEN/NOTIFY` (`kern_jobs_ready`, fanned out per org by
   `jobWakeBus` in `internal/api/notify.go`) with a 15s fallback timer and
@@ -182,7 +185,8 @@ count stays in the jobs table — the payload field only corroborates it.
   PR and ad-hoc `kern exec` YAML from `LatestWorkflowVersion`, cron schedules,
   and runner prime runs.
 - **Dashboard (`apps/web`):** React 19 + Vite 8 + Tailwind v4 + TanStack
-  Query SPA adopting the unified Fan console design across 15 routes.
+  Query SPA with one console design across 16 routes, self-hosted SUSE and
+  Red Hat Mono fonts.
 - **Observability:** `zap` JSON logs, Prometheus `/api/v1/metrics` (behind
   auth), opt-in Sentry/Rustrak error reporting (`SENTRY_DSN`), and opt-in
   OTLP/HTTP tracing (`OTEL_EXPORTER_OTLP_ENDPOINT`), plus per-job phase timing

@@ -113,6 +113,7 @@ type Orchestrator struct {
 
 	maintenanceRunning atomic.Bool
 	notifyRunning      atomic.Bool
+	wakeTick           chan struct{}
 }
 
 const (
@@ -240,6 +241,27 @@ func New(st *store.Store, log *zap.Logger, compiler workflows.Compiler) *Orchest
 	return &Orchestrator{
 		Store: st, Log: log, Compiler: compiler,
 		MaxAttempts: 3, StaleRunnerTimeout: 60 * time.Second,
+		wakeTick: make(chan struct{}, 1),
+	}
+}
+
+// WakeTick returns a channel signaled when a run becomes promotable or frees a
+// concurrency slot so the scheduler loop runs without waiting for the full tick.
+func (o *Orchestrator) WakeTick() <-chan struct{} {
+	if o == nil {
+		return nil
+	}
+	return o.wakeTick
+}
+
+// TriggerTick coalesces a non-blocking wake signal to the scheduler loop.
+func (o *Orchestrator) TriggerTick() {
+	if o == nil || o.wakeTick == nil {
+		return
+	}
+	select {
+	case o.wakeTick <- struct{}{}:
+	default:
 	}
 }
 
@@ -424,6 +446,9 @@ func (o *Orchestrator) StartRun(ctx context.Context, p store.CreateRunParams) (s
 		return store.Run{}, err
 	}
 	o.reportStatus(ctx, run, "pending")
+	if !p.HoldForApproval {
+		o.TriggerTick()
+	}
 	return run, nil
 }
 
@@ -1017,6 +1042,9 @@ func (o *Orchestrator) AdvanceRun(ctx context.Context, runID uuid.UUID) error {
 	if finished {
 		if updated, err := o.Store.Run(ctx, runID); err == nil && updated.Status == "completed" {
 			o.reportStatus(ctx, updated, conclusionState(updated.Conclusion))
+			if updated.ConcurrencyGroup != "" {
+				o.TriggerTick()
+			}
 		}
 		o.runLocks.Delete(runID)
 	}

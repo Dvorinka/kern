@@ -1258,4 +1258,63 @@ func TestE2ESafetyReadOnlyTenantAndAudit(t *testing.T) {
 	if !seen {
 		t.Fatal("write token missing from token list")
 	}
+
+	// Capped tokens cannot mint unlimited or more generous children over HTTP
+	// or stdio (canonical TTL-based manage_tokens and legacy alias paths).
+	var capped struct {
+		Token  string `json:"token"`
+		Record struct {
+			ID string `json:"id"`
+		} `json:"record"`
+	}
+	status = srv.mustJSON("POST", "/api/v1/auth/tokens", srv.adminToken, map[string]any{
+		"name": "e2e-capped", "scopes": []string{"read", "write"}, "max_concurrent": 1, "days": 1,
+	}, &capped)
+	if status != http.StatusCreated || capped.Token == "" {
+		t.Fatalf("create capped token status=%d", status)
+	}
+	mcpCap := newMCPHTTP(t, srv.base, capped.Token)
+	mcpCap.initialize()
+	for _, args := range []map[string]any{
+		{"action": "create", "name": "unlimited-child", "ttl_minutes": 30, "max_concurrent": 0},
+		{"action": "create", "name": "wider-child", "ttl_minutes": 30, "max_concurrent": 2},
+		{"action": "create", "name": "default-unlimited-child", "ttl_minutes": 30},
+	} {
+		text, isErr = mcpCap.callTool("manage_tokens", args)
+		if !isErr || !strings.Contains(text, "capped token cannot mint") {
+			t.Fatalf("capped HTTP child %v: isErr=%v text=%s", args, isErr, text)
+		}
+	}
+	text, isErr = mcpCap.callTool("manage_tokens", map[string]any{
+		"action": "create", "name": "capped-ok", "ttl_minutes": 30, "max_concurrent": 1,
+	})
+	if isErr || !strings.Contains(text, "kern_") {
+		t.Fatalf("capped HTTP allowed child: isErr=%v text=%s", isErr, text)
+	}
+	stdioCap := startStdioMCP(t, srv.kernBin, srv.base, capped.Token)
+	stdioCap.initialize()
+	text, isErr = stdioCap.callTool("kern_mint_agent_token", map[string]any{
+		"name": "legacy-wider", "write": true, "ttl_minutes": 30, "max_concurrent": 2,
+	})
+	if !isErr || !strings.Contains(text, "capped token cannot mint") {
+		t.Fatalf("capped stdio legacy TTL child: isErr=%v text=%s", isErr, text)
+	}
+	text, isErr = stdioCap.callTool("kern_mint_agent_token", map[string]any{
+		"name": "legacy-unlimited", "write": true, "max_concurrent": 0,
+	})
+	if !isErr || !strings.Contains(text, "capped token cannot mint") {
+		t.Fatalf("capped stdio legacy child: isErr=%v text=%s", isErr, text)
+	}
+	text, isErr = stdioCap.callTool("kern_mint_agent_token", map[string]any{
+		"name": "legacy-ok", "write": true, "ttl_minutes": 15, "max_concurrent": 1,
+	})
+	if isErr || !strings.Contains(text, "kern_") {
+		t.Fatalf("capped stdio allowed TTL child: isErr=%v text=%s", isErr, text)
+	}
+	text, isErr = stdioCap.callTool("kern_mint_agent_token", map[string]any{
+		"name": "legacy-rest-ok", "write": true, "max_concurrent": 1,
+	})
+	if isErr || !strings.Contains(text, "kern_") {
+		t.Fatalf("capped stdio allowed legacy REST child: isErr=%v text=%s", isErr, text)
+	}
 }

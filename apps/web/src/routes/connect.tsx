@@ -1,10 +1,9 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState, type FormEvent } from "react";
-import { Check, Copy, KeyRound, PlugZap, RefreshCw, ShieldCheck, Trash2 } from "lucide-react";
-import { useNavigate } from "react-router-dom";
-import { Card, CardHeader, Button, Input, Spinner, EmptyState, PageHeader } from "../components/ui";
-import { Row } from "../components/layout";
-import { CopyButton } from "../components/fan/dialog";
+import { KeyRound, RefreshCw, ShieldCheck } from "lucide-react";
+import { Link } from "react-router-dom";
+import { Button, EmptyState, Input, KV, Spinner } from "../components/ui";
+import { ConfirmButton, CopyButton, CopyLine } from "../components/fan/dialog";
 import { useAuth } from "../lib/auth";
 import { WRITE_ONLY_TITLE } from "../lib/access";
 import { client, unwrap } from "../lib/client";
@@ -17,7 +16,11 @@ const CLIENTS: { id: ClientId; label: string; where: string }[] = [
 	{ id: "claude", label: "Claude Code", where: "~/.claude.json" },
 	{ id: "cursor", label: "Cursor", where: "~/.cursor/mcp.json" },
 	{ id: "vscode", label: "VS Code", where: ".vscode/mcp.json" },
-	{ id: "opencode", label: "OpenCode", where: "~/.config/opencode/opencode.json" },
+	{
+		id: "opencode",
+		label: "OpenCode",
+		where: "$XDG_CONFIG_HOME/opencode/opencode.json (~/.config/...)",
+	},
 	{ id: "codex", label: "Codex", where: "~/.codex/config.toml" },
 ];
 
@@ -81,7 +84,9 @@ export function mcpSnippet(clientId: ClientId, token: string, origin = originBas
 				2,
 			);
 		case "codex":
-			return `[mcp_servers.kern]\ncommand = "kern"\nargs = ["mcp", "serve"]\n\n# HTTP alternative: ${url}\n# Authorization: Bearer ${tok}`;
+			// Codex uses TOML stdio: no bearer token is embedded in the file.
+			// kern mcp serve reads the active CLI profile or KERN_TOKEN.
+			return `[mcp_servers.kern]\ncommand = "kern"\nargs = ["mcp", "serve"]\n`;
 	}
 }
 
@@ -100,12 +105,11 @@ type TokenRow = {
 
 export function ConnectPage() {
 	const { canWrite } = useAuth();
-	const navigate = useNavigate();
 	const qc = useQueryClient();
 	const [creating, setCreating] = useState(false);
 	const [clientId, setClientId] = useState<ClientId>("claude");
-	const [minted, setMinted] = useState<{ token: string; name: string } | null>(null);
-	const [copied, setCopied] = useState(false);
+	const [minted, setMinted] = useState<{ id: string; token: string; name: string } | null>(null);
+	const [notice, setNotice] = useState("");
 
 	const tokens = useQuery({
 		queryKey: ["tokens"],
@@ -122,19 +126,28 @@ export function ConnectPage() {
 			max_concurrent: number;
 		}) => unwrap(await client.POST("/auth/tokens", { body })),
 		onSuccess: (res) => {
+			const record = res.record as { id?: string; name?: string } | undefined;
 			setMinted({
+				id: String(record?.id ?? ""),
 				token: res.token,
-				name: String((res.record as { name?: string } | undefined)?.name ?? "agent"),
+				name: String(record?.name ?? "agent"),
 			});
+			setNotice("");
 			setCreating(false);
 			void qc.invalidateQueries({ queryKey: ["tokens"] });
 		},
 	});
 
 	const revoke = useMutation({
-		mutationFn: async (id: string) =>
-			unwrap(await client.DELETE("/auth/tokens/{id}", { params: { path: { id } } })),
-		onSuccess: () => void qc.invalidateQueries({ queryKey: ["tokens"] }),
+		mutationFn: async (target: { id: string; name: string }) => {
+			unwrap(await client.DELETE("/auth/tokens/{id}", { params: { path: { id: target.id } } }));
+			return target;
+		},
+		onSuccess: (target) => {
+			setMinted((current) => (current?.id === target.id ? null : current));
+			setNotice(`Token ${target.name} revoked.`);
+			void qc.invalidateQueries({ queryKey: ["tokens"] });
+		},
 	});
 
 	const submit = (e: FormEvent<HTMLFormElement>) => {
@@ -159,255 +172,255 @@ export function ConnectPage() {
 	const rows: TokenRow[] = (tokens.data?.tokens ?? []) as TokenRow[];
 	const active = CLIENTS.find((c) => c.id === clientId) ?? CLIENTS[0]!;
 	const snippet = mcpSnippet(active.id, minted?.token ?? "");
-	const copySnippet = async () => {
-		try {
-			await navigator.clipboard.writeText(snippet);
-			setCopied(true);
-			setTimeout(() => setCopied(false), 1600);
-		} catch {
-			setCopied(false);
-		}
-	};
 
 	return (
-		<div className="mx-auto min-w-0 max-w-[1100px] px-3 py-4 sm:px-6">
-			<PageHeader
-				mark="ok"
-				title="Connect an agent"
-				sub="Create a scoped token, copy the MCP config for your client, and see when an agent last connected"
-				actions={
-					<Button variant="default" onClick={() => navigate("/settings#s-tokens")}>
+		<div className="pg">
+			<header className="ph">
+				<div>
+					<h1>Connect an agent</h1>
+					<p>
+						Create a scoped token, copy the MCP config for your client, and see when an agent last
+						connected.
+					</p>
+				</div>
+				<div className="pha">
+					<Link className="btn" to="/settings#s-tokens">
 						All tokens
-					</Button>
-				}
-			/>
+					</Link>
+				</div>
+			</header>
 
-			<div className="mb-4 grid gap-3 md:grid-cols-2">
-				<Card>
-					<CardHeader
-						title="Agent connection"
-						sub="MCP over streamable HTTP or the kern mcp serve stdio bridge"
-					/>
-					<div className="grid gap-2 px-4 pb-4 text-xs text-[var(--dim)]">
-						<p className="m-0">
-							MCP endpoint:{" "}
-							<code className="font-mono text-[var(--ink)]">{originBase()}/api/v1/mcp</code>
-						</p>
-						<p className="m-0">
-							Local stdio: <code className="font-mono text-[var(--ink)]">kern mcp serve</code>
-						</p>
-						<p className="m-0">
-							Installer:{" "}
-							<code className="font-mono text-[var(--ink)]">kern mcp install {active.id}</code>{" "}
-							previews a diff and keeps existing client config.
-						</p>
-						<div className="flex flex-wrap items-center gap-2 pt-1">
-							<code className="rounded-full border border-[var(--line2)] bg-[var(--raise)] px-2.5 py-1 font-mono text-[11px] text-[var(--ink)]">
-								read-only by default
-							</code>
-							<code className="rounded-full border border-[var(--line2)] bg-[var(--raise)] px-2.5 py-1 font-mono text-[11px] text-[var(--ink)]">
-								confirm=true for risky writes
-							</code>
-							<code className="rounded-full border border-[var(--line2)] bg-[var(--raise)] px-2.5 py-1 font-mono text-[11px] text-[var(--ink)]">
-								audited with token identity
-							</code>
-						</div>
+			<div className="mb-4 grid items-start gap-4 md:grid-cols-2">
+				<section className="panel pad" aria-label="Agent connection">
+					<header className="sec-head">
+						<h2 className="sec">Agent connection</h2>
+					</header>
+					<p className="muted-note">
+						Two ways in: a manual HTTP config that embeds a bearer token, or the CLI stdio installer
+						that runs <code>kern mcp serve</code>.
+					</p>
+					<dl className="defs">
+						<KV className="wide" k="Manual HTTP endpoint" v={`${originBase()}/api/v1/mcp`} mono />
+						<KV
+							className="wide"
+							k="CLI stdio bridge"
+							v="kern mcp serve (active profile or KERN_TOKEN)"
+							mono
+						/>
+						<KV className="wide" k="CLI stdio installer" v={`kern mcp install ${active.id}`} mono />
+					</dl>
+					<p className="muted-note pt-3">
+						Manual HTTP snippets below carry the bearer token in the client config file. CLI stdio
+						installation writes a <code>kern mcp serve</code> entry that uses the active{" "}
+						<code>kern</code> CLI profile or <code>KERN_TOKEN</code> at runtime, so no token is
+						stored in the client config.
+					</p>
+					<div className="flex flex-wrap items-center gap-2 pt-4">
+						<code className="chip">read-only by default</code>
+						<code className="chip">confirm=true for risky writes</code>
+						<code className="chip">audited with token identity</code>
 					</div>
-				</Card>
-				<Card>
-					<CardHeader
-						title="Create a scoped token"
-						sub="Shown once; defaults to read-only"
-						actions={
-							<Button
-								size="sm"
-								variant="primary"
-								onClick={() => setCreating((v) => !v)}
-								disabled={!canWrite}
-								title={!canWrite ? WRITE_ONLY_TITLE : "Create a scoped API token"}
-							>
-								<KeyRound size={13} /> New token
-							</Button>
-						}
-					/>
+				</section>
+				<section className="panel pad" aria-label="Create a scoped token">
+					<header className="sec-head">
+						<h2 className="sec">Create a scoped token</h2>
+						<Button
+							size="sm"
+							variant="primary"
+							onClick={() => setCreating((v) => !v)}
+							disabled={!canWrite}
+							title={!canWrite ? WRITE_ONLY_TITLE : "Create a scoped API token"}
+						>
+							<KeyRound size={13} /> New token
+						</Button>
+					</header>
+					<p className="muted-note">Shown once; defaults to read-only.</p>
 					{minted && (
-						<div className="border-b border-[var(--line)] bg-[var(--ok)]/5 px-4 py-3">
-							<div className="flex flex-wrap items-center gap-2">
-								<span className="text-xs font-semibold text-[var(--ok)]">
-									{minted.name} created - copy now, shown once:
-								</span>
-								<code className="min-w-0 flex-1 break-all font-mono text-[11px] text-[var(--ink)]">
-									{minted.token}
-								</code>
-								<CopyButton text={minted.token} />
-							</div>
-							<p className="mb-0 mt-2 text-[11px] text-[var(--dim)]">
-								The snippets below now include this token. Store it securely; revoke it here when
-								the agent no longer needs access.
+						<div className="made">
+							<b>{minted.name} created - copy now, shown once</b>
+							<CopyLine text={minted.token} label="Copy token" />
+							<p>
+								Manual HTTP snippets below now include this token. Store it securely; revoke it here
+								when the agent no longer needs access.
 							</p>
 						</div>
 					)}
 					{creating && canWrite && (
-						<form onSubmit={submit} className="grid gap-3 border-b border-[var(--line)] px-4 py-3">
-							<div className="flex flex-wrap items-end gap-2">
-								<label className="min-w-0 flex-1 text-[11px] text-[var(--faint)]">
-									Name
-									<Input name="name" placeholder="agent session" required className="mt-1" />
-								</label>
-								<label className="w-28 text-[11px] text-[var(--faint)]">
-									Days
-									<Input name="days" type="number" min={0} placeholder="30" className="mt-1 w-28" />
-								</label>
-							</div>
-							<div className="flex flex-wrap items-center gap-3">
+						<form onSubmit={submit} className="form-grid">
+							<label className="field">
+								Name
+								<Input name="name" placeholder="agent session" required autoFocus />
+							</label>
+							<label className="field">
+								Days until it ends
+								<Input name="days" type="number" min={0} placeholder="Never" />
+							</label>
+							<label className="field">
+								Only these projects
+								<Input name="projects" placeholder="projects (comma, empty = all)" />
+							</label>
+							<label className="field">
+								Only machines labelled
+								<Input name="labels" placeholder="machines (comma)" />
+							</label>
+							<label className="field">
+								Jobs at once
+								<Input name="concurrency" type="number" min={0} max={128} placeholder="No limit" />
+							</label>
+							<fieldset className="pick-flags wide">
 								{(["read", "write", "admin"] as const).map((s) => (
-									<label
-										key={s}
-										className="flex cursor-pointer items-center gap-1.5 text-xs text-[var(--dim)]"
-									>
-										<input
-											type="checkbox"
-											name={`scope_${s}`}
-											defaultChecked={s === "read"}
-											className="accent-[var(--ink)]"
-										/>
+									<label key={s}>
+										<input type="checkbox" name={`scope_${s}`} defaultChecked={s === "read"} />
 										{s}
 									</label>
 								))}
-								<Input
-									name="projects"
-									placeholder="projects (comma, empty = all)"
-									className="min-w-0 flex-1"
-								/>
-								<Input
-									name="labels"
-									placeholder="runner labels (comma)"
-									className="min-w-0 flex-1"
-								/>
-								<Input
-									name="concurrency"
-									type="number"
-									min={0}
-									max={128}
-									placeholder="job cap (0 = none)"
-									className="w-36"
-								/>
-							</div>
-							<div className="flex items-center gap-2">
-								<Button type="submit" variant="primary" size="sm" disabled={create.isPending}>
+							</fieldset>
+							<div className="acts wide">
+								<Button type="submit" variant="primary" disabled={create.isPending}>
 									Create token
 								</Button>
 								{create.error && (
-									<span className="text-xs text-[var(--err)]">{create.error.message}</span>
+									<span className="form-err" role="alert">
+										{create.error.message}
+									</span>
 								)}
 							</div>
 						</form>
 					)}
-					<div className="px-4 pb-3 pt-3 text-xs text-[var(--dim)]">
+					<p className="muted-note pt-3">
 						{canWrite
 							? "Every agent write is recorded in the audit log with this token's id, name and prefix."
 							: `${WRITE_ONLY_TITLE}; token creation is disabled for this credential.`}
-					</div>
-				</Card>
+					</p>
+				</section>
 			</div>
 
-			<Card className="mb-4">
-				<CardHeader
-					title="Client config"
-					sub="Copy the snippet for your MCP client"
-					actions={<CopyButton text={snippet} label="Copy config" />}
-				/>
-				<div className="flex flex-wrap items-center gap-2 border-b border-[var(--line)] px-4 py-3">
+			<section className="panel pad mb-4" aria-label="Client config">
+				<header className="sec-head">
+					<h2 className="sec">Client config</h2>
+					<CopyButton text={snippet} label={active.id === "codex" ? "Copy TOML" : "Copy JSON"} />
+				</header>
+				<div className="chips mb-3" role="group" aria-label="MCP client">
 					{CLIENTS.map((c) => (
 						<button
 							key={c.id}
 							type="button"
 							aria-pressed={clientId === c.id}
-							className={clientId === c.id ? "chip on" : "chip"}
+							className="chip"
 							onClick={() => setClientId(c.id)}
 						>
 							{c.label}
 						</button>
 					))}
-					<Button size="sm" variant="ghost" onClick={() => void copySnippet()}>
-						{copied ? <Check size={13} /> : <Copy size={13} />}
-						{copied ? "Copied" : "Copy JSON"}
-					</Button>
 				</div>
-				<div className="px-4 pb-4 pt-3">
-					<p className="mb-2 mt-0 text-xs text-[var(--dim)]">
-						{active.label} writes to{" "}
-						<code className="font-mono text-[var(--ink)]">{active.where}</code>. Use{" "}
-						<code className="font-mono text-[var(--ink)]">
-							kern mcp install {active.id} --dry-run
-						</code>{" "}
-						to preview the exact diff before writing.
+				{active.id === "codex" ? (
+					<p className="muted-note">
+						<b>CLI stdio TOML.</b> Codex writes to <code>{active.where}</code> and runs{" "}
+						<code>kern mcp serve</code>, which uses the active <code>kern</code> CLI profile or{" "}
+						<code>KERN_TOKEN</code>. No token is stored in this file. Use{" "}
+						<code>kern mcp install codex --dry-run</code> to preview the exact entry before writing.
 					</p>
-					<pre className="m-0 max-h-80 max-w-full overflow-auto rounded-xl border border-[var(--line2)] bg-[var(--raise)] p-3 font-mono text-[11px] leading-relaxed text-[var(--ink)] whitespace-pre-wrap break-all">
-						{snippet}
-					</pre>
-				</div>
-			</Card>
+				) : (
+					<p className="muted-note">
+						<b>Manual HTTP JSON.</b> {active.label} writes to <code>{active.where}</code>; this
+						snippet embeds the bearer token in the client config. For CLI stdio instead, run{" "}
+						<code>kern mcp install {active.id}</code> (or add <code>--dry-run</code>) to write a{" "}
+						<code>kern mcp serve</code> entry that uses the active profile or{" "}
+						<code>KERN_TOKEN</code>.
+					</p>
+				)}
+				<pre className="payload max-w-full whitespace-pre-wrap break-all">{snippet}</pre>
+			</section>
 
-			<Card>
-				<CardHeader
-					title="Agents and tokens"
-					sub="Last connected updates when an agent initializes MCP"
-					actions={
-						<Button size="sm" variant="ghost" onClick={() => void tokens.refetch()}>
-							<RefreshCw size={13} /> Refresh
-						</Button>
-					}
-				/>
+			<section className="panel pad" aria-label="Agents and tokens">
+				<header className="sec-head">
+					<h2 className="sec">Agents and tokens</h2>
+					<Button variant="ghost" onClick={() => void tokens.refetch()}>
+						<RefreshCw size={13} /> Refresh
+					</Button>
+				</header>
+				<p className="muted-note">Last connected updates when an agent initializes MCP.</p>
+				<p className={notice ? "muted-note" : "sr-only"} role="status" aria-live="polite">
+					{notice}
+				</p>
 				{tokens.isLoading ? (
-					<div className="px-4 py-3">
-						<Spinner />
-					</div>
-				) : rows.length === 0 ? (
-					<div className="px-4 py-3">
+					<Spinner />
+				) : tokens.isError ? (
+					<div role="alert">
 						<EmptyState
-							icon={<PlugZap size={18} />}
-							title="No agent tokens yet"
-							hint="Create a scoped token above, then copy the client config or run kern mcp install."
+							title="Could not load agent tokens"
+							hint={
+								tokens.error instanceof Error && tokens.error.message
+									? tokens.error.message
+									: "The token list could not be fetched. Check the connection and retry."
+							}
+							action={
+								<Button
+									variant="ghost"
+									onClick={() => void tokens.refetch()}
+									disabled={tokens.isFetching}
+								>
+									<RefreshCw size={13} /> Retry
+								</Button>
+							}
 						/>
 					</div>
+				) : rows.length === 0 ? (
+					<EmptyState
+						title="No agent tokens yet"
+						hint="Create a scoped token above, then copy the client config or run kern mcp install."
+					/>
 				) : (
-					rows.map((t) => (
-						<Row key={t.id} className="flex-wrap gap-x-3 gap-y-1">
-							<span className="w-full min-w-0 break-all font-medium sm:w-auto sm:flex-1">
-								{t.name}
-							</span>
-							<span className="font-mono text-[11px] text-[var(--faint)]">{t.prefix}...</span>
-							<span className="min-w-0 flex-1 text-[11px] break-words text-[var(--dim)] sm:flex-none">
-								{(t.scopes ?? []).join(", ")}
-								{t.projects?.length ? ` · ${t.projects.join(" ")}` : ""}
-								{t.labels?.length ? ` · ${t.labels.join(" ")}` : ""}
-								{t.max_concurrent_jobs ? ` · cap ${t.max_concurrent_jobs}` : ""}
-							</span>
-							<span className="ml-auto text-right text-[11px] text-[var(--faint)]">
-								{t.last_used_at ? (
-									<>
-										<ShieldCheck size={11} className="inline" aria-hidden="true" /> last connected{" "}
-										{relTime(t.last_used_at)}
-									</>
-								) : (
-									"never connected"
-								)}
-							</span>
-							<Button
-								size="sm"
-								variant="ghost"
-								aria-label={`Revoke token ${t.name}`}
-								disabled={revoke.isPending || !canWrite || minted?.name === t.name}
-								title={!canWrite ? WRITE_ONLY_TITLE : `Revoke token ${t.name}`}
-								onClick={() => revoke.mutate(t.id)}
+					<div role="list" aria-label="Agent tokens">
+						{rows.map((t) => (
+							<div
+								key={t.id}
+								role="listitem"
+								className="flex flex-wrap items-center gap-x-3 gap-y-1 border-b border-[var(--line)] py-3 last:border-0"
 							>
-								<Trash2 size={13} />
-							</Button>
-						</Row>
-					))
+								<div className="flex w-full min-w-0 flex-wrap items-baseline gap-x-2 sm:w-auto sm:flex-1">
+									<span className="min-w-0 break-all font-medium text-[var(--ink)]">{t.name}</span>
+									<code className="text-xs text-[var(--mute)]">{t.prefix}...</code>
+								</div>
+								<span className="min-w-0 flex-1 text-xs break-words text-[var(--mute)] sm:flex-none">
+									{(t.scopes ?? []).join(", ")}
+									{t.projects?.length ? ` - ${t.projects.join(", ")}` : ""}
+									{t.labels?.length ? ` - ${t.labels.join(", ")}` : ""}
+									{t.max_concurrent_jobs ? ` - cap ${t.max_concurrent_jobs}` : ""}
+									{t.expires_at ? ` - ends ${relTime(t.expires_at)}` : " - never expires"}
+								</span>
+								<span className="ml-auto text-right text-xs text-[var(--mute)]">
+									{t.last_used_at ? (
+										<>
+											<ShieldCheck size={11} className="inline" aria-hidden="true" /> last connected{" "}
+											{relTime(t.last_used_at)}
+										</>
+									) : (
+										"never connected"
+									)}
+								</span>
+								<ConfirmButton
+									className="btn sm"
+									ask={`Revoke ${t.name}?`}
+									hint="Everything that uses it stops working at once."
+									action="Revoke token"
+									aria-label={`Revoke token ${t.name}`}
+									disabled={revoke.isPending || !canWrite}
+									title={canWrite ? undefined : WRITE_ONLY_TITLE}
+									onConfirm={() => revoke.mutate({ id: t.id, name: t.name })}
+								>
+									Revoke
+								</ConfirmButton>
+							</div>
+						))}
+					</div>
 				)}
-			</Card>
+				{revoke.error && (
+					<p className="form-err" role="alert">
+						{revoke.error.message}
+					</p>
+				)}
+			</section>
 		</div>
 	);
 }

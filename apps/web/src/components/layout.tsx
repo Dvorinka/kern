@@ -1,23 +1,13 @@
-import { Link, NavLink, Outlet, useNavigate } from "react-router-dom";
-import {
-	Activity,
-	Building2,
-	FolderGit2,
-	House,
-	LogOut,
-	Moon,
-	Search,
-	Server,
-	Settings2,
-	Sun,
-} from "lucide-react";
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { Link, NavLink, Outlet, useLocation, useNavigate } from "react-router-dom";
+import { ChevronUp, LogOut, Moon, Pause, Play, Search, Sun } from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { client, unwrap } from "../lib/client";
 import { useAuth } from "../lib/auth";
 import { runFanState } from "../lib/fan-adapter";
 import { NotificationsBell } from "./notifications";
-import { Mark, ProjectTile, StateNode, TextureDefs } from "./fan/marks";
+import { Mark, ProjectTile, StateNode } from "./fan/marks";
+import { SourceLink } from "./source-link";
 import { Dialog } from "./fan/dialog";
 import { RunWorkflowDialog } from "./fan/trigger-dialog";
 import { cn } from "./ui";
@@ -41,26 +31,34 @@ export interface ShellContext {
 	pollMs: (baseMs: number) => number | false;
 }
 
-const PRIMARY_NAV = [
-	{ to: "/", label: "Overview", icon: House, end: true },
-	{ to: "/runs", label: "Runs", icon: Activity, end: false },
-	{ to: "/projects", label: "Projects", icon: FolderGit2, end: false },
-	{ to: "/runners", label: "Fleet", icon: Server, end: false },
-	{ to: "/settings", label: "Settings", icon: Settings2, end: false },
+const PAGES = [
+	{ to: "/", label: "Overview", group: 0, first: true },
+	{ to: "/runs", label: "Runs", group: 0, first: true },
+	{ to: "/projects", label: "Projects", group: 0, first: true },
+	{ to: "/runners", label: "Fleet", group: 0, first: true },
+	{ to: "/environments", label: "Environments", group: 1, first: false },
+	{ to: "/artifacts", label: "Artifacts", group: 1, first: false },
+	{ to: "/cache", label: "Cache", group: 1, first: false },
+	{ to: "/usage", label: "Usage", group: 1, first: false },
+	{ to: "/secrets", label: "Secrets", group: 2, first: false },
+	{ to: "/deliveries", label: "Webhooks", group: 2, first: false },
+	{ to: "/settings", label: "Settings", group: 2, first: false },
+	{ to: "/connect", label: "Connect", group: 2, first: false },
 ] as const;
-
-export function FanMark({ size = 20 }: { size?: number }) {
-	return <Mark size={size} />;
-}
 
 export function Layout() {
 	const { user, prefs, loading, logout } = useAuth();
 	const qc = useQueryClient();
 	const nav = useNavigate();
-	const [dialog, setDialog] = useState<{ kind: "find" } | { kind: "run"; project?: string } | null>(
-		null,
-	);
+	const [dialog, setDialog] = useState<
+		{ kind: "find" } | { kind: "menu" } | { kind: "run"; project?: string } | null
+	>(null);
 	const [paused, setPaused] = useState(false);
+	const { pathname } = useLocation();
+	const accountRef = useRef<HTMLDetailsElement>(null);
+	useEffect(() => {
+		accountRef.current?.removeAttribute("open");
+	}, [pathname]);
 
 	const [theme, setTheme] = useState<ThemeChoice>(() => {
 		const saved = localStorage.getItem("kern-theme");
@@ -187,13 +185,24 @@ export function Layout() {
 
 	useEffect(() => {
 		const onKey = (e: KeyboardEvent) => {
+			if (e.key === "Escape") {
+				accountRef.current?.removeAttribute("open");
+			}
 			if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
 				e.preventDefault();
 				setDialog((d) => (d?.kind === "find" ? null : { kind: "find" }));
 			}
 		};
+		const onDown = (e: PointerEvent) => {
+			const menu = accountRef.current;
+			if (menu?.open && !menu.contains(e.target as Node)) menu.open = false;
+		};
 		window.addEventListener("keydown", onKey);
-		return () => window.removeEventListener("keydown", onKey);
+		window.addEventListener("pointerdown", onDown);
+		return () => {
+			window.removeEventListener("keydown", onKey);
+			window.removeEventListener("pointerdown", onDown);
+		};
 	}, []);
 
 	const runningCount = overview?.overview.jobs_running ?? 0;
@@ -216,7 +225,7 @@ export function Layout() {
 		return (
 			<div className="fan-loading" role="status" aria-label="Loading KERN">
 				<span className="fan-loading-mark">
-					<Mark size={36} />
+					<Mark size={64} />
 				</span>
 				<span className="fan-loading-word">KERN</span>
 				<span className="fan-loading-hint">Loading your console...</span>
@@ -224,39 +233,41 @@ export function Layout() {
 		);
 	}
 
-	const links = PRIMARY_NAV.map(({ to, label, icon: Icon, end }) => {
-		const activeClass = ({ isActive }: { isActive: boolean }) => (isActive ? "on" : "");
-		return (
-			<NavLink key={to} to={to} end={end} className={activeClass}>
-				<Icon size={17} aria-hidden="true" />
-				<span>{label}</span>
-				{to === "/" && needsCount > 0 && (
-					<em
-						className="fan-badge"
-						aria-label={`${needsCount} items need attention`}
-						aria-live="polite"
-					>
-						{needsCount}
-					</em>
-				)}
-				{to === "/runs" && runningCount > 0 && (
-					<i className="fan-live-dot" title={`${runningCount} running`} aria-hidden="true" />
-				)}
-				{to === "/runners" && offlineCount > 0 && (
-					<em
-						className="fan-badge warn"
-						aria-label={`${offlineCount} runners need attention`}
-						aria-live="polite"
-					>
-						{offlineCount}
-					</em>
-				)}
-				{to === "/settings" && update?.available && (
-					<i className="fan-update-dot" title={`${update.latest} available`} aria-hidden="true" />
-				)}
-			</NavLink>
-		);
-	});
+	// A dot, never a number: the dock must not change width while you use it.
+	const alerts: Record<string, string | false | undefined> = {
+		"/": needsCount > 0 && `${needsCount} to resolve`,
+		"/runs": runningCount > 0 && `${runningCount} jobs running`,
+		"/runners": offlineCount > 0 && `${offlineCount} machines need attention`,
+		"/settings": update?.available && `${update.latest} is available`,
+	};
+	const link = (item: (typeof PAGES)[number]) => (
+		<NavLink
+			key={item.to}
+			to={item.to}
+			end={item.to === "/"}
+			className={({ isActive }) =>
+				cn(
+					!item.first && "dock-later",
+					!item.first && item.to === "/environments" && "dock-gap",
+					isActive && "on",
+				)
+			}
+			onClick={() => setDialog(null)}
+		>
+			{item.label}
+			{alerts[item.to] && (
+				<i
+					className={item.to === "/runs" ? "live" : undefined}
+					role="img"
+					aria-label={alerts[item.to] || undefined}
+					title={alerts[item.to] || undefined}
+				/>
+			)}
+		</NavLink>
+	);
+	const current = [...PAGES]
+		.reverse()
+		.find((p) => (p.to === "/" ? pathname === "/" : pathname.startsWith(p.to)));
 
 	const shell: ShellContext = {
 		openRun: (project) => setDialog({ kind: "run", project }),
@@ -275,88 +286,110 @@ export function Layout() {
 
 	return (
 		<div className="fan-shell">
-			<TextureDefs />
 			<a href="#fan-main" className="fan-skip-link">
 				Skip to content
 			</a>
-			<header className="fan-top">
-				<Link to="/" className="fan-brand" aria-label="KERN overview">
-					<span className="fan-brand-mark">
-						<Mark size={20} />
-					</span>
+			{switchOrg.isError && (
+				<p className="shell-err" role="alert">
+					Could not switch organization: {switchOrg.error?.message}
+				</p>
+			)}
+			<main className="fan-main" id="fan-main">
+				<Outlet context={shell} />
+			</main>
+			<footer className="dock" aria-label="Console navigation">
+				<Link to="/" className="dock-brand" aria-label="KERN overview">
+					<Mark size={30} />
 					<b>KERN</b>
 				</Link>
-				<nav className="fan-tabs" aria-label="Main">
-					{links}
+				<nav aria-label="Main">
+					{PAGES.map(link)}
+					<button
+						type="button"
+						className={cn("dock-more", current && !current.first && "on")}
+						aria-haspopup="dialog"
+						onClick={() => setDialog({ kind: "menu" })}
+					>
+						<span className="dock-more-wide">More</span>
+						<span className="dock-more-small">{current?.label ?? "Pages"}</span>
+						<ChevronUp size={16} strokeWidth={2.6} aria-hidden="true" />
+					</button>
 				</nav>
-				<div className="fan-tools">
-					{orgs.length > 1 && (
-						<label className="fan-org-switch" title="Switch organization">
-							<Building2 size={14} aria-hidden="true" />
-							<select
-								aria-label="Active organization"
-								value={user.org_id}
-								disabled={switchOrg.isPending}
-								onChange={(e) => {
-									const next = e.target.value;
-									if (next && next !== user.org_id) switchOrg.mutate(next);
-								}}
-							>
-								{orgs.map((o) => (
-									<option key={o.id} value={o.id}>
-										{o.name}
-									</option>
-								))}
-							</select>
-						</label>
-					)}
-					{switchOrg.isError && (
-						<span className="sr-only" role="alert">
-							Could not switch organization: {switchOrg.error?.message}
-						</span>
-					)}
-					<button
-						type="button"
-						className="fan-search-btn"
-						aria-label="Search or jump to"
-						onClick={() => setDialog({ kind: "find" })}
-					>
-						<Search size={15} aria-hidden="true" />
-						<span>Search or jump to</span>
-						<kbd>Ctrl K</kbd>
+				<button
+					type="button"
+					className="dock-icon"
+					aria-label="Search or jump to"
+					title="Search (Ctrl K)"
+					onClick={() => setDialog({ kind: "find" })}
+				>
+					<Search size={20} strokeWidth={2.4} aria-hidden="true" />
+				</button>
+				<NotificationsBell />
+				<button type="button" className="dock-run" onClick={() => setDialog({ kind: "run" })}>
+					Run workflow
+				</button>
+				<details className="account" ref={accountRef}>
+					<summary aria-label="Account" title={user.email}>
+						{(user.name || user.email).slice(0, 1).toUpperCase()}
+					</summary>
+					<div className="account-menu">
+						<p>
+							<b>{user.name || user.email}</b>
+							{user.name && <small>{user.email}</small>}
+						</p>
+						{orgs.length > 1 && (
+							<label className="account-org">
+								Organization
+								<select
+									aria-label="Active organization"
+									value={user.org_id}
+									disabled={switchOrg.isPending}
+									onChange={(e) => {
+										const next = e.target.value;
+										if (next && next !== user.org_id) switchOrg.mutate(next);
+									}}
+								>
+									{orgs.map((o) => (
+										<option key={o.id} value={o.id}>
+											{o.name}
+										</option>
+									))}
+								</select>
+							</label>
+						)}
+						<button type="button" onClick={() => chooseTheme(dark ? "paper" : "ink")}>
+							{dark ? <Sun size={18} /> : <Moon size={18} />}
+							{dark ? "Use light theme" : "Use dark theme"}
+						</button>
+						<button type="button" aria-pressed={paused} onClick={() => setPaused((v) => !v)}>
+							{paused ? <Play size={18} /> : <Pause size={18} />}
+							{paused ? "Resume updates" : "Pause updates"}
+						</button>
+						<button
+							type="button"
+							onClick={async () => {
+								await logout();
+								nav("/login");
+							}}
+						>
+							<LogOut size={18} /> Sign out
+						</button>
+						<SourceLink version={update?.current} />
+					</div>
+				</details>
+			</footer>
+			{dialog?.kind === "menu" && (
+				<Dialog title="Pages" onClose={() => setDialog(null)} sheet>
+					<nav className="sheet-pages" aria-label="All pages">
+						{[0, 1, 2].map((g) => (
+							<div key={g}>{PAGES.filter((p) => p.group === g).map(link)}</div>
+						))}
+					</nav>
+					<button type="button" className="dock-run" onClick={() => setDialog({ kind: "run" })}>
+						Run a workflow
 					</button>
-					<NotificationsBell />
-					<button
-						type="button"
-						className="icon-btn"
-						onClick={() => chooseTheme(dark ? "paper" : "ink")}
-						aria-label={dark ? "Use light theme" : "Use dark theme"}
-						title={dark ? "Light theme" : "Dark theme"}
-					>
-						{dark ? <Sun size={17} /> : <Moon size={17} />}
-					</button>
-					<button
-						type="button"
-						className="icon-btn"
-						title={`Sign out (${user.email})`}
-						aria-label="Sign out"
-						onClick={async () => {
-							await logout();
-							nav("/login");
-						}}
-					>
-						<LogOut size={16} />
-					</button>
-				</div>
-			</header>
-			<main className="fan-main" id="fan-main">
-				<div className="fan-container">
-					<Outlet context={shell} />
-				</div>
-			</main>
-			<nav className="fan-bottom" aria-label="Mobile navigation">
-				{links}
-			</nav>
+				</Dialog>
+			)}
 			{dialog?.kind === "find" && <CommandK onClose={() => setDialog(null)} />}
 			{dialog?.kind === "run" && (
 				<RunWorkflowDialog
@@ -373,18 +406,19 @@ export function Layout() {
 }
 
 const ALL_PAGES = [
-	{ to: "/", label: "Overview", sub: "Live fleet topology and attention feed" },
-	{ to: "/runs", label: "Runs", sub: "Dispatch strip and push-grouped history" },
-	{ to: "/projects", label: "Projects", sub: "Repositories and workflow fan-out" },
-	{ to: "/runners", label: "Fleet", sub: "Runners, slots, vitals, and world map" },
-	{ to: "/settings", label: "Settings", sub: "Instance policy, GitHub App, tokens, audit" },
-	{ to: "/usage", label: "Usage", sub: "Runner minutes and failure breakdown" },
+	{ to: "/", label: "Overview", sub: "What needs you and what is running" },
+	{ to: "/runs", label: "Runs", sub: "Every run, newest first" },
+	{ to: "/projects", label: "Projects", sub: "Repositories and their workflows" },
+	{ to: "/runners", label: "Fleet", sub: "Your machines, their load and where they are" },
+	{ to: "/settings", label: "Settings", sub: "Your account, members, GitHub and tokens" },
+	{ to: "/connect", label: "Connect", sub: "MCP clients, scoped agent tokens and snippets" },
+	{ to: "/usage", label: "Usage", sub: "Machine time, cost and why runs fail" },
 	{ to: "/secrets", label: "Secrets", sub: "Encrypted secrets and project variables" },
 	{ to: "/environments", label: "Environments", sub: "Protection rules and deployment approvals" },
 	{ to: "/artifacts", label: "Artifacts", sub: "Build outputs retained by KERN" },
 	{ to: "/cache", label: "Cache", sub: "Shared actions cache entries" },
-	{ to: "/deliveries", label: "Webhooks", sub: "Inbound GitHub deliveries" },
-	{ to: "/auth/cli", label: "Authorize CLI", sub: "Approve a pending CLI session" },
+	{ to: "/deliveries", label: "Webhooks", sub: "What GitHub sent and how it was handled" },
+	{ to: "/auth/cli", label: "Authorize CLI", sub: "Let the command line sign in as you" },
 ];
 
 function CommandK({ onClose }: { onClose: () => void }) {
@@ -428,7 +462,7 @@ function CommandK({ onClose }: { onClose: () => void }) {
 					key: `runner:${r.id}`,
 					to: `/runners?runner=${r.id}`,
 					label: r.name,
-					sub: `Runner / ${r.status}${r.active_jobs ? ` / ${r.active_jobs} active` : ""}`,
+					sub: `${r.status}${r.active_jobs ? `, ${r.active_jobs} running` : ""}`,
 				});
 			}
 		}
@@ -451,12 +485,12 @@ function CommandK({ onClose }: { onClose: () => void }) {
 					key: `run:${r.id}`,
 					to: `/runs/${r.id}`,
 					label: r.commit_message?.split("\n")[0] || `${r.workflow_name} #${r.run_number}`,
-					sub: `${r.project_slug} / ${r.workflow_name} #${r.run_number}`,
+					sub: `${r.project_slug}, ${r.workflow_name} #${r.run_number}`,
 					state: runFanState(r),
 				});
 			}
 		}
-		return out.slice(0, 12);
+		return out.slice(0, 20);
 	}, [q, projects, runs, runners]);
 
 	const active = Math.min(sel, Math.max(0, items.length - 1));
@@ -470,12 +504,12 @@ function CommandK({ onClose }: { onClose: () => void }) {
 	};
 
 	return (
-		<Dialog title="Search" onClose={onClose} bare>
+		<Dialog title="Search" onClose={onClose} sheet>
 			<input
 				className="finder-input"
 				autoFocus
 				value={q}
-				placeholder="Page, project, runner, commit title or #number"
+				placeholder="Page, project, machine, commit title or #number"
 				aria-label="Search"
 				onChange={(e) => {
 					setQ(e.target.value);
@@ -504,9 +538,9 @@ function CommandK({ onClose }: { onClose: () => void }) {
 							onClick={() => go(i.to)}
 						>
 							{i.tile ? (
-								<ProjectTile slug={i.tile} size={24} />
+								<ProjectTile slug={i.tile} size={28} />
 							) : i.state ? (
-								<StateNode state={i.state} size={18} decorative />
+								<StateNode state={i.state} size={28} decorative />
 							) : (
 								<i className="found-dot" aria-hidden="true" />
 							)}
@@ -520,28 +554,5 @@ function CommandK({ onClose }: { onClose: () => void }) {
 				{items.length === 0 && <li className="found-empty">Nothing matches that search.</li>}
 			</ul>
 		</Dialog>
-	);
-}
-
-export function Row({
-	children,
-	onClick,
-	className,
-}: {
-	children: ReactNode;
-	onClick?: () => void;
-	className?: string;
-}) {
-	return (
-		<div
-			onClick={onClick}
-			className={cn(
-				"flex items-center gap-3 border-b border-[var(--line)] px-6 py-2.5 last:border-0",
-				onClick && "cursor-pointer hover:bg-[var(--well)]",
-				className,
-			)}
-		>
-			{children}
-		</div>
 	);
 }

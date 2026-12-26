@@ -103,7 +103,7 @@ func (c *cli) cmdMembers(ctx context.Context, args []string) error {
 	case "create":
 		opts, _ := parseFlags(rest, "email", "name", "password", "role")
 		if opts["email"] == "" || opts["role"] == "" {
-			return fmt.Errorf("usage: kern members create --email E --name N --password P --role member|admin|owner (omit --password to prompt)")
+			return fmt.Errorf("usage: kern members create --email E --name N --role member|admin|owner (password prompts on stdin; omit --password)")
 		}
 		password := opts["password"]
 		if password == "" {

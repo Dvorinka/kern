@@ -20,7 +20,7 @@ export default defineConfig({
 		actionTimeout: 12_000,
 		navigationTimeout: 25_000,
 		permissions: ["clipboard-read", "clipboard-write"],
-		...(executablePath ? { launchOptions: { executablePath } } : {}),
+		launchOptions: executablePath ? { executablePath } : {},
 		...devices["Desktop Chrome"],
 	},
 	projects: [{ name: "chromium", use: { ...devices["Desktop Chrome"] } }],

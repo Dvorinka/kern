@@ -71,7 +71,8 @@ export function RunWorkflowDialog({
 	};
 
 	return (
-		<Dialog title="Run a workflow" onClose={onClose}>
+		<Dialog title="Run a workflow" onClose={onClose} sheet>
+			<h2 className="sheet-title">Run a workflow</h2>
 			<form onSubmit={submit} className="fan-form">
 				<fieldset className="picks">
 					<legend>Project</legend>
@@ -88,7 +89,7 @@ export function RunWorkflowDialog({
 									setBranch(p.default_branch || "main");
 								}}
 							/>
-							<ProjectTile slug={p.slug} size={22} />
+							<ProjectTile slug={p.slug} size={26} />
 							<span>{p.slug}</span>
 						</label>
 					))}
@@ -134,7 +135,7 @@ export function RunWorkflowDialog({
 							checked={eachRunner}
 							onChange={(e) => setEachRunner(e.target.checked)}
 						/>
-						Warm every matching runner
+						Run once on every matching machine
 					</label>
 				</div>
 				{trigger.error && <p className="form-err">{trigger.error.message}</p>}

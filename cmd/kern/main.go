@@ -142,7 +142,7 @@ func commandUsage(name string) string {
 		return `kern auth — authenticate with one or more KERN servers
 
   auth login [URL] [--url URL] [--context NAME] [--days N] [--name LABEL]
-             [--web | --no-browser | --with-token | --email E --password P]
+             [--web | --no-browser | --with-token | --email E --password-stdin]
              Interactive default: choose or enter server URL, open browser to authorize.
   auth status              show active context, server reachability, account, and token
   auth switch [NAME]       switch active server context
@@ -179,7 +179,7 @@ Use -c/--context <name> on any command to target a context without switching.
                                         forwards JSON-RPC to /api/v1/mcp with the
                                         active profile's token or KERN_TOKEN
   mcp install <client> [--dry-run]      client: claude | codex | cursor | opencode | vscode
-                                        previews the diff, writes only the KERN entry,
+                                        previews the intended KERN entry, writes it atomically,
                                         and preserves existing client config
 `
 	case "runs", "logs":
@@ -441,7 +441,7 @@ conclusion. Examples:
 		return `kern members - org membership (admin)
 
   members list
-  members create --email E --name N --password P --role member|admin|owner
+  members create --email E --name N --role member|admin|owner
   members update <member-id> --role ROLE
   members delete <member-id> --yes [--dry-run]
 `

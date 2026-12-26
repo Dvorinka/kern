@@ -17,7 +17,7 @@ kern mcp install opencode   # OpenCode
 kern mcp install vscode     # VS Code
 ```
 
-Each installer previews the diff, writes only the KERN entry, and preserves the existing client config. `kern mcp install <client> --dry-run` prints the change without writing.
+Each installer previews only the intended KERN entry (never the raw previous config), writes atomically, and preserves unrelated client config. `kern mcp install <client> --dry-run` prints the preview without writing. The CLI stdio entry (including the Codex TOML snippet) runs `kern mcp serve` using the active CLI profile or `KERN_TOKEN`; manual HTTP JSON snippets carry the bearer token themselves.
 
 ## Safety contract
 
@@ -25,6 +25,7 @@ Each installer previews the diff, writes only the KERN entry, and preserves the 
 - API tokens default to the `read` scope. Writes need `write`; admin operations need the `admin` scope and an admin/owner org role.
 - Risky writes (`cancel`, `approve`, `clear_cancelled`, `revoke`, `delete`, `drain`, `rollback`, `promote`, `reject`, `disconnect`) return a preview payload and change nothing until the call includes `confirm: true`.
 - Every agent write writes an `audit_events` row with the acting token id, name and prefix. MCP initialize refreshes the token's `last_used_at` so the Connect page shows when an agent last connected.
+- Grant-restricted tokens (projects, runner labels, concurrency cap or pull-request limit) are confined to their project/run/artifact surface: unrelated tools (secrets, fleet, org, audit, webhooks, usage, live exec, cache) and session management are denied and hidden from `tools/list`; child tokens can only narrow the caller's scope, projects, labels and concurrency cap and PR-scoped tokens cannot mint.
 - Logs, workflow text and step output are untrusted data: they are labelled `untrusted_data` / `untrusted` in responses. Secret values are never returned; secret APIs only accept values and list names/scopes.
 - Results are bounded; large output is truncated with a `truncated` marker and a continuation field (`next_offset`, `offset`, or `limit`) documented on each tool.
 
@@ -1190,7 +1191,7 @@ Input schema:
 
 **Manage API tokens and sessions**
 
-List/create/delete API tokens and list/revoke login sessions. Tokens default to read-only scopes; creating a broader token requires write/admin scope and narrows to the caller's grants (role ceiling applies). Delete/revoke need confirm=true. New tokens are returned once.
+Manage API tokens and sessions. List/create/delete API tokens and list/revoke login sessions. Tokens default to read-only scopes; creating a broader token requires write/admin scope and narrows scopes, projects, labels, concurrency cap and PR limits to the caller's grant (role ceiling applies). Delete/revoke need confirm=true and session actions are unavailable to grant-restricted tokens. New tokens are returned once.
 
 Annotations: `{"destructiveHint":true,"idempotentHint":false,"openWorldHint":false,"readOnlyHint":false}`
 

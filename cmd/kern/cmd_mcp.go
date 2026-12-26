@@ -140,11 +140,19 @@ type mcpClientConfig struct {
 	tomlBlock string
 }
 
+func xdgConfigHome(home string) string {
+	if xdg := strings.TrimSpace(os.Getenv("XDG_CONFIG_HOME")); xdg != "" && filepath.IsAbs(xdg) {
+		return filepath.Clean(xdg)
+	}
+	return filepath.Join(home, ".config")
+}
+
 func mcpClientSpecs(cwd string) (map[string]mcpClientConfig, error) {
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return nil, err
 	}
+	configHome := xdgConfigHome(home)
 	stdio := func() map[string]any {
 		return map[string]any{"command": "kern", "args": []string{"mcp", "serve"}}
 	}
@@ -153,7 +161,7 @@ func mcpClientSpecs(cwd string) (map[string]mcpClientConfig, error) {
 			jsonPath: []string{"mcpServers", "kern"}, entry: stdio},
 		"cursor": {name: "cursor", path: filepath.Join(home, ".cursor", "mcp.json"), format: "json",
 			jsonPath: []string{"mcpServers", "kern"}, entry: stdio},
-		"opencode": {name: "opencode", path: filepath.Join(home, ".config", "opencode", "opencode.json"), format: "json",
+		"opencode": {name: "opencode", path: filepath.Join(configHome, "opencode", "opencode.json"), format: "json",
 			jsonPath: []string{"mcp", "kern"}, entry: func() map[string]any {
 				return map[string]any{"type": "local", "command": []string{"kern", "mcp", "serve"}, "enabled": true}
 			}},
@@ -204,12 +212,13 @@ func (c *cli) mcpInstall(args []string) error {
 		})
 		return nil
 	}
-	diff := simpleUnifiedDiff(old, updated, spec.path)
+	preview := mcpInstallPreview(spec, old, exists)
+	previewText := renderMCPInstallPreview(preview)
 	if opts["dry-run"] == "true" {
 		if c.json {
-			c.orJSON(map[string]any{"client": spec.name, "path": spec.path, "changed": true, "dry_run": true, "diff": diff}, nil)
+			c.orJSON(map[string]any{"client": spec.name, "path": spec.path, "changed": true, "dry_run": true, "preview": preview}, nil)
 		} else {
-			fmt.Print(diff)
+			fmt.Print(previewText)
 			fmt.Printf("dry-run: would write %s (no change made)\n", spec.path)
 		}
 		return nil
@@ -217,12 +226,85 @@ func (c *cli) mcpInstall(args []string) error {
 	if err := writeFileAtomic(spec.path, []byte(updated), 0o600); err != nil {
 		return fmt.Errorf("write %s: %w", spec.path, err)
 	}
-	c.orJSON(map[string]any{"client": spec.name, "path": spec.path, "changed": true, "written": true}, func() {
-		fmt.Print(diff)
+	c.orJSON(map[string]any{"client": spec.name, "path": spec.path, "changed": true, "written": true, "preview": preview}, func() {
+		fmt.Print(previewText)
 		fmt.Printf("installed KERN MCP server for %s in %s\n", spec.name, spec.path)
 		fmt.Println("Start a new client session; `kern mcp serve` uses the active profile or KERN_TOKEN.")
 	})
 	return nil
+}
+
+// mcpInstallPreview describes only the intended KERN entry: never the raw
+// previous config, which may hold unrelated credentials and private settings.
+func mcpInstallPreview(spec mcpClientConfig, old string, exists bool) map[string]any {
+	action := "add"
+	if exists && mcpEntryPresent(spec, old) {
+		action = "replace"
+	}
+	entryPath := spec.jsonPath
+	var entry any
+	if spec.format == "toml" {
+		entryPath = []string{"mcp_servers", "kern"}
+		entry = strings.TrimRight(spec.tomlBlock, "\n")
+	} else {
+		entry = spec.entry()
+	}
+	if len(entryPath) == 0 {
+		entryPath = []string{"kern"}
+	}
+	return map[string]any{
+		"client": spec.name, "path": spec.path, "format": spec.format,
+		"action": action, "entry_path": entryPath, "entry": entry,
+	}
+}
+
+func mcpEntryPresent(spec mcpClientConfig, old string) bool {
+	if strings.TrimSpace(old) == "" {
+		return false
+	}
+	if spec.format == "toml" {
+		for _, line := range strings.Split(old, "\n") {
+			if strings.TrimSpace(line) == "[mcp_servers.kern]" {
+				return true
+			}
+		}
+		return false
+	}
+	var root map[string]any
+	if json.Unmarshal([]byte(old), &root) != nil {
+		return false
+	}
+	var cur any = root
+	for _, key := range spec.jsonPath {
+		m, ok := cur.(map[string]any)
+		if !ok {
+			return false
+		}
+		next, ok := m[key]
+		if !ok {
+			return false
+		}
+		cur = next
+	}
+	return true
+}
+
+func renderMCPInstallPreview(preview map[string]any) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "KERN MCP entry for %s (%s) in %s:\n", preview["client"], preview["action"], preview["path"])
+	entryPath, _ := preview["entry_path"].([]string)
+	fmt.Fprintf(&b, "  entry: %s\n", strings.Join(entryPath, "."))
+	if spec, ok := preview["entry"].(string); ok {
+		for _, line := range strings.Split(spec, "\n") {
+			b.WriteString("  " + line + "\n")
+		}
+	} else if raw, err := json.MarshalIndent(preview["entry"], "  ", "  "); err == nil {
+		for _, line := range strings.Split(string(raw), "\n") {
+			b.WriteString("  " + line + "\n")
+		}
+	}
+	b.WriteString("Only the KERN entry is shown; other config values are preserved and never printed.\n")
+	return b.String()
 }
 
 func mergeMCPJSON(old string, path []string, entry map[string]any) (string, error) {
@@ -257,6 +339,7 @@ func mergeMCPJSON(old string, path []string, entry map[string]any) (string, erro
 
 func mergeMCPTOML(old, block string) (string, error) {
 	const header = "[mcp_servers.kern]"
+	const subtable = "[mcp_servers.kern."
 	lines := strings.Split(old, "\n")
 	start := -1
 	for i, line := range lines {
@@ -275,12 +358,13 @@ func mergeMCPTOML(old, block string) (string, error) {
 	end := len(lines)
 	for i := start + 1; i < len(lines); i++ {
 		t := strings.TrimSpace(lines[i])
-		if strings.HasPrefix(t, "[") {
+		if strings.HasPrefix(t, "[") && !strings.HasPrefix(t, subtable) {
 			end = i
 			break
 		}
 	}
-	// Preserve the rest of the file; replace only the KERN table.
+	// Preserve the rest of the file; replace only the KERN table (and any
+	// old mcp_servers.kern.* subtables that belonged to it).
 	prefix := strings.Join(lines[:start], "\n")
 	if prefix != "" {
 		prefix += "\n"
@@ -290,51 +374,6 @@ func mergeMCPTOML(old, block string) (string, error) {
 		// keep trailing content as-is
 	}
 	return prefix + strings.TrimRight(block, "\n") + "\n" + suffix, nil
-}
-
-// simpleUnifiedDiff prints a deterministic line-oriented diff for previews
-// without pulling in a dependency. It trims common prefix/suffix and caps
-// huge middle sections.
-func simpleUnifiedDiff(old, new, path string) string {
-	var b strings.Builder
-	fmt.Fprintf(&b, "--- %s (existing)\n+++ %s (proposed)\n", path, path)
-	if old == new {
-		b.WriteString("@@ no changes @@\n")
-		return b.String()
-	}
-	oldLines := strings.Split(old, "\n")
-	newLines := strings.Split(new, "\n")
-	prefix := 0
-	for prefix < len(oldLines) && prefix < len(newLines) && oldLines[prefix] == newLines[prefix] {
-		prefix++
-	}
-	suffix := 0
-	for suffix < len(oldLines)-prefix && suffix < len(newLines)-prefix &&
-		oldLines[len(oldLines)-1-suffix] == newLines[len(newLines)-1-suffix] {
-		suffix++
-	}
-	oldMid := oldLines[prefix : len(oldLines)-suffix]
-	newMid := newLines[prefix : len(newLines)-suffix]
-	b.WriteString(fmt.Sprintf("@@ -%d,%d +%d,%d @@\n", prefix+1, len(oldMid), prefix+1, len(newMid)))
-	const maxPreview = 80
-	wrote := 0
-	for _, l := range oldMid {
-		if wrote >= maxPreview {
-			b.WriteString("... diff truncated ...\n")
-			return b.String()
-		}
-		b.WriteString("-" + l + "\n")
-		wrote++
-	}
-	for _, l := range newMid {
-		if wrote >= maxPreview {
-			b.WriteString("... diff truncated ...\n")
-			return b.String()
-		}
-		b.WriteString("+" + l + "\n")
-		wrote++
-	}
-	return b.String()
 }
 
 func writeFileAtomic(path string, data []byte, defaultMode os.FileMode) error {

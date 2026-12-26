@@ -7,12 +7,9 @@ package runner
 // post-job semantics — so later steps can change what gets cached.
 
 import (
-	"archive/tar"
-	"compress/gzip"
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"io/fs"
 	"os"
 	"path"
@@ -20,7 +17,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/klauspost/compress/zstd"
+	"github.com/dvorinka/kern/internal/archivex"
 )
 
 // pendingCacheSave is a combined actions/cache step that restored something
@@ -329,130 +326,11 @@ func symlinkWithin(link, rootAbs, rootReal string) bool {
 }
 
 // extractCacheArchive restores workspace entries into ws and home-prefixed
-// entries into home. Each subset is extracted through archivex, keeping its
-// symlink containment checks on top of the split.
+// entries into home in a single streaming pass through archivex, preserving
+// its symlink containment checks without re-compressing intermediate archives.
 func extractCacheArchive(archive, ws, home string) error {
-	fh, err := os.Open(archive)
-	if err != nil {
-		return err
-	}
-	defer fh.Close()
-	var magic [4]byte
-	if _, err := io.ReadFull(fh, magic[:]); err != nil {
-		return err
-	}
-	if _, err := fh.Seek(0, io.SeekStart); err != nil {
-		return err
-	}
-	var cr io.Reader
-	if magic == [4]byte{0x28, 0xB5, 0x2F, 0xFD} {
-		zr, err := zstd.NewReader(fh)
-		if err != nil {
-			return err
-		}
-		defer zr.Close()
-		cr = zr
-	} else {
-		gr, err := gzip.NewReader(fh)
-		if err != nil {
-			return err
-		}
-		defer gr.Close()
-		cr = gr
-	}
-	base := filepath.Dir(ws)
-	wsFile, err := os.CreateTemp(base, "cache-ws-*.tar.gz")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(wsFile.Name())
-	defer wsFile.Close()
-	homeFile, err := os.CreateTemp(base, "cache-home-*.tar.gz")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(homeFile.Name())
-	defer homeFile.Close()
-	wsGz, homeGz := gzip.NewWriter(wsFile), gzip.NewWriter(homeFile)
-	wsTw, homeTw := tar.NewWriter(wsGz), tar.NewWriter(homeGz)
-	var wsCount, homeCount int
-	fail := func(err error) error {
-		_ = wsTw.Close()
-		_ = homeTw.Close()
-		_ = wsGz.Close()
-		_ = homeGz.Close()
-		return err
-	}
-	tr := tar.NewReader(cr)
-	for {
-		hdr, err := tr.Next()
-		if err == io.EOF {
-			break
-		}
-		if err != nil {
-			return fail(err)
-		}
-		h2 := *hdr
-		tw := wsTw
-		count := &wsCount
-		if strings.HasPrefix(h2.Name, cacheHomePrefix) {
-			rest := strings.TrimPrefix(h2.Name, cacheHomePrefix)
-			if rest == "" || rest == "." {
-				continue
-			}
-			if !safeCacheEntryName(rest) {
-				return fail(fmt.Errorf("cache archive entry %q escapes the job home", hdr.Name))
-			}
-			h2.Name = rest
-			tw = homeTw
-			count = &homeCount
-		} else if !safeCacheEntryName(h2.Name) {
-			return fail(fmt.Errorf("cache archive entry %q escapes the job workspace", hdr.Name))
-		}
-		if err := tw.WriteHeader(&h2); err != nil {
-			return fail(err)
-		}
-		if hdr.Typeflag == tar.TypeReg || hdr.Typeflag == tar.TypeRegA {
-			if _, err := io.Copy(tw, tr); err != nil {
-				return fail(err)
-			}
-		}
-		*count++
-	}
-	for _, tw := range []*tar.Writer{wsTw, homeTw} {
-		if err := tw.Close(); err != nil {
-			return fail(err)
-		}
-	}
-	for _, gz := range []*gzip.Writer{wsGz, homeGz} {
-		if err := gz.Close(); err != nil {
-			return err
-		}
-	}
-	for _, f := range []*os.File{wsFile, homeFile} {
-		if err := f.Close(); err != nil {
-			return err
-		}
-	}
-	if wsCount > 0 {
-		if err := untarAuto(wsFile.Name(), ws); err != nil {
-			return err
-		}
-	}
-	if homeCount > 0 {
-		if err := os.MkdirAll(home, 0o755); err != nil {
-			return err
-		}
-		if err := untarAuto(homeFile.Name(), home); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func safeCacheEntryName(name string) bool {
-	n := path.Clean(strings.ReplaceAll(name, `\`, "/"))
-	return n != "." && n != ".." && !strings.HasPrefix(n, "../") && !path.IsAbs(n)
+	_, err := archivex.ExtractSplitAuto(archive, ws, cacheHomePrefix, home)
+	return err
 }
 
 // cacheCodec picks the archive codec for new cache blobs — zstd by

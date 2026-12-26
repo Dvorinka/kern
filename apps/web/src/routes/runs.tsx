@@ -1,27 +1,18 @@
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useMemo, useState, type KeyboardEvent } from "react";
-import { Link, useOutletContext, useSearchParams } from "react-router-dom";
-import { Pause, Play, RotateCw, Search, X } from "lucide-react";
+import { useEffect, useMemo, useState } from "react";
+import { useOutletContext, useParams, useSearchParams } from "react-router-dom";
+import { X } from "lucide-react";
 import { client, unwrap } from "../lib/client";
-import {
-	fmtSecs,
-	groupRunsByPush,
-	inferJobKind,
-	isFanActive,
-	jobFanState,
-	pushFanState,
-	runElapsedSeconds,
-	runFanState,
-	waitingReason,
-	type FanState,
-	type PushGroup,
-} from "../lib/fan-adapter";
-import { refName, relTime, shortSha } from "../lib/format";
+import { isFanActive, runFanState, waitingReason } from "../lib/fan-adapter";
+import { refName } from "../lib/format";
+import { listSearch } from "../lib/run-links";
 import type { Job, Run } from "../lib/types";
 import type { ShellContext } from "../components/layout";
-import { useRunDetails } from "../components/fingerprint";
-import { ProjectTile, RunGlyph, StateNode, STATE_WORD, Swatch } from "../components/fan/marks";
-import { Spinner } from "../components/ui";
+import { useRunDetails } from "../lib/use-run-details";
+import { useWires, Wires } from "../components/fan/wires";
+import { drawTrunk, RunRow } from "../components/runs/run-row";
+import { EmptyState, Spinner } from "../components/ui";
+import { RunDetailPage } from "./run-detail";
 
 type Tab = "" | "running" | "failed" | "cancelled";
 
@@ -49,16 +40,21 @@ const CLASSIFICATIONS = [
 ];
 
 export function RunsPage() {
+	const { id } = useParams<{ id: string }>();
+	return id ? <RunDetailPage key={id} id={id} /> : <RunList />;
+}
+
+function RunList() {
 	const qc = useQueryClient();
-	const { openRun, paused, togglePlayback, pollMs } = useOutletContext<ShellContext>();
+	const { pollMs } = useOutletContext<ShellContext>();
+	const [open, setOpen] = useState<string | null>(null);
 	const [params, setParams] = useSearchParams();
 	const tab = (params.get("tab") ?? "") as Tab;
 	const project = params.get("project") ?? "";
 	const day = params.get("day") ?? "";
 	const classification = params.get("classification") ?? "";
-	const [branch, setBranch] = useState("");
-	const [search, setSearch] = useState("");
-	const [pickedPushId, setPickedPushId] = useState<string | null>(null);
+	const branch = params.get("branch") ?? "";
+	const search = params.get("q") ?? "";
 
 	const active = TABS.find((t) => t.key === tab) ?? TABS[0]!;
 	const { data, isLoading, fetchNextPage, hasNextPage, isFetchingNextPage } = useInfiniteQuery({
@@ -151,10 +147,6 @@ export function RunsPage() {
 		return m;
 	}, [detailRuns, details]);
 
-	const pushes = useMemo(() => groupRunsByPush(visibleRuns, jobsByRun), [visibleRuns, jobsByRun]);
-	const recent = pushes.slice(0, 12);
-	const selected = recent.find((p) => p.id === pickedPushId) ?? recent[0] ?? null;
-
 	const runners = runnersData?.runners ?? [];
 	const queued = queueData?.jobs ?? [];
 
@@ -171,50 +163,36 @@ export function RunsPage() {
 		},
 		onSuccess: () => qc.invalidateQueries({ queryKey: ["runs"] }),
 	});
-	const approveRun = useMutation({
-		mutationFn: async (id: string) =>
-			unwrap(await client.POST("/runs/{id}/approve", { params: { path: { id } } })),
-		onSuccess: () => {
-			qc.invalidateQueries({ queryKey: ["runs"] });
-			qc.invalidateQueries({ queryKey: ["overview"] });
-		},
-	});
-	const cancelRun = useMutation({
-		mutationFn: async (id: string) =>
-			unwrap(await client.POST("/runs/{id}/cancel", { params: { path: { id } } })),
-		onSuccess: () => {
-			qc.invalidateQueries({ queryKey: ["runs"] });
-			qc.invalidateQueries({ queryKey: ["queue"] });
-		},
-	});
-	const rerunFailed = useMutation({
-		mutationFn: async (id: string) =>
-			unwrap(
-				await client.POST("/runs/{id}/rerun", {
-					params: { path: { id } },
-					body: { failed: true },
-				}),
-			),
-		onSuccess: () => {
-			qc.invalidateQueries({ queryKey: ["runs"] });
-			qc.invalidateQueries({ queryKey: ["overview"] });
-		},
-	});
-
 	const groups = useMemo(() => {
-		const out: { key: string; label: string; pushes: PushGroup[] }[] = [];
-		const activePushes = pushes.filter((p) => isFanActive(pushFanState(p)));
-		if (activePushes.length > 0) out.push({ key: "active", label: "Active", pushes: activePushes });
-		const rest = pushes.filter((p) => !isFanActive(pushFanState(p)));
-		for (const p of rest) {
-			const d = new Date(p.at);
-			const key = `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`;
-			const label = dayLabel(d);
-			if (out[out.length - 1]?.key !== key) out.push({ key, label, pushes: [] });
-			out[out.length - 1]!.pushes.push(p);
+		const out: { key: string; label: string; runs: Run[] }[] = [];
+		const live = (r: Run) => isFanActive(runFanState(r));
+		const active = visibleRuns.filter(live);
+		if (active.length > 0) out.push({ key: "active", label: "Active", runs: active });
+		for (const r of visibleRuns) {
+			if (live(r)) continue;
+			const label = dayLabel(new Date(r.created_at));
+			if (out.at(-1)?.label !== label) out.push({ key: label, label, runs: [] });
+			out.at(-1)!.runs.push(r);
 		}
 		return out;
-	}, [pushes]);
+	}, [visibleRuns]);
+
+	const ordered = groups.flatMap((g) => g.runs);
+	useEffect(() => {
+		const onKey = (e: KeyboardEvent) => {
+			const el = e.target as HTMLElement | null;
+			if (e.ctrlKey || e.metaKey || e.altKey) return;
+			if (el?.closest("input, textarea, select, [contenteditable], dialog")) return;
+			if (e.key !== "j" && e.key !== "k") return;
+			const i = ordered.findIndex((r) => r.id === open);
+			const next = ordered[Math.max(0, i + (e.key === "j" ? 1 : -1))];
+			if (!next || next.id === open) return;
+			setOpen(next.id);
+			document.querySelector(`[data-run="${next.id}"]`)?.scrollIntoView({ block: "nearest" });
+		};
+		window.addEventListener("keydown", onKey);
+		return () => window.removeEventListener("keydown", onKey);
+	});
 
 	const setParam = (k: string, v: string) =>
 		setParams(
@@ -227,229 +205,57 @@ export function RunsPage() {
 			{ replace: true },
 		);
 
-	const jobCountOf = (p: PushGroup) =>
-		Math.max(
-			1,
-			p.runs.reduce((n, r) => n + Math.max(1, p.jobsByRun.get(r.id)?.length ?? 1), 0),
-		);
-	const ceiling = Math.max(1, ...recent.map(jobCountOf));
-
-	const onStripKey = (e: KeyboardEvent<HTMLDivElement>) => {
-		if (!recent.length) return;
-		const idx = Math.max(
-			0,
-			recent.findIndex((p) => p.id === selected?.id),
-		);
-		if (e.key === "ArrowRight") {
-			e.preventDefault();
-			setPickedPushId(recent[(idx + 1) % recent.length]!.id);
-		} else if (e.key === "ArrowLeft") {
-			e.preventDefault();
-			setPickedPushId(recent[(idx - 1 + recent.length) % recent.length]!.id);
-		}
-	};
-
-	const preferredState: FanState | undefined =
-		tab === "failed"
-			? "failed"
-			: tab === "running"
-				? "live"
-				: tab === "cancelled"
-					? "cancelled"
-					: undefined;
-
+	const [ref, strokes] = useWires<HTMLDivElement>(drawTrunk);
+	const filtered = Boolean(project || branch || classification || day || search || tab);
 	return (
-		<>
-			<section className="dispatch-shell">
-				<header className="dispatch-heading">
-					<div>
-						<h1>Runs</h1>
+		<div className="pg">
+			<header className="ph">
+				<div>
+					<h1>Runs</h1>
+					{queued.length > 0 && (
 						<p>
-							{visibleRuns.length} workflow {visibleRuns.length === 1 ? "run" : "runs"} across{" "}
-							{pushes.length} {pushes.length === 1 ? "push" : "pushes"}
-							{total > runs.length ? ` (${total} total)` : ""}
+							{queued.length} {queued.length === 1 ? "job is" : "jobs are"} waiting.{" "}
+							{queued[0]?.queue_reason || waitingReason(queued, runners)}
 						</p>
-					</div>
-					<div className="acts">
+					)}
+				</div>
+				<div className="pha">
+					{tab === "cancelled" && (counts?.cancelled ?? 0) > 0 && (
 						<button
 							type="button"
-							className={paused ? "stage-live-btn paused" : "stage-live-btn"}
-							onClick={togglePlayback}
+							className="btn"
+							disabled={clearCancelled.isPending}
+							onClick={() => clearCancelled.mutate()}
 						>
-							<i aria-hidden="true" />
-							{paused ? (
-								<Play size={13} aria-hidden="true" />
-							) : (
-								<Pause size={13} aria-hidden="true" />
-							)}
-							{paused ? "Resume" : "Pause"}
+							{clearCancelled.isPending ? "Clearing..." : `Clear ${counts?.cancelled} cancelled`}
 						</button>
-						{tab === "cancelled" && (counts?.cancelled ?? 0) > 0 && (
-							<button
-								type="button"
-								className="btn ghost-stage"
-								disabled={clearCancelled.isPending}
-								onClick={() => clearCancelled.mutate()}
-							>
-								{clearCancelled.isPending ? "Clearing..." : `Clear ${counts?.cancelled} cancelled`}
-							</button>
-						)}
-						<button
-							type="button"
-							className="btn solid"
-							onClick={() => openRun(project || undefined)}
-						>
-							<Play size={15} aria-hidden="true" /> Run a workflow
-						</button>
-					</div>
-				</header>
-
-				{selected && (
-					<div className="dispatch-strip">
-						<div className="dispatch-activity">
-							<h2 id="latest-pushes">Latest pushes</h2>
-							<div
-								className="dispatch-marks"
-								role="group"
-								aria-labelledby="latest-pushes"
-								onKeyDown={onStripKey}
-							>
-								{recent.map((push) => {
-									const st = pushFanState(push);
-									const count = jobCountOf(push);
-									return (
-										<button
-											key={push.id}
-											type="button"
-											aria-pressed={selected.id === push.id}
-											aria-controls="dispatch-selection"
-											aria-label={`${push.project}: ${push.title}, ${STATE_WORD[st]}, ${count} jobs`}
-											title={push.title}
-											onMouseEnter={() => setPickedPushId(push.id)}
-											onClick={() => setPickedPushId(push.id)}
-										>
-											<span
-												className="dispatch-signal"
-												aria-hidden="true"
-												style={{ height: `${Math.max(12, (count / ceiling) * 100)}%` }}
-											>
-												{push.runs.map((run) => (
-													<i
-														key={run.id}
-														className={runFanState(run, push.jobsByRun.get(run.id))}
-														style={{
-															flexGrow: Math.max(1, push.jobsByRun.get(run.id)?.length ?? 1),
-														}}
-													/>
-												))}
-											</span>
-											<StateNode state={st} size={15} decorative />
-										</button>
-									);
-								})}
-							</div>
-							<div className="dispatch-axis">
-								<span>Newest first (Arrow keys navigate)</span>
-								<span>Height shows job count</span>
-							</div>
-						</div>
-						<div id="dispatch-selection" className="dispatch-selection">
-							<div className="dispatch-meta">
-								<ProjectTile slug={selected.project} size={24} />
-								<Link to={`/projects/${selected.project}`}>{selected.project}</Link>
-								<span>{refName(selected.ref)}</span>
-								<code>{shortSha(selected.sha)}</code>
-								<small>{relTime(new Date(selected.at).toISOString())}</small>
-							</div>
-							<h3>{selected.title}</h3>
-							<DispatchBranches push={selected} showBeads />
-							<div className="dispatch-quick-acts">
-								{selected.runs.some((r) => r.status === "awaiting_approval") && (
-									<button
-										type="button"
-										className="btn stage-btn"
-										onClick={() => {
-											const target = selected.runs.find((r) => r.status === "awaiting_approval");
-											if (target) approveRun.mutate(target.id);
-										}}
-									>
-										Approve run
-									</button>
-								)}
-								{selected.runs.some((r) => r.conclusion === "failure") && (
-									<button
-										type="button"
-										className="btn stage-btn"
-										onClick={() => {
-											const target = selected.runs.find((r) => r.conclusion === "failure");
-											if (target) rerunFailed.mutate(target.id);
-										}}
-									>
-										<RotateCw size={13} aria-hidden="true" /> Re-run failed
-									</button>
-								)}
-								{selected.runs.some((r) => r.status === "in_progress" || r.status === "queued") && (
-									<button
-										type="button"
-										className="btn ghost-stage"
-										onClick={() => {
-											const target = selected.runs.find(
-												(r) => r.status === "in_progress" || r.status === "queued",
-											);
-											if (target) cancelRun.mutate(target.id);
-										}}
-									>
-										<X size={13} aria-hidden="true" /> Cancel active
-									</button>
-								)}
-							</div>
-						</div>
-					</div>
-				)}
-
-				{queued.length > 0 && (
-					<div className="dispatch-queue-dock" aria-label="Queued jobs">
-						<div className="dispatch-queue-head">
-							<b>Queue ({queued.length})</b>
-							<span>{queued[0]?.queue_reason || waitingReason(queued, runners)}</span>
-						</div>
-						<div className="dispatch-queue-list">
-							{queued.slice(0, 8).map((q) => (
-								<Link
-									key={q.id}
-									to={`/runs/${q.run_id}?job=${encodeURIComponent(q.job_key)}`}
-									className="dispatch-queue-item"
-								>
-									<Swatch kind={inferJobKind(q.job_key, q.name)} tone="stage" size={14} />
-									<b>{q.name}</b>
-									<small>
-										{q.project_slug} #{q.run_number}
-									</small>
-									<code>{q.runs_on.join(", ") || "any"}</code>
-									<span>{relTime(q.queued_at)}</span>
-									{q.queue_reason && <em className="queue-reason">{q.queue_reason}</em>}
-								</Link>
-							))}
-						</div>
-					</div>
-				)}
-			</section>
-
-			<div className="filters dispatch-filters">
-				<div className="seg big" role="group" aria-label="State">
+					)}
+				</div>
+			</header>
+			<div className="filters">
+				<div className="chips" role="group" aria-label="State">
 					{TABS.map((t) => (
 						<button
 							key={t.key || "all"}
 							type="button"
+							className="chip"
 							aria-pressed={tab === t.key}
 							onClick={() => setParam("tab", t.key)}
 						>
-							{t.label}
-							<small>{counts?.[t.key || "all"] ?? "-"}</small>
+							{t.label} <em>{counts?.[t.key || "all"] ?? ""}</em>
 						</button>
 					))}
 				</div>
+				<input
+					className="fld up"
+					type="search"
+					value={search}
+					onChange={(e) => setParam("q", e.target.value)}
+					placeholder="Commit, branch, person or #number"
+					aria-label="Search runs"
+				/>
 				<select
+					className="fld up"
 					aria-label="Project"
 					value={project}
 					onChange={(e) => setParam("project", e.target.value)}
@@ -461,189 +267,101 @@ export function RunsPage() {
 						</option>
 					))}
 				</select>
-				<select aria-label="Branch" value={branch} onChange={(e) => setBranch(e.target.value)}>
-					<option value="">All branches</option>
-					{branches.map((b) => (
+				<select
+					className="fld up"
+					aria-label="Branch"
+					value={branch}
+					onChange={(e) => setParam("branch", e.target.value)}
+				>
+					<option value="">Every branch</option>
+					{(branch && !branches.includes(branch) ? [branch, ...branches] : branches).map((b) => (
 						<option key={b} value={b}>
 							{b}
 						</option>
 					))}
 				</select>
 				<select
+					className="fld up"
 					aria-label="Failure cause"
 					value={classification}
 					onChange={(e) => setParam("classification", e.target.value)}
 				>
-					<option value="">All causes</option>
+					<option value="">Any cause</option>
 					{CLASSIFICATIONS.map((c) => (
 						<option key={c} value={c}>
-							{c}
+							{c.replaceAll("_", " ")}
 						</option>
 					))}
 				</select>
 				{day && (
 					<button
 						type="button"
-						className="btn"
+						className="chip"
 						onClick={() => setParam("day", "")}
-						title="Clear day filter"
+						title="Show every day"
 					>
-						{new Date(day).toLocaleDateString(undefined, { month: "short", day: "numeric" })} x
+						{new Date(day).toLocaleDateString(undefined, { month: "short", day: "numeric" })}
+						<X size={15} aria-hidden="true" />
 					</button>
 				)}
-				<label className="find">
-					<Search size={15} aria-hidden="true" />
-					<input
-						value={search}
-						onChange={(e) => setSearch(e.target.value)}
-						placeholder="Project, workflow, branch, SHA or #number"
-						aria-label="Search runs"
-					/>
-				</label>
 			</div>
 
 			{isLoading ? (
 				<Spinner />
-			) : pushes.length === 0 ? (
-				<section className="sheet empty-sheet">
-					<h2>No runs match</h2>
-					<p>Try clearing filters or triggering a new workflow run.</p>
-					<button
-						type="button"
-						className="btn"
-						onClick={() => {
-							setSearch("");
-							setBranch("");
-							setParams({}, { replace: true });
-						}}
-					>
-						Clear filters
-					</button>
-				</section>
-			) : (
-				<div className="dispatch-ledger">
-					{groups.map((g) => (
-						<section className="dispatch-group" key={g.key}>
-							<div className="dispatch-group-head">
-								<h2>{g.label}</h2>
-								<span>
-									{g.pushes.length} {g.pushes.length === 1 ? "push" : "pushes"}
-								</span>
-							</div>
-							<ol>
-								{g.pushes.map((p) => (
-									<LedgerPush key={p.id} push={p} preferred={preferredState} />
-								))}
-							</ol>
-						</section>
-					))}
-					{hasNextPage && (
-						<div className="ledger-more">
+			) : ordered.length === 0 ? (
+				<EmptyState
+					title={filtered ? "No run matches" : "No runs yet"}
+					hint={
+						filtered
+							? undefined
+							: "Push a commit to a connected project, or run a workflow yourself."
+					}
+					action={
+						filtered && (
 							<button
 								type="button"
-								className="btn"
-								disabled={isFetchingNextPage}
-								onClick={() => fetchNextPage()}
+								className="btn up"
+								onClick={() => setParams({}, { replace: true })}
 							>
-								{isFetchingNextPage
-									? "Loading..."
-									: `Load older runs (${total - runs.length} left)`}
+								Clear filters
 							</button>
-						</div>
-					)}
+						)
+					}
+				/>
+			) : (
+				<div className="trunk" ref={ref}>
+					<Wires strokes={strokes} />
+					<i data-trunk aria-hidden="true" />
+					{groups.map((g) => (
+						<section key={g.key} aria-label={g.label}>
+							<h2 className="trunk-day">{g.label}</h2>
+							<ul>
+								{g.runs.map((r) => (
+									<RunRow
+										key={r.id}
+										run={r}
+										jobs={jobsByRun.get(r.id)}
+										search={listSearch(params)}
+										open={r.id === open}
+										onToggle={() => setOpen((o) => (o === r.id ? null : r.id))}
+									/>
+								))}
+							</ul>
+						</section>
+					))}
 				</div>
 			)}
-		</>
-	);
-}
-
-function DispatchBranches({ push, showBeads }: { push: PushGroup; showBeads?: boolean }) {
-	return (
-		<ul className="run-branches" aria-label="Workflows">
-			{push.runs.map((run) => {
-				const jobs = push.jobsByRun.get(run.id) ?? [];
-				const state = runFanState(run, jobs);
-				const failure = jobs.find((j) => j.conclusion === "failure");
-				return (
-					<li key={run.id}>
-						<div className={`branch-row ${state}`}>
-							<Link to={`/runs/${run.id}`} className={`branch-main ${state}`}>
-								<b>
-									{run.workflow_name} <small>#{run.run_number}</small>
-								</b>
-								<RunGlyph run={run} jobs={jobs} height={26} />
-								<span className="branch-state">
-									<StateNode state={state} size={14} decorative />
-									{state === "failed" && failure
-										? `${failure.name} failed`
-										: state === "failed" && run.classification
-											? run.classification
-											: STATE_WORD[state]}
-								</span>
-								<time>{fmtSecs(runElapsedSeconds(run))}</time>
-							</Link>
-							{showBeads && jobs.length > 0 && (
-								<div className="branch-beads" aria-label={`Jobs in ${run.workflow_name}`}>
-									{jobs.slice(0, 8).map((j) => {
-										const js = jobFanState(j);
-										return (
-											<Link
-												key={j.id}
-												to={`/runs/${run.id}?job=${encodeURIComponent(j.job_key)}`}
-												className={`job-bead-link ${js}`}
-												title={`${j.name}: ${js}`}
-											>
-												<Swatch
-													kind={inferJobKind(j.job_key, j.name)}
-													tone={
-														js === "live" ? "stage-live" : js === "failed" ? "stage-fail" : "stage"
-													}
-													size={13}
-												/>
-												<span>{j.name}</span>
-											</Link>
-										);
-									})}
-								</div>
-							)}
-						</div>
-					</li>
-				);
-			})}
-		</ul>
-	);
-}
-
-function LedgerPush({ push, preferred }: { push: PushGroup; preferred?: FanState }) {
-	const ts = new Date(push.at);
-	const st = pushFanState(push);
-	const run =
-		push.runs.find((r) => runFanState(r, push.jobsByRun.get(r.id)) === (preferred ?? st)) ??
-		push.runs[0]!;
-	return (
-		<li className="dispatch-entry">
-			<div className="dispatch-time">
-				<time dateTime={ts.toISOString()} title={ts.toLocaleString()}>
-					{ts.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}
-				</time>
-				<StateNode state={st} size={16} />
-			</div>
-			<div className="dispatch-commit">
-				<ProjectTile slug={push.project} size={32} />
-				<div>
-					<Link className="dispatch-title" to={`/runs/${run.id}`}>
-						{push.title}
-					</Link>
-					<p>
-						<Link to={`/projects/${push.project}`}>{push.project}</Link>
-						<span>{refName(push.ref)}</span>
-						<code>{shortSha(push.sha)}</code>
-						<small>{push.actor}</small>
-					</p>
-				</div>
-			</div>
-			<DispatchBranches push={push} />
-		</li>
+			{hasNextPage && (
+				<button
+					type="button"
+					className="btn up more"
+					disabled={isFetchingNextPage}
+					onClick={() => fetchNextPage()}
+				>
+					{isFetchingNextPage ? "Loading..." : `Load older runs (${total - runs.length} left)`}
+				</button>
+			)}
+		</div>
 	);
 }
 

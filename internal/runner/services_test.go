@@ -101,10 +101,11 @@ func TestNeedsServiceNetPrivilegedBridgeJob(t *testing.T) {
 		t.Fatal("privileged bridge job must require the service network")
 	}
 
-	// No services: still bridged, still needs the per-job network.
+	// No services: still privileged bridge mode (host.docker.internal), but
+	// skips creating an unused per-job bridge network.
 	e.claim.Job.Services = nil
-	if !e.privilegedBridgeJob() || !e.needsServiceNet() {
-		t.Fatal("privileged bridge job without services must still create its bridge")
+	if !e.privilegedBridgeJob() || e.needsServiceNet() {
+		t.Fatal("privileged bridge job without services should skip creating a per-job bridge")
 	}
 
 	// Legacy KERN_RUNNER_HOST_NET=1: host netns, no bridge.

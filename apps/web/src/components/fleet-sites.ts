@@ -4,10 +4,10 @@ import type { FleetMapPin } from "../lib/types";
 // so that importing fleetSites does not pull in the ~164KB world-land SVG
 // path data used only by the FleetMap/GeoPicker render components.
 
-const MW = 1200;
-const MH = 470;
-const LAT_T = 83;
-const LAT_B = -58;
+export const MW = 1200;
+export const MH = 470;
+export const LAT_T = 83;
+export const LAT_B = -58;
 
 export const LON = (l: number) => ((l + 180) / 360) * MW;
 export const LAT = (l: number) => ((LAT_T - l) / (LAT_T - LAT_B)) * MH;
@@ -21,15 +21,9 @@ export interface Site {
 	/** live = a job is running here, idle = reachable, off = every runner down */
 	st: "live" | "idle" | "off";
 	city: string;
-	code: string;
 }
 
-// short site code (e.g. hel/osl/fra) - first three letters of the city
-export const siteCode = (city: string, fallback: string) =>
-	(city.trim() || fallback).replace(/\s.*/, "").slice(0, 3).toLowerCase();
-
 // runners sharing one egress resolve to one point — group them into a site.
-// Exported so the overview can draw the same sites as chips under the map.
 export function fleetSites(runners: FleetMapPin[]): Site[] {
 	const cells = new Map<string, FleetMapPin[]>();
 	for (const r of runners) {
@@ -54,7 +48,6 @@ export function fleetSites(runners: FleetMapPin[]): Site[] {
 			jobs,
 			st,
 			city: rs.find((r) => r.city)?.city ?? rs[0]!.name,
-			code: siteCode(rs.find((r) => r.city)?.city ?? rs[0]!.name, rs[0]!.name),
 		};
 	});
 }

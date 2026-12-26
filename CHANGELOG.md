@@ -5,8 +5,72 @@ versions follow [SemVer](https://semver.org/) — minor bumps for features, patc
 
 ## [Unreleased]
 
+### Changed
+
+- Redesigned the web console around the logo: work comes in on the left, meets
+  in one hub and fans out to your machines. The overview draws exactly that,
+  with every project on one side and every machine with its slots on the other.
+  What is broken is the headline, with its cause, its log and its fix in place.
+- Every page uses the same drawing. Runs hang off the branch they ran on, a run
+  is a graph of its jobs, environments and machines fan out from their hub,
+  secrets, artifacts, caches and settings hang off what they belong to, and
+  usage shows which project's hours went to which machine.
+- Navigation is one bar at the bottom of the screen on desktop and phone.
+- Colour means status only: turquoise running, red failed, amber waiting for a
+  person, grey passed. Light and dark themes are new, and the interface is set
+  in self-hosted SUSE with Red Hat Mono for machine text. The logo, routes and
+  API are unchanged.
+- The setting for fixing known failures is only in Settings; Fleet had a copy.
+- The console is self-contained by default: SUSE and Red Hat Mono are served
+  from `/fonts` with no Google Fonts request, GeoIP and reverse geocoding are
+  opt-in (`KERN_GEOIP_URL`, `KERN_GEOIP_MMDB`, `KERN_GEOCODE_URL`) with a plain
+  "Location off" state, and the Cloudflare Insights CSP allowance is opt-in
+  (`KERN_CSP_CLOUDFLARE_INSIGHTS`).
+- Integrated the Fan console branch with the complete CLI/MCP operator surface
+  (`#533`) and the engine speed/concurrency work (`#529`): the Connect page now
+  uses the Fan design, all three project-scope MCP guards and token-attributed
+  audit rows are kept, and migration `0069` plus the claim/cap behavior remain
+  intact.
+- Runner cache archive extraction (`archivex.ExtractSplitAuto`) now extracts
+  directly into the workspace and home roots in a single pass with lazy home
+  directory creation instead of re-compressing and triple-passing cache tars;
+  artifact compression uses `zstd.SpeedFastest` (bounded concurrency) and
+  `gzip.BestSpeed`.
+- Runner Docker `prepare()` runs checkout, image pull/metadata inspection,
+  buildx/node setup, egress/service network setup, service image pulls, and
+  remote action prefetch in parallel (`errgroup`), uses single `docker run -d`
+  with an inline sudo shim keepalive, skips creating a per-job bridge network
+  for serviceless privileged jobs, uses per-mirror git locks with a same-SHA
+  local fast-path, moves stale-free work roots into `_trash/` for background
+  removal, and uses stale-while-revalidate background pulls for mutable tags
+  under `PullPolicySmart`.
+- Runner CPU utilization sampling prefers bounded cgroup v2 `cpu.max`/`cpu.stat`
+  counters and caches samples for 2s so concurrent workers and heartbeats do not
+  collapse delta windows; `memAvailable()` reuses recent container samples from
+  the per-job metrics sampler before calling `docker stats`. Added opt-in
+  `KERN_RUNNER_MAX_CONCURRENCY` elastic burst slots (ramping +1 above active
+  load while CPU < 60%, memory/IO PSI < half gate, and memory >= 2x floor) and
+  immediate worker/heartbeat wake signals when claim gates clear.
+- Control-plane hot paths: lowered `claimStarveAfterSeconds` from `600` to
+  `180` (a maximum 180s wait before FIFO precedence at equal priority;
+  higher priority and eligibility gates still order ahead), added DAG-unblocking job priority among equal-priority fresh jobs,
+  materialized runner active loads once in `ClaimJob`, scoped `proj_caps` and
+  `token_caps` to the runner's org, short-circuited concurrency-group
+  cancellation when no queued job carries a group (migration
+  `0069_claim_and_concurrency_indexes.sql`), added single-query
+  `Store.JobForRunner`, combined `RenewLease` and `AppendStepLog` into single
+  CTEs, streamed `ghCacheUpload` PATCH bodies straight to blob storage without
+  buffering 256 MiB in heap, compiled `secrets.Masker` with a lazy
+  `strings.Replacer`, raised `maskerForJob` TTL to 5 minutes, reused
+  `claimed.Project` and minted clone/run GitHub tokens in parallel in
+  `respondWithClaim`, triggered coalesced scheduler ticks on run starts,
+  approvals, reruns, and concurrency-group completions, and fanned out
+  webhook processing across 4 repository-sharded FIFO workers.
+
 ### Added
 
+- `pnpm demo` in `apps/web` runs the console on sample data without an API, and
+  `pnpm demo:build` writes it to a single HTML file.
 - Complete CLI and MCP operator/agent surface: generated API coverage map
   (`docs/coverage.md`) enforced by `go test ./internal/agentdocs` in CI; 29
   canonical task-shaped MCP tools with rich schemas/annotations/examples,
@@ -22,24 +86,53 @@ versions follow [SemVer](https://semver.org/) — minor bumps for features, patc
   `audit`, `deliveries`, `notifications`, `usage`, `github-app`, `previews`,
   `steps`, `metrics`, `runs jobs/counts/queued/tests/clear-cancelled`,
   `projects disable/source`, and `runners map/geo/control-geo` commands.
-- The console is self-contained by default: Archivo and JetBrains Mono are
-  self-hosted woff2 subsets with no Google Fonts request, GeoIP and reverse
-  geocoding are opt-in (`KERN_GEOIP_URL`, `KERN_GEOIP_MMDB`,
-  `KERN_GEOCODE_URL`) with a plain "Location off" state, and the Cloudflare
-  Insights CSP allowance is opt-in (`KERN_CSP_CLOUDFLARE_INSIGHTS`).
 - Large finished logs use windowed rendering with background page loading
   (100k lines stays at ~140 DOM rows), keep search over the whole loaded log,
   and preserve active searches while pages arrive. Failed steps open at their
   first error line without scrolling the page away from the run header.
-- Run diagnostics now include queue reasons on queued jobs, a last-green
-  baseline comparison, and recent similar failures. Run/job/project list
-  endpoints support private ETag revalidation with 304 responses.
+- Run diagnostics include queue reasons on queued jobs, a last-green baseline
+  comparison, and recent similar failures. Run/job/project list endpoints
+  support private ETag revalidation with 304 responses.
 - Added `internal/store` queue-reason and run-compare queries, admin/secret
   redaction and log-masking authorization tests, `docs/dependencies.md`, and an
   exact skipped-test inventory in `docs/testing.md`.
 
+### Removed
+
+- The runner slot matrix and per-runner CPU sparkline; Fleet shows the same
+  slots and load on each machine.
+
 ### Fixed
 
+- Final visual QA pass on the Fan console: canceled and skipped synthetic step
+  logs return a complete `next_offset` and load-more stops on non-progress
+  instead of duplicating lines or showing false truncation; Connect technical
+  definition rows span the card and minted tokens wrap readably, token creation
+  matches Settings lifetime/expiry semantics, revoke uses confirmation plus an
+  announced status, duplicate Copy controls are removed, and the closed Create
+  card keeps content height; Dock and hub landmarks/accessible names, mobile
+  Settings label wrapping, and the 390px Overview summary bar with
+  running/waiting counts and active-runs link are fixed.
+- Console polish across every route: raised failed-pill and log line-number
+  contrast to WCAG AA, stopped long queue-reason notes overflowing the 390px
+  overview, kept map labels inside the canvas on small screens, showed queue
+  reasons in overview row notes, and refreshed all six `docs/showcase/*.png`
+  panels from the unified Fan demo with synthetic data.
+- Unknown addresses, missing runs and pages that crash now say so and offer a
+  way back, instead of a raw router error or endless loading.
+- Hardened the engine performance slice after adversarial review: secret
+  writes/deletes now invalidate cached job maskers and chunked log streams,
+  failed masker builds are not cached, claim-time maskers drop any previous
+  attempt's streams, burst-slot reservations are atomic and deny unknown
+  CPU/memory readings, background image refreshes start only after the job's
+  containers are up (credentialed service pulls stay synchronous), truncated
+  `ghcache` PATCH bodies return 400 with detached orphan cleanup, and
+  migration `0069` builds both indexes with `CREATE INDEX CONCURRENTLY`
+  outside a transaction.
+- Database integration suites waiting for the shared test-database advisory
+  lock now poll `pg_try_advisory_lock` instead of blocking inside a query, so
+  waiters no longer hold snapshots that stall migration `0069` under parallel
+  `go test ./...` with `KERN_TEST_DATABASE_URL` set.
 - Self-update rollouts can start on online claim-gate-paused runners (for
   example disk-latched runners) so they receive the runner binary that repairs
   their reclaim path; active jobs still drain before the swap.

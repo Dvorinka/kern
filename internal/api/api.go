@@ -34,6 +34,8 @@ import (
 	"github.com/dvorinka/kern/internal/workflows"
 )
 
+const webhookWorkerCount = 4
+
 type Server struct {
 	Cfg     *config.Config
 	Store   *store.Store
@@ -76,10 +78,12 @@ type Server struct {
 	claimMasks  sync.Map
 	claimMaskMu sync.Mutex
 
-	// webhookQueue feeds the background delivery worker. Persisted rows are
-	// processed off-request so GitHub's 10s ack deadline cannot cancel a
-	// delivery mid-flight (#374); the sweeper reclaims anything dropped.
-	webhookQueue chan webhookTask
+	// webhookQueues shards background delivery workers by repository so
+	// deliveries for one repo stay FIFO while distinct repos run concurrently.
+	// Persisted rows are processed off-request (#374); the sweeper reclaims
+	// anything dropped.
+	webhookQueues  [webhookWorkerCount]chan webhookTask
+	webhookShardMu [webhookWorkerCount]sync.Mutex
 
 	// stepLogBus fans kern_step_log notifications out to SSE followers (#374).
 	stepLogBus *logBus
@@ -463,7 +467,6 @@ func New(cfg *config.Config, st *store.Store, orch *orchestrator.Orchestrator, b
 		ghApps: make(map[uuid.UUID]*github.App), ghRepoApp: make(map[string]uuid.UUID),
 		ghAppStates:     make(map[uuid.UUID]ghAppState),
 		metrics:         newKernMetrics(),
-		webhookQueue:    make(chan webhookTask, 128),
 		stepLogBus:      newLogBus(),
 		jobWakeBus:      newLogBus(),
 		cliAuth:         newCLIAuthStore(),
@@ -480,9 +483,14 @@ func New(cfg *config.Config, st *store.Store, orch *orchestrator.Orchestrator, b
 			s.jobWakeBus.publish(orgID.String())
 		}
 	}
+	for i := range webhookWorkerCount {
+		s.webhookQueues[i] = make(chan webhookTask, 32)
+	}
 	s.Engine = s.buildRouter()
 	s.sweepGHCacheUploads()
-	go s.webhookWorker()
+	for i := range webhookWorkerCount {
+		go s.webhookWorker(i)
+	}
 	go s.sweepStaleWebhooks()
 	go s.listenStepLog()
 	go s.listenJobsReady()

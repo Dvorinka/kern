@@ -9,8 +9,8 @@ describe("format helpers", () => {
 	it("formats relative timestamps", () => {
 		vi.useFakeTimers();
 		vi.setSystemTime(new Date("2026-01-01T12:00:00Z"));
-		expect(relTime(null)).toBe("—");
-		expect(relTime(undefined)).toBe("—");
+		expect(relTime(null)).toBe("-");
+		expect(relTime(undefined)).toBe("-");
 		expect(relTime("2026-01-01T11:59:50Z")).toBe("just now");
 		expect(relTime("2026-01-01T11:55:00Z")).toBe("5m ago");
 		expect(relTime("2026-01-01T10:00:00Z")).toBe("2h ago");
@@ -19,7 +19,7 @@ describe("format helpers", () => {
 	});
 
 	it("formats durations", () => {
-		expect(duration(null, null)).toBe("—");
+		expect(duration(null, null)).toBe("-");
 		expect(duration("2026-01-01T12:00:00Z", "2026-01-01T12:00:00.500Z")).toBe("500ms");
 		expect(duration("2026-01-01T12:00:00Z", "2026-01-01T12:00:05Z")).toBe("5s");
 		expect(duration("2026-01-01T12:00:00Z", "2026-01-01T12:02:05Z")).toBe("2m 5s");
@@ -27,8 +27,8 @@ describe("format helpers", () => {
 	});
 
 	it("formats seconds", () => {
-		expect(seconds(0)).toBe("—");
-		expect(seconds(-1)).toBe("—");
+		expect(seconds(0)).toBe("-");
+		expect(seconds(-1)).toBe("-");
 		expect(seconds(0.5)).toBe("500ms");
 		expect(seconds(12.34)).toBe("12.3s");
 		expect(seconds(125)).toBe("2m 5s");
@@ -45,10 +45,10 @@ describe("format helpers", () => {
 	});
 
 	it("formats refs and short shas", () => {
-		expect(shortSha(null)).toBe("—");
+		expect(shortSha(null)).toBe("-");
 		expect(shortSha("1234567890")).toBe("12345678");
 		expect(refName("refs/heads/main")).toBe("main");
 		expect(refName("refs/tags/v1.0.0")).toBe("v1.0.0");
-		expect(refName(undefined)).toBe("—");
+		expect(refName(undefined)).toBe("-");
 	});
 });

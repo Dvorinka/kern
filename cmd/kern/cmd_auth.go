@@ -78,8 +78,8 @@ func (c *cli) cmdInstall(ctx context.Context, args []string) error {
 
 // cmdLogin authenticates against a KERN server and saves the token into a named
 // context. Interactive sessions default to browser-based authorization (no
-// password in the terminal); --with-token and --email/--password remain
-// available for scripts and headless automation.
+// password in the terminal); --with-token and --email with --password-stdin
+// remain available for scripts and headless automation.
 func (c *cli) cmdLogin(ctx context.Context, args []string) error {
 	bools := []string{"web", "no-browser", "with-token", "password-stdin"}
 	opts, pos := parseFlagsEx(args, bools,
@@ -135,7 +135,7 @@ func (c *cli) cmdLogin(ctx context.Context, args []string) error {
 		return c.loginWithPassword(ctx, ctxName, opts, reader)
 	}
 	if !isTTY && opts["web"] != "true" {
-		return fmt.Errorf("non-interactive login requires --with-token, --email/--password, or --web")
+		return fmt.Errorf("non-interactive login requires --with-token, --email E --password-stdin, or --web")
 	}
 	return c.loginWithBrowser(ctx, ctxName, opts)
 }
@@ -264,7 +264,7 @@ func (c *cli) loginWithBrowser(ctx context.Context, ctxName string, opts map[str
 	if err := cl.post(ctx, "/auth/cli/start", map[string]any{
 		"name": name, "hostname": host, "days": days,
 	}, &started); err != nil {
-		return fmt.Errorf("browser login unavailable on %s (%w) — pass --email/--password or --with-token", c.server, err)
+		return fmt.Errorf("browser login unavailable on %s (%w) — pass --email E --password-stdin or --with-token", c.server, err)
 	}
 
 	verifyURL := started.VerificationURL

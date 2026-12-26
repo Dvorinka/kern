@@ -16,7 +16,7 @@ const countries = JSON.parse(
 	readFileSync(depsDir + "/node_modules/world-atlas/countries-110m.json", "utf8"),
 );
 const { feature, mesh } = require("topojson-client");
-const { geoEquirectangular, geoPath, geoGraticule10 } = require("d3-geo");
+const { geoEquirectangular, geoPath } = require("d3-geo");
 
 const W = 1000;
 const H = 500;
@@ -26,7 +26,6 @@ const proj = geoEquirectangular()
 	.precision(0.5);
 const path = geoPath(proj);
 const landD = path(feature(topo, topo.objects.land));
-const gratD = path(geoGraticule10());
 // Internal country boundaries only — mesh keeps arcs shared by two countries,
 // so coastlines (single-country arcs) stay out; the land path already draws those.
 const bordersD = path(mesh(countries, countries.objects.countries, (a, b) => a !== b));
@@ -35,17 +34,8 @@ writeFileSync(
 	outFile,
 	`// generated from world-atlas land-110m + countries-110m (Natural Earth, public domain) via
 // apps/web/scripts/gen-world-map.mjs — equirectangular, viewBox 0 0 1000 500.
-export const WORLD_VIEWBOX = "0 0 1000 500";
 export const WORLD_LAND_PATH = ${JSON.stringify(landD)};
-export const WORLD_GRATICULE_PATH = ${JSON.stringify(gratD)};
 export const WORLD_BORDERS_PATH = ${JSON.stringify(bordersD)};
 `,
 );
-console.log(
-	"land bytes:",
-	landD.length,
-	"graticule bytes:",
-	gratD.length,
-	"borders bytes:",
-	bordersD.length,
-);
+console.log("land bytes:", landD.length, "borders bytes:", bordersD.length);

@@ -1,17 +1,23 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMemo } from "react";
 import { Link } from "react-router-dom";
-import { Trash2 } from "lucide-react";
 import { client, unwrap } from "../lib/client";
+import { bytes, refName, relTime } from "../lib/format";
 import type { CacheEntry } from "../lib/types";
-import { Button, PageHeader, Spinner } from "../components/ui";
-import { WorkspaceNav } from "../components/fan/workspace-nav";
-import { bytes, projectColor, relTime } from "../lib/format";
+import { ConfirmButton } from "../components/fan/dialog";
+import { ProjectTile } from "../components/fan/marks";
+import { Branch, Leaf, Tree, Weight } from "../components/fan/tree";
+import { EmptyState, Spinner } from "../components/ui";
+
+const DAY = 86_400_000;
+/** The server removes entries nobody used for a week. */
+const evictIn = (e: CacheEntry) => 7 * DAY - (Date.now() - Date.parse(e.last_used_at));
 
 export function CachePage() {
 	const qc = useQueryClient();
-	const { data, isLoading } = useQuery({
+	const { data, isLoading, error } = useQuery({
 		queryKey: ["cache"],
-		// stats cover the whole store — the entry list is a bounded window
+		// The totals cover everything stored; the list itself is a bounded window.
 		queryFn: async () => unwrap(await client.GET("/cache")),
 	});
 	const { data: projects } = useQuery({
@@ -23,139 +29,99 @@ export function CachePage() {
 			unwrap(await client.DELETE("/cache/{id}", { params: { path: { id } } })),
 		onSuccess: () => qc.invalidateQueries({ queryKey: ["cache"] }),
 	});
+	// The project holding the most comes first, its largest entry on top.
+	const groups = useMemo(() => {
+		const m = new Map<string, { size: number; items: CacheEntry[] }>();
+		for (const e of data?.entries ?? []) {
+			const g = m.get(e.project_id) ?? { size: 0, items: [] };
+			g.size += e.size_bytes;
+			g.items.push(e);
+			m.set(e.project_id, g);
+		}
+		for (const g of m.values()) g.items.sort((a, b) => b.size_bytes - a.size_bytes);
+		return [...m].sort((a, b) => b[1].size - a[1].size);
+	}, [data]);
 
 	if (isLoading) return <Spinner />;
 	const entries = data?.entries ?? [];
-	const stats = data?.stats;
-	const totalBytes = stats?.bytes ?? entries.reduce((n, e) => n + e.size_bytes, 0);
-	const entryCount = stats?.count ?? entries.length;
 	const largest = Math.max(...entries.map((e) => e.size_bytes), 1);
-	const slugOf = new Map((projects?.projects ?? []).map((p) => [p.id, p.slug]));
-	// entries unused for 7 days are evicted — count down honestly
-	const EVICT = 7 * 86_400_000;
-	const evictIn = (e: CacheEntry) => Math.max(0, EVICT - (Date.now() - Date.parse(e.last_used_at)));
+	const byID = new Map((projects?.projects ?? []).map((p) => [p.id, p]));
+	const failed = error ?? remove.error;
 
 	return (
-		<>
-			<WorkspaceNav />
-			<PageHeader
-				mark="lint"
-				title="Cache"
-				sub={`${entryCount} entr${entryCount === 1 ? "y" : "ies"} · ${bytes(totalBytes)} stored · entries unused for 7 days are evicted`}
-			/>
-			{entries.length > 0 && (
-				<div className="panel kpis mb-4">
-					<div className="kpi">
-						<div className="k">entries</div>
-						<div className="v">{entryCount}</div>
-						<div className="c">
-							{stats?.projects ?? new Set(entries.map((e) => e.project_id)).size} project
-							{(stats?.projects ?? 0) === 1 ? "" : "s"}
-						</div>
-					</div>
-					<div className="kpi">
-						<div className="k">stored</div>
-						<div className="v">{bytes(totalBytes)}</div>
-						<div className="c">across all keys</div>
-					</div>
-					<div className="kpi">
-						<div className="k">largest</div>
-						<div className="v">{bytes(stats?.largest ?? largest)}</div>
-						<div className="c">single entry</div>
-					</div>
-					<div className="kpi">
-						<div className="k">next eviction</div>
-						<div className="v" style={{ fontSize: 24 }}>
-							{evictIn(
-								entries.reduce((a, b) =>
-									Date.parse(a.last_used_at) < Date.parse(b.last_used_at) ? a : b,
-								),
-							) < 86_400_000
-								? "<1d"
-								: `${Math.ceil(evictIn(entries.reduce((a, b) => (Date.parse(a.last_used_at) < Date.parse(b.last_used_at) ? a : b))) / 86_400_000)}d`}
-						</div>
-						<div className="c">oldest unused entry</div>
-					</div>
+		<div className="pg">
+			<header className="ph">
+				<div>
+					<h1>Cache</h1>
+					{entries.length > 0 && (
+						<p>
+							{bytes(data?.stats.bytes ?? 0)} in {data?.stats.count ?? entries.length} entries. What
+							no run uses for 7 days is removed.
+						</p>
+					)}
 				</div>
+			</header>
+			{failed && (
+				<p className="form-err" role="alert">
+					{failed.message}
+				</p>
 			)}
-			<div className="panel">
-				<div className="phead">
-					<span className="pt">Entries</span>
-					<span className="r">newest first</span>
-				</div>
-				{entries.length === 0 ? (
-					<div className="emptynote">
-						No cache entries. Entries appear when a run uses actions/cache with a key and path.
-					</div>
-				) : (
-					entries.map((e) => (
-						<div
-							key={e.id}
-							className="flex items-center gap-3 border-b border-[var(--line)] px-4 py-2.5 last:border-0"
-						>
-							<div className="min-w-0 flex-1">
-								<div className="truncate font-mono text-xs text-[var(--ink)]">{e.key}</div>
-								<div className="mt-0.5 truncate font-mono text-[11px] text-[var(--faint)]">
-									{slugOf.get(e.project_id) ? (
-										<Link
-											to={`/projects/${slugOf.get(e.project_id)}`}
-											className="lnk"
-											style={{ color: projectColor(slugOf.get(e.project_id)!) }}
-										>
-											{slugOf.get(e.project_id)}
-										</Link>
-									) : (
-										e.project_id.slice(0, 8)
-									)}
-									<i className="mx-1.5 not-italic text-[#3d3d3d]">·</i>
-									{e.scope}
-								</div>
-							</div>
-							<div className="hidden w-32 sm:block">
-								<div
-									className="meter"
-									role="meter"
-									aria-label={`Cache size for ${e.key}`}
-									aria-valuenow={Math.round((e.size_bytes / largest) * 100)}
-									aria-valuemin={0}
-									aria-valuemax={100}
-								>
-									<i style={{ width: `${Math.max(2, (e.size_bytes / largest) * 100)}%` }} />
-								</div>
-							</div>
-							<span className="w-20 shrink-0 text-right font-mono text-xs text-[var(--dim)]">
-								{bytes(e.size_bytes)}
-							</span>
-							<span
-								className="w-24 shrink-0 text-right text-[11px] text-[var(--faint)]"
-								title={`Last used ${e.last_used_at} - evicts after 7 unused days`}
+			{entries.length === 0 ? (
+				!error && (
+					<EmptyState
+						title="Nothing cached yet"
+						hint="Use actions/cache with a key and a path, and the next run starts with the files of the last one."
+					/>
+				)
+			) : (
+				<Tree cols="minmax(0,1.4fr) minmax(0,.8fr) 230px 180px auto">
+					{groups.map(([id, g]) => {
+						const p = byID.get(id);
+						return (
+							<Branch
+								key={id}
+								node={<ProjectTile slug={p?.slug ?? id} size={40} />}
+								title={p ? <Link to={`/projects/${p.slug}`}>{p.name}</Link> : id.slice(0, 8)}
+								note={bytes(g.size)}
 							>
-								{relTime(e.last_used_at)}
-								<small
-									className="block"
-									style={{ color: evictIn(e) < 86_400_000 ? "var(--err)" : undefined }}
-								>
-									{evictIn(e) < 86_400_000
-										? "evicts <1d"
-										: `evicts ${Math.floor(evictIn(e) / 86_400_000)}d`}
-								</small>
-							</span>
-							<Button
-								size="sm"
-								variant="ghost"
-								title="Evict entry"
-								aria-label={`Evict cache entry ${e.key}`}
-								disabled={remove.isPending}
-								onClick={() => {
-									if (confirm(`Evict cache ${e.key}?`)) remove.mutate(e.id);
-								}}
-							>
-								<Trash2 size={13} />
-							</Button>
-						</div>
-					))
-				)}
-			</div>
-		</>
+								{g.items.map((e) => {
+									const left = evictIn(e);
+									return (
+										<Leaf key={e.id} tone={left < DAY ? "approval" : undefined}>
+											<code title={e.key}>{e.key}</code>
+											<span title="Branch">{refName(e.scope)}</span>
+											<Weight bytes={e.size_bytes} of={largest} label={`Cache size for ${e.key}`} />
+											<span
+												className={left < DAY ? "warn-text" : undefined}
+												title={`Last used ${e.last_used_at}`}
+											>
+												{left < DAY
+													? "Removed today unless used"
+													: `Used ${relTime(e.last_used_at)}`}
+											</span>
+											<ConfirmButton
+												ask="Evict this entry?"
+												hint={
+													<>
+														<code>{e.key}</code> has to be built again by the next run that needs
+														it.
+													</>
+												}
+												action="Evict"
+												aria-label={`Evict cache entry ${e.key}`}
+												disabled={remove.isPending}
+												onConfirm={() => remove.mutate(e.id)}
+											>
+												Evict
+											</ConfirmButton>
+										</Leaf>
+									);
+								})}
+							</Branch>
+						);
+					})}
+				</Tree>
+			)}
+		</div>
 	);
 }

@@ -58,10 +58,10 @@ describe("DeliveriesPage accessibility", () => {
 		renderDeliveries();
 		await screen.findByText("abc-123");
 
-		const allPill = screen.getByRole("button", { name: /all · 1/ });
+		const allPill = screen.getByRole("button", { name: /All 1/ });
 		expect(allPill).toHaveAttribute("aria-pressed", "true");
 
-		const failedPill = screen.getByRole("button", { name: /failed · 0/ });
+		const failedPill = screen.getByRole("button", { name: /Failed 0/ });
 		expect(failedPill).toHaveAttribute("aria-pressed", "false");
 	});
 

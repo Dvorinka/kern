@@ -69,6 +69,50 @@ func cgroupScopeDir() string {
 	return filepath.Join(cgroupV2Root, strings.TrimPrefix(p, "/"))
 }
 
+// parseCPUQuotaCounters extracts cgroup v2 usage_usec and bounded CPU quota
+// cores (quota/period) from cpu.max and cpu.stat contents. Unbounded ("max")
+// quotas return ok=false so callers fall back to host /proc/stat.
+func parseCPUQuotaCounters(maxBody, statBody string) (usageUsec uint64, quotaCores float64, ok bool) {
+	maxFields := strings.Fields(maxBody)
+	if len(maxFields) < 2 || maxFields[0] == "max" {
+		return 0, 0, false
+	}
+	quota, err := strconv.ParseFloat(maxFields[0], 64)
+	if err != nil || quota <= 0 {
+		return 0, 0, false
+	}
+	period, err := strconv.ParseFloat(maxFields[1], 64)
+	if err != nil || period <= 0 {
+		return 0, 0, false
+	}
+	for _, line := range strings.Split(statBody, "\n") {
+		fields := strings.Fields(line)
+		if len(fields) >= 2 && fields[0] == "usage_usec" {
+			v, err := strconv.ParseUint(fields[1], 10, 64)
+			if err != nil {
+				return 0, 0, false
+			}
+			return v, quota / period, true
+		}
+	}
+	return 0, 0, false
+}
+
+// cgroupCPUQuotaCounters reads usage_usec and quota cores at the runner's
+// workload cgroup scope. ok=false when unbounded or unreadable.
+func cgroupCPUQuotaCounters() (usageUsec uint64, quotaCores float64, ok bool) {
+	dir := cgroupScopeDir()
+	maxData, err := os.ReadFile(filepath.Join(dir, "cpu.max"))
+	if err != nil {
+		return 0, 0, false
+	}
+	statData, err := os.ReadFile(filepath.Join(dir, "cpu.stat"))
+	if err != nil {
+		return 0, 0, false
+	}
+	return parseCPUQuotaCounters(string(maxData), string(statData))
+}
+
 // cpuCounters reads the aggregate "cpu" line of /proc/stat. busy is everything
 // except idle+iowait.
 func cpuCounters() (busy, total uint64, ok bool) {

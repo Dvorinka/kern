@@ -29,7 +29,7 @@ Profiles live in `~/.config/kern/config.json` (mode 0600); manage them with `ker
 
 ```sh
 kern mcp serve                        # stdio MCP bridge over the active profile / KERN_TOKEN
-kern mcp install claude               # claude | codex | cursor | opencode | vscode; prints the diff, writes safely
+kern mcp install claude               # claude | codex | cursor | opencode | vscode; previews the KERN entry, writes safely
 kern mcp install codex --dry-run      # preview the config change only
 ```
 
@@ -46,7 +46,7 @@ Every non-excluded API operation maps to at least one CLI command or MCP tool. T
 | `kern audit export` | `GET /audit/export` |
 | `kern audit list` | `GET /audit` |
 | `kern auth login` | `POST /auth/cli/poll`, `POST /auth/cli/start`, `POST /auth/login` |
-| `kern auth login --with-token` | `POST /auth/token` |
+| `kern auth login --email EMAIL --password-stdin` | `POST /auth/token` |
 | `kern auth logout` | `POST /auth/logout` |
 | `kern auth status` | `GET /auth/me` |
 | `kern cache delete` | `DELETE /cache/{id}` |

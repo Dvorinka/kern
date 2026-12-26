@@ -16,7 +16,7 @@ export async function login(page: Page, email = ADMIN_EMAIL, password = ADMIN_PA
 	await page.locator("#pw").fill(password);
 	await page.getByRole("button", { name: "Sign in" }).click();
 	await expect(page).toHaveURL(/\/$|\/\?/);
-	await expect(page.getByRole("button", { name: "Sign out" })).toBeVisible();
+	await expect(page.getByLabel("Account", { exact: true })).toBeVisible();
 }
 
 export interface SeededProject {

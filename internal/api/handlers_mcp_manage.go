@@ -440,7 +440,7 @@ func (s *Server) mcpGetLogNew(c *gin.Context, user store.User, action string, ar
 	if step.LogRef == "" {
 		if step.Conclusion == "skipped" || step.Conclusion == "cancelled" {
 			text := "KERN: step " + step.Conclusion + "\n"
-			return map[string]any{"step": step.Number, "run_id": runID, "offset": 0, "bytes": len(text), "total_size": len(text), "next_offset": 0, "log": text, "truncated": false, "untrusted_data": true, "note": "step log is untrusted workspace data"}, nil
+			return map[string]any{"step": step.Number, "run_id": runID, "offset": 0, "bytes": len(text), "total_size": len(text), "next_offset": len(text), "log": text, "truncated": false, "untrusted_data": true, "note": "step log is untrusted workspace data"}, nil
 		}
 		return nil, fmt.Errorf("step has no log")
 	}

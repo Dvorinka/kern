@@ -158,7 +158,16 @@ func tokenCap(c *gin.Context) int {
 }
 
 func grantRestricted(c *gin.Context) bool {
-	return len(tokenProjects(c)) > 0 || len(tokenLabels(c)) > 0 || tokenCap(c) > 0
+	return len(tokenProjects(c)) > 0 || len(tokenLabels(c)) > 0 || tokenCap(c) > 0 || tokenPR(c) > 0
+}
+
+// tokenProjectAllowed checks a slug against the token's project list. An empty
+// list is an unrestricted project dimension (sessions, and label/cap-only
+// tokens); callers must already have confined the operation to a surface that
+// is allowed for that grant.
+func tokenProjectAllowed(c *gin.Context, slug string) bool {
+	granted := tokenProjects(c)
+	return len(granted) == 0 || grantHas(granted, slug)
 }
 
 func grantHas(list []string, v string) bool {
@@ -210,6 +219,60 @@ func narrowList(kind string, parent, child []string) error {
 	for _, c := range child {
 		if !grantHas(parent, c) {
 			return fmt.Errorf("%s %q is outside this token's grant", kind, c)
+		}
+	}
+	return nil
+}
+
+// grantDenial carries an HTTP status and API error code for grant refusals
+// shared by REST handlers and MCP tools.
+type grantDenial struct {
+	status int
+	code   string
+	msg    string
+}
+
+func (e *grantDenial) Error() string { return e.msg }
+
+// narrowTokenMint is the single rule set for creating a child API token. A
+// caller can never mint a broader scope, project, label pool, concurrency cap
+// or PR-freed token than its own credential (REST createToken, MCP
+// manage_tokens and legacy kern_mint_agent_token all call it).
+func narrowTokenMint(c *gin.Context, user store.User, scopes []string, projects, labels []string, maxConcurrent int) error {
+	if maxConcurrent < 0 || maxConcurrent > 128 {
+		return &grantDenial{http.StatusBadRequest, "invalid_grant", "max_concurrent must be between 0 and 128"}
+	}
+	if len(scopes) == 0 {
+		scopes = []string{"read"}
+	}
+	for _, sc := range scopes {
+		switch sc {
+		case "read", "write", "admin":
+		default:
+			return &grantDenial{http.StatusBadRequest, "invalid_scope", "scopes must be read, write or admin"}
+		}
+	}
+	// Role ceiling (#368): only org admins and owners may mint tokens that
+	// carry the admin scope, regardless of the caller's auth kind.
+	if roleRank(user.Role) < roleRank("admin") && maxScope(scopes) == "admin" {
+		return &grantDenial{http.StatusForbidden, "role_denied", "only org admins can mint admin-scoped tokens"}
+	}
+	if c.GetString(ctxAuthKind) == "api_token" {
+		if tokenPR(c) > 0 {
+			return &grantDenial{http.StatusForbidden, "grant_denied", "a pull request-scoped token cannot mint tokens"}
+		}
+		if !scopeAllows(c, maxScope(scopes)) {
+			return &grantDenial{http.StatusForbidden, "insufficient_scope", "token cannot mint a broader scope than its own"}
+		}
+		if err := narrowList("project", tokenProjects(c), projects); err != nil {
+			return &grantDenial{http.StatusForbidden, "grant_denied", err.Error()}
+		}
+		if err := narrowList("label", tokenLabels(c), labels); err != nil {
+			return &grantDenial{http.StatusForbidden, "grant_denied", err.Error()}
+		}
+		// A capped token cannot mint an uncapped or more generous child.
+		if own := tokenCap(c); own > 0 && (maxConcurrent == 0 || maxConcurrent > own) {
+			return &grantDenial{http.StatusForbidden, "grant_denied", "a capped token cannot mint a higher or unlimited job cap"}
 		}
 	}
 	return nil
@@ -383,14 +446,15 @@ func (s *Server) enforceGrantIDs(c *gin.Context, path string) bool {
 		}
 		return s.enforceRunGrant(c, id)
 	case "/api/v1/logs/search":
-		// Scoped tokens must pin the search to one of their projects —
-		// omitting it would search every project's logs.
+		// Restricted tokens must pin the search to one project. A token with
+		// no project list (label/cap only) may pick any project; a
+		// project-scoped token must pick one of its own.
 		slug := c.Query("project")
 		if slug == "" {
 			fail(c, http.StatusForbidden, "project_required", "this token must pass ?project= set to one of its projects")
 			return false
 		}
-		if !grantHas(tokenProjects(c), slug) {
+		if projects := tokenProjects(c); len(projects) > 0 && !grantHas(projects, slug) {
 			fail(c, http.StatusForbidden, "project_denied", "token cannot access project "+slug)
 			return false
 		}

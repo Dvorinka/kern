@@ -1,23 +1,24 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Bell } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { Link } from "react-router-dom";
 import { client, unwrap } from "../lib/client";
 import type { Notification } from "../lib/types";
+import type { FanState } from "../lib/fan-adapter";
 import { relTime } from "../lib/format";
+import { StateNode } from "./fan/marks";
 
-const KIND_COLOR: Record<Notification["kind"], string> = {
-	run_approval: "var(--warn)",
-	remediation: "var(--info)",
-	run_failed: "var(--err)",
-	runner_offline: "var(--faint)",
-	webhook_failed: "var(--err)",
+const KIND_STATE: Record<Notification["kind"], FanState> = {
+	run_approval: "approval",
+	remediation: "approval",
+	run_failed: "failed",
+	runner_offline: "cancelled",
+	webhook_failed: "failed",
 };
 
 // Attention feed, fully derived server-side — a row vanishes the moment its
 // cause is resolved. The bell badge counts only actionable kinds.
 export function NotificationsBell() {
-	const nav = useNavigate();
 	const qc = useQueryClient();
 	const [open, setOpen] = useState(false);
 	const ref = useRef<HTMLDivElement>(null);
@@ -54,8 +55,15 @@ export function NotificationsBell() {
 	useEffect(() => {
 		if (!open) return;
 		const onKey = (e: KeyboardEvent) => e.key === "Escape" && setOpen(false);
+		const onDown = (e: PointerEvent) => {
+			if (!ref.current?.contains(e.target as Node)) setOpen(false);
+		};
 		window.addEventListener("keydown", onKey);
-		return () => window.removeEventListener("keydown", onKey);
+		window.addEventListener("pointerdown", onDown);
+		return () => {
+			window.removeEventListener("keydown", onKey);
+			window.removeEventListener("pointerdown", onDown);
+		};
 	}, [open]);
 
 	const items = data?.notifications ?? [];
@@ -64,94 +72,60 @@ export function NotificationsBell() {
 	).length;
 
 	return (
-		<>
+		<div ref={ref}>
 			<button
-				className="nbell"
+				type="button"
+				className="dock-icon"
 				onClick={() => setOpen((o) => !o)}
 				aria-label="Notifications"
-				title="Notifications"
+				aria-expanded={open}
+				title={actionable ? `${actionable} waiting for you` : "Notifications"}
 			>
-				<Bell size={13} strokeWidth={1.8} />
-				{actionable > 0 && <span className="dot">{actionable}</span>}
+				<Bell size={20} strokeWidth={2.2} />
+				{actionable > 0 && <i aria-hidden="true" />}
 			</button>
 			{open && (
-				<div className="ndrop" onClick={() => setOpen(false)} ref={ref}>
-					<div className="panel" onClick={(e) => e.stopPropagation()}>
-						<div className="phead">
-							<span className="pt">Notifications</span>
-							<span className="r">{items.length ? `${items.length} open` : "clear"}</span>
-						</div>
-						{items.length === 0 && (
-							<div className="nrow">
-								<span className="ns">Nothing needs attention.</span>
-							</div>
-						)}
-						{items.map((n) => (
-							<div className="nrow" key={n.id}>
-								<i className="ni" style={{ background: KIND_COLOR[n.kind] }} />
-								<div className="min-w-0">
-									<div className="nt">
-										<a
-											className="lnk"
-											onClick={() => {
-												setOpen(false);
-												nav(n.href);
-											}}
-										>
-											{n.title}
-										</a>
-									</div>
-									{n.fix && n.fix.length > 0 && (
-										<div className="mt-1 rounded border border-[var(--line)] bg-[var(--bg)] px-2 py-1 font-mono text-[10px] text-[var(--dim)]">
-											{n.fix.map((f, i) => (
-												<div key={i} className="truncate" title={f}>
-													{f}
-												</div>
-											))}
-										</div>
-									)}
-									<div className="ns">
-										{n.sub}
-										{n.sub ? " · " : ""}
-										{relTime(n.created_at)}
-									</div>
-								</div>
-								<div className="na">
-									{n.kind === "remediation" && (
-										<>
-											<button
-												className="lnk"
-												disabled={approve.isPending}
-												onClick={() => approve.mutate(n)}
-											>
-												Approve fix
-											</button>
-											<button
-												className="lnk"
-												disabled={dismiss.isPending}
-												onClick={() => dismiss.mutate(n)}
-											>
-												Dismiss
-											</button>
-										</>
-									)}
-									{n.kind === "run_approval" && (
+				<section className="ndrop" aria-label="Notifications">
+					<h2>Notifications</h2>
+					{items.length === 0 && <p className="nempty">Nothing needs attention.</p>}
+					{items.map((n) => (
+						<div className="nrow" key={n.id}>
+							<StateNode state={KIND_STATE[n.kind]} size={28} decorative />
+							<Link to={n.href} onClick={() => setOpen(false)}>
+								{n.title}
+							</Link>
+							<div className="ns">
+								{n.kind === "runner_offline" && n.sub
+									? n.sub
+									: [n.sub, relTime(n.created_at)].filter(Boolean).join(", ")}
+								{n.fix?.map((f) => (
+									<code key={f} className="nfix" title={f}>
+										{f}
+									</code>
+								))}
+								{n.kind === "remediation" && (
+									<div className="na">
 										<button
-											className="lnk"
-											onClick={() => {
-												setOpen(false);
-												nav(n.href);
-											}}
+											type="button"
+											disabled={approve.isPending}
+											onClick={() => approve.mutate(n)}
 										>
-											Review
+											Approve fix
 										</button>
-									)}
-								</div>
+										<button
+											type="button"
+											disabled={dismiss.isPending}
+											onClick={() => dismiss.mutate(n)}
+										>
+											Dismiss
+										</button>
+									</div>
+								)}
 							</div>
-						))}
-					</div>
-				</div>
+						</div>
+					))}
+				</section>
 			)}
-		</>
+		</div>
 	);
 }
