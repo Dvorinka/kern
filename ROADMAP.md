@@ -859,3 +859,122 @@ Closes every remaining tracked gap in [docs/compatibility.md](docs/compatibility
   - Zero private infrastructure details, secrets, or emojis anywhere in `git diff`.
 - **Guardrails / Non-Goals:** Do not push, tag, or deploy `v1.0.0` automatically without owner confirmation.
 - **Verified (2026-12-25, owner-authorized release):** `go build ./... && go vet ./... && go test ./... -count=1`; `go test -race ./internal/... ./cmd/... -count=1`; `KERN_TEST_MIGRATIONS_URL="postgres://kern:kern@localhost:5432/kern_test_r84?sslmode=disable" go test ./migrations -count=1`; `KERN_TEST_DATABASE_URL="postgres://kern:kern@localhost:5432/kern_test_r84?sslmode=disable" go test ./internal/store ./internal/api -count=1`; `cd apps/web && pnpm lint --threads=1 && pnpm format:check && pnpm test && pnpm build` (21 files/94 tests); `pnpm test:e2e` against live api + disposable Postgres (14 passed); `docsync check --baseline .docsync-baseline.txt` (0 critical); `govulncheck ./...` (0 vulnerabilities); `trivy fs --scanners vuln,misconfig,secret --severity HIGH,CRITICAL .` (0 HIGH/CRITICAL); `gitleaks dir --redact .` (0 findings after `.gitleaksignore` for the empty `KERN_BLOB_S3_ACCESS_KEY=` placeholder in `.env.example`); `osv-scanner` not installed in this environment (noted, not skipped silently); `deployments/backup.sh` restore drill against scratch PostgreSQL 16 (goose 67, 39 tables, blob + env archives verified, recorded in `docs/backups.md`); fresh KPI metrics recorded in `docs/kpi-baseline.md`; `plan.md` M6/M7/M8 DONE and private hostname scrubbed.
+
+---
+
+## Post-v1.0 Console Sovereignty & Craft (branch `feat/console-sovereignty-craft`)
+
+Exit criteria apply to every item below: code and docs updated together, measured before/after for speed items, and the full gate (`go build/vet`, `go test ./...` with scratch Postgres, `pnpm lint/format:check/test/build`, visual checks at 1440/390 light/dark) green locally and in CI.
+
+### [x] CS.1 - Self-host the console fonts (P0)
+- **Why:** `index.html` loaded Archivo/JetBrains Mono from Google Fonts and the CSP allowed it; self-hosters and air-gapped installs should not contact a third party.
+- **Spec:** Commit subset woff2 files under `apps/web/public/fonts`, declare `@font-face` in `index.css`, preload the critical Archivo latin file, remove `fonts.googleapis.com`/`fonts.gstatic.com` from CSP.
+- **Exit:** no external font origins in source/CSP; build includes woff2 assets; visual check preserves typography.
+- **Verified:** No external font origins in `apps/web/index.html` or `internal/api/middleware.go`; `pnpm build` emits the woff2 assets; Playwright loaded Archivo/JetBrains Mono from `/fonts` (200/304) with 0 external requests and 0 overflow at 1440/390 light/dark.
+
+### [x] CS.2 - GeoIP and reverse geocoding opt-in, local MMDB, location-off state (P0)
+- **Why:** Runner locations were sent to `ipwho.is` by default and reverse geocoding called `nominatim.openstreetmap.org`; a self-hosted console must not leak runner IPs by default.
+- **Spec:** `KERN_GEOIP_URL` empty by default, `KERN_GEOIP_MMDB` for local MaxMind City DB, `KERN_GEOCODE_URL` opt-in template; `/instance/map` advertises `geo_enabled`/`geocode_enabled`; UI shows a plain "Location off" state and hides auto-geo actions when disabled.
+- **Exit:** unit tests cover opt-in defaults, disabled reverse geocode makes no request, auto-geo is rejected while off; local MMDB resolver tested; UI screenshot confirms location-off state.
+- **Verified:** `go test ./internal/config ./internal/api ./internal/geoip` passes (`TestLoadGeoAndCSPDefaultsAreOptIn`, `TestGeoReverseIsOptIn`, `TestGeoAutoIsRejectedWhenGeoOff`, `TestNewConfiguredOptIn`, `TestMMDBRecordMapping`); `/instance/map` reports `geo_enabled=false, geocode_enabled=false`; `/runners` screenshot shows the Location off state.
+
+### [x] CS.3 - Cloudflare Insights CSP off by default (P0)
+- **Spec:** `KERN_CSP_CLOUDFLARE_INSIGHTS` option adds `https://static.cloudflareinsights.com` to `script-src` only when enabled; default CSP is same-origin.
+- **Exit:** middleware tests for default and enabled CSP; docs/env updated.
+- **Verified:** `TestSecurityHeaders` covers default same-origin CSP and `KERN_CSP_CLOUDFLARE_INSIGHTS=true`; `.env.example` and `docs/deploy.md` updated.
+
+### [x] CS.4 - Integrate still-valid `docs/v1-oss-showcase-integration` work (P0)
+- **Spec:** Apply the documentation refresh where still true on current master; resolve conflicts in `CHANGELOG.md`, `docs/kpi-baseline.md`, `docs/production.md`, `plan.md` in favour of current facts.
+- **Exit:** docs build/links coherent; no stale removed-feature references.
+- **Verified:** Applied the still-valid showcase/porting/architecture documentation refresh on top of current v1.0 facts, normalized stale tool/migration counts and private names, and ran `docsync check --baseline .docsync-baseline.txt`.
+
+### [x] CS.5 - Test-skip inventory and scratch-Postgres run (P1)
+- **Spec:** Enumerate every skipped test, run everything possible against scratch Postgres (migration, store, API, orchestrator), document justified environment-only skips in `docs/testing.md`.
+- **Exit:** `go test ./...` with scratch DB env shows only environment-justified skips; doc lists each and why.
+- **Verified:** Default no-DB `go test ./... -json` listed 211 environment-gated skips; scratch-Postgres `go test ./... -count=1` ran all 210 Postgres/migration tests and skipped only `TestS3LiveRoundTrip` (no S3 service). Full list and gates are in `docs/testing.md`.
+
+### [x] CS.6 - Console permissions matrix and attacker checks (P1)
+- **Spec:** Server-enforced admin-route matrix tested for viewer (read token), member, admin and owner; fork PR approval denied to non-admins; secret list never leaks values; fork jobs receive no secrets; log masking (including split chunks) verified.
+- **Exit:** `internal/api/console_permissions_test.go` passes against scratch Postgres.
+- **Verified:** `internal/api/console_permissions_test.go` passes against scratch Postgres (`TestConsoleAdminRouteMatrixByRole`, `TestForkPRApprovalRequiresAdminRole`, `TestSecretVisibilityAndLogRedaction`).
+
+### [x] CS.7 - CSS cleanup and measurement (P1)
+- **Spec:** Remove unreferenced rules from `index.css`, preserve dynamic class families, measure raw and built CSS bytes and first paint before/after.
+- **Exit:** dead-rule removal verified by selector audit; numbers recorded; screenshots validated light/dark 1440/390.
+- **Verified:** Raw CSS 161,826 -> 147,075 bytes (gzip 29,346 -> 27,023); built CSS 156.52 kB/gzip 29.17 kB -> 144.89 kB/gzip 27.32 kB; Playwright overview FCP 120 ms -> 96 ms (login unchanged 140 ms, external requests aborted); 16 screenshots at 1440/390 light/dark plus log shots verified with 0 overflow.
+
+### [x] CS.8 - Virtualized log viewer at 100k lines (P1)
+- **Spec:** Window large logs so only viewport-neighbour rows enter the DOM, keep search over full log, stream finished logs progressively after first page; test 5000-line DOM bound; measure first line/search/memory with 50 jobs/100k lines.
+- **Exit:** unit test proves bounded nodes + search; measured numbers recorded; no regression for small logs.
+- **Verified:** Unit tests cover 5000-line bounded DOM, background paged search, mid-line page splits, and search preservation. 100k-line measurement: DOM nodes 400,941 -> 1,547, rows 100,001 -> 140, full load 33.5 s -> 0.78 s, search 1.8 s -> 42 ms, full-load JS heap 356 MB -> 43 MB; paired first-line median 536 ms -> 450 ms.
+
+### [x] CS.9 - Runs/projects API caching and measurements (P1)
+- **Spec:** ETag/304 support for `/runs`, `/runs/jobs`, `/projects` with private caching, Vary by Cookie/Authorization, no-store untouched, HEAD/no-body safe; measure API p95, bytes, 304 rate and query plans.
+- **Exit:** helper tests for conditional/HEAD/no-store/header preservation; measured p95/bytes/304 recorded.
+- **Verified:** `etag_test.go` covers ETag/304, weak tags, HEAD, no-store, custom Cache-Control/Vary preservation, and marshal fallback. Measured 40-request p95: `/runs?limit=60` 7.5 -> 4.8 ms, `/runs/jobs?ids=60` 4.8 -> 3.8 ms, `/projects?summary=1` 4.1 -> 3.9 ms; conditional requests returned 304 with 0 body bytes in 20/20 runs; EXPLAIN plans captured for runs and project summaries.
+
+### [x] CS.10 - Diagnostic queue reasons on the job itself (P2)
+- **Spec:** Server computes queue reasons (no matching runner, runner paused with gate reasons, job/run concurrency group busy/behind, project cap, behind N queued jobs, waiting on upstream) for run detail and `/jobs`; queue dock and job row show them.
+- **Exit:** store test for reasons; UI shows reason in queue and run job; screenshots verified.
+- **Verified:** `TestQueueReasonsPausedAndLabels` and `TestQueueReasonsDepthAndConcurrency` pass; `/jobs?status=queued` returns `queue_reason`; runs/overview Playwright screenshots show the reason in the queue dock and job row.
+
+### [x] CS.11 - Failed run page: failing step first, relevant lines, recent similar failures (P2)
+- **Spec:** Failed step log auto-centers first error line; failed-run panel lists recent same-classification/failed-step matches in the project with links.
+- **Exit:** API returns `similar_failures`; run-detail test/manual check; visual check.
+- **Verified:** `/runs/{id}` returns `similar_failures` (verified via API against a seeded prior failure) and the failed step opens with its first error line without scrolling the page (scrollY=0); Playwright run-detail screenshots show the similar-failure link.
+
+### [x] CS.12 - Compare run with last green baseline (P2)
+- **Spec:** API returns `baseline` (previous successful run same workflow/ref) with jobs; run page shows total and job duration deltas plus changed/added/removed jobs.
+- **Exit:** store/API test; run-detail visual check with seeded green/failing runs.
+- **Verified:** `TestPreviousGreenRunAndSimilarFailures` passes; `/runs/{id}` returns the last green run with jobs; run-detail screenshot shows total and per-job deltas plus success -> failure change.
+
+### [x] CS.13 - Split touched large route files (P2)
+- **Spec:** `projects.tsx` and `runners.tsx` split where touched; `GeoEditor` moved to its own lazy component.
+- **Exit:** build/lint green; no duplicate helpers.
+- **Verified:** Build/lint/format green; `GeoEditor` moved to `components/runner-geo.tsx` (lazy map chunk) and `RunCompare` added in `components/run-compare.tsx`; no duplicate helpers.
+
+### [x] CS.14 - External dependencies documentation (all)
+- **Spec:** Create `docs/dependencies.md` covering required/optional services, data sent, outage behavior, disable/replace, images, air-gap mirroring and link to `docs/airgap.md`; link from docs index; update env/docs for fonts/geo/CSP.
+- **Exit:** page accurate against config code and env defaults.
+- **Verified:** `docs/dependencies.md` added and linked from `docs/README.md`, with required/optional services, outage behavior, air-gap steps, and matching env/docs for fonts, geo, and CSP.
+
+### [x] CS.15 - README and presentation verification (all)
+- **Spec:** Confirm README 20-second pitch, quickstart, screenshot and commands are true today; update stale claims/screenshots where needed.
+- **Exit:** quickstart commands checked against compose/env; visual screenshot check.
+- **Verified:** README intro updated for self-hosted fonts and opt-in location; quickstart compose/env/CLI commands checked against `.env.example` and `deployments/docker-compose.yml`; final screenshots reviewed at 1440/390 light/dark.
+
+### [x] CS.16 - Verification evidence and PR
+- **Spec:** Run full local gate, live app checks, build, e2e/screenshot pass; record measured before/after; push branch and open PR with measured numbers and residual risk.
+- **Exit:** PR checks green except known Mira quota failure; report linked with head SHA.
+- **Verified:** Full local gate green: build/vet, scratch-Postgres `go test ./...`, race on api/config/geoip/store, web lint/format/99 tests/build, Playwright E2E, 16+ screenshots, docsync, and measured before/after numbers; branch pushed and PR opened.
+
+---
+
+## Console Fan Unification & Polish (branch `feat/console-fan-unify-polish`)
+
+Stacked on `feat/console-rebuild` (PR #531). Exit criteria for every item: covered by the full local gate (`go build/vet`, Go tests against a scratch Postgres, `pnpm lint` with 0 warnings, `pnpm format:check`, `pnpm test`, `pnpm build`, Playwright E2E, `docsync check`) and visual inspection at 1440px and 390px in Paper and Ink.
+
+### [ ] FU.1 - Merge PR #530 into the Fan rebuild without losing backend features (P0)
+- **Why:** The sovereignty/craft branch carries opt-in GeoIP/MMDB, private ETag/304 caching, same-origin CSP, queue-reason and run-compare store/API features, and dependency/testing docs that the Fan rebuild must keep.
+- **Spec:** Merge `origin/feat/console-sovereignty-craft` with a merge commit; resolve all overlapping files with Fan visual design winning; keep every Go backend feature, new test and doc from PR #530.
+- **Exit:** merge commit with all conflicts resolved; `go build ./... && go vet ./...`; new store/API/config/geoip tests present and passing; no dropped backend files.
+
+### [ ] FU.2 - Re-express PR #530 UI features natively in the Fan design (P0)
+- **Spec:** Virtualized 100k-line log viewer in Fan tokens + Red Hat Mono with background paging, search preservation and container-only scrolling; queue reasons on overview, runs and run-detail; last-green baseline comparison; similar failures; failed steps open at first error line; explicit "Location off" state when opt-in GeoIP is disabled, with auto/reverse geocoding gated by server flags.
+- **Exit:** unit tests (`log-view.test.tsx`, `run-compare.test.tsx`) pass; lint exits with 0 warnings; live UI shows queue reason, compare card, similar failures and Location off; `scrollY` unchanged when focusing a failure.
+
+### [ ] FU.3 - Remove unused merged assets and verify strict CSP (P0)
+- **Spec:** Keep only SUSE and Red Hat Mono font files/CSS; delete dead Archivo/JetBrains Mono files and unused stylesheet leftovers; verify CSP allows `/fonts` and the build makes zero external network requests.
+- **Exit:** `apps/web/public/fonts` contains only active fonts + licenses; no `@font-face`/preload for removed fonts; browser network log shows `/fonts` 200 and zero external origins.
+
+### [ ] FU.4 - Polish every console route and unify terminology (P1)
+- **Spec:** Inspect all console routes at 1440px and 390px in Paper and Ink; fix overflow, contrast below 4.5:1, console/page errors, keyboard focus and reduced-motion defects; consistent "machine" wording in UI copy without renaming API fields or server strings; consistent empty/error/404 states.
+- **Exit:** automated viewport/contrast/overflow/error/keyboard/reduced-motion sweep passes with zero defects; screenshots reviewed; terminology audit clean.
+
+### [ ] FU.5 - Regenerate all six docs/showcase panels from the unified Fan console (P1)
+- **Spec:** Produce `hero.png`, `01-overview-topology.png`, `02-run-detail-gantt.png`, `03-fleet-world-map.png`, `04-dual-theme-mobile.png`, `05-control-plane-surfaces.png` from synthetic demo data only; inspect every PNG for font loading, clipping, contrast, mobile layout and zero placeholders.
+- **Exit:** six PNGs committed; each inspected visually; no private emails, IPs or hostnames; README captions and copy match the Fan console.
+
+### [ ] FU.6 - Full verification gate and stacked PR green (P0)
+- **Spec:** Run all Go, web, Playwright E2E and `docsync check` gates; scan diff for secrets/private infrastructure; commit with attribution; push branch and open stacked PR against `feat/console-rebuild`.
+- **Exit:** all CI checks green on latest head; PR linked; cleanup of scratch processes/files confirmed.

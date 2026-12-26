@@ -85,6 +85,40 @@ func TestLoadOIDCSSOValidation(t *testing.T) {
 	}
 }
 
+func TestLoadGeoAndCSPDefaultsAreOptIn(t *testing.T) {
+	t.Setenv("KERN_ENV", "development")
+	t.Setenv("KERN_GEOIP_URL", "")
+	t.Setenv("KERN_GEOIP_MMDB", "")
+	t.Setenv("KERN_GEOCODE_URL", "")
+	t.Setenv("KERN_CSP_CLOUDFLARE_INSIGHTS", "")
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.GeoIPURL != "" || cfg.GeoIPMMDB != "" || cfg.GeocodeURL != "" || cfg.CSPCloudflareInsights {
+		t.Fatalf("geo/CSP must be off by default: url=%q mmdb=%q geocode=%q cf=%v",
+			cfg.GeoIPURL, cfg.GeoIPMMDB, cfg.GeocodeURL, cfg.CSPCloudflareInsights)
+	}
+	dbPath := filepath.Join(t.TempDir(), "city.mmdb")
+	if err := os.WriteFile(dbPath, []byte("placeholder"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("KERN_GEOIP_MMDB", dbPath)
+	t.Setenv("KERN_GEOCODE_URL", "https://geo.example/reverse?lat={lat}&lon={lon}")
+	t.Setenv("KERN_CSP_CLOUDFLARE_INSIGHTS", "1")
+	cfg, err = Load()
+	if err != nil {
+		t.Fatalf("Load opt-in: %v", err)
+	}
+	if cfg.GeoIPMMDB != dbPath || cfg.GeocodeURL == "" || !cfg.CSPCloudflareInsights {
+		t.Fatalf("opt-in settings not loaded: %+v", cfg)
+	}
+	t.Setenv("KERN_GEOIP_MMDB", filepath.Join(t.TempDir(), "missing.mmdb"))
+	if _, err := Load(); err == nil {
+		t.Fatal("missing KERN_GEOIP_MMDB should fail config load")
+	}
+}
+
 func TestLoadDeployAllowPrivate(t *testing.T) {
 	t.Setenv("KERN_ENV", "development")
 	t.Setenv("KERN_DEPLOY_ALLOW_PRIVATE", "1")

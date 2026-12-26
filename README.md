@@ -15,8 +15,8 @@
 Distributed, self-hosted CI/CD that runs unmodified GitHub Actions workflow YAML
 on your own infrastructure. GitHub remains your source-code host; KERN owns the
 control plane, scheduler, execution engine, caching, deployments, and console -
-no cloud account, no per-minute billing, and no repository code leaving your
-machines.
+no cloud account, no per-minute billing, no third-party console fonts or
+location lookups by default, and no repository code leaving your machines.
 
 ## Why KERN
 

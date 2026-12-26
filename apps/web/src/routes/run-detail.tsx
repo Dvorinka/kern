@@ -17,6 +17,7 @@ import type { Annotation, Deployment, Job, Step } from "../lib/types";
 import { useRunDetail } from "../lib/use-run-details";
 import { useAuth } from "../lib/auth";
 import { LogView } from "../components/log-view";
+import { RunCompare } from "../components/run-compare";
 import { JobGraph, jobNote } from "../components/fan/graph";
 import { RunGantt } from "../components/gantt";
 import { StateNode } from "../components/fan/marks";
@@ -157,6 +158,14 @@ export function RunDetailPage({ id }: { id: string }) {
 			{ replace: true },
 		);
 	};
+
+	// A failed step opens at its first error line instead of scrolling to the
+	// bottom of the tail, so the relevant lines are visible without hunting.
+	useEffect(() => {
+		if (consoleTab === "logs" && selectedStep?.conclusion === "failure") {
+			setFocusErrorSeq((n) => n + 1);
+		}
+	}, [selectedJob?.id, selectedStep?.id, selectedStep?.conclusion, consoleTab]);
 
 	const focusLog = () => {
 		setConsoleTab("logs");
@@ -396,6 +405,8 @@ export function RunDetailPage({ id }: { id: string }) {
 				)}
 			</div>
 
+			<RunCompare baseline={data.baseline} run={run} jobs={jobs} />
+
 			{selectedJob && jobState && (
 				<>
 					{view === "order" ? (
@@ -443,6 +454,22 @@ export function RunDetailPage({ id }: { id: string }) {
 									{why?.suggestion && <p>{why.suggestion}</p>}
 									{why?.remediation && jobFailedStep && (
 										<RemediationBar job={selectedJob} step={jobFailedStep} />
+									)}
+									{(data.similar_failures?.length ?? 0) > 0 && (
+										<div className="similar-failures">
+											<b>Same failure seen recently</b>
+											<ul>
+												{data.similar_failures!.map((f) => (
+													<li key={`${f.run_id}-${f.job_id}`}>
+														<Link to={`/runs/${f.run_id}?job=${encodeURIComponent(f.job_id)}`}>
+															{f.workflow_name} #{f.run_number} / {f.job_name}
+														</Link>
+														{f.failure_step ? ` / ${f.failure_step}` : ""} /{" "}
+														{relTime(f.completed_at ?? undefined)}
+													</li>
+												))}
+											</ul>
+										</div>
 									)}
 								</section>
 							)}

@@ -53,7 +53,7 @@ func (s *Server) listRuns(c *gin.Context) {
 	}
 	if tokenPR(c) > 0 {
 		// Project-wide counts would describe other PRs' runs.
-		c.JSON(http.StatusOK, gin.H{"runs": guestRuns(c, runs), "total": total, "counts": gin.H{}})
+		writeCachedJSON(c, http.StatusOK, gin.H{"runs": guestRuns(c, runs), "total": total, "counts": gin.H{}})
 		return
 	}
 	counts, err := s.Store.RunCounts(c.Request.Context(), user.OrgID, filter.ProjectID, filter.IncludeCleared)
@@ -61,7 +61,7 @@ func (s *Server) listRuns(c *gin.Context) {
 		s.internalError(c, err)
 		return
 	}
-	c.JSON(http.StatusOK, gin.H{"runs": guestRuns(c, runs), "total": total, "counts": counts})
+	writeCachedJSON(c, http.StatusOK, gin.H{"runs": guestRuns(c, runs), "total": total, "counts": counts})
 }
 
 // runsJobs returns jobs grouped by run id for up to 200 runs — the list
@@ -96,7 +96,7 @@ func (s *Server) runsJobs(c *gin.Context) {
 	for _, j := range jobs {
 		grouped[j.RunID.String()] = append(grouped[j.RunID.String()], j)
 	}
-	c.JSON(http.StatusOK, gin.H{"jobs": grouped})
+	writeCachedJSON(c, http.StatusOK, gin.H{"jobs": grouped})
 }
 
 // dayCounts serves the overview charts — per-day per-project totals from
@@ -133,7 +133,16 @@ func (s *Server) queuedJobs(c *gin.Context) {
 		s.internalError(c, err)
 		return
 	}
-	c.JSON(http.StatusOK, gin.H{"jobs": jobs})
+	if reasons, rerr := s.Store.QueueReasons(c.Request.Context(), user.OrgID); rerr == nil {
+		for i := range jobs {
+			if reason, ok := reasons[jobs[i].ID]; ok {
+				jobs[i].QueueReason = reason
+			} else if jobs[i].Status == "waiting" {
+				jobs[i].QueueReason = "waiting for upstream job(s)"
+			}
+		}
+	}
+	writeCachedJSON(c, http.StatusOK, gin.H{"jobs": jobs})
 }
 
 // clearCancelledRuns hides every cleared-eligible cancelled run from the
@@ -296,41 +305,25 @@ func (s *Server) getRun(c *gin.Context) {
 		return
 	}
 	// Queue diagnostics are fleet-wide scans; only worth running when this run
-	// actually has queued jobs (#374). Advisory only: a diagnostic failure must
-	// not take the run page down.
+	// actually has queued/waiting jobs (#374). Advisory only: a diagnostic
+	// failure must not take the run page down.
 	hasQueued := false
 	for i := range jobs {
-		if jobs[i].Status == "queued" {
+		if jobs[i].Status == "queued" || jobs[i].Status == "waiting" {
 			hasQueued = true
 			break
 		}
 	}
 	if hasQueued {
-		if unmatched, err := s.Store.UnmatchedQueuedJobs(c.Request.Context(), user.OrgID); err == nil {
-			starved := make(map[uuid.UUID]int, len(unmatched))
-			for _, u := range unmatched {
-				if u.RunID == run.ID {
-					starved[u.JobID] = u.PausedMatches
-				}
-			}
+		if reasons, err := s.Store.QueueReasons(c.Request.Context(), user.OrgID); err == nil {
 			for i := range jobs {
-				if paused, ok := starved[jobs[i].ID]; ok {
-					if paused > 0 {
-						jobs[i].QueueReason = "matching runner(s) paused by claim gate (disk/memory/overload)"
-					} else {
-						jobs[i].QueueReason = "no online runner matches runs-on labels"
-					}
+				if jobs[i].Status != "queued" && jobs[i].Status != "waiting" {
+					continue
 				}
-			}
-		}
-		if capped, err := s.Store.ConcurrencyCappedJobs(c.Request.Context(), user.OrgID); err == nil {
-			set := make(map[uuid.UUID]bool, len(capped))
-			for _, id := range capped {
-				set[id] = true
-			}
-			for i := range jobs {
-				if jobs[i].Status == "queued" && jobs[i].QueueReason == "" && set[jobs[i].ID] {
-					jobs[i].QueueReason = "project concurrency cap reached (max_concurrent_jobs)"
+				if reason, ok := reasons[jobs[i].ID]; ok {
+					jobs[i].QueueReason = reason
+				} else if jobs[i].Status == "waiting" {
+					jobs[i].QueueReason = "waiting for upstream job(s)"
 				}
 			}
 		}
@@ -349,11 +342,45 @@ func (s *Server) getRun(c *gin.Context) {
 		s.internalError(c, err)
 		return
 	}
+	// Baseline and similar-failure lookups are advisory: a lookup failure
+	// must never take the run page down.
+	var baseline any
+	if run.Status == "completed" && !run.CreatedAt.IsZero() {
+		if prev, perr := s.Store.PreviousGreenRun(c.Request.Context(), user.OrgID, run.ProjectID,
+			run.WorkflowID, run.Ref, run.CreatedAt); perr == nil {
+			if prevJobs, jerr := s.Store.JobsForRun(c.Request.Context(), prev.ID); jerr == nil {
+				baseline = gin.H{
+					"run":  guestRuns(c, []store.Run{prev})[0],
+					"jobs": prevJobs,
+				}
+			}
+		}
+	}
+	similar := []store.SimilarFailure{}
+	for i := range jobs {
+		if jobs[i].Conclusion != "failure" {
+			continue
+		}
+		stepName := ""
+		for _, st := range jobs[i].Steps {
+			if st.Conclusion == "failure" {
+				stepName = st.Name
+				break
+			}
+		}
+		if found, ferr := s.Store.SimilarFailures(c.Request.Context(), user.OrgID, run.ProjectID,
+			run.ID, jobs[i].Classification, stepName, 5); ferr == nil {
+			similar = found
+		}
+		break
+	}
 	c.JSON(http.StatusOK, gin.H{
-		"run":         guestRuns(c, []store.Run{run})[0],
-		"jobs":        jobs,
-		"plan":        plan,
-		"deployments": deployments,
+		"run":              guestRuns(c, []store.Run{run})[0],
+		"jobs":             jobs,
+		"plan":             plan,
+		"deployments":      deployments,
+		"baseline":         baseline,
+		"similar_failures": similar,
 		"workflow": gin.H{
 			"id":         run.WorkflowID,
 			"path":       run.WorkflowPath,

@@ -448,6 +448,16 @@ function addRun(
 		});
 	}
 	const failed = jobs.some((j) => j.conclusion === "failure");
+	for (const j of jobs) {
+		if (!j.started_at && (j.status === "queued" || j.status === "waiting")) {
+			j.queue_reason =
+				p.slug === "mobile-app"
+					? `no online machine matches runs-on labels (${j.runs_on.join(", ")})`
+					: j.key === "deploy"
+						? "waiting for environment approval"
+						: "every matching machine is busy with other jobs";
+		}
+	}
 	const lastEnd = Math.max(
 		...jobs.map((j) => (j.completed_at ? Date.parse(j.completed_at) : at + 5 * S)),
 	);
@@ -879,6 +889,11 @@ export const queuedJobs = (): QueuedJob[] =>
 			runs_on: r.project_slug === "mobile-app" ? ["self-hosted", "macos"] : j.runs_on,
 			priority: 0,
 			queued_at: j.queued_at,
+			queue_reason:
+				j.queue_reason ??
+				(r.project_slug === "mobile-app"
+					? "no online machine matches runs-on labels (self-hosted, macos)"
+					: "every matching machine is busy with other jobs"),
 		})),
 	);
 

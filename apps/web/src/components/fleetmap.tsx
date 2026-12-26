@@ -224,8 +224,9 @@ export function FleetMap({
 			{map.controls}
 			{unlocated > 0 && (
 				<p className="map-note">
-					{unlocated} {unlocated === 1 ? "machine has" : "machines have"} no location yet. Set one
-					under Edit.
+					{data.geo_enabled
+						? `${unlocated} ${unlocated === 1 ? "machine has" : "machines have"} no location yet. It resolves on the next heartbeat, or set one under Edit.`
+						: `Location off - ${unlocated} ${unlocated === 1 ? "machine is" : "machines are"} unplaced. Set KERN_GEOIP_URL or KERN_GEOIP_MMDB, or place them under Edit.`}
 				</p>
 			)}
 		</div>

@@ -268,6 +268,12 @@ export function OverviewPage() {
 								{offline.length > 0 &&
 									` ${offline.length === 1 ? `${offline[0]!.name} is` : `${offline.length} machines are`} offline.`}
 							</p>
+							{queued.length > 0 && (
+								<p className="tip">
+									{plural(queued.length, "job")} waiting.{" "}
+									{queued[0]?.queue_reason || waitingReason(queued, runners)}
+								</p>
+							)}
 							<div className="acts">
 								<button type="button" className="btn solid" onClick={() => openRun()}>
 									Run a workflow
@@ -296,10 +302,14 @@ export function OverviewPage() {
 						<Detail
 							source={s}
 							failedJob={s.run && jobsByRun.get(s.run.id)?.find((j) => j.conclusion === "failure")}
-							waiting={waitingReason(
-								queued.filter((q) => q.run_id === s.run?.id),
-								runners,
-							)}
+							waiting={
+								queued.filter((q) => q.run_id === s.run?.id).find((q) => q.queue_reason)
+									?.queue_reason ||
+								waitingReason(
+									queued.filter((q) => q.run_id === s.run?.id),
+									runners,
+								)
+							}
 							onReveal={reveal}
 							onRun={() => openRun(s.id)}
 						/>
@@ -323,7 +333,11 @@ export function OverviewPage() {
 			>
 				<b>{running}</b>
 				<span>running</span>
-				{queued.length > 0 && <small>{queued.length} waiting</small>}
+				{queued.length > 0 && (
+					<small title={queued[0]?.queue_reason || waitingReason(queued, runners)}>
+						{queued.length} waiting
+					</small>
+				)}
 			</Link>
 			<section className="mach" aria-label="Machines">
 				{machines.map((m) => (

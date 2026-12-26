@@ -38,7 +38,7 @@ export function EnrollMachine({ onDone }: { onDone: () => void }) {
 		const fd = new FormData(e.currentTarget);
 		const env = parseEnv(envDraft);
 		mint.mutate({
-			name: String(fd.get("name")).trim() || "runner",
+			name: String(fd.get("name")).trim() || "machine",
 			ttl_minutes: parseInt(String(fd.get("ttl")), 10) || 60,
 			config: {
 				auto_update: autoUpdate,

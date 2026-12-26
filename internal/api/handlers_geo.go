@@ -95,6 +95,10 @@ func (s *Server) patchRunnerGeo(c *gin.Context) {
 		return
 	}
 	if req.Auto != nil && *req.Auto {
+		if s.Geo == nil {
+			fail(c, http.StatusConflict, "geo_disabled", "automatic location lookup is off; set KERN_GEOIP_URL or KERN_GEOIP_MMDB")
+			return
+		}
 		ip, err := s.Store.MarkRunnerGeoAuto(c.Request.Context(), user.OrgID, id)
 		if err != nil {
 			s.internalError(c, err)
@@ -211,13 +215,18 @@ func (s *Server) fleetMap(c *gin.Context) {
 	}
 	var settings map[string]string
 	_ = json.Unmarshal(raw, &settings)
-	resp := gin.H{"runners": pins, "control": nil}
+	resp := gin.H{
+		"runners":         pins,
+		"control":         nil,
+		"geo_enabled":     s.Geo != nil,
+		"geocode_enabled": s.geocodeEnabled(),
+	}
 	if g, source, ok := controlGeo(settings); ok {
 		resp["control"] = gin.H{
 			"lat": g.Lat, "lng": g.Lng, "city": g.City,
 			"country": g.Country, "source": source,
 		}
-	} else {
+	} else if s.Geo != nil {
 		go s.resolveControlGeo(user.OrgID)
 	}
 	c.JSON(http.StatusOK, resp)
@@ -233,6 +242,10 @@ func (s *Server) patchControlGeo(c *gin.Context) {
 		return
 	}
 	if req.Auto != nil && *req.Auto {
+		if s.Geo == nil {
+			fail(c, http.StatusConflict, "geo_disabled", "automatic location lookup is off; set KERN_GEOIP_URL or KERN_GEOIP_MMDB")
+			return
+		}
 		for _, k := range []string{"map.lat", "map.lng", "map.city", "map.country", "map.source"} {
 			if err := s.Store.PutOrgSetting(c.Request.Context(), user.OrgID, k, ""); err != nil {
 				s.internalError(c, err)
@@ -267,11 +280,18 @@ func (s *Server) patchControlGeo(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"ok": true, "source": "manual"})
 }
 
-// geoReverse proxies nominatim reverse-geocoding server-side (#378): the
-// fleet map used to call the public API straight from the browser, leaking
-// the operator's IP and breaking on air-gapped / strict-CSP deployments.
-// The upstream is pinned; only lat/lon pass through.
+// geoReverse proxies reverse-geocoding server-side when the operator opts in
+// with KERN_GEOCODE_URL ({lat}/{lon} placeholders). With no template the
+// endpoint answers an empty address and makes no outbound request.
 var geoHTTP = &http.Client{Timeout: 5 * time.Second}
+
+func (s *Server) geocodeEnabled() bool {
+	if s.Cfg == nil {
+		return false
+	}
+	v := strings.TrimSpace(s.Cfg.GeocodeURL)
+	return v != "" && v != "off" && v != "none"
+}
 
 func (s *Server) geoReverse(c *gin.Context) {
 	lat, lerr := strconv.ParseFloat(c.Query("lat"), 64)
@@ -280,19 +300,38 @@ func (s *Server) geoReverse(c *gin.Context) {
 		fail(c, http.StatusBadRequest, "invalid_coords", "lat/lon out of range")
 		return
 	}
-	u := "https://nominatim.openstreetmap.org/reverse?format=jsonv2&zoom=10" +
-		"&lat=" + url.QueryEscape(c.Query("lat")) + "&lon=" + url.QueryEscape(c.Query("lon"))
+	if !s.geocodeEnabled() {
+		c.JSON(http.StatusOK, gin.H{"address": gin.H{}})
+		return
+	}
+	tpl := strings.TrimSpace(s.Cfg.GeocodeURL)
+	latQ, lonQ := url.QueryEscape(c.Query("lat")), url.QueryEscape(c.Query("lon"))
+	hasLat, hasLon := strings.Contains(tpl, "{lat}"), strings.Contains(tpl, "{lon}")
+	u := strings.ReplaceAll(strings.ReplaceAll(tpl, "{lat}", latQ), "{lon}", lonQ)
+	if !hasLat || !hasLon {
+		add := ""
+		if !hasLat {
+			add += "&lat=" + latQ
+		}
+		if !hasLon {
+			add += "&lon=" + lonQ
+		}
+		if strings.Contains(u, "?") {
+			u += add
+		} else {
+			u += "?" + strings.TrimPrefix(add, "&")
+		}
+	}
 	req, err := http.NewRequestWithContext(c.Request.Context(), http.MethodGet, u, nil)
 	if err != nil {
 		s.internalError(c, err)
 		return
 	}
-	// Nominatim's usage policy requires an identifying UA.
 	req.Header.Set("User-Agent", "kern-ci/1.0")
 	req.Header.Set("Accept", "application/json")
 	resp, err := geoHTTP.Do(req)
 	if err != nil {
-		// Air-gapped or upstream down — the UI falls back to coordinates.
+		// Upstream down - the UI falls back to coordinates.
 		c.JSON(http.StatusOK, gin.H{"address": gin.H{}})
 		return
 	}

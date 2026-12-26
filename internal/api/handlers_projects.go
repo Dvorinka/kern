@@ -47,10 +47,10 @@ func (s *Server) listProjects(c *gin.Context) {
 			s.internalError(c, err)
 			return
 		}
-		c.JSON(http.StatusOK, gin.H{"projects": projects, "summaries": summaries})
+		writeCachedJSON(c, http.StatusOK, gin.H{"projects": projects, "summaries": summaries})
 		return
 	}
-	c.JSON(http.StatusOK, gin.H{"projects": projects})
+	writeCachedJSON(c, http.StatusOK, gin.H{"projects": projects})
 }
 
 type createProjectRequest struct {
