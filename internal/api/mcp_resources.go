@@ -48,7 +48,9 @@ type mcpPromptArg struct {
 // Both lists advertise only what mcpResourceRead would serve to this token.
 func (s *Server) mcpResources(c *gin.Context, req rpcRequest) *rpcResponse {
 	res := []mcpResource{}
-	if len(tokenProjects(c)) == 0 {
+	// Fleet status is an org-wide runner view: restricted grants (projects,
+	// labels, concurrency cap or PR) only get project/run resources.
+	if !grantRestricted(c) {
 		res = append(res, mcpResource{URI: "kern://fleet/status", Name: "Fleet status",
 			Description: "Runners with load, labels and active jobs.",
 			MimeType:    "application/json"})
@@ -62,7 +64,7 @@ func (s *Server) mcpResourceTemplates(c *gin.Context, req rpcRequest) *rpcRespon
 		r := rpcOK(req.ID, map[string]any{"resourceTemplates": []mcpResourceTemplate{}})
 		return &r
 	}
-	r := rpcOK(req.ID, map[string]any{"resourceTemplates": []mcpResourceTemplate{
+	templates := []mcpResourceTemplate{
 		{URITemplate: "kern://projects/{slug}/workflows", Name: "Project workflows",
 			Description: "Compiled workflow inventory for a project.",
 			MimeType:    "application/json"},
@@ -75,10 +77,13 @@ func (s *Server) mcpResourceTemplates(c *gin.Context, req rpcRequest) *rpcRespon
 		{URITemplate: "kern://artifacts/{artifact_id}/provenance", Name: "Artifact provenance",
 			Description: "SLSA-style provenance attestation for an artifact.",
 			MimeType:    "application/json"},
-		{URITemplate: "kern://audit/export", Name: "Audit export",
+	}
+	if !grantRestricted(c) {
+		templates = append(templates, mcpResourceTemplate{URITemplate: "kern://audit/export", Name: "Audit export",
 			Description: "Bounded JSONL audit trail export (admin).",
-			MimeType:    "application/x-ndjson"},
-	}})
+			MimeType:    "application/x-ndjson"})
+	}
+	r := rpcOK(req.ID, map[string]any{"resourceTemplates": templates})
 	return &r
 }
 
@@ -137,8 +142,8 @@ func (s *Server) mcpResourceRead(c *gin.Context, req rpcRequest) *rpcResponse {
 	uri := p.URI
 	switch {
 	case uri == "kern://fleet/status":
-		if len(granted) > 0 {
-			return failRes("fleet status is not available to project-scoped tokens")
+		if grantRestricted(c) {
+			return failRes("fleet status is not available to restricted tokens")
 		}
 		runners, err := s.Store.Runners(ctx, user.OrgID)
 		if err != nil {
@@ -227,6 +232,9 @@ func (s *Server) mcpResourceRead(c *gin.Context, req rpcRequest) *rpcResponse {
 		r := rpcOK(req.ID, mcpResourceContent(uri, "application/json", t))
 		return &r
 	case uri == "kern://audit/export":
+		if grantRestricted(c) {
+			return failRes("audit export is not available to restricted tokens")
+		}
 		if !scopeAllows(c, "admin") || roleRank(user.Role) < roleRank("admin") {
 			return failRes("audit export requires the admin scope and role")
 		}

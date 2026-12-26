@@ -1,7 +1,6 @@
 package api
 
 import (
-	"context"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -9,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 
 	"github.com/dvorinka/kern/internal/store"
@@ -20,7 +20,8 @@ import (
 // run is forced to trust_level = fork: read-only rootfs, dropped capabilities,
 // no docker socket, no repository secrets and egress-filtered networking.
 // Secrets are never injected into the run because fork trust is ineligible.
-func (s *Server) mcpExecRepro(ctx context.Context, user store.User, args map[string]json.RawMessage, grantLabels []string, dispatchID uuid.UUID) (map[string]any, error) {
+func (s *Server) mcpExecRepro(c *gin.Context, user store.User, args map[string]json.RawMessage, grantLabels []string, dispatchID uuid.UUID) (map[string]any, error) {
+	ctx := c.Request.Context()
 	slug := strings.TrimSpace(mcpArgStringOr(args, "project"))
 	command := strings.TrimSpace(mcpArgStringOr(args, "command"))
 	patch := mcpArgStringOr(args, "patch_diff")
@@ -73,7 +74,7 @@ func (s *Server) mcpExecRepro(ctx context.Context, user store.User, args map[str
 	if err != nil {
 		return nil, err
 	}
-	s.Store.AuditMeta(ctx, user.OrgID, &user.ID, "run.repro", run.ID.String(),
+	s.auditAsMeta(ctx, c, user, "run.repro", run.ID.String(),
 		map[string]any{"project": p.Slug, "trust_level": "fork"})
 	jobs, _ := s.Store.JobsForRun(ctx, run.ID)
 	jobIDs := make([]uuid.UUID, 0, len(jobs))

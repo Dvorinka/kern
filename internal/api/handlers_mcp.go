@@ -488,7 +488,7 @@ func (s *Server) mcpCall(c *gin.Context, req rpcRequest) *rpcResponse {
 			err = fmt.Errorf("token requires the write scope")
 			break
 		}
-		out, err = s.mcpExecRepro(ctx, user, call.Arguments, tokenLabels(c), dispatchTokenID(c))
+		out, err = s.mcpExecRepro(c, user, call.Arguments, tokenLabels(c), dispatchTokenID(c))
 	case "kern_exec_command":
 		if !scopeAllows(c, "write") {
 			err = fmt.Errorf("token requires the write scope")
@@ -1216,66 +1216,127 @@ func mcpToolError(id json.RawMessage, err error) *rpcResponse {
 	return &r
 }
 
-// mcpToolAllowed confines a project-scoped token to its projects — the same
-// boundary constrainGrant draws on the REST surface. Unscoped tokens pass.
-func (s *Server) mcpToolAllowed(c *gin.Context, canonical, action string, args map[string]json.RawMessage) error {
-	granted := tokenProjects(c)
-	if len(granted) == 0 {
-		return nil
+// mcpRestrictedToolAllowed is the tool/action surface a grant-restricted token
+// may reach over MCP: the same project/run/artifact orientation as
+// grantRouteAllowed in grant.go, without unrelated surfaces (secrets, fleet,
+// org settings, audit, webhooks, usage, live exec, cache, token sessions).
+func mcpRestrictedToolAllowed(tool, action string) bool {
+	switch tool {
+	case "whoami", "get_project", "get_run", "diagnose_run", "search_logs",
+		"get_log", "wait_run", "start_run", "offload_command", "reproduce_patch",
+		"analyze_project":
+		return true
+	case "find_projects":
+		return action == "projects" || action == "releases"
+	case "manage_project":
+		switch action {
+		case "sync", "set_workflow", "upload_source", "resolve_source":
+			return true
+		}
+		return false
+	case "manage_settings":
+		return action == "get_project" || action == "set_project"
+	case "find_runs":
+		return action == "runs" || action == "jobs" || action == "day_counts"
+	case "control_run":
+		switch action {
+		case "cancel", "clear_cancelled", "rerun", "rerun_failed", "remediate", "remediate_dismiss":
+			return true
+		}
+		return false
+	case "manage_preview":
+		return action == "list" || action == "create" || action == "revoke"
+	case "manage_artifacts":
+		return action == "list" || action == "provenance" || action == "delete"
+	case "manage_tokens":
+		return action == "list" || action == "create" || action == "delete"
+	case "manage_invites":
+		return action == "list" || action == "create" || action == "revoke"
+	case "manage_deployments":
+		switch action {
+		case "environments", "env_set", "env_delete", "promote":
+			return true
+		}
+		return false
 	}
-	ctx := c.Request.Context()
-	runProjectSlug := func(runID uuid.UUID) (string, bool) {
-		run, err := s.Store.Run(ctx, runID)
-		if err != nil {
-			return "", false
-		}
-		p, err := s.Store.ProjectByID(ctx, run.ProjectID)
-		if err != nil {
-			return "", false
-		}
-		return p.Slug, true
+	return false
+}
+
+// mcpRestrictedToolVisible reports whether a restricted token should see the
+// tool at all in tools/list (the tool has at least one allowed action).
+func mcpRestrictedToolVisible(tool string) bool {
+	switch tool {
+	case "whoami", "find_projects", "get_project", "manage_project", "manage_settings",
+		"find_runs", "get_run", "diagnose_run", "search_logs", "get_log", "wait_run",
+		"start_run", "offload_command", "reproduce_patch", "control_run",
+		"analyze_project", "manage_preview", "manage_artifacts", "manage_tokens",
+		"manage_invites", "manage_deployments":
+		return true
+	}
+	return false
+}
+
+// mcpToolAllowed confines a grant-restricted token — project, label-pool,
+// concurrency-cap, PR-limited, or a mix — to the restricted MCP surface. The
+// project/run/label/cap checks below mirror constrainGrant plus the REST grant
+// surface; an empty project list is an unrestricted project dimension, not an
+// implied grant on unrelated surfaces (secrets, fleet, org, audit, sessions).
+// Unscoped tokens pass.
+func (s *Server) mcpToolAllowed(c *gin.Context, canonical, action string, args map[string]json.RawMessage) error {
+	if !grantRestricted(c) {
+		return nil
 	}
 	pr := tokenPR(c)
 	if pr > 0 && !mcpPRAllowed(canonical, action) {
 		return fmt.Errorf("tool %q is not available to a token limited to pull request #%d", canonical, pr)
 	}
+	if !mcpRestrictedToolAllowed(canonical, action) {
+		kind := "restricted"
+		if len(tokenProjects(c)) > 0 {
+			kind = "project-scoped"
+		}
+		return fmt.Errorf("tool %q action %q is not available to %s tokens", canonical, action, kind)
+	}
+	ctx := c.Request.Context()
+	orgID := currentUserOrg(c)
+	granted := tokenProjects(c)
+	projectAllowed := func(slug string) bool {
+		return len(granted) == 0 || grantHas(granted, slug)
+	}
+	projectDenied := fmt.Errorf("project must be one of this token's projects")
+	projectOf := func() string { return mcpArgStringOr(args, "project") }
+	requireProject := func() error {
+		slug := projectOf()
+		if slug == "" || !projectAllowed(slug) {
+			return projectDenied
+		}
+		return nil
+	}
 	runInGrant := func(runID uuid.UUID) bool {
 		run, err := s.Store.Run(ctx, runID)
-		if err != nil {
+		if err != nil || run.OrgID != orgID {
 			return false
 		}
 		if pr > 0 && runPR(run) != pr {
 			return false
 		}
 		p, err := s.Store.ProjectByID(ctx, run.ProjectID)
-		return err == nil && grantHas(granted, p.Slug)
+		return err == nil && p.OrgID == orgID && projectAllowed(p.Slug)
 	}
 	runAllowed := func(key string) bool {
 		raw := mcpArgStringOr(args, key)
 		id, err := s.mcpResolveRunID(c, raw)
 		return err == nil && runInGrant(id)
 	}
-	projectDenied := fmt.Errorf("project must be one of this token's projects")
-	projectOf := func() string { return mcpArgStringOr(args, "project") }
 	jobInGrant := func(key string) error {
 		raw := mcpArgStringOr(args, key)
-		jobID, jerr := s.mcpResolveJobID(ctx, currentUserOrg(c), raw)
+		jobID, jerr := s.mcpResolveJobID(ctx, orgID, raw)
 		if jerr != nil {
-			return fmt.Errorf("job is outside this token's projects")
+			return fmt.Errorf("job is outside this token's grant")
 		}
 		job, jerr := s.Store.Job(ctx, jobID)
-		if jerr != nil {
-			return fmt.Errorf("job is outside this token's projects")
-		}
-		slug, ok := runProjectSlug(job.RunID)
-		if !ok || !grantHas(granted, slug) {
-			return fmt.Errorf("job is outside this token's projects")
-		}
-		if pr > 0 {
-			run, rerr := s.Store.Run(ctx, job.RunID)
-			if rerr != nil || runPR(run) != pr {
-				return fmt.Errorf("job is outside this pull request")
-			}
+		if jerr != nil || !runInGrant(job.RunID) {
+			return fmt.Errorf("job is outside this token's grant")
 		}
 		return nil
 	}
@@ -1284,7 +1345,7 @@ func (s *Server) mcpToolAllowed(c *gin.Context, canonical, action string, args m
 		return nil
 	case "find_projects":
 		if action == "releases" {
-			if slug := projectOf(); slug != "" && !grantHas(granted, slug) {
+			if slug := projectOf(); slug != "" && !projectAllowed(slug) {
 				return projectDenied
 			}
 			return nil
@@ -1292,108 +1353,74 @@ func (s *Server) mcpToolAllowed(c *gin.Context, canonical, action string, args m
 		// Result rows are filtered to granted slugs in the handler.
 		return nil
 	case "get_project", "manage_project", "manage_settings":
-		if action == "create" || action == "get" || action == "set" {
-			return fmt.Errorf("tool %q action %q is not available to project-scoped tokens", canonical, action)
-		}
-		if !grantHas(granted, projectOf()) {
-			return projectDenied
-		}
+		return requireProject()
 	case "find_runs":
-		if action == "runs" {
-			if !grantHas(granted, projectOf()) {
+		switch action {
+		case "runs":
+			if pr > 0 {
+				return requireProject()
+			}
+			if slug := projectOf(); slug != "" {
+				if !projectAllowed(slug) {
+					return projectDenied
+				}
+				return nil
+			}
+			if len(granted) > 0 {
 				return projectDenied
 			}
 			return nil
-		}
-		if action == "jobs" {
+		case "jobs":
 			for _, raw := range mcpArgStringSlice(args, "ids") {
 				id, err := uuid.Parse(raw)
 				if err != nil || !runInGrant(id) {
-					return fmt.Errorf("run is outside this token's projects")
+					return fmt.Errorf("run is outside this token's grant")
 				}
 			}
 			return nil
+		case "day_counts":
+			if slug := projectOf(); slug != "" {
+				if !projectAllowed(slug) {
+					return projectDenied
+				}
+				return nil
+			}
+			if len(granted) > 0 {
+				return projectDenied
+			}
+			return nil
+		default:
+			return fmt.Errorf("view %q is not available to restricted tokens", action)
 		}
-		if action == "queued" {
-			// queue listing is fleet-wide; scoped tokens use runs list instead
-			return fmt.Errorf("view %q is not available to project-scoped tokens", action)
-		}
-		if !grantHas(granted, projectOf()) {
-			return projectDenied
-		}
-	case "doctor":
-		if !grantHas(granted, projectOf()) {
-			return projectDenied
-		}
-	case "exec_job":
-		return fmt.Errorf("tool %q is not available to project-scoped tokens", canonical)
 	case "manage_artifacts":
 		switch action {
 		case "list":
 			if mcpArgStringOr(args, "run_id") != "" {
 				if !runAllowed("run_id") {
-					return fmt.Errorf("run is outside this token's projects")
+					return fmt.Errorf("run is outside this token's grant")
 				}
 				return nil
 			}
-			// A run-less list spans the org; scoped tokens must name a run.
-			return fmt.Errorf("run_id is required for a project-scoped token")
+			// A run-less list spans the org; restricted tokens must name a run.
+			return fmt.Errorf("run_id is required for restricted tokens")
 		case "provenance", "delete":
 			id, err := uuid.Parse(mcpArgStringOr(args, "artifact_id"))
 			if err != nil {
 				return fmt.Errorf("artifact_id must be a UUID")
 			}
-			a, err := s.Store.Artifact(ctx, currentUserOrg(c), id)
+			a, err := s.Store.Artifact(ctx, orgID, id)
 			if err != nil || !runInGrant(a.RunID) {
-				return fmt.Errorf("artifact is outside this token's projects")
+				return fmt.Errorf("artifact is outside this token's grant")
 			}
 		default:
-			return fmt.Errorf("tool %q action %q is not available to project-scoped tokens", canonical, action)
+			return fmt.Errorf("tool %q action %q is not available to restricted tokens", canonical, action)
 		}
-	case "manage_secrets":
-		if !grantHas(granted, projectOf()) {
-			return projectDenied
-		}
-	case "manage_invites":
-		if !grantHas(granted, projectOf()) {
-			return projectDenied
-		}
-	case "manage_deployments":
-		switch action {
-		case "list":
-			if !grantHas(granted, projectOf()) {
-				return projectDenied
-			}
-		case "environments", "env_set", "env_delete", "promote":
-			if !grantHas(granted, projectOf()) {
-				return projectDenied
-			}
-		case "approve", "reject":
-			return jobInGrant("job_id")
-		case "rollback":
-			id, err := uuid.Parse(mcpArgStringOr(args, "deployment_id"))
-			if err != nil {
-				return fmt.Errorf("deployment_id must be a UUID")
-			}
-			dep, err := s.Store.DeploymentInOrg(ctx, currentUserOrg(c), id)
-			if err != nil {
-				return fmt.Errorf("deployment not found")
-			}
-			p, err := s.Store.ProjectByID(ctx, dep.ProjectID)
-			if err != nil || !grantHas(granted, p.Slug) {
-				return fmt.Errorf("deployment is outside this token's projects")
-			}
-		default:
-			return fmt.Errorf("tool %q action %q is not available to project-scoped tokens", canonical, action)
-		}
+	case "manage_invites", "manage_deployments":
+		return requireProject()
 	case "manage_tokens":
-		// Session management is a user-surface operation, not a project-bound
-		// one; scoped tokens must not reach it through MCP.
-		if action == "list_sessions" || action == "revoke_session" || action == "revoke_others" {
-			return fmt.Errorf("tool %q action %q is not available to project-scoped tokens", canonical, action)
-		}
-		// Narrowing happens in the handler — scoped tokens may only mint
-		// tokens for their own granted projects/labels and revoke themselves.
+		// Narrowing and self-only revocation happen in the handler; session
+		// management is a browser/user surface not tied to a project grant.
+		return nil
 	case "get_log":
 		if sid := mcpArgStringOr(args, "step_id"); sid != "" {
 			id, err := uuid.Parse(sid)
@@ -1413,20 +1440,16 @@ func (s *Server) mcpToolAllowed(c *gin.Context, canonical, action string, args m
 		if err := jobInGrant("job_id"); err != nil {
 			return err
 		}
-	case "manage_runners":
-		return fmt.Errorf("tool %q is not available to project-scoped tokens", canonical)
 	case "control_run":
-		if action == "clear_cancelled" {
-			if !grantHas(granted, projectOf()) {
-				return projectDenied
-			}
-			return nil
-		}
-		if action == "remediate_dismiss" || action == "remediate" {
+		switch action {
+		case "clear_cancelled":
+			return requireProject()
+		case "remediate", "remediate_dismiss":
 			return jobInGrant("job_id")
-		}
-		if !runAllowed("run_id") {
-			return fmt.Errorf("run is outside this token's projects")
+		default: // cancel, rerun, rerun_failed
+			if !runAllowed("run_id") {
+				return fmt.Errorf("run is outside this token's grant")
+			}
 		}
 	case "manage_preview":
 		switch action {
@@ -1442,31 +1465,25 @@ func (s *Server) mcpToolAllowed(c *gin.Context, canonical, action string, args m
 			}
 			pv, verr := s.Store.Preview(ctx, previewID)
 			if verr != nil || !runInGrant(pv.RunID) {
-				return fmt.Errorf("preview is outside this token's projects")
+				return fmt.Errorf("preview is outside this token's grant")
 			}
 		}
 	case "get_run", "diagnose_run", "wait_run":
 		if !runAllowed("run_id") {
-			return fmt.Errorf("run is outside this token's projects")
+			return fmt.Errorf("run is outside this token's grant")
 		}
-	case "start_run", "offload_command", "reproduce_patch":
-		if !grantHas(granted, projectOf()) {
-			return projectDenied
-		}
-	case "analyze_project":
-		if !grantHas(granted, projectOf()) {
-			return projectDenied
-		}
+	case "start_run", "offload_command", "reproduce_patch", "analyze_project":
+		return requireProject()
 	case "search_logs":
 		if run := mcpArgStringOr(args, "run"); run != "" {
 			if !runAllowed("run") {
-				return fmt.Errorf("run is outside this token's projects")
+				return fmt.Errorf("run is outside this token's grant")
 			}
-		} else if !grantHas(granted, projectOf()) {
-			return projectDenied
+		} else if err := requireProject(); err != nil {
+			return err
 		}
 	default:
-		return fmt.Errorf("tool %q is not available to project-scoped tokens", canonical)
+		return fmt.Errorf("tool %q action %q is not available to restricted tokens", canonical, action)
 	}
 	return nil
 }
@@ -1921,8 +1938,8 @@ func (s *Server) mcpListFlakes(ctx context.Context, user store.User, project str
 }
 
 // mcpMintAgentToken issues a short-lived scoped token for an agent session.
-// The grants mirror the REST createToken rules: a scoped caller can only
-// narrow its own projects/labels, never widen.
+// Grant narrowing is shared with REST createToken: scopes, projects, labels,
+// concurrency cap and PR limits can only narrow the caller's own grant.
 func (s *Server) mcpMintAgentToken(c *gin.Context, user store.User, args map[string]json.RawMessage) (map[string]any, error) {
 	name := strings.TrimSpace(mcpArgStringOr(args, "name"))
 	if name == "" {
@@ -1932,9 +1949,12 @@ func (s *Server) mcpMintAgentToken(c *gin.Context, user store.User, args map[str
 	if ttl <= 0 || ttl > 1440 {
 		ttl = 60
 	}
-	scopes := []string{"read"}
-	if w, _ := mcpArgBool(args, "write"); w {
-		scopes = []string{"read", "write"}
+	scopes := mcpArgStringSlice(args, "scopes")
+	if len(scopes) == 0 {
+		scopes = []string{"read"}
+		if w, _ := mcpArgBool(args, "write"); w {
+			scopes = []string{"read", "write"}
+		}
 	}
 	var projects, labels []string
 	if raw, ok := mcpArgRaw(args, "projects"); ok {
@@ -1950,17 +1970,9 @@ func (s *Server) mcpMintAgentToken(c *gin.Context, user store.User, args map[str
 	if labels, err = cleanGrantList("label", labels, false); err != nil {
 		return nil, err
 	}
-	// A scoped token must not mint a wider one — same check createToken runs.
-	if c.GetString(ctxAuthKind) == "api_token" {
-		if !scopeAllows(c, maxScope(scopes)) {
-			return nil, fmt.Errorf("token cannot mint a broader scope than its own")
-		}
-		if err := narrowList("project", tokenProjects(c), projects); err != nil {
-			return nil, err
-		}
-		if err := narrowList("label", tokenLabels(c), labels); err != nil {
-			return nil, err
-		}
+	maxConcurrent := mcpArgInt(args, "max_concurrent", 0)
+	if err := narrowTokenMint(c, user, scopes, projects, labels, maxConcurrent); err != nil {
+		return nil, err
 	}
 	expires := time.Now().Add(time.Duration(ttl) * time.Minute)
 	token, hash, err := auth.NewToken(auth.APIPrefix)
@@ -1968,21 +1980,22 @@ func (s *Server) mcpMintAgentToken(c *gin.Context, user store.User, args map[str
 		return nil, err
 	}
 	rec, err := s.Store.CreateAPIToken(c.Request.Context(), user.ID, name,
-		auth.TokenPrefix(token), hash, scopes, &expires, projects, labels, 0)
+		auth.TokenPrefix(token), hash, scopes, &expires, projects, labels, maxConcurrent)
 	if err != nil {
 		return nil, err
 	}
 	s.auditAsMeta(c.Request.Context(), c, user, "token.create", name,
-		map[string]any{"scopes": scopes, "projects": projects, "labels": labels, "agent": true})
+		map[string]any{"scopes": scopes, "projects": projects, "labels": labels, "max_concurrent": maxConcurrent, "agent": true})
 	return map[string]any{
-		"token":      token,
-		"id":         rec.ID,
-		"prefix":     rec.Prefix,
-		"scopes":     scopes,
-		"projects":   projects,
-		"labels":     labels,
-		"expires_at": expires.UTC().Format(time.RFC3339),
-		"note":       "shown once — store it securely",
+		"token":          token,
+		"id":             rec.ID,
+		"prefix":         rec.Prefix,
+		"scopes":         scopes,
+		"projects":       projects,
+		"labels":         labels,
+		"max_concurrent": maxConcurrent,
+		"expires_at":     expires.UTC().Format(time.RFC3339),
+		"note":           "shown once — store it securely",
 	}, nil
 }
 
@@ -2283,16 +2296,17 @@ func mcpLabelDenial(c *gin.Context, parsed json.RawMessage) string {
 // agent does not spend turns discovering refusals one call at a time.
 func mcpVisibleTools(c *gin.Context) []mcpTool {
 	all := mcpTools()
-	if len(tokenProjects(c)) == 0 {
+	if !grantRestricted(c) {
 		return all
 	}
 	pr := tokenPR(c)
 	out := make([]mcpTool, 0, len(all))
 	for _, t := range all {
-		if t.Name == "exec_job" {
-			continue
-		}
-		if pr > 0 && !mcpPRAllowed(t.Name, "") && !mcpPRToolListed(t.Name) {
+		if pr > 0 {
+			if !mcpPRAllowed(t.Name, "") && !mcpPRToolListed(t.Name) {
+				continue
+			}
+		} else if !mcpRestrictedToolVisible(t.Name) {
 			continue
 		}
 		out = append(out, t)

@@ -138,6 +138,12 @@ func (s *Server) createInvite(c *gin.Context) {
 		fail(c, http.StatusBadRequest, "invalid_grant", "max_concurrent_jobs must be between 1 and 8")
 		return
 	}
+	// A capped token cannot mint an invite whose token would carry a higher
+	// concurrency cap than the inviter holds.
+	if own := tokenCap(c); own > 0 && maxJobs > own {
+		fail(c, http.StatusForbidden, "grant_denied", "a capped token cannot create an invite with a higher concurrency cap")
+		return
+	}
 	p, err := s.Store.Project(c.Request.Context(), user.OrgID, c.Param("project"))
 	if errors.Is(err, store.ErrNotFound) {
 		fail(c, http.StatusNotFound, "not_found", "project not found")

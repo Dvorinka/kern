@@ -399,6 +399,8 @@ func mcpPolicyFor(tool, action string) mcpPolicy {
 			p.Confirm = true
 			return p
 		}
+	case "start_run", "offload_command", "reproduce_patch":
+		return write
 	case "manage_deployments":
 		switch action {
 		case "list", "environments":

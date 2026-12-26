@@ -263,14 +263,6 @@ func (s *Server) createToken(c *gin.Context) {
 	if len(scopes) == 0 {
 		scopes = []string{"read"}
 	}
-	for _, sc := range scopes {
-		switch sc {
-		case "read", "write", "admin":
-		default:
-			fail(c, http.StatusBadRequest, "invalid_scope", "scopes must be read, write or admin")
-			return
-		}
-	}
 	projects, err := cleanGrantList("project", req.Projects, true)
 	if err != nil {
 		fail(c, http.StatusBadRequest, "invalid_grant", err.Error())
@@ -281,35 +273,14 @@ func (s *Server) createToken(c *gin.Context) {
 		fail(c, http.StatusBadRequest, "invalid_grant", err.Error())
 		return
 	}
-	if req.MaxConcurrent < 0 || req.MaxConcurrent > 128 {
-		fail(c, http.StatusBadRequest, "invalid_grant", "max_concurrent must be between 0 and 128")
+	if err := narrowTokenMint(c, user, scopes, projects, labels, req.MaxConcurrent); err != nil {
+		var denial *grantDenial
+		if errors.As(err, &denial) {
+			fail(c, denial.status, denial.code, denial.msg)
+			return
+		}
+		s.internalError(c, err)
 		return
-	}
-	// Role ceiling (#368): only org admins and owners may mint tokens that
-	// carry the admin scope, regardless of the caller's auth kind.
-	if roleRank(user.Role) < roleRank("admin") && maxScope(scopes) == "admin" {
-		fail(c, http.StatusForbidden, "role_denied", "only org admins can mint admin-scoped tokens")
-		return
-	}
-	// A scoped token must not mint a wider one. Sessions are unrestricted.
-	if c.GetString(ctxAuthKind) == "api_token" {
-		if !scopeAllows(c, maxScope(scopes)) {
-			fail(c, http.StatusForbidden, "insufficient_scope", "token cannot mint a broader scope than its own")
-			return
-		}
-		if err := narrowList("project", tokenProjects(c), projects); err != nil {
-			fail(c, http.StatusForbidden, "grant_denied", err.Error())
-			return
-		}
-		if err := narrowList("label", tokenLabels(c), labels); err != nil {
-			fail(c, http.StatusForbidden, "grant_denied", err.Error())
-			return
-		}
-		// A capped token cannot mint an uncapped or more generous one.
-		if own := tokenCap(c); own > 0 && (req.MaxConcurrent == 0 || req.MaxConcurrent > own) {
-			fail(c, http.StatusForbidden, "grant_denied", "a capped token cannot mint a higher or unlimited job cap")
-			return
-		}
 	}
 	var expires *time.Time
 	if req.Days > 0 {
