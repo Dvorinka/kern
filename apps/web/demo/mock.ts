@@ -82,6 +82,28 @@ const usageDays = Array.from({ length: 30 }, (_, i) => {
 	};
 });
 
+let settings: Record<string, unknown> = {
+	settings: {},
+	self_heal: "approve",
+	public_ci: "on",
+	auto_update: "off",
+	auto_concurrency: "on",
+	runner_autostart: "on",
+	notify_url: "",
+	notify_secret_set: false,
+	notify_events: "failure",
+	toolset: "",
+	notify_format: "kern",
+	disk_alert_pct: "10",
+	max_transient_retries: "2",
+	min_runner_version: "",
+	quarantine_dev_runners: "off",
+	agent_webhook_url: "",
+	agent_webhook_secret_set: false,
+	agent_auto_token: "off",
+	auto_connect_repos: "off",
+};
+
 function route(method: string, path: string, q: URLSearchParams, body: unknown): unknown {
 	const seg = path.split("/").filter(Boolean);
 	const project =
@@ -92,6 +114,10 @@ function route(method: string, path: string, q: URLSearchParams, body: unknown):
 		if (path === "/auth/login") session = true;
 		if (path === "/auth/logout") session = false;
 		if (path === "/auth/me/prefs") prefs = (body as { prefs: Record<string, unknown> }).prefs;
+		if (path === "/settings") {
+			settings = { ...settings, ...(body as Record<string, unknown>) };
+			return settings;
+		}
 		const run = seg[0] === "runs" && d.runs.find((r) => r.id === seg[1]);
 		if (run && seg[2] === "approve") {
 			d.restart(run, (j) => j.status === "waiting_approval");
@@ -113,6 +139,27 @@ function route(method: string, path: string, q: URLSearchParams, body: unknown):
 				only?.jobs ? only.jobs.includes(j.key) : only?.failed ? j.conclusion !== "success" : true,
 			);
 			return { run };
+		}
+		const held =
+			seg[0] === "jobs" &&
+			d.runs.find((r) => d.jobsByRun[r.id]?.some((j) => j.id === seg[1] && seg[2]));
+		if (held && seg[2] === "approve") {
+			d.restart(held, (j) => j.status === "waiting_approval");
+			return { ok: true };
+		}
+		if (held && seg[2] === "reject") {
+			const j = d.jobsByRun[held.id]!.find((x) => x.id === seg[1])!;
+			Object.assign(j, {
+				status: "completed",
+				conclusion: "failure",
+				completed_at: iso(Date.now()),
+			});
+			Object.assign(held, {
+				status: "completed",
+				conclusion: "failure",
+				completed_at: iso(Date.now()),
+			});
+			return { ok: true };
 		}
 		if (project && path.endsWith("/runs")) return { run: d.startRun(project.slug) };
 		return { ok: true };
@@ -282,11 +329,16 @@ function route(method: string, path: string, q: URLSearchParams, body: unknown):
 			];
 			return { notifications: list, count: list.length };
 		}
-		case "/usage":
+		case "/usage": {
+			const span = Number(q.get("days") ?? 30) / 30;
+			const share = (n: number, i: number) => {
+				const all = Array.from({ length: n }, (_, k) => 1 / (k + 1.6));
+				return Math.round((412000 * span * all[i]!) / all.reduce((a, b) => a + b, 0));
+			};
 			return {
 				usage: {
 					totals: {
-						runner_seconds: 412000,
+						runner_seconds: Math.round(412000 * span),
 						billable_minutes: 6866,
 						jobs: 1920,
 						runs: d.runs.length,
@@ -298,12 +350,12 @@ function route(method: string, path: string, q: URLSearchParams, body: unknown):
 					projects: d.projects.map((p, i) => ({
 						slug: p.slug,
 						name: p.name,
-						seconds: Math.round(120000 / (i + 1)),
+						seconds: share(d.projects.length, i),
 						runs: d.summaries[p.slug]!.total_runs,
 					})),
 					runners: d.runners.map((r, i) => ({
 						name: r.name,
-						seconds: Math.round(150000 / (i + 1)),
+						seconds: share(d.runners.length, i),
 						jobs: Math.round(800 / (i + 1)),
 					})),
 					failures: [
@@ -314,8 +366,9 @@ function route(method: string, path: string, q: URLSearchParams, body: unknown):
 				},
 				days: 30,
 				rate_usd_per_min: 0.008,
-				hosted_equiv_usd: 54.93,
+				hosted_equiv_usd: 54.93 * span,
 			};
+		}
 		case "/artifacts":
 			return {
 				artifacts: d.artifacts,
@@ -360,7 +413,11 @@ function route(method: string, path: string, q: URLSearchParams, body: unknown):
 				],
 			};
 		case "/deployments":
-			return { deployments: d.deployments };
+			return {
+				deployments: d
+					.deployments()
+					.filter((x) => !q.get("project") || x.project_slug === q.get("project")),
+			};
 		case "/webhooks/deliveries": {
 			const st = q.get("status");
 			const ev = q.get("event");
@@ -431,27 +488,7 @@ function route(method: string, path: string, q: URLSearchParams, body: unknown):
 				],
 			};
 		case "/settings":
-			return {
-				settings: {},
-				self_heal: "on",
-				public_ci: "on",
-				auto_update: "off",
-				auto_concurrency: "off",
-				runner_autostart: "off",
-				notify_url: "",
-				notify_secret_set: false,
-				notify_events: "failure",
-				toolset: "",
-				notify_format: "json",
-				disk_alert_pct: "10",
-				max_transient_retries: "2",
-				min_runner_version: "",
-				quarantine_dev_runners: "off",
-				agent_webhook_url: "",
-				agent_webhook_secret_set: false,
-				agent_auto_token: "off",
-				auto_connect_repos: "off",
-			};
+			return settings;
 		case "/github-app/status":
 			return { env_app: null, apps: [] };
 		case "/github-app/manifest":
@@ -467,7 +504,7 @@ function route(method: string, path: string, q: URLSearchParams, body: unknown):
 			run,
 			jobs: d.jobsByRun[run.id],
 			plan: null,
-			deployments: d.deployments.filter((x) => x.run_id === run.id),
+			deployments: d.deployments().filter((x) => x.run_id === run.id),
 			workflow: {
 				id: run.workflow_id,
 				path: run.workflow_path,

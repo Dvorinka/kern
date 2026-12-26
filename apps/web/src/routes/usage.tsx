@@ -1,31 +1,22 @@
 import { useQuery } from "@tanstack/react-query";
-import { Link, useNavigate } from "react-router-dom";
-import { useMemo, useState } from "react";
+import { useLayoutEffect, useMemo, useState } from "react";
+import { Link, useSearchParams } from "react-router-dom";
 import { client, unwrap } from "../lib/client";
+import { seconds } from "../lib/format";
 import type { UsageResponse } from "../lib/types";
-import { ActivityMap } from "../components/activitymap";
-import {
-	Card,
-	CardHeader,
-	cn,
-	EmptyState,
-	Figures,
-	PageHeader,
-	Spinner,
-	type Figure,
-} from "../components/ui";
-import { projectColor, seconds } from "../lib/format";
-import { projectStyle } from "../lib/project-color";
+import { EmptyState, Spinner } from "../components/ui";
 
 const WINDOWS = [7, 30, 90];
+/** More bands than this and the thin ones cannot be told apart. */
+const BANDS = 7;
 
-function minutes(sec: number): string {
-	if (sec < 60) return `${Math.round(sec)}s`;
+function hours(sec: number): string {
+	if (sec > 0 && sec < 1) return "<1 s";
+	if (sec < 60) return `${Math.round(sec)} s`;
 	const m = sec / 60;
-	if (m < 60) return `${m.toFixed(0)}m`;
+	if (m < 60) return `${m.toFixed(0)} min`;
 	const h = m / 60;
-	if (h < 100) return `${h.toFixed(1)}h`;
-	return `${Math.round(h)}h`;
+	return `${h < 100 ? h.toFixed(1) : Math.round(h).toLocaleString("en-US")} h`;
 }
 
 function usd(n: number): string {
@@ -33,381 +24,281 @@ function usd(n: number): string {
 }
 
 export function UsagePage() {
-	const [days, setDays] = useState(30);
-	const { data, isLoading } = useQuery({
+	const [params, setParams] = useSearchParams();
+	const asked = Number(params.get("days"));
+	const days = WINDOWS.includes(asked) ? asked : 30;
+	const { data, isLoading, error } = useQuery({
 		queryKey: ["usage", days],
 		queryFn: async () => unwrap(await client.GET("/usage", { params: { query: { days } } })),
 	});
-	const { data: dayCounts } = useQuery({
-		queryKey: ["day-counts", 98],
-		queryFn: async () =>
-			unwrap(await client.GET("/runs/day-counts", { params: { query: { days: 98 } } })),
-	});
-	const dayTotals = (dayCounts?.days ?? []).reduce((m, c) => {
-		const t = m.get(c.day) ?? { date: c.day, total: 0, failed: 0, cancelled: 0, live: 0 };
-		t.total += c.total;
-		t.failed += c.failed;
-		t.cancelled += c.cancelled;
-		t.live += c.live;
-		m.set(c.day, t);
-		return m;
-	}, new Map<string, import("../components/activitymap").DayTotals>());
-
 	const u = data?.usage;
-	const uDays = u?.days ?? [];
-	const uProjects = u?.projects ?? [];
-	const uRunners = u?.runners ?? [];
-	const uFailures = u?.failures ?? [];
 	const t = u?.totals;
-	const successRate = t && t.runs > 0 ? `${Math.round((t.runs_success / t.runs) * 100)}%` : "-";
-
-	const figures: Figure[] = t
-		? [
-				{
-					label: "Runner time",
-					value: minutes(t.runner_seconds),
-					hint: `${t.jobs} jobs in ${t.runs} runs.`,
-				},
-				{
-					label: "On GitHub's runners",
-					value: usd(data!.hosted_equiv_usd),
-					hint: `${t.billable_minutes} minutes on a 2-core Linux runner at ${usd(data!.rate_usd_per_min)} each. GitHub rounds every job up to a whole minute.`,
-				},
-				{ label: "Runs passed", value: successRate, hint: `${t.runs_success} of ${t.runs} runs.` },
-				{
-					label: "Typical job",
-					value: t.job_median_seconds > 0 ? seconds(t.job_median_seconds) : "None",
-				},
-				{
-					label: "Typical wait",
-					value: t.queue_median_seconds > 0 ? seconds(t.queue_median_seconds) : "None",
-					hint: "From queued to started.",
-				},
-			]
-		: [];
+	const failures = u?.failures ?? [];
+	const most = Math.max(1, ...failures.map((f) => f.count));
 
 	return (
-		<>
-			<PageHeader
-				title="Usage"
-				sub="What your runners did, and what the same work would cost on GitHub."
-				actions={
-					<div className="seg" role="group" aria-label="Period">
-						{WINDOWS.map((w) => (
-							<button key={w} type="button" aria-pressed={w === days} onClick={() => setDays(w)}>
-								{w} days
-							</button>
-						))}
-					</div>
-				}
-			/>
-
-			{isLoading || !u ? (
+		<div className="pg">
+			<header className="ph">
+				<div>
+					<h1>Usage</h1>
+					{t && t.jobs > 0 && (
+						<p>
+							On GitHub's runners the same work would cost{" "}
+							<b
+								title={`${t.billable_minutes} billed minutes at ${usd(data!.rate_usd_per_min)} each. GitHub rounds every job up to a whole minute.`}
+							>
+								{usd(data!.hosted_equiv_usd)}
+							</b>
+							.
+						</p>
+					)}
+				</div>
+				<div className="chips" role="group" aria-label="Period">
+					{WINDOWS.map((w) => (
+						<button
+							key={w}
+							type="button"
+							className="chip"
+							aria-pressed={w === days}
+							onClick={() => setParams({ days: String(w) }, { replace: true })}
+						>
+							{w} days
+						</button>
+					))}
+				</div>
+			</header>
+			{error && (
+				<p className="form-err" role="alert">
+					{error.message}
+				</p>
+			)}
+			{isLoading ? (
 				<Spinner />
+			) : !u || !t ? null : t.jobs === 0 ? (
+				<EmptyState
+					title={`No jobs in the last ${days} days`}
+					hint="Once jobs run, this page shows which projects use which machines, and for how long."
+				/>
 			) : (
 				<>
-					<Figures items={figures} />
-
-					<MinutesChart daysList={uDays} days={days} />
-
-					<div className="mt-4 grid grid-cols-[3fr_2fr] items-stretch gap-4 max-lg:grid-cols-1">
-						<div className="panel">
-							<div className="phead">
-								<span className="pt">Runs per day</span>
-							</div>
-							<ActivityMap counts={[...dayTotals.values()]} weeks={14} />
-						</div>
-						<ShareDonut projects={uProjects} />
-					</div>
-
-					{uFailures.length > 0 && (
-						<Card className="mt-4">
-							<CardHeader
-								title="Failure causes"
-								actions={
-									<Link to="/runs?tab=failed" className="lnk text-xs">
-										failed runs
-									</Link>
-								}
-							/>
-							<table className="tbl">
-								<thead>
-									<tr>
-										<th>Cause</th>
-										<th className="num">Steps</th>
-										<th className="num">Fixable</th>
-									</tr>
-								</thead>
-								<tbody>
-									{uFailures.map((f) => (
-										<tr key={f.kind}>
-											<td className="lead font-mono text-xs">
-												<Link
-													to={`/runs?classification=${encodeURIComponent(f.kind)}`}
-													className="lnk"
-												>
-													{f.kind}
-												</Link>
-											</td>
-											<td className="num">{f.count}</td>
-											<td className="num">{f.fixable > 0 ? f.fixable : "-"}</td>
-										</tr>
+					<Flow usage={u} />
+					<Days daysList={u.days ?? []} days={days} />
+					<div className={failures.length > 0 ? "use-end" : undefined}>
+						{failures.length > 0 && (
+							<section>
+								<h2 className="sec sec-head">Why steps failed</h2>
+								<ul className="causes">
+									{failures.map((f) => (
+										<li key={f.kind}>
+											<Link to={`/runs?classification=${encodeURIComponent(f.kind)}`}>
+												{sentence(f.kind)}
+											</Link>
+											<span className="meter" aria-hidden="true">
+												<i style={{ width: `${Math.max(4, (f.count / most) * 100)}%` }} />
+											</span>
+											<b className="num">{f.count}</b>
+											<small>{f.fixable > 0 && `${f.fixable} with a known fix`}</small>
+										</li>
 									))}
-								</tbody>
-							</table>
-						</Card>
-					)}
-
-					<div className="mt-4 grid grid-cols-2 items-start gap-4 max-lg:grid-cols-1">
-						<Card>
-							<CardHeader title="By project" />
-							{uProjects.length === 0 ? (
-								<EmptyState title="No completed jobs in this window." />
-							) : (
-								<table className="tbl">
-									<thead>
-										<tr>
-											<th>Project</th>
-											<th className="num">Runs</th>
-											<th className="num">Time</th>
-											<th className="num">Share</th>
-										</tr>
-									</thead>
-									<tbody>
-										{uProjects.map((p) => (
-											<tr key={p.slug}>
-												<td className="lead">
-													<Link to={`/projects/${p.slug}`} className="lnk">
-														{p.name || p.slug}
-													</Link>
-												</td>
-												<td className="num">{p.runs}</td>
-												<td className="num">{minutes(p.seconds)}</td>
-												<td className="num">
-													{t!.runner_seconds > 0 ? (
-														<span className="shcell">
-															<span className="meter sm" style={projectStyle(p.slug)}>
-																<i style={{ width: `${(p.seconds / t!.runner_seconds) * 100}%` }} />
-															</span>
-															{Math.round((p.seconds / t!.runner_seconds) * 100)}%
-														</span>
-													) : (
-														"-"
-													)}
-												</td>
-											</tr>
-										))}
-									</tbody>
-								</table>
-							)}
-						</Card>
-						<Card>
-							<CardHeader title="By runner" />
-							{uRunners.length === 0 ? (
-								<EmptyState title="No runner activity in this window." />
-							) : (
-								<table className="tbl">
-									<thead>
-										<tr>
-											<th>Runner</th>
-											<th className="num">Jobs</th>
-											<th className="num">Time</th>
-										</tr>
-									</thead>
-									<tbody>
-										{uRunners.map((r) => (
-											<tr key={r.name}>
-												<td className="lead">
-													<Link to="/runners" className="lnk">
-														{r.name}
-													</Link>
-												</td>
-												<td className="num">{r.jobs}</td>
-												<td className="num">{minutes(r.seconds)}</td>
-											</tr>
-										))}
-									</tbody>
-								</table>
-							)}
-						</Card>
+								</ul>
+							</section>
+						)}
+						<dl className="figures">
+							<div title={`${t.runs_success} of ${t.runs} runs`}>
+								<dt>Runs passed</dt>
+								<dd>{t.runs > 0 ? `${Math.round((t.runs_success / t.runs) * 100)}%` : "None"}</dd>
+							</div>
+							<div>
+								<dt>Typical job</dt>
+								<dd>{t.job_median_seconds > 0 ? seconds(t.job_median_seconds) : "None"}</dd>
+							</div>
+							<div title="From queued to started">
+								<dt>Typical wait</dt>
+								<dd>{t.queue_median_seconds > 0 ? seconds(t.queue_median_seconds) : "None"}</dd>
+							</div>
+						</dl>
 					</div>
 				</>
 			)}
-		</>
+		</div>
 	);
 }
 
-function MinutesChart({
-	daysList,
-	days,
-}: {
-	daysList: UsageResponse["usage"]["days"];
-	days: number;
-}) {
-	const nav = useNavigate();
-	// Backfill days the fleet was idle so the axis reads as a real calendar.
+const sentence = (kind: string) => {
+	const s = kind.replace(/_/g, " ");
+	return s.charAt(0).toUpperCase() + s.slice(1);
+};
+
+interface Band {
+	key: string;
+	name: string;
+	sec: number;
+	to?: string;
+}
+
+/** The biggest few, and everything else as one band, so the widths still add up. */
+function bands(all: Band[], noun: string): Band[] {
+	const sorted = all.filter((b) => b.sec > 0).sort((a, b) => b.sec - a.sec);
+	if (sorted.length <= BANDS) return sorted;
+	const rest = sorted.slice(BANDS - 1);
+	return [
+		...sorted.slice(0, BANDS - 1),
+		{
+			key: "rest",
+			name: `${rest.length} more ${noun}`,
+			sec: rest.reduce((n, b) => n + b.sec, 0),
+		},
+	];
+}
+
+/** Projects flow through the hub to the machines that ran them; width is time. */
+function Flow({ usage }: { usage: UsageResponse["usage"] }) {
+	const [box, setBox] = useState<HTMLElement | null>(null);
+	const [w, setW] = useState(0);
+	const [hot, setHot] = useState<string | null>(null);
+	useLayoutEffect(() => {
+		if (!box) return;
+		const measure = () => setW(box.clientWidth);
+		measure();
+		const ro = new ResizeObserver(measure);
+		ro.observe(box);
+		return () => ro.disconnect();
+	}, [box]);
+
+	const total = Math.max(1, usage.totals.runner_seconds);
+	const sides = [
+		bands(
+			(usage.projects ?? []).map((p) => ({
+				key: `p-${p.slug}`,
+				name: p.name || p.slug,
+				sec: p.seconds,
+				to: `/projects/${p.slug}`,
+			})),
+			"projects",
+		),
+		bands(
+			(usage.runners ?? []).map((r) => ({
+				key: `r-${r.name}`,
+				name: r.name,
+				sec: r.seconds,
+				to: `/runners?q=${encodeURIComponent(r.name)}`,
+			})),
+			"machines",
+		),
+	];
+	const H = 400;
+	const label = Math.min(280, w * 0.24);
+	const drawn = sides.flatMap((side, s) => {
+		const dir = s === 0 ? -1 : 1;
+		const sum = side.reduce((n, b) => n + b.sec, 0);
+		// Both sides describe the same time, so each fills the same height of the hub.
+		const k = 160 / Math.max(sum, total);
+		let at = H / 2 - (sum * k) / 2;
+		return side.map((b, i) => {
+			const thick = b.sec * k;
+			const hubY = at + thick / 2;
+			at += thick;
+			const y = side.length > 1 ? 34 + (i * (H - 68)) / (side.length - 1) : H / 2;
+			const x = s === 0 ? label : w - label;
+			const reach = Math.abs(w / 2 - x) - 70;
+			return {
+				...b,
+				y,
+				dir,
+				thick: Math.max(3, thick - 2),
+				d: `M${x} ${y}C${x - dir * reach * 0.5} ${y} ${w / 2 + dir * (70 + reach * 0.45)} ${hubY} ${w / 2 + dir * 70} ${hubY}`,
+			};
+		});
+	});
+
+	return (
+		<section
+			ref={setBox}
+			className={`usage-flow${hot ? " dim" : ""}`}
+			aria-label="Time from projects to machines"
+		>
+			<svg aria-hidden="true">
+				{w > 0 &&
+					drawn.map((b) => (
+						<path
+							key={b.key}
+							d={b.d}
+							strokeWidth={b.thick}
+							className={hot === b.key ? "hot" : undefined}
+							onMouseEnter={() => setHot(b.key)}
+							onMouseLeave={() => setHot(null)}
+						/>
+					))}
+			</svg>
+			{[-1, 1].map((dir) => (
+				<ul
+					key={dir}
+					className={dir < 0 ? "from" : "to"}
+					aria-label={dir < 0 ? "Projects" : "Machines"}
+				>
+					{drawn
+						.filter((b) => b.dir === dir)
+						.map((b) => (
+							<li
+								key={b.key}
+								style={{ top: b.y, width: label - 18 }}
+								onMouseEnter={() => setHot(b.key)}
+								onMouseLeave={() => setHot(null)}
+							>
+								{b.to ? (
+									<Link to={b.to} onFocus={() => setHot(b.key)} onBlur={() => setHot(null)}>
+										{b.name}
+									</Link>
+								) : (
+									<b>{b.name}</b>
+								)}
+								<span>{hours(b.sec)}</span>
+							</li>
+						))}
+				</ul>
+			))}
+			<div className="hub">
+				<b>{hours(total).split(" ")[0]}</b>
+				<small>{{ s: "seconds", min: "minutes", h: "hours" }[hours(total).split(" ")[1]!]}</small>
+			</div>
+		</section>
+	);
+}
+
+function Days({ daysList, days }: { daysList: UsageResponse["usage"]["days"]; days: number }) {
+	// Days without a job still take their place, so the row reads as a calendar.
 	const buckets = useMemo(() => {
 		const byDate = new Map(daysList.map((d) => [d.date.slice(0, 10), d]));
-		const out: { label: string; date: string; mins: number; failed: number; today: boolean }[] = [];
-		for (let i = days - 1; i >= 0; i--) {
+		return Array.from({ length: days }, (_, i) => {
 			const d = new Date();
-			d.setDate(d.getDate() - i);
-			const key = d.toISOString().slice(0, 10);
-			const row = byDate.get(key);
-			out.push({
-				label: d.toLocaleDateString(undefined, { month: "short", day: "numeric" }),
-				date: key,
+			d.setDate(d.getDate() - (days - 1 - i));
+			const date = d.toISOString().slice(0, 10);
+			const row = byDate.get(date);
+			return {
+				date,
+				label: d.toLocaleDateString("en-US", { month: "short", day: "numeric" }),
 				mins: row?.billable_minutes ?? 0,
 				failed: row?.failed_jobs ?? 0,
-				today: i === 0,
-			});
-		}
-		return out;
+			};
+		});
 	}, [daysList, days]);
-
-	const max = Math.max(...buckets.map((b) => b.mins), 1);
-	const yMax = Math.max(Math.ceil(max / 5) * 5, 5);
-	const any = buckets.some((b) => b.mins > 0);
-	const skip = Math.max(1, Math.floor(days / 6));
-
+	const max = Math.max(1, ...buckets.map((b) => b.mins));
+	const step = days <= 7 ? 1 : Math.ceil(days / 6);
 	return (
-		<div className="panel mt-4">
-			<div className="phead">
-				<span className="pt">Billable minutes per day</span>
-				<span className="r">up to {yMax} minutes</span>
-			</div>
-			{!any && <div className="emptynote">No completed jobs in this window.</div>}
-			{any && (
-				<div className="runschart">
-					<div className="bars" style={{ height: 96 }}>
-						{buckets.map((b, i) => (
-							<button
-								key={i}
-								type="button"
-								className={b.today ? "tdy" : ""}
-								style={{ height: `${Math.max((b.mins / yMax) * 100, b.mins > 0 ? 3 : 0)}%` }}
-								title={`${b.label} - ${b.mins} billed min${b.failed ? `, ${b.failed} failed jobs` : ""} - open runs`}
-								aria-label={`${b.label}: ${b.mins} billed minutes${b.failed ? `, ${b.failed} failed jobs` : ""}`}
-								onClick={() => nav(`/runs?day=${b.date}`)}
-							>
-								{b.failed > 0 && (
-									<em
-										style={{
-											height: `${Math.min((b.failed / Math.max(b.mins, 1)) * 100, 100)}%`,
-										}}
-									/>
-								)}
-							</button>
-						))}
-					</div>
-					<div className="bax">
-						{buckets.map((b, i) =>
-							b.today || i % skip === 0 ? <span key={i}>{b.today ? "today" : b.label}</span> : null,
-						)}
-					</div>
-				</div>
-			)}
-		</div>
-	);
-}
-
-// Runner-time share by project as a donut — each slice wears the project's
-// identity colour, same as the runs chart and the project links everywhere.
-// Hover or legend-focus isolates a slice; click opens the project.
-function ShareDonut({ projects }: { projects: UsageResponse["usage"]["projects"] }) {
-	const nav = useNavigate();
-	const [active, setActive] = useState<number | null>(null);
-	const total = Math.max(
-		projects.reduce((n, p) => n + p.seconds, 0),
-		1,
-	);
-	const R = 42;
-	const C = 2 * Math.PI * R;
-	let acc = 0;
-	const sel = active != null ? projects[active] : null;
-	return (
-		<div className="panel">
-			<div className="phead">
-				<span className="pt">Time by project</span>
-			</div>
-			<div className="donut">
-				<svg viewBox="0 0 120 120" className="dsvg">
-					<circle cx="60" cy="60" r={R} fill="none" stroke="var(--raise2)" strokeWidth="18" />
-					{projects.map((p, i) => {
-						const frac = p.seconds / total;
-						const dash = frac * C;
-						const dim = active != null && active !== i;
-						const el = (
-							<circle
-								key={p.slug}
-								cx="60"
-								cy="60"
-								r={R}
-								fill="none"
-								stroke={projectColor(p.slug)}
-								strokeWidth={active === i ? 22 : 18}
-								strokeDasharray={`${dash} ${C - dash}`}
-								strokeDashoffset={-acc * C}
-								transform="rotate(-90 60 60)"
-								opacity={dim ? 0.25 : 1}
-								style={{ cursor: "pointer", transition: "opacity .15s, stroke-width .15s" }}
-								onMouseEnter={() => setActive(i)}
-								onMouseLeave={() => setActive(null)}
-								onClick={() => nav(`/projects/${p.slug}`)}
-							>
-								<title>{`${p.name || p.slug}: ${minutes(p.seconds)}, ${Math.round(frac * 100)}%`}</title>
-							</circle>
-						);
-						acc += frac;
-						return el;
-					})}
-					{sel ? (
-						<>
-							<text x="60" y="57" textAnchor="middle" className="dv" style={{ fontSize: 13 }}>
-								{Math.round((sel.seconds / total) * 100)}%
-							</text>
-							<text x="60" y="70" textAnchor="middle" className="dk" style={{ fontSize: 8 }}>
-								{(sel.name || sel.slug).slice(0, 14)}
-							</text>
-						</>
-					) : (
-						<>
-							<text x="60" y="57" textAnchor="middle" className="dv">
-								{minutes(total)}
-							</text>
-							<text x="60" y="70" textAnchor="middle" className="dk">
-								{projects.length} project{projects.length === 1 ? "" : "s"}
-							</text>
-						</>
-					)}
-				</svg>
-				<div className="dleg">
-					{projects.slice(0, 6).map((p, i) => (
-						<Link
-							key={p.slug}
-							to={`/projects/${p.slug}`}
-							className={cn("dl", active === i && "on")}
-							onMouseEnter={() => setActive(i)}
-							onMouseLeave={() => setActive(null)}
-						>
-							<i
-								className="phm"
-								style={{
-									width: 10,
-									height: 10,
-									borderWidth: 1.5,
-									borderRadius: 3,
-									background: projectColor(p.slug),
-									borderColor: projectColor(p.slug),
-									opacity: active != null && active !== i ? 0.3 : 1,
-								}}
-							/>
-							<span className="truncate">{p.name || p.slug}</span>
-							<b>{Math.round((p.seconds / total) * 100)}%</b>
+		<section className="days" aria-label="Minutes per day">
+			<h2 className="sec sec-head">Minutes per day</h2>
+			<div className={days > 40 ? "tight" : undefined}>
+				{buckets.map((b, i) => {
+					const back = buckets.length - 1 - i;
+					const says = `${back === 0 ? "Today" : b.label}: ${b.mins} minutes${b.failed ? `, ${b.failed} failed jobs` : ""}`;
+					return (
+						<Link key={b.date} to={`/runs?day=${b.date}`} title={says} aria-label={says}>
+							<i style={{ height: `${Math.max(b.mins > 0 ? 6 : 2, (b.mins / max) * 100)}%` }} />
+							{back % step === 0 && <span>{back === 0 ? "Today" : b.label}</span>}
 						</Link>
-					))}
-				</div>
+					);
+				})}
 			</div>
-		</div>
+		</section>
 	);
 }

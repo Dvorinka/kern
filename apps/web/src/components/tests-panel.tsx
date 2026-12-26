@@ -15,8 +15,8 @@ export function TestsPanel({ runId }: { runId: string }) {
 	const tests = data?.tests ?? [];
 	const summary = data?.summary;
 	return (
-		<div className="recorder-subbox tests-panel">
-			<div className="recorder-subhead">
+		<div className="sub tests-panel">
+			<div className="sub-head">
 				<h3>Test results</h3>
 				{summary && (
 					<div className="tests-summary" data-testid="tests-summary">
@@ -28,9 +28,9 @@ export function TestsPanel({ runId }: { runId: string }) {
 				)}
 			</div>
 			{isLoading ? (
-				<p className="recorder-empty">Loading test results…</p>
+				<p className="job-none">Loading test results</p>
 			) : tests.length === 0 ? (
-				<p className="recorder-empty">
+				<p className="job-none">
 					No test results ingested for this run. JUnit XML, go test -json and Playwright JSON
 					reports in the workspace are collected automatically on job completion.
 				</p>

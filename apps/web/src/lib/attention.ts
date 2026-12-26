@@ -81,7 +81,7 @@ export function attentionItems(
 		out.push({
 			id: "off-many",
 			tone: "off",
-			title: `${offline.length} runners are offline`,
+			title: `${offline.length} machines are offline`,
 			why: offline.map((r) => r.name).join(", "),
 			to: "/runners",
 		});

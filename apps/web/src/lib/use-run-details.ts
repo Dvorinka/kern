@@ -1,6 +1,6 @@
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { useMemo } from "react";
-import { client, unwrap } from "./client";
+import { ApiError, client, unwrap } from "./client";
 import type { Run, RunDetail } from "./types";
 
 // useRunDetails resolves job state for every visible run through GET /runs/jobs,
@@ -43,6 +43,7 @@ export function useRunDetail(id: string | undefined, active = false) {
 			unwrap(await client.GET("/runs/{id}", { params: { path: { id: id ?? "" } } })),
 		enabled: Boolean(id),
 		refetchInterval: (q) => {
+			if (q.state.error instanceof ApiError && q.state.error.status === 404) return false;
 			const s = q.state.data?.run.status;
 			return !active && (s === "completed" || s === "cancelled") ? false : 2000;
 		},

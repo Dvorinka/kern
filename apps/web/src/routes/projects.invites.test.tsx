@@ -1,7 +1,7 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import { InvitesCard } from "./projects";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { InvitesCard } from "../components/projects/invites";
 
 type StoredInvite = {
 	id: string;
@@ -43,21 +43,6 @@ function invite(over: Partial<StoredInvite> = {}): StoredInvite {
 }
 
 describe("InvitesCard", () => {
-	beforeAll(() => {
-		if (typeof HTMLDialogElement !== "undefined") {
-			if (!HTMLDialogElement.prototype.showModal) {
-				HTMLDialogElement.prototype.showModal = function () {
-					this.setAttribute("open", "");
-				};
-			}
-			if (!HTMLDialogElement.prototype.close) {
-				HTMLDialogElement.prototype.close = function () {
-					this.removeAttribute("open");
-					this.dispatchEvent(new Event("close"));
-				};
-			}
-		}
-	});
 	afterEach(() => vi.unstubAllGlobals());
 
 	it("creates an invite with a one-time link, lists status, and revokes", async () => {

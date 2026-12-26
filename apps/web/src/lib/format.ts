@@ -1,9 +1,7 @@
-import { colorIndex } from "./project-color";
-
 // Display helpers: relative times, durations, byte sizes.
 
 export function relTime(iso: string | null | undefined): string {
-	if (!iso) return "—";
+	if (!iso) return "-";
 	const then = new Date(iso).getTime();
 	const diff = Date.now() - then;
 	const abs = Math.abs(diff);
@@ -16,7 +14,7 @@ export function relTime(iso: string | null | undefined): string {
 }
 
 export function duration(startIso: string | null, endIso: string | null): string {
-	if (!startIso) return "—";
+	if (!startIso) return "-";
 	const end = endIso ? new Date(endIso).getTime() : Date.now();
 	const ms = Math.max(0, end - new Date(startIso).getTime());
 	if (ms < 1000) return `${ms}ms`;
@@ -29,7 +27,7 @@ export function duration(startIso: string | null, endIso: string | null): string
 }
 
 export function seconds(n: number): string {
-	if (!n || n <= 0) return "—";
+	if (!n || n <= 0) return "-";
 	if (n < 1) return `${Math.round(n * 1000)}ms`;
 	if (n < 60) return `${n.toFixed(1)}s`;
 	const m = Math.floor(n / 60);
@@ -49,14 +47,11 @@ export function bytes(n: number | null | undefined): string {
 }
 
 export function shortSha(sha: string | null | undefined): string {
-	if (!sha) return "—";
+	if (!sha) return "-";
 	return sha.length > 8 ? sha.slice(0, 8) : sha;
 }
 
 export function refName(ref: string | null | undefined): string {
-	if (!ref) return "—";
+	if (!ref) return "-";
 	return ref.replace(/^refs\/(heads|tags)\//, "");
 }
-
-// Chart colour for a project, the same as its tile.
-export const projectColor = (slug: string): string => `var(--p${colorIndex(slug)})`;

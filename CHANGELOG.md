@@ -7,23 +7,20 @@ versions follow [SemVer](https://semver.org/) — minor bumps for features, patc
 
 ### Changed
 
-- Redesigned the web console around one idea: see what is wrong and fix it on
-  the same screen. The overview is a live 3D floor: every runner is a machine,
-  and its jobs slide away from it on a belt as blocks, as long as they took and
-  coloured by status. Failures stand tall and are flagged, and the worst one is
-  the headline, with its cause and its fix beside it.
-- The floor can be dragged back through a week, zoomed, filtered by status or
-  project, grouped by project and replayed. Picking a job flies to it, splits it
-  into its steps and opens its log. It is plain WebGL2 with no new dependency; a
-  flat timeline is one click away and is used when WebGL2 is missing.
-- Runs, Fleet and Projects are split workspaces with the list on the left and
-  the open item on the right. A runner shows its slots, its own belt, load
-  and location. A project shows its last 60 runs as a chart. Filters and the
-  open item are kept in the URL.
-- Colour now means status only: yellow running, green passed, red failed,
-  violet waiting for approval. Light and dark themes are new, and the interface
-  is set in self-hosted Archivo with JetBrains Mono for machine text. The logo,
-  routes and API are unchanged.
+- Redesigned the web console around the logo: work comes in on the left, meets
+  in one hub and fans out to your machines. The overview draws exactly that,
+  with every project on one side and every machine with its slots on the other.
+  What is broken is the headline, with its cause, its log and its fix in place.
+- Every page uses the same drawing. Runs hang off the branch they ran on, a run
+  is a graph of its jobs, environments and machines fan out from their hub,
+  secrets, artifacts, caches and settings hang off what they belong to, and
+  usage shows which project's hours went to which machine.
+- Navigation is one bar at the bottom of the screen on desktop and phone.
+- Colour means status only: turquoise running, red failed, amber waiting for a
+  person, grey passed. Light and dark themes are new, and the interface is set
+  in self-hosted SUSE with Red Hat Mono for machine text. The logo, routes and
+  API are unchanged.
+- The setting for fixing known failures is only in Settings; Fleet had a copy.
 
 ### Added
 
@@ -32,11 +29,13 @@ versions follow [SemVer](https://semver.org/) — minor bumps for features, patc
 
 ### Removed
 
-- The runner slot matrix and per-runner CPU sparkline; the runner pane shows
-  the same jobs and load.
+- The runner slot matrix and per-runner CPU sparkline; Fleet shows the same
+  slots and load on each machine.
 
 ### Fixed
 
+- Unknown addresses, missing runs and pages that crash now say so and offer a
+  way back, instead of a raw router error or endless loading.
 - Self-update rollouts can start on online claim-gate-paused runners (for
   example disk-latched runners) so they receive the runner binary that repairs
   their reclaim path; active jobs still drain before the swap.

@@ -108,13 +108,11 @@ export function LogView({
 	active,
 	header,
 	focusErrorSeq,
-	seekShare,
 }: {
 	stepId: string;
 	active: boolean;
 	header?: string;
 	focusErrorSeq?: number;
-	seekShare?: number | null;
 }) {
 	const [text, setText] = useState("");
 	const [lines, setLines] = useState<LLine[]>([]);
@@ -329,23 +327,6 @@ export function LogView({
 		});
 	}, [focusErrorSeq, parsed]);
 
-	// Seek proportionally into the loaded log when the timeline slider or click sets a share.
-	useEffect(() => {
-		if (seekShare == null || parsed.length === 0) return;
-		const clamped = Math.max(0, Math.min(1, seekShare));
-		const lineNo = Math.max(
-			1,
-			Math.min(parsed.length, Math.round(clamped * (parsed.length - 1)) + 1),
-		);
-		setSelLine(lineNo);
-		setFollow(false);
-		requestAnimationFrame(() => {
-			logRef.current?.querySelector(`#L${CSS.escape(String(lineNo))}`)?.scrollIntoView({
-				block: "center",
-			});
-		});
-	}, [seekShare, parsed]);
-
 	const copyAll = async () => {
 		try {
 			await navigator.clipboard.writeText(text.replace(ANSI, ""));
@@ -386,18 +367,11 @@ export function LogView({
 		<div className="slog">
 			<div className="lh">
 				<b>{header ?? "log"}</b>
-				{active ? (
-					<span className="ltag2">live</span>
-				) : (
-					<span style={{ color: "#777" }}>finished</span>
-				)}
-				<span style={{ color: "#555" }}>
+				{active ? <span className="ltag2">live</span> : <span>finished</span>}
+				<span>
 					{parsed.length} lines{counts.err ? `, ${counts.err} errors` : ""}
 				</span>
-				<span
-					className="r"
-					style={{ display: "flex", gap: 6, alignItems: "center", flexWrap: "wrap" }}
-				>
+				<span className="r">
 					<button
 						type="button"
 						className={cn("lchip", lvl === "" && "on")}
@@ -492,7 +466,7 @@ export function LogView({
 				</span>
 			</div>
 			{trunc && (
-				<div className="ltrunc" style={{ padding: "4px 10px", color: "#a80", fontSize: 12 }}>
+				<div className="ltrunc">
 					log truncated - showing {trunc.next.toLocaleString()} of {trunc.size.toLocaleString()}{" "}
 					bytes{" "}
 					<button
@@ -627,7 +601,7 @@ export function LogView({
 				{err && (
 					<div className="l">
 						<span className="lnum">!</span>
-						<span className="lm" style={{ color: "#ff5a47" }}>
+						<span className="lm" style={{ color: "#ff8a7b" }}>
 							{err}
 						</span>
 					</div>

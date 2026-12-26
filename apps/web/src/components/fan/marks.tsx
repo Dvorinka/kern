@@ -1,8 +1,6 @@
-import { useLayoutEffect, useRef, useState, type RefObject } from "react";
+import type { ReactNode } from "react";
 import { type FanState } from "../../lib/fan-adapter";
-import type { Job, Run } from "../../lib/types";
-import { monogram, projectStyle } from "../../lib/project-color";
-import { RunStrip } from "../runs/run-strip";
+import { monogram } from "../../lib/project-color";
 import { ProjectIcon } from "../ui";
 
 export function Mark({ size = 20 }: { size?: number }) {
@@ -32,9 +30,19 @@ export const STATE_WORD: Record<FanState, string> = {
 	cancelled: "Cancelled",
 };
 
+const GLYPH: Record<FanState, ReactNode> = {
+	live: <path d="M9 6l7 6-7 6" />,
+	queued: null,
+	approval: <path d="M9 6v12M15 6v12" />,
+	done: <path d="M5 13l4.5 4.5L19 7" />,
+	failed: <path d="M6 6l12 12M18 6L6 18" />,
+	cancelled: <path d="M6 12h12" />,
+};
+
+/** The disc that ends every wire: its colour and sign say how the work went. */
 export function StateNode({
 	state,
-	size = 18,
+	size = 36,
 	decorative = false,
 }: {
 	state: FanState;
@@ -42,22 +50,27 @@ export function StateNode({
 	decorative?: boolean;
 }) {
 	return (
-		<svg
-			width={size}
-			height={size}
-			viewBox="0 0 20 20"
-			className={`node ${state}`}
+		<span
+			className={`nd ${state}${size < 25 ? " s" : ""}`}
+			style={{ width: size, height: size }}
 			role={decorative ? undefined : "img"}
 			aria-hidden={decorative || undefined}
+			aria-label={decorative ? undefined : STATE_WORD[state]}
+			title={decorative ? undefined : STATE_WORD[state]}
 		>
-			{!decorative && <title>{STATE_WORD[state]}</title>}
-			{state === "live" && <circle className="halo" cx="10" cy="10" r="9" />}
-			<circle className="disc" cx="10" cy="10" r={state === "live" ? 6 : 8} />
-			{state === "done" && <path d="M6.4 10.3l2.5 2.6 4.8-5.6" />}
-			{state === "failed" && <path d="M7 7l6 6M13 7l-6 6" />}
-			{state === "approval" && <path d="M8 6.6v6.8M12 6.6v6.8" />}
-			{state === "cancelled" && <path d="M6.5 10h7" />}
-		</svg>
+			<svg viewBox="0 0 24 24" aria-hidden="true">
+				{GLYPH[state]}
+			</svg>
+		</span>
+	);
+}
+
+/** A disc with any icon in it, for groups that have no state. */
+export function IconNode({ children, size = 40 }: { children: ReactNode; size?: number }) {
+	return (
+		<span className="nd ink" style={{ width: size, height: size }} aria-hidden="true">
+			{children}
+		</span>
 	);
 }
 
@@ -87,10 +100,7 @@ export function ProjectTile({
 		});
 		if (img) {
 			return (
-				<span
-					className="tile tile-wrap"
-					style={{ width: size, height: size, borderRadius: Math.round(size * 0.2) }}
-				>
+				<span className="tile tile-wrap" style={{ width: size, height: size }}>
 					{img}
 				</span>
 			);
@@ -99,12 +109,10 @@ export function ProjectTile({
 	const letters = monogram(slug);
 	return (
 		<span
-			className="tile ptile"
+			className="tile"
 			style={{
-				...projectStyle(slug),
 				width: size,
 				height: size,
-				borderRadius: Math.round(size * 0.2),
 				fontSize: Math.round(size * (size < 22 ? 0.6 : 0.4)),
 			}}
 			aria-hidden="true"
@@ -112,37 +120,4 @@ export function ProjectTile({
 			{size < 22 ? letters[0] : letters}
 		</span>
 	);
-}
-
-/** A run at row height. */
-export function RunGlyph({
-	run,
-	jobs,
-	height = 16,
-	width = 180,
-}: {
-	run: Run;
-	jobs?: Job[];
-	height?: number;
-	width?: number;
-}) {
-	return (
-		<span className="ribbon" style={{ height, width }}>
-			<RunStrip run={run} jobs={jobs} />
-		</span>
-	);
-}
-
-export function useWidth<T extends HTMLElement>(): [RefObject<T | null>, number] {
-	const ref = useRef<T>(null);
-	const [w, setW] = useState(0);
-	useLayoutEffect(() => {
-		const el = ref.current;
-		if (!el) return;
-		setW(el.clientWidth);
-		const ro = new ResizeObserver(() => setW(el.clientWidth));
-		ro.observe(el);
-		return () => ro.disconnect();
-	}, []);
-	return [ref, w];
 }

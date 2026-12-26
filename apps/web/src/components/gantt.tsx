@@ -169,7 +169,7 @@ export function RunGantt({
 		if (cancelled) return "cancelled";
 		if (j.status === "waiting_approval") return "needs an approval";
 		if (waiting) return j.needs.length ? `waiting for ${j.needs.join(", ")}` : "queued";
-		return j.runner_id ? (runners.get(j.runner_id) ?? "runner") : "unassigned";
+		return j.runner_id ? (runners.get(j.runner_id) ?? "a removed machine") : "no machine yet";
 	};
 
 	const laneDur = ({ j, st, running, failed, skipped, waiting, cancelled }: Lane) => {

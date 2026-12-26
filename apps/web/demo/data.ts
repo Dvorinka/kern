@@ -921,32 +921,48 @@ export const environments = [
 	environment(web, "production", true),
 	environment(web, "staging", false),
 ];
-export const deployments: Deployment[] = runs
-	.filter((r) => r.project_id === web.id && r.workflow_name === "Release")
-	.map((r) => {
+const releases = runs.filter((r) => r.project_id === web.id && r.workflow_name === "Release");
+const deployIds = new Map(releases.map((r) => [r.id, [uid(), uid()]]));
+/** Read from the jobs each time, so an approval in the demo moves the deployment on. */
+export const deployments = (): Deployment[] =>
+	releases.flatMap((r) => {
 		const j = jobsByRun[r.id]!.find((x) => x.key === "deploy")!;
-		return {
-			id: uid(),
-			project_id: web.id,
-			environment_id: environments[0]!.id,
-			environment_name: "production",
-			run_id: r.id,
-			job_id: j.id,
-			ref: r.ref,
-			sha: r.sha,
-			status: j.status === "waiting_approval" ? "waiting" : j.conclusion || j.status,
-			url: "https://console.example.dev",
-			approvals: [],
-			required_approvals: 1,
-			reviewer_emails: ["maya@example.dev"],
-			wait_until: null,
-			run_number: r.run_number,
-			project_slug: r.project_slug,
-			job_name: j.name,
-			created_at: r.created_at,
-			completed_at: j.completed_at,
-			health_status: j.conclusion === "success" ? ("healthy" as const) : ("" as const),
+		const row = (staging: boolean): Deployment => {
+			const env = environments[staging ? 1 : 0]!;
+			const status = staging
+				? "success"
+				: j.status === "completed"
+					? j.conclusion === "success"
+						? "success"
+						: "failure"
+					: j.status === "in_progress"
+						? "in_progress"
+						: "queued";
+			return {
+				id: deployIds.get(r.id)![staging ? 1 : 0]!,
+				project_id: web.id,
+				environment_id: env.id,
+				environment_name: env.name,
+				run_id: r.id,
+				job_id: j.id,
+				ref: r.ref,
+				sha: r.sha,
+				status,
+				url: "https://console.example.dev",
+				approvals: [],
+				required_approvals: j.status === "waiting_approval" ? env.required_approvals : 0,
+				reviewer_emails: env.reviewer_emails,
+				wait_until: null,
+				run_number: r.run_number,
+				project_slug: r.project_slug,
+				job_name: j.name,
+				created_at: r.created_at,
+				completed_at: staging ? r.created_at : j.completed_at,
+				promoted_from_env: staging ? "" : "staging",
+				health_status: status === "success" ? "healthy" : "",
+			};
 		};
+		return [row(false), row(true)];
 	});
 export const artifacts: Artifact[] = runs
 	.filter((r) => r.conclusion === "success")

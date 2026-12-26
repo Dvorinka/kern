@@ -2,12 +2,10 @@ import { describe, expect, it } from "vitest";
 import type { Job, Run } from "./types";
 import {
 	fmtSecs,
-	groupRunsByPush,
 	inferJobKind,
 	isFanActive,
 	jobElapsedSeconds,
 	jobFanState,
-	pushFanState,
 	runElapsedSeconds,
 	runFanState,
 	runnerMatchesLabels,
@@ -72,46 +70,14 @@ describe("fan-adapter", () => {
 		expect(runFanState(run())).toBe("done");
 	});
 
-	it("tracks active states and push priority", () => {
+	it("tracks active states", () => {
 		expect(isFanActive("live")).toBe(true);
 		expect(isFanActive("queued")).toBe(true);
 		expect(isFanActive("done")).toBe(false);
 		expect(isFanActive("failed")).toBe(false);
-		const push = groupRunsByPush([
-			run({ id: "r1", status: "in_progress", conclusion: "" }),
-			run({ id: "r2", status: "completed", conclusion: "failure" }),
-		])[0]!;
-		expect(push.runs).toHaveLength(2);
-		expect(pushFanState(push)).toBe("failed");
-	});
-
-	it("groups runs by project and sha", () => {
-		const jobsByRun = new Map<string, Job[]>([["run-1", [job()]]]);
-		const groups = groupRunsByPush(
-			[
-				run({ id: "run-1", sha: "same" }),
-				run({ id: "run-2", sha: "same", workflow_name: "Deploy" }),
-				run({ id: "run-3", sha: "other", project_slug: "other", project_name: "" }),
-			],
-			jobsByRun,
-		);
-		expect(groups).toHaveLength(2);
-		expect(groups[0]!.id).toBe("proj:same");
-		expect(groups[0]!.title).toBe("Fix build");
-		expect(groups[0]!.runs).toHaveLength(2);
-		expect(groups[0]!.jobsByRun.get("run-1")).toHaveLength(1);
-		expect(groups[1]!.projectName).toBe("other");
 	});
 
 	it("handles empty and null-ish inputs", () => {
-		expect(groupRunsByPush([])).toEqual([]);
-		const fallback = groupRunsByPush([
-			run({ id: "only-id", sha: "", commit_message: "", workflow_name: "CI", run_number: 7 }),
-		]);
-		expect(fallback).toHaveLength(1);
-		expect(fallback[0]!.id).toBe("proj:only-id");
-		expect(fallback[0]!.title).toBe("CI #7");
-		expect(fallback[0]!.jobsByRun.size).toBe(0);
 		expect(runElapsedSeconds(run({ completed_at: null }), Date.parse("2026-01-01T12:00:10Z"))).toBe(
 			10,
 		);
@@ -142,6 +108,6 @@ describe("fan-adapter", () => {
 				>[0],
 				[runner],
 			),
-		).toBe("build is ready for a matching slot on r1.");
+		).toBe("build is about to start on r1.");
 	});
 });

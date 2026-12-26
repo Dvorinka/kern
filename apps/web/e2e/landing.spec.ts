@@ -39,7 +39,7 @@ test.afterEach(() => {
 	unauthorizedProbes = 0;
 });
 
-test("login page renders the form, artwork, source link and live version", async ({
+test("login page renders the form, logo, source link and live version", async ({
 	page,
 	request,
 }) => {
@@ -52,7 +52,11 @@ test("login page renders the form, artwork, source link and live version", async
 	await page.goto("/login");
 	await expect(page.getByRole("heading", { name: "Sign in" })).toBeVisible();
 
-	await expect(page.locator(".fan-signin-stage svg")).toBeVisible();
+	// The logo is the shipped file, whole and unedited.
+	const logo = page.locator(".fan-signin-stage img");
+	await expect(logo).toBeVisible();
+	await expect(logo).toHaveAttribute("src", "/logo.svg");
+	expect(await logo.evaluate((img: HTMLImageElement) => img.naturalWidth)).toBeGreaterThan(0);
 
 	// The footer carries the live version and the way to the source.
 	const foot = page.locator(".fan-signin-foot");
@@ -142,8 +146,7 @@ test("responsive layout has zero horizontal overflow at four viewports in both t
 			await page.goto("/login");
 			await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
 			await expect(page.getByRole("heading", { name: "Sign in" })).toBeVisible();
-			// Let hero entrance animations settle before measuring.
-			await page.waitForTimeout(2000);
+			await page.evaluate(() => document.fonts.ready);
 
 			const overflow = await page.evaluate(() => ({
 				scrollWidth: document.documentElement.scrollWidth,

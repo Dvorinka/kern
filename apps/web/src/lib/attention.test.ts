@@ -56,7 +56,7 @@ describe("attentionItems", () => {
 	it("folds several offline runners into one item", () => {
 		const off = ["a", "b", "c"].map((name) => ({ id: name, name, status: "offline" }) as Runner);
 		expect(attentionItems([], none, off, [])).toMatchObject([
-			{ title: "3 runners are offline", why: "a, b, c", to: "/runners" },
+			{ title: "3 machines are offline", why: "a, b, c", to: "/runners" },
 		]);
 		expect(attentionItems([], none, off.slice(1), [])).toHaveLength(2);
 	});

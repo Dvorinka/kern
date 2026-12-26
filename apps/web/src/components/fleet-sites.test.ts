@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { LON, LAT, fleetSites, siteCode } from "./fleet-sites";
+import { LON, LAT, fleetSites } from "./fleet-sites";
 import type { FleetMapPin } from "../lib/types";
 
 function makePin(over: Partial<FleetMapPin> = {}): FleetMapPin {
@@ -26,19 +26,6 @@ describe("fleet-sites", () => {
 		it("maps latitude 83 to y=0 and -58 to y=470", () => {
 			expect(LAT(83)).toBe(0);
 			expect(LAT(-58)).toBe(470);
-		});
-	});
-
-	describe("siteCode", () => {
-		it("takes first three chars of first word, lowercased", () => {
-			expect(siteCode("Berlin", "hub")).toBe("ber");
-			expect(siteCode("New York", "hub")).toBe("new");
-			expect(siteCode("  Helsinki  ", "hub")).toBe("hel");
-		});
-
-		it("falls back when city is empty", () => {
-			expect(siteCode("", "hub")).toBe("hub");
-			expect(siteCode("   ", "fallback")).toBe("fal");
 		});
 	});
 
@@ -93,10 +80,9 @@ describe("fleet-sites", () => {
 			expect(sites[0]!.st).toBe("off");
 		});
 
-		it("computes site code from city name", () => {
+		it("names a site after its city", () => {
 			const pins = [makePin({ city: "Berlin" })];
 			const sites = fleetSites(pins);
-			expect(sites[0]!.code).toBe("ber");
 			expect(sites[0]!.city).toBe("Berlin");
 		});
 
@@ -104,7 +90,6 @@ describe("fleet-sites", () => {
 			const pins = [makePin({ city: "", name: "alpha-runner" })];
 			const sites = fleetSites(pins);
 			expect(sites[0]!.city).toBe("alpha-runner");
-			expect(sites[0]!.code).toBe("alp");
 		});
 	});
 });

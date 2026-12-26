@@ -71,23 +71,22 @@ test("login, logout, and second-session revocation work through the live API", a
 	await expect(page).toHaveURL(/\/$/);
 
 	const second = await loginSecond(browser);
-	await page.goto("/settings");
-	const signOutOthers = page.getByRole("button", { name: "Sign out others" });
-	await expect(signOutOthers).toBeVisible();
-	page.once("dialog", (dialog) => dialog.accept());
+	await page.goto("/settings#s-sessions");
+	const signOutOthers = page.getByRole("button", { name: "Sign out everywhere else" });
+	await signOutOthers.click();
 	const revoked = page.waitForResponse(
 		(r) =>
 			new URL(r.url()).pathname === "/api/v1/auth/sessions/revoke-others" &&
 			r.request().method() === "POST",
 	);
-	await signOutOthers.click();
+	await page.getByRole("dialog").getByRole("button", { name: "Sign out everywhere else" }).click();
 	expect((await revoked).ok()).toBeTruthy();
 	await second.page.goto("/runs");
 	await expect(second.page).toHaveURL(/\/login/);
 	await second.context.close();
 
 	await page.getByLabel("Account", { exact: true }).click();
-	await page.getByRole("button", { name: "Sign out", exact: true }).click();
+	await page.locator(".account-menu").getByRole("button", { name: "Sign out" }).click();
 	await expect(page).toHaveURL(/\/login/);
 	await page.goto("/");
 	await expect(page).toHaveURL(/\/login/);
@@ -117,28 +116,28 @@ test("overview and runs filters preserve project and day query parameters", asyn
 	expect(params.get("tab")).toBe("running");
 });
 
-test("an overview issue opens the failing log and picks the job on the floor and in the flat view", async ({
-	page,
-}) => {
+test("an overview issue opens the failing log in place and can be linked", async ({ page }) => {
 	await login(page);
-	await expect(page.locator(".floor canvas")).toBeVisible();
-	const headline = page.getByRole("heading", { level: 1 });
-	await expect(headline).toBeVisible();
-	if (!(await headline.innerText()).includes(seeded.slug)) {
-		const more = page.getByRole("button", { name: /^Show \d+ more$/ });
-		if (await more.isVisible()) await more.click();
-		await page.locator(".lead-rest").getByRole("button", { name: seeded.slug }).first().click();
-	}
-	await expect(headline).toContainText(seeded.slug);
-	await page.getByRole("button", { name: "Show the log" }).click();
+	const projects = page.getByRole("region", { name: "Projects" });
+	const name = seeded.slug.replace("e2e-run-", "E2E ");
+	const row = projects.locator(".s").filter({ hasText: name });
+	await expect(row).toBeVisible();
+	const closed = row.locator("button[aria-expanded=false]");
+	if (await closed.count()) await closed.click();
+	await expect(row.getByRole("heading", { level: 1 })).toBeVisible();
+	await expect(row.getByRole("button", { name: "Re-run failed jobs" })).toBeEnabled();
+
+	await row.getByRole("button", { name: "Show the log" }).click();
 	await expect(page).toHaveURL(/[?&]job=/);
-	await expect(page.locator(".con-log")).toContainText("boom e2e failure");
-	await page.getByRole("button", { name: "Flat", exact: true }).click();
-	await expect(page.locator('.clip[aria-pressed="true"]')).toBeVisible();
-	await page.getByRole("button", { name: "Floor", exact: true }).click();
-	await expect(page.locator(".floor canvas")).toBeVisible();
-	await page.getByRole("button", { name: "Projects", exact: true }).click();
-	await expect(page).toHaveURL(/[?&]by=project/);
+	const sheet = page.getByRole("dialog", { name: /^Job / });
+	await expect(sheet.locator(".slog")).toContainText("boom e2e failure");
+
+	// The address carries the open log, and closing it clears the address.
+	await page.reload();
+	await expect(sheet.locator(".slog")).toContainText("boom e2e failure");
+	await page.keyboard.press("Escape");
+	await expect(sheet).toHaveCount(0);
+	await expect(page).not.toHaveURL(/[?&]job=/);
 });
 
 test("run detail selects jobs and steps, searches and copies logs, and reruns failed", async ({
@@ -146,16 +145,16 @@ test("run detail selects jobs and steps, searches and copies logs, and reruns fa
 }) => {
 	await login(page);
 	await page.goto(`/runs/${seeded.runId}`);
-	await expect(page.getByRole("heading", { level: 1, name: /build failed/i })).toBeVisible();
+	await expect(page.getByRole("heading", { level: 1, name: "e2e smoke commit" })).toBeVisible();
 	await expect(page.getByLabel("Why it failed")).toBeVisible();
 
-	await page.locator(".recorder-trace button.lane").filter({ hasText: "lint" }).click();
+	await page.locator(".graph button.pill").filter({ hasText: "lint" }).click();
 	await expect(page).toHaveURL(/[?&]job=lint\b/);
 	await expect(page.locator(".slog")).toContainText("Lint output");
 
-	await page.locator(".recorder-trace button.lane").filter({ hasText: "build" }).click();
+	await page.locator(".graph button.pill").filter({ hasText: "build" }).click();
 	await expect(page).toHaveURL(/[?&]job=build\b/);
-	await page.locator(".recorder-steps button").filter({ hasText: "Test" }).click();
+	await page.locator(".steps button").filter({ hasText: "Test" }).click();
 	await expect(page).toHaveURL(/[?&]step=2\b/);
 	await expect(page.locator(".slog")).toContainText("boom e2e failure");
 
@@ -183,8 +182,8 @@ test("projects list, detail, settings, and invites card work against the live AP
 }) => {
 	await login(page);
 	await page.goto("/projects");
-	await page.getByPlaceholder("Search projects, repos, branches...").fill(seeded.slug);
-	await page.locator(`.desk-row[href="/projects/${seeded.slug}"]`).click();
+	await page.getByPlaceholder("Name, repository or branch").fill(seeded.slug);
+	await page.locator(`.pj-name a[href="/projects/${seeded.slug}"]`).click();
 	await expect(page).toHaveURL(new RegExp(`/projects/${seeded.slug}$`));
 	await expect(page.getByRole("heading", { level: 1, name: /E2E/ })).toBeVisible();
 
@@ -228,7 +227,7 @@ test("projects list, detail, settings, and invites card work against the live AP
 	);
 });
 
-test("fleet filters, drain toggles, and env editor validation work for a registered runner", async ({
+test("fleet filters, pausing a machine, and variable validation work for a registered runner", async ({
 	page,
 }) => {
 	await login(page);
@@ -236,18 +235,17 @@ test("fleet filters, drain toggles, and env editor validation work for a registe
 	const runner = await registerRunner(page.request, runnerName);
 	try {
 		await page.goto("/runners");
-		const byName = () => page.locator(".rack-row").filter({ hasText: runnerName });
 		const machine = page.getByRole("article", { name: runnerName });
-		await expect(byName()).toBeVisible();
+		await expect(machine).toBeVisible();
 
 		await page.getByRole("button", { name: /^Online/ }).click();
-		await expect(byName()).toBeVisible();
-		const search = page.getByPlaceholder("Filter name, label, host...");
+		await expect(machine).toBeVisible();
+		const search = page.getByPlaceholder("Name, label or host");
 		await search.fill(runnerName);
-		await expect(byName()).toBeVisible();
+		await expect(machine).toBeVisible();
 		await search.fill("");
 		await page.getByRole("button", { name: /^All/ }).click();
-		await byName().click();
+		await machine.locator(".mc-head").click();
 		await expect(page).toHaveURL(new RegExp(`runner=${runner.id}`));
 
 		const drain = page.waitForResponse(
@@ -255,26 +253,26 @@ test("fleet filters, drain toggles, and env editor validation work for a registe
 				new URL(r.url()).pathname === `/api/v1/runners/${runner.id}/drain` &&
 				r.request().method() === "POST",
 		);
-		await machine.getByRole("button", { name: "Drain", exact: true }).click();
+		await machine.getByRole("button", { name: "Stop taking jobs" }).click();
 		expect((await drain).ok()).toBeTruthy();
-		await expect(machine).toContainText("draining");
-		await expect(byName()).toContainText("draining");
+		await expect(machine).toContainText("Takes no jobs");
 
 		const undrain = page.waitForResponse(
 			(r) =>
 				new URL(r.url()).pathname === `/api/v1/runners/${runner.id}/drain` &&
 				r.request().method() === "POST",
 		);
-		await machine.getByRole("button", { name: "Undrain", exact: true }).click();
+		await machine.getByRole("button", { name: "Take jobs again" }).click();
 		expect((await undrain).ok()).toBeTruthy();
-		await expect(byName()).not.toContainText("draining");
+		await expect(machine).not.toContainText("Takes no jobs");
 
-		await machine.getByRole("button", { name: `More actions for ${runnerName}` }).click();
-		await page.getByRole("menuitem", { name: /Env overrides/ }).click();
-		const textarea = machine.locator("textarea");
+		await machine.getByRole("button", { name: `Edit ${runnerName}` }).click();
+		const dialog = page.getByRole("dialog", { name: `Edit ${runnerName}` });
+		await dialog.getByRole("tab", { name: "Variables" }).click();
+		const textarea = dialog.locator("textarea");
 		await textarea.fill("NOTVALID");
-		await machine.getByRole("button", { name: "Save env" }).click();
-		await expect(machine).toContainText("line 1: expected KEY=value");
+		await dialog.getByRole("button", { name: "Save variables" }).click();
+		await expect(dialog).toContainText("Line 1: expected KEY=value");
 
 		await textarea.fill("NODE_ENV=e2e");
 		const saved = page.waitForResponse(
@@ -282,9 +280,10 @@ test("fleet filters, drain toggles, and env editor validation work for a registe
 				new URL(r.url()).pathname === `/api/v1/runners/${runner.id}` &&
 				r.request().method() === "PATCH",
 		);
-		await machine.getByRole("button", { name: "Save env" }).click();
+		await dialog.getByRole("button", { name: "Save variables" }).click();
 		expect((await saved).ok()).toBeTruthy();
-		await expect(machine).toContainText("1 env override");
+		await expect(dialog).toHaveCount(0);
+		await expect(machine.locator(".facts")).toContainText("NODE_ENV");
 	} finally {
 		await page.request.delete(`/api/v1/runners/${runner.id}`).catch(() => {});
 	}
@@ -333,6 +332,20 @@ test("settings appearance controls persist across reloads", async ({ page }) => 
 	await expect(page.getByLabel(/Reduce interface motion/)).toBeChecked();
 });
 
+test("an address with nothing behind it says so and leads back", async ({ page }) => {
+	await login(page);
+	await page.goto("/nope");
+	await expect(page.getByRole("heading", { name: "There is no page here" })).toBeVisible();
+	await page.goto("/runs/00000000-0000-4000-8000-000000000000");
+	await expect(page.getByText("Run not found")).toBeVisible();
+	// The browser reports the 404 this asks for; it must be the only complaint.
+	expect(browserErrors.splice(0)).toEqual([
+		"console: Failed to load resource: the server responded with a status of 404 (Not Found)",
+	]);
+	await page.getByRole("link", { name: "All runs" }).click();
+	await expect(page).toHaveURL(/\/runs$/);
+});
+
 test("responsive layout has zero horizontal overflow at desktop and mobile in both themes", async ({
 	page,
 }) => {
@@ -349,6 +362,10 @@ test("responsive layout has zero horizontal overflow at desktop and mobile in bo
 		"/environments",
 		"/deliveries",
 		"/usage",
+		"/artifacts",
+		"/cache",
+		`/projects/${seeded.slug}`,
+		`/runs/${seeded.runId}`,
 	];
 	for (const viewport of [
 		{ width: 1440, height: 900 },

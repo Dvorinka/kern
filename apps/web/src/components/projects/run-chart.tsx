@@ -1,12 +1,20 @@
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { Link } from "react-router-dom";
 import { fmtSecs, runElapsedSeconds, runFanState } from "../../lib/fan-adapter";
 import { refName, relTime } from "../../lib/format";
 import type { Run } from "../../lib/types";
-import { StateNode, STATE_WORD } from "../fan/marks";
+import { STATE_WORD } from "../fan/marks";
 
 /** Recent runs as bars: height is how long, colour is how it went. Oldest first. */
-export function RunChart({ runs, median }: { runs: Run[]; median: number | null }) {
+export function RunChart({
+	runs,
+	median,
+	children,
+}: {
+	runs: Run[];
+	median: number | null;
+	children?: ReactNode;
+}) {
 	const bars = [...runs].reverse();
 	const [at, setAt] = useState<string | null>(null);
 	const secs = bars.map((r) => runElapsedSeconds(r));
@@ -16,20 +24,18 @@ export function RunChart({ runs, median }: { runs: Run[]; median: number | null 
 	const state = runFanState(shown);
 	return (
 		<section className="runchart" aria-label="Recent runs" onPointerLeave={() => setAt(null)}>
-			<p className="runchart-now">
-				<StateNode state={state} size={18} decorative />
-				<b>{shown.commit_message?.split("\n")[0] || shown.workflow_name}</b>
-				<span>
-					{shown.workflow_name} #{shown.run_number}
-				</span>
-				<span>{refName(shown.ref)}</span>
-				<span>
-					{STATE_WORD[state]}
-					{state === "done" || state === "failed" ? " in " : ", "}
-					{fmtSecs(runElapsedSeconds(shown))}
-				</span>
-				<time>{relTime(shown.created_at)}</time>
-			</p>
+			<header>
+				{children}
+				<p className="runchart-now">
+					<b>{shown.commit_message?.split("\n")[0] || shown.workflow_name}</b>
+					<span>
+						{shown.workflow_name} #{shown.run_number} on {refName(shown.ref)}{" "}
+						{STATE_WORD[state].toLowerCase()}
+						{state === "done" || state === "failed" ? " in " : ", "}
+						{fmtSecs(runElapsedSeconds(shown))}, {relTime(shown.created_at)}
+					</span>
+				</p>
+			</header>
 			<div className="runchart-bars">
 				{median != null && median > 0 && (
 					<div className="runchart-median" style={{ bottom: `${(median / top) * 100}%` }}>

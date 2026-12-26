@@ -1,0 +1,405 @@
+/* ---- the fleet: one hub, a wire to every machine ---- */
+.fl {
+	--stroke: 16px;
+	position: relative;
+	display: grid;
+	grid-template-columns: minmax(230px, 340px) minmax(0, 1fr);
+	align-items: center;
+}
+.fl > .hub {
+	justify-self: start;
+	width: 168px;
+	height: 168px;
+	margin-left: 6px;
+}
+.fl > .hub b {
+	font-size: 50px;
+}
+.fl > .hub b span {
+	opacity: 0.55;
+}
+.fl > .hub small {
+	font-size: 15px;
+}
+.mc-list {
+	display: grid;
+	gap: 6px;
+	min-width: 0;
+}
+.mc {
+	position: relative;
+	min-width: 0;
+	border-radius: 34px;
+}
+.mc:not(.open):hover {
+	background: color-mix(in srgb, var(--panel) 55%, transparent);
+}
+.mc.open {
+	background: var(--panel);
+}
+.mc-node {
+	position: absolute;
+	z-index: 2;
+	top: 17px;
+	left: 16px;
+	display: grid;
+	place-items: center;
+	width: 36px;
+	height: 36px;
+	border-radius: 50%;
+	pointer-events: none;
+}
+.mc-node:has(input) {
+	background: var(--panel);
+	pointer-events: auto;
+}
+.mc-node .nd.queued {
+	background: var(--ground);
+}
+.mc.open .mc-node .nd.queued {
+	background: var(--panel);
+}
+.mc-head {
+	display: grid;
+	grid-template-columns: minmax(150px, 1fr) 140px 140px 118px;
+	align-items: center;
+	gap: 26px;
+	width: 100%;
+	min-height: 70px;
+	padding: 10px 26px 10px 70px;
+	border: 0;
+	border-radius: 34px;
+	background: none;
+	color: inherit;
+}
+.mc-head > span {
+	min-width: 0;
+}
+.mc-head b {
+	display: flex;
+	align-items: center;
+	gap: 10px;
+	font-size: 19px;
+	font-weight: 650;
+	letter-spacing: -0.01em;
+}
+.mc small {
+	display: block;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	color: var(--mute);
+	font-size: 14.5px;
+}
+.mc small.bad {
+	color: var(--fail-text);
+	font-weight: 600;
+}
+.mc small.warn {
+	color: var(--hold-text);
+	font-weight: 600;
+}
+.rricon {
+	padding: 1px 10px;
+	border-radius: 11px;
+	background: var(--wire);
+	font-size: 13px;
+	font-weight: 600;
+	letter-spacing: 0;
+}
+img.rricon {
+	width: 24px;
+	height: 24px;
+	padding: 0;
+	border-radius: 50%;
+	object-fit: cover;
+}
+.mt {
+	display: grid;
+	gap: 6px;
+	color: var(--mute);
+	font-size: 14.5px;
+}
+.mt > span:first-child {
+	display: flex;
+	justify-content: space-between;
+}
+.mt em {
+	font-style: normal;
+	font-variant-numeric: tabular-nums;
+}
+.rings {
+	display: flex;
+	flex-wrap: wrap;
+	justify-content: flex-end;
+	gap: 6px;
+}
+.rings i {
+	width: 22px;
+	height: 22px;
+	border-radius: 50%;
+	box-shadow: inset 0 0 0 4px var(--wire);
+}
+.rings i.on {
+	background: var(--live);
+	box-shadow: none;
+}
+.mc-more {
+	display: grid;
+	gap: 18px;
+	padding: 6px 28px 28px 70px;
+}
+.mc-more .slots {
+	grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+	margin: 0;
+	padding: 0;
+	list-style: none;
+}
+.mc-more .slot {
+	width: 100%;
+	height: 42px;
+}
+.mc-labels {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 6px;
+	color: var(--mute);
+}
+.mc-labels span {
+	margin-right: 6px;
+}
+.mc-labels .tag {
+	border: 0;
+	color: var(--ink);
+}
+.mc-labels .tag:hover {
+	background: var(--wire);
+}
+.mc-add {
+	position: relative;
+	display: flex;
+	align-items: center;
+	gap: 18px;
+	min-height: 70px;
+	padding: 10px 26px 10px 16px;
+	border: 0;
+	border-radius: 34px;
+	background: none;
+	color: inherit;
+}
+.mc-add:hover {
+	background: color-mix(in srgb, var(--panel) 55%, transparent);
+}
+.mc-add b {
+	display: block;
+	font-size: 19px;
+	font-weight: 650;
+	letter-spacing: -0.01em;
+}
+.mc-add small {
+	color: var(--mute);
+	font-size: 14.5px;
+}
+.fl-map {
+	margin-top: 44px;
+}
+.note {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	justify-content: space-between;
+	gap: 10px 24px;
+	margin-bottom: 22px;
+	padding: 14px 16px 14px 28px;
+	border-radius: 36px;
+	background: var(--panel);
+}
+.note p {
+	margin: 0;
+	flex: 1 1 280px;
+	color: var(--mute);
+}
+.note b {
+	color: var(--ink);
+}
+.check {
+	display: flex;
+	align-items: center;
+	gap: 10px;
+}
+.badge-now {
+	display: flex;
+	align-items: center;
+	gap: 10px;
+	margin-left: auto;
+	font-weight: 650;
+}
+.fan-form p {
+	margin: 0;
+}
+.fan-form .copyline {
+	margin-top: 8px;
+}
+
+/* ---- map ---- */
+.map {
+	--stroke: 10px;
+	position: relative;
+	height: 420px;
+	margin-top: 16px;
+	border-radius: 34px;
+	overflow: hidden;
+}
+.map.pick {
+	height: 280px;
+	margin: 0;
+	background: var(--ground);
+}
+.map > svg {
+	display: block;
+	width: 100%;
+	height: 100%;
+	cursor: grab;
+	user-select: none;
+}
+.map > svg:active {
+	cursor: grabbing;
+}
+.map.pick > svg {
+	cursor: crosshair;
+}
+.map-land {
+	fill: var(--panel);
+}
+.map-borders {
+	fill: none;
+	stroke: var(--ground);
+	stroke-width: 1.5;
+	vector-effect: non-scaling-stroke;
+}
+.map-hub {
+	fill: var(--ink);
+}
+.map-node,
+.map-pin {
+	fill: var(--passed);
+}
+.map-site.live .map-node,
+.map-pin {
+	fill: var(--live);
+}
+.map-site.off .map-node {
+	fill: var(--panel);
+	stroke: var(--passed);
+	stroke-width: 5;
+}
+.map-ring {
+	fill: transparent;
+}
+.map-site {
+	cursor: pointer;
+	outline: 0;
+}
+.map-site[aria-pressed="true"] .map-ring,
+.map-site:focus-visible .map-ring {
+	stroke: var(--ink);
+	stroke-width: 4;
+}
+.map-label {
+	fill: var(--ink);
+	font-size: 15px;
+	font-weight: 650;
+	paint-order: stroke;
+	stroke: var(--panel);
+	stroke-width: 5px;
+	stroke-linejoin: round;
+}
+.map-zoom {
+	position: absolute;
+	right: 14px;
+	bottom: 14px;
+	display: flex;
+	gap: 4px;
+}
+.map-zoom button {
+	display: grid;
+	place-items: center;
+	width: 40px;
+	height: 40px;
+	border: 0;
+	border-radius: 50%;
+	background: var(--ink);
+	color: var(--panel);
+}
+.map-note {
+	position: absolute;
+	left: 26px;
+	bottom: 18px;
+	margin: 0;
+	color: var(--mute);
+}
+
+@media (min-width: 901px) and (max-width: 1260px) {
+	.fl {
+		grid-template-columns: 200px minmax(0, 1fr);
+	}
+	.fl > .hub {
+		width: 124px;
+		height: 124px;
+		margin-left: 0;
+	}
+	.fl > .hub b {
+		font-size: 38px;
+	}
+	.mc-head {
+		grid-template-columns: minmax(140px, 1fr) 110px 110px 104px;
+		gap: 16px;
+	}
+	.rings {
+		gap: 4px;
+	}
+	.rings i {
+		width: 20px;
+		height: 20px;
+	}
+}
+@media (max-width: 900px) {
+	.fl {
+		display: block;
+	}
+	.fl > .hub,
+	.fl > .wires,
+	.mc-head .mt {
+		display: none;
+	}
+	.mc-head {
+		grid-template-columns: minmax(0, 1fr) auto;
+		gap: 10px;
+		padding: 10px 14px 10px 62px;
+	}
+	.mc-node {
+		left: 12px;
+	}
+	.mc-add {
+		padding-left: 12px;
+		gap: 14px;
+	}
+	.rings {
+		max-width: 106px;
+	}
+	.mc-more {
+		padding: 4px 16px 20px;
+	}
+	.mc-more .slots {
+		grid-template-columns: minmax(0, 1fr);
+	}
+	.map {
+		height: 300px;
+		border-radius: 28px;
+	}
+	.note {
+		padding: 16px 18px;
+		border-radius: 28px;
+	}
+}

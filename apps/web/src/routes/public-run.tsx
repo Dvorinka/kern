@@ -3,8 +3,10 @@ import { useQuery } from "@tanstack/react-query";
 import { Link, useParams } from "react-router-dom";
 import { ApiError, client, unwrap } from "../lib/client";
 import type { PublicRunResponse } from "../lib/types";
-import { PageHeader, Spinner } from "../components/ui";
-import { StatusPill, StatusSq } from "../components/status";
+import { Mark, STATE_WORD, StateNode } from "../components/fan/marks";
+import { Branch, Leaf, Tree } from "../components/fan/tree";
+import { EmptyState, Spinner } from "../components/ui";
+import { fmtSecs, jobFanState, nodeState, runFanState } from "../lib/fan-adapter";
 import { duration, relTime, refName, shortSha } from "../lib/format";
 
 export function PublicRunPage() {
@@ -23,25 +25,30 @@ export function PublicRunPage() {
 	const missing = error instanceof ApiError && (error.status === 404 || error.status === 400);
 
 	return (
-		<div className="console-bg min-h-full">
-			<header className="flex items-center gap-2.5 border-b border-[var(--line)] px-5 py-3">
-				<img src="/logo.svg" alt="" className="size-5 rounded-[4px]" />
-				<span className="text-[13px] font-semibold tracking-[0.22em]">KERN</span>
-				<span className="text-xs text-[var(--faint)]">Public run</span>
-				<Link to="/login" className="ml-auto text-xs text-[var(--dim)] hover:text-[var(--ink)]">
+		<main className="pg public">
+			<nav>
+				<Mark size={34} />
+				<b>KERN</b>
+				<Link
+					to={data ? `/login?next=${encodeURIComponent(`/runs/${id}`)}` : "/login"}
+					className="btn up"
+				>
 					Sign in
 				</Link>
-			</header>
-			<main className="mx-auto max-w-3xl px-5 py-6">
-				{isLoading && <Spinner />}
-				{!isLoading && error && (
-					<p className="text-sm text-[var(--dim)]">
-						{missing ? "Run not found." : "Could not load this run."}
-					</p>
-				)}
-				{data && <PublicBody data={data} />}
-			</main>
-		</div>
+			</nav>
+			{isLoading && <Spinner />}
+			{!isLoading && error && (
+				<EmptyState
+					title={missing ? "Run not found" : "Could not load this run"}
+					hint={
+						missing
+							? "It may have been deleted, or its page is only open to people who are signed in."
+							: error.message
+					}
+				/>
+			)}
+			{data && <PublicBody data={data} />}
+		</main>
 	);
 }
 
@@ -57,120 +64,79 @@ function useNow(active: boolean) {
 	return now;
 }
 
-function runElapsed(run: PublicRunResponse["run"], now: number) {
-	if (!run.started_at) return "-";
-	const end = run.completed_at ? new Date(run.completed_at).getTime() : now;
-	const ms = Math.max(0, end - new Date(run.started_at).getTime());
-	const s = Math.floor(ms / 1000);
-	return s >= 3600
-		? `${Math.floor(s / 3600)}h ${Math.floor((s % 3600) / 60)}m`
-		: s >= 60
-			? `${Math.floor(s / 60)}m ${s % 60}s`
-			: `${s}s`;
-}
-
 function PublicBody({ data }: { data: PublicRunResponse }) {
 	const { run, jobs } = data;
 	const live = run.status === "in_progress" || run.status === "queued";
 	const now = useNow(live);
-	const title = run.commit_message || `${run.workflow_name} #${run.run_number}`;
-	const ok = jobs.filter((j) => j.conclusion === "success").length;
-	const failed = jobs.filter(
-		(j) => j.conclusion === "failure" || j.conclusion === "cancelled",
-	).length;
-	const running = jobs.filter((j) => j.status === "in_progress" || j.status === "queued").length;
-
+	const state = runFanState(run);
+	const time = run.started_at
+		? fmtSecs(
+				((run.completed_at ? Date.parse(run.completed_at) : now) - Date.parse(run.started_at)) /
+					1000,
+			)
+		: "";
 	return (
 		<>
-			<PageHeader
-				title={title}
-				sub={
-					<div className="flex flex-wrap items-baseline gap-x-3.5">
-						<span>
-							<span>{run.workflow_name}</span>{" "}
-							<b className="font-medium text-[var(--ink)]">#{run.run_number}</b>
-						</span>
-						<span className="font-mono">{refName(run.ref)}</span>
-						<span className="font-mono">{shortSha(run.sha)}</span>
-						<span>
-							<span>{run.event}</span>
-							{run.actor ? ` by ${run.actor}` : ""}
-						</span>
-						<span>{run.project_slug}</span>
+			<header className="ph">
+				<div className="ph-id">
+					<StateNode state={state} size={64} />
+					<div>
+						<h1>{run.commit_message.split("\n")[0] || run.workflow_name}</h1>
+						<p>
+							{run.project_slug} {run.workflow_name} #{run.run_number} on {refName(run.ref)}
+							{run.actor && ` by ${run.actor}`}, <code>{shortSha(run.sha)}</code>
+						</p>
 					</div>
-				}
-				actions={
-					<>
-						<StatusPill status={run.status} conclusion={run.conclusion} />
-						<Link
-							to={`/runs/${run.id}`}
-							className="text-xs text-[var(--dim)] hover:text-[var(--ink)]"
-						>
-							Full run
-						</Link>
-					</>
-				}
-			/>
-			<div className="mb-4 flex flex-wrap items-center gap-x-5 gap-y-1.5 rounded-xl border border-[var(--line)] bg-[var(--raise)] px-4 py-2.5 text-xs text-[var(--dim)]">
-				<span>
-					<b className="font-medium text-[var(--ink)]">{runElapsed(run, now)}</b>
-					{live ? " elapsed" : " total"}
-				</span>
-				<span>
-					<b className="font-medium text-[var(--ink)]">{jobs.length}</b> jobs
-				</span>
-				{ok > 0 && <span className="text-[var(--ok)]">{ok} succeeded</span>}
-				{failed > 0 && <span className="text-[var(--err)]">{failed} failed</span>}
-				{running > 0 && <span className="text-[var(--live)]">{running} running</span>}
-				<span className="ml-auto text-[var(--faint)]">
-					{run.started_at ? `started ${relTime(run.started_at)}` : "queued"}
-				</span>
-			</div>
-			<div className="panel">
-				<div className="phead">
-					<span className="pt">Jobs</span>
-					<span className="r">{jobs.length}</span>
 				</div>
-				{jobs.length === 0 ? (
-					<div className="px-4 py-3 text-xs text-[var(--faint)]">No jobs yet.</div>
-				) : (
-					jobs.map((job, i) => (
-						<div key={`${job.name}-${i}`} className="border-b border-[var(--line)] last:border-0">
-							<div className="flex items-center gap-3 px-4 py-2.5">
-								<StatusSq status={job.status} conclusion={job.conclusion} />
-								<span className="min-w-0 flex-1 truncate font-medium">{job.name}</span>
-								<span className="tabular-nums text-xs text-[var(--faint)]">
-									{duration(job.started_at, job.completed_at)}
-								</span>
-							</div>
-							{job.steps.length > 0 && (
-								<ul className="pb-2">
-									{job.steps.map((step) => (
-										<li
+				<p className="public-time">
+					<b>
+						{STATE_WORD[state]}
+						{time && (live ? ` for ${time}` : ` in ${time}`)}
+					</b>
+					{run.started_at && <span>Started {relTime(run.started_at)}</span>}
+				</p>
+			</header>
+			{jobs.length === 0 ? (
+				<EmptyState title="No jobs yet" hint="They show up here as soon as the run starts." />
+			) : (
+				<Tree cols="22px minmax(0, 1fr) auto">
+					{jobs.map((job, i) => {
+						const js = nodeState(jobFanState(job));
+						return (
+							<Branch
+								key={`${job.name}-${i}`}
+								title={job.name}
+								node={<StateNode state={js} size={40} />}
+								note={job.started_at ? duration(job.started_at, job.completed_at) : STATE_WORD[js]}
+							>
+								{job.steps.map((step) => {
+									const ss = nodeState(jobFanState(step));
+									return (
+										<Leaf
 											key={step.number}
-											className="flex items-center gap-3 px-4 py-1 pl-9 text-xs"
+											tone={ss === "failed" || ss === "live" ? ss : undefined}
 										>
-											<StatusSq status={step.status} conclusion={step.conclusion} />
-											<span className="min-w-0 flex-1 text-[var(--dim)]">
-												<span className="truncate">{step.name}</span>
+											<StateNode state={ss} size={22} />
+											<div>
+												<b>{step.name}</b>
 												{step.diagnosis && (
-													<span className="block text-[var(--faint)]">
+													<small>
 														{step.diagnosis.summary}. {step.diagnosis.suggestion}
-													</span>
+													</small>
 												)}
+											</div>
+											<span className="num">
+												{step.started_at && duration(step.started_at, step.completed_at)}
 											</span>
-											<span className="tabular-nums text-[var(--faint)]">
-												{duration(step.started_at, step.completed_at)}
-											</span>
-										</li>
-									))}
-								</ul>
-							)}
-						</div>
-					))
-				)}
-			</div>
-			<p className="mt-3 text-xs text-[var(--faint)]">Logs stay on the signed-in run page.</p>
+										</Leaf>
+									);
+								})}
+							</Branch>
+						);
+					})}
+				</Tree>
+			)}
+			<p className="muted-note public-end">Sign in to read the logs.</p>
 		</>
 	);
 }

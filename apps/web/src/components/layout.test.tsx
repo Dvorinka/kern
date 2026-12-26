@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ReactNode } from "react";
@@ -115,7 +115,7 @@ describe("Layout shell", () => {
 		expect(wordmark!.getAttribute("style")).toBeNull();
 	});
 
-	it("renders the mobile bottom navigation landmark", () => {
+	it("opens every page from the dock menu, so a phone reaches them all", () => {
 		mockUseAuth.mockReturnValue({
 			user: { email: "admin@kern.local", role: "admin" },
 			prefs: {},
@@ -123,8 +123,10 @@ describe("Layout shell", () => {
 			logout: vi.fn(),
 		});
 		render(<Layout />, { wrapper });
-		expect(screen.getByRole("navigation", { name: "Mobile navigation" })).toBeInTheDocument();
-		expect(screen.getByRole("navigation", { name: "Main" })).toBeInTheDocument();
+		fireEvent.click(screen.getByRole("button", { name: /^More/ }));
+		const pages = screen.getByRole("navigation", { name: "All pages" });
+		for (const name of ["Overview", "Runs", "Fleet", "Secrets", "Settings"])
+			expect(within(pages).getByRole("link", { name })).toBeInTheDocument();
 	});
 
 	it("shows the org switcher only for multi-org members and POSTs the switch", async () => {
