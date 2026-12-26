@@ -335,19 +335,19 @@ export function ConnectPage() {
 							<div
 								key={t.id}
 								role="listitem"
-								className="flex flex-wrap items-center gap-x-3 gap-y-1 border-b border-[var(--line)] py-2 last:border-0"
+								className="flex flex-wrap items-center gap-x-3 gap-y-1 border-b border-[var(--line)] py-3 last:border-0"
 							>
-								<span className="min-w-0 flex-1 break-all font-medium text-[var(--ink)]">
-									{t.name}
-								</span>
-								<code className="text-[var(--faint)]">{t.prefix}...</code>
-								<span className="min-w-0 flex-1 text-xs break-words text-[var(--mute)]">
+								<div className="flex w-full min-w-0 flex-wrap items-baseline gap-x-2 sm:w-auto sm:flex-1">
+									<span className="min-w-0 break-all font-medium text-[var(--ink)]">{t.name}</span>
+									<code className="text-xs text-[var(--mute)]">{t.prefix}...</code>
+								</div>
+								<span className="min-w-0 flex-1 text-xs break-words text-[var(--mute)] sm:flex-none">
 									{(t.scopes ?? []).join(", ")}
 									{t.projects?.length ? ` - ${t.projects.join(", ")}` : ""}
 									{t.labels?.length ? ` - ${t.labels.join(", ")}` : ""}
 									{t.max_concurrent_jobs ? ` - cap ${t.max_concurrent_jobs}` : ""}
 								</span>
-								<span className="text-right text-xs text-[var(--mute)]">
+								<span className="ml-auto text-right text-xs text-[var(--mute)]">
 									{t.last_used_at ? (
 										<>
 											<ShieldCheck size={11} className="inline" aria-hidden="true" /> last connected{" "}

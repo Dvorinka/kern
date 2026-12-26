@@ -39,21 +39,21 @@
       <circle cx="198" cy="128" r="24" fill="#f2f5fa"/>
       <circle cx="194" cy="204" r="24" fill="#f2f5fa"/>
     </g>
-    <text x="48" y="16" fill="#f1f5f9" font-family="Archivo, system-ui, -apple-system, sans-serif" font-size="16" font-weight="700" letter-spacing="0.04em">KERN ARCHITECTURE</text>
-    <text x="48" y="33" fill="#7c879c" font-family="JetBrains Mono, ui-monospace, Menlo, monospace" font-size="11">ONE GO BINARY + POSTGRES  /  OUTBOUND-ONLY RUNNERS  /  GITHUB ACTIONS YAML</text>
+    <text x="48" y="16" fill="#f1f5f9" font-family="SUSE, system-ui, sans-serif" font-size="16" font-weight="700" letter-spacing="0.04em">KERN ARCHITECTURE</text>
+    <text x="48" y="33" fill="#7c879c" font-family="Red Hat Mono, ui-monospace, Menlo, monospace" font-size="11">ONE GO BINARY + POSTGRES  /  OUTBOUND-ONLY RUNNERS  /  GITHUB ACTIONS YAML</text>
 
     <!-- Version + legend pills -->
     <g transform="translate(888, 6)">
       <rect x="0" y="0" width="90" height="24" rx="12" fill="#162844" stroke="#1d4ed8" stroke-width="1"/>
       <circle cx="14" cy="12" r="3.5" fill="#60a5fa"/>
-      <text x="25" y="16" fill="#93c5fd" font-family="JetBrains Mono, ui-monospace, Menlo, monospace" font-size="10.5">LIVE FLOW</text>
+      <text x="25" y="16" fill="#93c5fd" font-family="Red Hat Mono, ui-monospace, Menlo, monospace" font-size="10.5">LIVE FLOW</text>
 
       <rect x="100" y="0" width="102" height="24" rx="12" fill="#111620" stroke="#323b4f" stroke-width="1"/>
       <circle cx="114" cy="12" r="3.5" fill="#34d399"/>
-      <text x="125" y="16" fill="#a7f3d0" font-family="JetBrains Mono, ui-monospace, Menlo, monospace" font-size="10.5">RESULT/DATA</text>
+      <text x="125" y="16" fill="#a7f3d0" font-family="Red Hat Mono, ui-monospace, Menlo, monospace" font-size="10.5">RESULT/DATA</text>
 
       <rect x="212" y="0" width="98" height="24" rx="12" fill="#111620" stroke="#323b4f" stroke-width="1"/>
-      <text x="261" y="16" text-anchor="middle" fill="#f1f5f9" font-family="JetBrains Mono, ui-monospace, Menlo, monospace" font-size="10.5">v1.0.0</text>
+      <text x="261" y="16" text-anchor="middle" fill="#f1f5f9" font-family="Red Hat Mono, ui-monospace, Menlo, monospace" font-size="10.5">v1.0.0</text>
     </g>
   </g>
 
@@ -62,150 +62,150 @@
   <!-- Column 1: GitHub -->
   <g transform="translate(40, 114)">
     <rect x="0" y="0" width="232" height="360" rx="14" fill="#111620" stroke="#232a38" stroke-width="1.5"/>
-    <text x="20" y="28" fill="#7c879c" font-family="JetBrains Mono, ui-monospace, Menlo, monospace" font-size="10" letter-spacing="0.08em">01 / SOURCE HOST</text>
-    <text x="20" y="54" fill="#f1f5f9" font-family="Archivo, system-ui, -apple-system, sans-serif" font-size="18" font-weight="700">GitHub</text>
+    <text x="20" y="28" fill="#7c879c" font-family="Red Hat Mono, ui-monospace, Menlo, monospace" font-size="10" letter-spacing="0.08em">01 / SOURCE HOST</text>
+    <text x="20" y="54" fill="#f1f5f9" font-family="SUSE, system-ui, sans-serif" font-size="18" font-weight="700">GitHub</text>
     <circle cx="204" cy="46" r="7" fill="#f1f5f9"/>
 
     <rect x="18" y="76" width="196" height="44" rx="8" fill="#171d29" stroke="#262e40"/>
-    <text x="30" y="96" fill="#e2e8f0" font-family="Archivo, system-ui, sans-serif" font-size="12.5" font-weight="600">Signed Webhooks</text>
-    <text x="30" y="111" fill="#7c879c" font-family="JetBrains Mono, ui-monospace, Menlo, monospace" font-size="9.5">push / PR / merge_group</text>
+    <text x="30" y="96" fill="#e2e8f0" font-family="SUSE, system-ui, sans-serif" font-size="12.5" font-weight="600">Signed Webhooks</text>
+    <text x="30" y="111" fill="#7c879c" font-family="Red Hat Mono, ui-monospace, Menlo, monospace" font-size="9.5">push / PR / merge_group</text>
 
     <rect x="18" y="132" width="196" height="44" rx="8" fill="#171d29" stroke="#262e40"/>
-    <text x="30" y="152" fill="#e2e8f0" font-family="Archivo, system-ui, sans-serif" font-size="12.5" font-weight="600">GitHub App (RS256)</text>
-    <text x="30" y="167" fill="#7c879c" font-family="JetBrains Mono, ui-monospace, Menlo, monospace" font-size="9.5">JWT / scoped tokens</text>
+    <text x="30" y="152" fill="#e2e8f0" font-family="SUSE, system-ui, sans-serif" font-size="12.5" font-weight="600">GitHub App (RS256)</text>
+    <text x="30" y="167" fill="#7c879c" font-family="Red Hat Mono, ui-monospace, Menlo, monospace" font-size="9.5">JWT / scoped tokens</text>
 
     <rect x="18" y="188" width="196" height="44" rx="8" fill="#171d29" stroke="#262e40"/>
-    <text x="30" y="208" fill="#e2e8f0" font-family="Archivo, system-ui, sans-serif" font-size="12.5" font-weight="600">Check Runs &amp; Statuses</text>
-    <text x="30" y="223" fill="#7c879c" font-family="JetBrains Mono, ui-monospace, Menlo, monospace" font-size="9.5">annotations / summaries</text>
+    <text x="30" y="208" fill="#e2e8f0" font-family="SUSE, system-ui, sans-serif" font-size="12.5" font-weight="600">Check Runs &amp; Statuses</text>
+    <text x="30" y="223" fill="#7c879c" font-family="Red Hat Mono, ui-monospace, Menlo, monospace" font-size="9.5">annotations / summaries</text>
 
     <rect x="18" y="244" width="196" height="44" rx="8" fill="#171d29" stroke="#262e40"/>
-    <text x="30" y="264" fill="#e2e8f0" font-family="Archivo, system-ui, sans-serif" font-size="12.5" font-weight="600">Deployments &amp; Releases</text>
-    <text x="30" y="279" fill="#7c879c" font-family="JetBrains Mono, ui-monospace, Menlo, monospace" font-size="9.5">env sync / release ledger</text>
+    <text x="30" y="264" fill="#e2e8f0" font-family="SUSE, system-ui, sans-serif" font-size="12.5" font-weight="600">Deployments &amp; Releases</text>
+    <text x="30" y="279" fill="#7c879c" font-family="Red Hat Mono, ui-monospace, Menlo, monospace" font-size="9.5">env sync / release ledger</text>
 
     <rect x="18" y="300" width="196" height="42" rx="8" fill="#0c1017" stroke="#262e40" stroke-dasharray="4 3"/>
-    <text x="30" y="325" fill="#9aa5b8" font-family="JetBrains Mono, ui-monospace, Menlo, monospace" font-size="10">.github/workflows/*.yml</text>
+    <text x="30" y="325" fill="#9aa5b8" font-family="Red Hat Mono, ui-monospace, Menlo, monospace" font-size="10">.github/workflows/*.yml</text>
   </g>
 
   <!-- Column 2: Control Plane -->
   <g transform="translate(332, 114)">
     <rect x="0" y="0" width="290" height="360" rx="14" fill="#111620" stroke="#1d4ed8" stroke-width="1.5"/>
-    <text x="20" y="28" fill="#60a5fa" font-family="JetBrains Mono, ui-monospace, Menlo, monospace" font-size="10" letter-spacing="0.08em">02 / CONTROL PLANE</text>
-    <text x="20" y="54" fill="#f1f5f9" font-family="Archivo, system-ui, -apple-system, sans-serif" font-size="18" font-weight="700">kern-api (cmd/api)</text>
+    <text x="20" y="28" fill="#60a5fa" font-family="Red Hat Mono, ui-monospace, Menlo, monospace" font-size="10" letter-spacing="0.08em">02 / CONTROL PLANE</text>
+    <text x="20" y="54" fill="#f1f5f9" font-family="SUSE, system-ui, sans-serif" font-size="18" font-weight="700">kern-api (cmd/api)</text>
     <circle cx="262" cy="46" r="8" fill="#60a5fa"/>
 
     <rect x="18" y="76" width="254" height="46" rx="8" fill="#171d29" stroke="#262e40"/>
-    <text x="30" y="96" fill="#e2e8f0" font-family="Archivo, system-ui, sans-serif" font-size="12.5" font-weight="600">Static YAML Compiler</text>
-    <text x="30" y="112" fill="#7c879c" font-family="JetBrains Mono, ui-monospace, Menlo, monospace" font-size="9.5">DAG / matrix / reusable / diagnostics</text>
+    <text x="30" y="96" fill="#e2e8f0" font-family="SUSE, system-ui, sans-serif" font-size="12.5" font-weight="600">Static YAML Compiler</text>
+    <text x="30" y="112" fill="#7c879c" font-family="Red Hat Mono, ui-monospace, Menlo, monospace" font-size="9.5">DAG / matrix / reusable / diagnostics</text>
 
     <rect x="18" y="132" width="254" height="46" rx="8" fill="#162844" stroke="#1d4ed8" stroke-opacity="0.7"/>
-    <text x="30" y="152" fill="#dbeafe" font-family="Archivo, system-ui, sans-serif" font-size="12.5" font-weight="600">Postgres Queue &amp; Scheduler</text>
-    <text x="30" y="168" fill="#93c5fd" font-family="JetBrains Mono, ui-monospace, Menlo, monospace" font-size="9.5">SKIP LOCKED / LISTEN/NOTIFY / leases</text>
+    <text x="30" y="152" fill="#dbeafe" font-family="SUSE, system-ui, sans-serif" font-size="12.5" font-weight="600">Postgres Queue &amp; Scheduler</text>
+    <text x="30" y="168" fill="#93c5fd" font-family="Red Hat Mono, ui-monospace, Menlo, monospace" font-size="9.5">SKIP LOCKED / LISTEN/NOTIFY / leases</text>
 
     <rect x="18" y="188" width="254" height="46" rx="8" fill="#171d29" stroke="#262e40"/>
-    <text x="30" y="208" fill="#e2e8f0" font-family="Archivo, system-ui, sans-serif" font-size="12.5" font-weight="600">Security, Secrets &amp; Multi-Org</text>
-    <text x="30" y="224" fill="#7c879c" font-family="JetBrains Mono, ui-monospace, Menlo, monospace" font-size="9.5">AES-256-GCM / org_id / log masker</text>
+    <text x="30" y="208" fill="#e2e8f0" font-family="SUSE, system-ui, sans-serif" font-size="12.5" font-weight="600">Security, Secrets &amp; Multi-Org</text>
+    <text x="30" y="224" fill="#7c879c" font-family="Red Hat Mono, ui-monospace, Menlo, monospace" font-size="9.5">AES-256-GCM / org_id / log masker</text>
 
     <rect x="18" y="244" width="254" height="46" rx="8" fill="#171d29" stroke="#262e40"/>
-    <text x="30" y="264" fill="#e2e8f0" font-family="Archivo, system-ui, sans-serif" font-size="12.5" font-weight="600">OIDC Issuer &amp; SSO Auth</text>
-    <text x="30" y="280" fill="#7c879c" font-family="JetBrains Mono, ui-monospace, Menlo, monospace" font-size="9.5">id-token: write / PKCE S256 / JWKS</text>
+    <text x="30" y="264" fill="#e2e8f0" font-family="SUSE, system-ui, sans-serif" font-size="12.5" font-weight="600">OIDC Issuer &amp; SSO Auth</text>
+    <text x="30" y="280" fill="#7c879c" font-family="Red Hat Mono, ui-monospace, Menlo, monospace" font-size="9.5">id-token: write / PKCE S256 / JWKS</text>
 
     <rect x="18" y="300" width="254" height="42" rx="8" fill="#171d29" stroke="#262e40"/>
-    <text x="30" y="320" fill="#e2e8f0" font-family="Archivo, system-ui, sans-serif" font-size="12.5" font-weight="600">OpenAPI 3.1 + Streamable MCP</text>
-    <text x="30" y="334" fill="#7c879c" font-family="JetBrains Mono, ui-monospace, Menlo, monospace" font-size="9.5">SSE logs / live previews / agent tools</text>
+    <text x="30" y="320" fill="#e2e8f0" font-family="SUSE, system-ui, sans-serif" font-size="12.5" font-weight="600">OpenAPI 3.1 + Streamable MCP</text>
+    <text x="30" y="334" fill="#7c879c" font-family="Red Hat Mono, ui-monospace, Menlo, monospace" font-size="9.5">SSE logs / live previews / agent tools</text>
   </g>
 
   <!-- Column 3: Runner Fleet -->
   <g transform="translate(682, 114)">
     <rect x="0" y="0" width="268" height="360" rx="14" fill="#111620" stroke="#232a38" stroke-width="1.5"/>
-    <text x="20" y="28" fill="#7c879c" font-family="JetBrains Mono, ui-monospace, Menlo, monospace" font-size="10" letter-spacing="0.08em">03 / EXECUTION FLEET</text>
-    <text x="20" y="54" fill="#f1f5f9" font-family="Archivo, system-ui, -apple-system, sans-serif" font-size="18" font-weight="700">kern-runner</text>
+    <text x="20" y="28" fill="#7c879c" font-family="Red Hat Mono, ui-monospace, Menlo, monospace" font-size="10" letter-spacing="0.08em">03 / EXECUTION FLEET</text>
+    <text x="20" y="54" fill="#f1f5f9" font-family="SUSE, system-ui, sans-serif" font-size="18" font-weight="700">kern-runner</text>
     <circle cx="240" cy="46" r="8" fill="url(#node-stripes)" stroke="#dbe4f3" stroke-width="1"/>
 
     <rect x="18" y="76" width="232" height="46" rx="8" fill="#171d29" stroke="#262e40"/>
-    <text x="30" y="96" fill="#e2e8f0" font-family="Archivo, system-ui, sans-serif" font-size="12.5" font-weight="600">Trusted Docker Executor</text>
-    <text x="30" y="112" fill="#7c879c" font-family="JetBrains Mono, ui-monospace, Menlo, monospace" font-size="9.5">bridges / services / BuildKit</text>
+    <text x="30" y="96" fill="#e2e8f0" font-family="SUSE, system-ui, sans-serif" font-size="12.5" font-weight="600">Trusted Docker Executor</text>
+    <text x="30" y="112" fill="#7c879c" font-family="Red Hat Mono, ui-monospace, Menlo, monospace" font-size="9.5">bridges / services / BuildKit</text>
 
     <rect x="18" y="132" width="232" height="46" rx="8" fill="#171d29" stroke="#262e40"/>
-    <text x="30" y="152" fill="#e2e8f0" font-family="Archivo, system-ui, sans-serif" font-size="12.5" font-weight="600">Sandboxed Fork/PR Tier</text>
-    <text x="30" y="168" fill="#7c879c" font-family="JetBrains Mono, ui-monospace, Menlo, monospace" font-size="9.5">uid 1000 / ro root / egress proxy</text>
+    <text x="30" y="152" fill="#e2e8f0" font-family="SUSE, system-ui, sans-serif" font-size="12.5" font-weight="600">Sandboxed Fork/PR Tier</text>
+    <text x="30" y="168" fill="#7c879c" font-family="Red Hat Mono, ui-monospace, Menlo, monospace" font-size="9.5">uid 1000 / ro root / egress proxy</text>
 
     <rect x="18" y="188" width="232" height="46" rx="8" fill="#171d29" stroke="#262e40"/>
-    <text x="30" y="208" fill="#e2e8f0" font-family="Archivo, system-ui, sans-serif" font-size="12.5" font-weight="600">Host Executor</text>
-    <text x="30" y="224" fill="#7c879c" font-family="JetBrains Mono, ui-monospace, Menlo, monospace" font-size="9.5">macOS / Windows (trusted only)</text>
+    <text x="30" y="208" fill="#e2e8f0" font-family="SUSE, system-ui, sans-serif" font-size="12.5" font-weight="600">Host Executor</text>
+    <text x="30" y="224" fill="#7c879c" font-family="Red Hat Mono, ui-monospace, Menlo, monospace" font-size="9.5">macOS / Windows (trusted only)</text>
 
     <rect x="18" y="244" width="232" height="46" rx="8" fill="#171d29" stroke="#262e40"/>
-    <text x="30" y="264" fill="#e2e8f0" font-family="Archivo, system-ui, sans-serif" font-size="12.5" font-weight="600">Affinity &amp; Warm Pool</text>
-    <text x="30" y="280" fill="#7c879c" font-family="JetBrains Mono, ui-monospace, Menlo, monospace" font-size="9.5">mirrors / phase metrics / OOM boost</text>
+    <text x="30" y="264" fill="#e2e8f0" font-family="SUSE, system-ui, sans-serif" font-size="12.5" font-weight="600">Affinity &amp; Warm Pool</text>
+    <text x="30" y="280" fill="#7c879c" font-family="Red Hat Mono, ui-monospace, Menlo, monospace" font-size="9.5">mirrors / phase metrics / OOM boost</text>
 
     <rect x="18" y="300" width="232" height="42" rx="8" fill="#171d29" stroke="#262e40"/>
-    <text x="30" y="320" fill="#e2e8f0" font-family="Archivo, system-ui, sans-serif" font-size="12.5" font-weight="600">Self-Heal &amp; Rolling Update</text>
-    <text x="30" y="334" fill="#7c879c" font-family="JetBrains Mono, ui-monospace, Menlo, monospace" font-size="9.5">Ed25519 manifest / quarantine</text>
+    <text x="30" y="320" fill="#e2e8f0" font-family="SUSE, system-ui, sans-serif" font-size="12.5" font-weight="600">Self-Heal &amp; Rolling Update</text>
+    <text x="30" y="334" fill="#7c879c" font-family="Red Hat Mono, ui-monospace, Menlo, monospace" font-size="9.5">Ed25519 manifest / quarantine</text>
   </g>
 
   <!-- Column 4: Storage & Clients -->
   <g transform="translate(1010, 114)">
     <rect x="0" y="0" width="230" height="360" rx="14" fill="#111620" stroke="#232a38" stroke-width="1.5"/>
-    <text x="20" y="28" fill="#7c879c" font-family="JetBrains Mono, ui-monospace, Menlo, monospace" font-size="10" letter-spacing="0.08em">04 / STORAGE &amp; CLIENTS</text>
-    <text x="20" y="54" fill="#f1f5f9" font-family="Archivo, system-ui, -apple-system, sans-serif" font-size="18" font-weight="700">State &amp; UI</text>
+    <text x="20" y="28" fill="#7c879c" font-family="Red Hat Mono, ui-monospace, Menlo, monospace" font-size="10" letter-spacing="0.08em">04 / STORAGE &amp; CLIENTS</text>
+    <text x="20" y="54" fill="#f1f5f9" font-family="SUSE, system-ui, sans-serif" font-size="18" font-weight="700">State &amp; UI</text>
     <circle cx="202" cy="46" r="8" fill="url(#node-dots)" stroke="#dbe4f3" stroke-width="1"/>
 
     <rect x="18" y="76" width="194" height="46" rx="8" fill="#171d29" stroke="#262e40"/>
-    <text x="30" y="96" fill="#e2e8f0" font-family="Archivo, system-ui, sans-serif" font-size="12.5" font-weight="600">PostgreSQL 16+</text>
-    <text x="30" y="112" fill="#7c879c" font-family="JetBrains Mono, ui-monospace, Menlo, monospace" font-size="9.5">runs / queue / leases / audit</text>
+    <text x="30" y="96" fill="#e2e8f0" font-family="SUSE, system-ui, sans-serif" font-size="12.5" font-weight="600">PostgreSQL 16+</text>
+    <text x="30" y="112" fill="#7c879c" font-family="Red Hat Mono, ui-monospace, Menlo, monospace" font-size="9.5">runs / queue / leases / audit</text>
 
     <rect x="18" y="132" width="194" height="46" rx="8" fill="#171d29" stroke="#262e40"/>
-    <text x="30" y="152" fill="#e2e8f0" font-family="Archivo, system-ui, sans-serif" font-size="12.5" font-weight="600">FS or S3 / MinIO Blobs</text>
-    <text x="30" y="168" fill="#7c879c" font-family="JetBrains Mono, ui-monospace, Menlo, monospace" font-size="9">streaming logs / zstd cache / SLSA</text>
+    <text x="30" y="152" fill="#e2e8f0" font-family="SUSE, system-ui, sans-serif" font-size="12.5" font-weight="600">FS or S3 / MinIO Blobs</text>
+    <text x="30" y="168" fill="#7c879c" font-family="Red Hat Mono, ui-monospace, Menlo, monospace" font-size="9">streaming logs / zstd cache / SLSA</text>
 
     <rect x="18" y="188" width="194" height="46" rx="8" fill="#171d29" stroke="#262e40"/>
-    <text x="30" y="208" fill="#e2e8f0" font-family="Archivo, system-ui, sans-serif" font-size="12.5" font-weight="600">Fan Web Console</text>
-    <text x="30" y="224" fill="#7c879c" font-family="JetBrains Mono, ui-monospace, Menlo, monospace" font-size="9.5">React 19 / Paper &amp; Ink / Gantt</text>
+    <text x="30" y="208" fill="#e2e8f0" font-family="SUSE, system-ui, sans-serif" font-size="12.5" font-weight="600">Fan Web Console</text>
+    <text x="30" y="224" fill="#7c879c" font-family="Red Hat Mono, ui-monospace, Menlo, monospace" font-size="9.5">React 19 / Paper &amp; Ink / Gantt</text>
 
     <rect x="18" y="244" width="194" height="46" rx="8" fill="#171d29" stroke="#262e40"/>
-    <text x="30" y="264" fill="#e2e8f0" font-family="Archivo, system-ui, sans-serif" font-size="12.5" font-weight="600">kern CLI &amp; AI Agents</text>
-    <text x="30" y="280" fill="#7c879c" font-family="JetBrains Mono, ui-monospace, Menlo, monospace" font-size="9.5">exec / ssh / optimize / MCP</text>
+    <text x="30" y="264" fill="#e2e8f0" font-family="SUSE, system-ui, sans-serif" font-size="12.5" font-weight="600">kern CLI &amp; AI Agents</text>
+    <text x="30" y="280" fill="#7c879c" font-family="Red Hat Mono, ui-monospace, Menlo, monospace" font-size="9.5">exec / ssh / optimize / MCP</text>
 
     <rect x="18" y="300" width="194" height="42" rx="8" fill="#171d29" stroke="#262e40"/>
-    <text x="30" y="320" fill="#e2e8f0" font-family="Archivo, system-ui, sans-serif" font-size="12.5" font-weight="600">Observability</text>
-    <text x="30" y="334" fill="#7c879c" font-family="JetBrains Mono, ui-monospace, Menlo, monospace" font-size="9.5">Prometheus / OTLP / Sentry</text>
+    <text x="30" y="320" fill="#e2e8f0" font-family="SUSE, system-ui, sans-serif" font-size="12.5" font-weight="600">Observability</text>
+    <text x="30" y="334" fill="#7c879c" font-family="Red Hat Mono, ui-monospace, Menlo, monospace" font-size="9.5">Prometheus / OTLP / Sentry</text>
   </g>
 
   <!-- Bezier connectors between columns -->
   <!-- GitHub -> API (webhooks) -->
   <path d="M 272 212 C 296 212, 306 212, 330 212" stroke="#60a5fa" stroke-width="2" fill="none" marker-end="url(#arrow-live)"/>
-  <text x="302" y="203" text-anchor="middle" fill="#93c5fd" font-family="JetBrains Mono, ui-monospace, Menlo, monospace" font-size="8.5">HMAC</text>
+  <text x="302" y="203" text-anchor="middle" fill="#93c5fd" font-family="Red Hat Mono, ui-monospace, Menlo, monospace" font-size="8.5">HMAC</text>
 
   <!-- API -> GitHub (checks/deployments) -->
   <path d="M 332 324 C 306 324, 296 324, 274 324" stroke="#34d399" stroke-width="1.8" fill="none" marker-end="url(#arrow-ok)"/>
-  <text x="302" y="339" text-anchor="middle" fill="#a7f3d0" font-family="JetBrains Mono, ui-monospace, Menlo, monospace" font-size="8.5">async</text>
+  <text x="302" y="339" text-anchor="middle" fill="#a7f3d0" font-family="Red Hat Mono, ui-monospace, Menlo, monospace" font-size="8.5">async</text>
 
   <!-- API -> Runner (claim response) -->
   <path d="M 622 268 C 646 268, 656 268, 680 268" stroke="#60a5fa" stroke-width="2" fill="none" marker-end="url(#arrow-live)"/>
-  <text x="652" y="259" text-anchor="middle" fill="#93c5fd" font-family="JetBrains Mono, ui-monospace, Menlo, monospace" font-size="8.5">claim</text>
+  <text x="652" y="259" text-anchor="middle" fill="#93c5fd" font-family="Red Hat Mono, ui-monospace, Menlo, monospace" font-size="8.5">claim</text>
 
   <!-- Runner -> API (outbound poll / logs / result) -->
   <path d="M 682 324 C 656 324, 646 324, 624 324" stroke="#34d399" stroke-width="1.8" fill="none" marker-end="url(#arrow-ok)"/>
-  <text x="652" y="339" text-anchor="middle" fill="#a7f3d0" font-family="JetBrains Mono, ui-monospace, Menlo, monospace" font-size="8.5">logs</text>
+  <text x="652" y="339" text-anchor="middle" fill="#a7f3d0" font-family="Red Hat Mono, ui-monospace, Menlo, monospace" font-size="8.5">logs</text>
 
   <!-- Runner -> Storage (presigned S3 / artifacts) -->
   <path d="M 950 268 C 974 268, 984 268, 1008 268" stroke="#34d399" stroke-width="1.8" fill="none" marker-end="url(#arrow-ok)"/>
-  <text x="980" y="259" text-anchor="middle" fill="#a7f3d0" font-family="JetBrains Mono, ui-monospace, Menlo, monospace" font-size="8.5">blobs</text>
+  <text x="980" y="259" text-anchor="middle" fill="#a7f3d0" font-family="Red Hat Mono, ui-monospace, Menlo, monospace" font-size="8.5">blobs</text>
 
   <!-- Storage/Clients -> API (REST/SSE/MCP), routed cleanly below Column 3 -->
   <path d="M 1125 474 L 1125 486 L 477 486 L 477 476" stroke="#4f5870" stroke-width="1.5" fill="none" stroke-dasharray="5 4" marker-end="url(#arrow-muted)"/>
-  <text x="802" y="482" text-anchor="middle" fill="#7c879c" font-family="JetBrains Mono, ui-monospace, Menlo, monospace" font-size="9">REST / SSE / MCP</text>
+  <text x="802" y="482" text-anchor="middle" fill="#7c879c" font-family="Red Hat Mono, ui-monospace, Menlo, monospace" font-size="9">REST / SSE / MCP</text>
 
   <!-- Footer ribbon -->
   <g transform="translate(40, 498)">
     <line x1="0" y1="0" x2="1200" y2="0" stroke="#1e2636" stroke-width="1"/>
-    <text x="0" y="26" fill="#9aa5b8" font-family="JetBrains Mono, ui-monospace, Menlo, monospace" font-size="10.5">INVARIANTS</text>
-    <text x="96" y="26" fill="#f1f5f9" font-family="Archivo, system-ui, sans-serif" font-size="12">No code execution in control plane</text>
+    <text x="0" y="26" fill="#9aa5b8" font-family="Red Hat Mono, ui-monospace, Menlo, monospace" font-size="10.5">INVARIANTS</text>
+    <text x="96" y="26" fill="#f1f5f9" font-family="SUSE, system-ui, sans-serif" font-size="12">No code execution in control plane</text>
     <circle cx="326" cy="22" r="2.5" fill="#4f5870"/>
-    <text x="342" y="26" fill="#f1f5f9" font-family="Archivo, system-ui, sans-serif" font-size="12">Strict org_id isolation (404 foreign)</text>
+    <text x="342" y="26" fill="#f1f5f9" font-family="SUSE, system-ui, sans-serif" font-size="12">Strict org_id isolation (404 foreign)</text>
     <circle cx="584" cy="22" r="2.5" fill="#4f5870"/>
-    <text x="600" y="26" fill="#f1f5f9" font-family="Archivo, system-ui, sans-serif" font-size="12">Zero secrets to fork / PR tiers</text>
+    <text x="600" y="26" fill="#f1f5f9" font-family="SUSE, system-ui, sans-serif" font-size="12">Zero secrets to fork / PR tiers</text>
     <circle cx="806" cy="22" r="2.5" fill="#4f5870"/>
-    <text x="822" y="26" fill="#f1f5f9" font-family="Archivo, system-ui, sans-serif" font-size="12">Outbound-only runner auth</text>
-    <text x="1200" y="26" text-anchor="end" fill="#7c879c" font-family="JetBrains Mono, ui-monospace, Menlo, monospace" font-size="10.5">NO REDIS  /  NO K8S REQUIRED</text>
+    <text x="822" y="26" fill="#f1f5f9" font-family="SUSE, system-ui, sans-serif" font-size="12">Outbound-only runner auth</text>
+    <text x="1200" y="26" text-anchor="end" fill="#7c879c" font-family="Red Hat Mono, ui-monospace, Menlo, monospace" font-size="10.5">NO REDIS  /  NO K8S REQUIRED</text>
   </g>
 </svg>
