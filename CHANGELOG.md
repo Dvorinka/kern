@@ -8,13 +8,16 @@ versions follow [SemVer](https://semver.org/) — minor bumps for features, patc
 ### Changed
 
 - Redesigned the web console around one idea: see what is wrong and fix it on
-  the same screen. The overview is a full-window timeline of every job on every
-  runner, with a list of issues beside it. An issue opens in place and offers
-  its own fix: re-run the failed jobs, approve, or show the log. The timeline
-  can be dragged, zoomed, grouped by project and replayed, and picking a job
-  opens its steps and log underneath.
+  the same screen. The overview is a live 3D floor: every runner is a machine,
+  and its jobs slide away from it on a belt as blocks, as long as they took and
+  coloured by status. Failures stand tall and are flagged, and the worst one is
+  the headline, with its cause and its fix beside it.
+- The floor can be dragged back through a week, zoomed, filtered by status or
+  project, grouped by project and replayed. Picking a job flies to it, splits it
+  into its steps and opens its log. It is plain WebGL2 with no new dependency; a
+  flat timeline is one click away and is used when WebGL2 is missing.
 - Runs, Fleet and Projects are split workspaces with the list on the left and
-  the open item on the right. A runner shows its slots, its own timeline, load
+  the open item on the right. A runner shows its slots, its own belt, load
   and location. A project shows its last 60 runs as a chart. Filters and the
   open item are kept in the URL.
 - Colour now means status only: yellow running, green passed, red failed,

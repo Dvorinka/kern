@@ -1,29 +1,37 @@
 import { useQuery } from "@tanstack/react-query";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useOutletContext, useSearchParams } from "react-router-dom";
-import { Minus, Plus, Rewind, Square, X } from "lucide-react";
+import { Rewind, Square, X } from "lucide-react";
 import { attentionItems } from "../lib/attention";
+import { useRunDetail, useRunDetails } from "../lib/use-run-details";
 import { client, unwrap } from "../lib/client";
-import { jobFanState, runElapsedSeconds, runFanState, fmtSecs } from "../lib/fan-adapter";
+import { jobFanState } from "../lib/fan-adapter";
 import {
 	bestSpan,
 	clampWindow,
 	DAY,
 	SPANS,
 	toClips,
-	zoomWindow,
 	type Clip,
 	type Window,
 } from "../lib/timeline";
 import type { Job, Run } from "../lib/types";
 import type { ShellContext } from "../components/layout";
-import { useRunDetails } from "../lib/use-run-details";
-import { ProjectTile, StateNode, STATE_WORD } from "../components/fan/marks";
-import { RunStrip } from "../components/runs/run-strip";
-import { IssueQueue } from "../components/overview/issue-queue";
+import { ProjectTile } from "../components/fan/marks";
+import { clampMoment, Floor, type Pin } from "../components/floor/floor";
+import { BELT } from "../components/floor/layout";
+import { Lead } from "../components/overview/lead";
 import { ProjectHealth } from "../components/overview/project-health";
-import { JobConsole } from "../components/timeline/job-console";
-import { Timeline, viewWindow, type TrackHead, type View } from "../components/timeline/timeline";
+import { JobConsole, mainStep } from "../components/timeline/job-console";
+import {
+	ClipFacts,
+	MiniMap,
+	Timeline,
+	useBins,
+	viewWindow,
+	type TrackHead,
+	type View,
+} from "../components/timeline/timeline";
 import { Spinner } from "../components/ui";
 
 /** GET /runs/jobs takes at most 200 ids. */
@@ -33,7 +41,7 @@ const REPLAY_MS = 14_000;
 const plural = (n: number, w: string) => `${n} ${w}${n === 1 ? "" : "s"}`;
 
 export function OverviewPage() {
-	const { openRun, pollMs, paused, reduceMotion } = useOutletContext<ShellContext>();
+	const { pollMs, paused, reduceMotion } = useOutletContext<ShellContext>();
 	const [params, setParams] = useSearchParams();
 	const setParam = useCallback(
 		(k: string, v: string | null) =>
@@ -52,6 +60,9 @@ export function OverviewPage() {
 	const selected = params.get("job");
 	const show = params.get("show");
 	const project = params.get("project");
+	const [noStage, setNoStage] = useState(false);
+	const noFloor = useCallback(() => setNoStage(true), []);
+	const flat = noStage || params.get("view") === "flat";
 
 	const { data: overview } = useQuery({
 		queryKey: ["overview"],
@@ -117,7 +128,9 @@ export function OverviewPage() {
 		[loading],
 	);
 	const view = chosenView ?? { span: initial.ms, end: null };
-	const win = viewWindow(view, clock);
+	const winAt = (now: number): Window =>
+		flat ? viewWindow(view, now) : { from: (view.end ?? now) - view.span, to: view.end ?? now };
+	const win = winAt(clock);
 	const [head, setHead] = useState<number | null>(null);
 	const [playing, setPlaying] = useState(false);
 	const anim = useRef(0);
@@ -126,7 +139,7 @@ export function OverviewPage() {
 	const glide = (to: Window) => {
 		cancelAnimationFrame(anim.current);
 		const now = Date.now();
-		const target = clampWindow(to, now - 7 * DAY, now + (to.to - to.from) * 0.05);
+		const target = clampWindow(to, now - 7 * DAY, now + (flat ? (to.to - to.from) * 0.05 : 0));
 		const land = (): View => ({
 			span: target.to - target.from,
 			end: target.to >= now ? null : target.to,
@@ -138,7 +151,7 @@ export function OverviewPage() {
 		const a = win;
 		const t0 = performance.now();
 		const tick = (t: number) => {
-			const k = Math.min(1, (t - t0) / 380);
+			const k = Math.min(1, (t - t0) / (flat ? 380 : 700));
 			if (k === 1) return setView(land());
 			const e = 1 - (1 - k) ** 3;
 			const from = a.from + (target.from - a.from) * e;
@@ -156,11 +169,13 @@ export function OverviewPage() {
 	}, []);
 	const replay = () => {
 		cancelAnimationFrame(anim.current);
-		const from = head ?? win.from;
-		const to = Math.min(win.to, Date.now());
+		const now = Date.now();
+		// On the floor the moment itself moves; flat, a line crosses the view.
+		const from = head ?? (!flat && view.end != null ? view.end : win.from);
+		const to = flat ? Math.min(win.to, now) : now;
 		const wasLive = view.end == null;
-		const length = REPLAY_MS * ((to - from) / Math.max(1, to - win.from));
-		setView({ span: view.span, end: win.to });
+		const length = REPLAY_MS * (flat ? (to - from) / Math.max(1, to - win.from) : 1);
+		setView({ span: view.span, end: flat ? win.to : from });
 		setPlaying(true);
 		const t0 = performance.now();
 		const tick = (t: number) => {
@@ -168,13 +183,34 @@ export function OverviewPage() {
 			if (k >= 1) {
 				setPlaying(false);
 				setHead(null);
-				if (wasLive) setView({ span: view.span, end: null });
+				if (wasLive || !flat) setView({ span: view.span, end: null });
 				return;
 			}
-			setHead(from + (to - from) * k);
+			const t1 = from + (to - from) * k;
+			if (flat) setHead(t1);
+			else setView({ span: view.span, end: t1 });
 			anim.current = requestAnimationFrame(tick);
 		};
 		anim.current = requestAnimationFrame(tick);
+	};
+
+	/** The floor keeps rolling after a flick, and slows down. */
+	const coast = (speed: number) => {
+		cancelAnimationFrame(anim.current);
+		let v = speed;
+		let last = performance.now();
+		let at = view.end ?? Date.now();
+		const tick = (t: number) => {
+			const dt = Math.min(50, t - last);
+			last = t;
+			v *= Math.exp(-dt / 310);
+			at += v * dt;
+			const end = clampMoment(at);
+			setView({ span: view.span, end });
+			if (end != null && Math.abs(v) * 1000 > view.span * 0.01)
+				anim.current = requestAnimationFrame(tick);
+		};
+		if (speed) anim.current = requestAnimationFrame(tick);
 	};
 
 	// ---- tracks
@@ -183,7 +219,7 @@ export function OverviewPage() {
 			const last = new Map<string, number>();
 			for (const c of every) last.set(c.run.project_slug, c.start);
 			return (projectData?.projects ?? [])
-				.filter((p) => last.has(p.slug) && (!project || p.slug === project))
+				.filter((p) => last.has(p.slug) && (!flat || !project || p.slug === project))
 				.sort((a, b) => last.get(b.slug)! - last.get(a.slug)!)
 				.map((p) => {
 					const sum = projectData?.summaries?.[p.slug];
@@ -224,19 +260,58 @@ export function OverviewPage() {
 						: r.claims_paused
 							? "Not taking jobs"
 							: `${busy} of ${Math.max(1, r.concurrency || 1)} slots`,
+				slots: Math.max(1, r.concurrency || 1),
 				bad: Boolean(!off && r.claims_paused),
 				off,
 				to: `/runners?runner=${r.id}`,
 			};
 		});
-	}, [byProject, every, project, projectData, runnersData]);
+	}, [byProject, every, flat, project, projectData, runnersData]);
 	const trackOf = useCallback(
 		(c: Clip) => (byProject ? c.run.project_slug : c.job.runner_name),
 		[byProject],
 	);
 
-	const select = useCallback((id: string | null) => setParam("job", id), [setParam]);
+	const [stepId, setStep] = useState<string | null>(null);
+	/** Where the floor was before a job was looked at up close. */
+	const before = useRef<View | null>(null);
+	const select = (id: string | null) => {
+		setStep(null);
+		setParam("job", id);
+		if (flat) return;
+		const target = id ? every.find((c) => c.id === id) : undefined;
+		if (!target) {
+			const back = before.current;
+			before.current = null;
+			if (back) glide({ from: (back.end ?? Date.now()) - back.span, to: back.end ?? Date.now() });
+			return;
+		}
+		stopReplay();
+		before.current ??= view;
+		const now = Date.now();
+		if (target.end == null) {
+			const span = Math.max(((now - target.start) * BELT) / 8, 4 * 60_000);
+			glide({ from: now - Math.min(span, view.span), to: now });
+			return;
+		}
+		const mine = every.filter((c) => c.run.id === target.run.id);
+		const last = Math.max(...mine.map((c) => c.end ?? now));
+		const span = Math.max(((target.end - target.start) * BELT) / 8, 4 * 60_000);
+		const to = Math.min(now, last + span * 0.12);
+		glide({ from: to - span, to });
+	};
 	const clip = selected ? every.find((c) => c.id === selected) : undefined;
+	const detail = useRunDetail(clip?.run.id, clip != null && clip.end == null);
+	const steps = detail.data?.jobs.find((j) => j.id === clip?.id)?.steps ?? [];
+
+	// A link to a job opens on that job.
+	const opened = useRef(false);
+	useEffect(() => {
+		if (loading || opened.current) return;
+		opened.current = true;
+		if (clip) select(clip.id);
+		// eslint-disable-next-line react-hooks/exhaustive-deps
+	}, [loading]);
 
 	const reveal = (run: Run) => {
 		const mine = every.filter((c) => c.run.id === run.id);
@@ -247,6 +322,7 @@ export function OverviewPage() {
 		if (!target) return;
 		stopReplay();
 		select(target.id);
+		if (!flat) return;
 		const from = mine[0]!.start;
 		const to = Math.max(...mine.map((c) => c.end ?? clock));
 		if (from >= win.from && to <= win.to && to - from > view.span / 14) return;
@@ -259,11 +335,28 @@ export function OverviewPage() {
 		setParam("show", key);
 		if (!key) return;
 		const hits = clips.filter((c) => c.state === key);
+		const now = Date.now();
+		const first = hits.find((c) => c.start > now - DAY);
+		if (!flat && key === "failed" && first) {
+			// Far enough back to see every failure of the day.
+			glide({ from: Math.min(win.from, first.start - (now - first.start) * 0.04), to: now });
+			return;
+		}
 		if (hits.some((c) => c.start < win.to && (c.end ?? clock) > win.from)) return;
 		// Nothing to see here: go to the latest one.
 		const last = hits.at(-1);
 		if (last) glide({ from: last.start - view.span / 2, to: last.start + view.span / 2 });
 	};
+
+	const lit = useMemo(
+		() =>
+			show || project
+				? (c: Clip) => (!project || c.run.project_slug === project) && (!show || c.state === show)
+				: null,
+		[show, project],
+	);
+	const mapFrom = clock - Math.max(DAY, Math.min(7 * DAY, view.span));
+	const bins = useBins(clips, mapFrom, clock);
 
 	const attention = attentionItems(
 		runs,
@@ -272,6 +365,18 @@ export function OverviewPage() {
 		notifData?.notifications ?? [],
 		overview?.webhooks,
 	);
+
+	const pins = attention.flatMap((a): Pin[] => {
+		const jobs = a.run && jobsByRun.get(a.run.id);
+		const job =
+			jobs?.find((j) => j.conclusion === "failure") ??
+			jobs?.find((j) => jobFanState(j) === "approval");
+		if (!job) return [];
+		const failed = a.tone === "fail";
+		return [
+			{ job: job.id, tone: a.tone, text: failed ? `${job.name} failed` : "Waiting for approval" },
+		];
+	});
 
 	if (!runsData) return <Spinner />;
 
@@ -314,195 +419,182 @@ export function OverviewPage() {
 		runsData.total > runs.length ? Date.parse(runs[runs.length - 1]!.created_at) : null;
 
 	return (
-		<div className={clip ? "home picked" : "home"}>
-			<div className="home-bar">
-				<h1>
-					{attention.length > 0
-						? `${plural(attention.length, "issue")} to resolve`
-						: "Everything is running normally"}
-				</h1>
-				<div className="tally" role="group" aria-label="Highlight jobs by status">
-					{tally.map((t) => (
-						<button
-							key={t.key}
-							type="button"
-							className={t.key}
-							aria-pressed={show === t.key}
-							disabled={t.n === 0 && show !== t.key}
-							title={show === t.key ? "Show all jobs" : `Highlight on the timeline`}
-							onClick={() => highlight(show === t.key ? null : t.key)}
-						>
-							<i aria-hidden="true" />
-							<b>{t.n}</b>
-							<span>{t.label}</span>
-						</button>
-					))}
-				</div>
+		<div className={`home ${flat ? "flat" : "deep"}${clip ? " picked" : ""}`}>
+			{flat ? (
+				<section className="home-time" aria-label="Timeline">
+					<Timeline
+						clips={clips}
+						heads={heads}
+						trackOf={trackOf}
+						now={clock}
+						view={view}
+						onView={(v) => {
+							cancelAnimationFrame(anim.current);
+							setPlaying(false);
+							setView(v);
+						}}
+						head={head}
+						onHead={(t) => {
+							cancelAnimationFrame(anim.current);
+							setPlaying(false);
+							if (t != null && view.end == null) setView({ span: view.span, end: win.to });
+							setHead(t);
+						}}
+						selected={clip?.id ?? null}
+						onSelect={select}
+						loadedFrom={loadedFrom}
+						reduceMotion={reduceMotion || playing}
+						emphasis={emphasis}
+					/>
+				</section>
+			) : (
+				<section className="home-scene" aria-label="Runners and their jobs">
+					<Floor
+						clips={every}
+						heads={heads}
+						trackOf={trackOf}
+						now={clock}
+						at={view.end}
+						span={view.span}
+						onMove={(end) => {
+							cancelAnimationFrame(anim.current);
+							setPlaying(false);
+							setView((v) => ({ span: (v ?? view).span, end }));
+						}}
+						onFling={coast}
+						onSpan={(span) => setView({ span, end: view.end })}
+						selected={clip?.id ?? null}
+						onSelect={select}
+						steps={steps}
+						step={stepId ?? mainStep(steps)?.id ?? null}
+						onStep={setStep}
+						lit={lit}
+						pins={pins}
+						reduceMotion={reduceMotion}
+						paused={paused}
+						card={(c) => <ClipFacts clip={c} now={clock} />}
+						onFail={noFloor}
+					/>
+				</section>
+			)}
+
+			<Lead
+				items={attention}
+				jobsByRun={jobsByRun}
+				onReveal={reveal}
+				calm={`${plural(tally[0].n, "job")} running, ${tally[4].n} passed today.`}
+			/>
+
+			<div className="tally" role="group" aria-label="Highlight jobs by status">
+				{tally.map((t) => (
+					<button
+						key={t.key}
+						type="button"
+						className={t.key}
+						aria-pressed={show === t.key}
+						disabled={t.n === 0 && show !== t.key}
+						title={show === t.key ? "Show all jobs" : "Highlight these jobs"}
+						onClick={() => highlight(show === t.key ? null : t.key)}
+					>
+						<i aria-hidden="true" />
+						<b>{t.n}</b>
+						<span>{t.label}</span>
+					</button>
+				))}
 			</div>
 
-			<aside className="home-queue">
-				<IssueQueue
-					items={attention}
-					jobsByRun={jobsByRun}
-					onReveal={reveal}
-					activeRun={clip?.run.id}
-				/>
-				<section className="latest-wrap">
-					<h2>Latest runs</h2>
-					<ul className="latest">
-						{runs.slice(0, 12).map((r) => {
-							const jobs = jobsByRun.get(r.id);
-							const st = runFanState(r, jobs);
-							const failed = jobs?.find((j) => jobFanState(j) === "failed");
-							const secs = fmtSecs(runElapsedSeconds(r, clock));
-							return (
-								<li key={r.id}>
-									<button
-										type="button"
-										aria-pressed={clip?.run.id === r.id}
-										onClick={() => reveal(r)}
-									>
-										<StateNode state={st} size={18} decorative />
-										<span>
-											<b>{r.commit_message?.split("\n")[0] || r.workflow_name}</b>
-											<small>
-												{r.project_slug},{" "}
-												{failed
-													? `${failed.name} failed`
-													: st === "live"
-														? `running for ${secs}`
-														: st === "done"
-															? `passed in ${secs}`
-															: STATE_WORD[st].toLowerCase()}
-											</small>
-											<span className="latest-strip">
-												<RunStrip run={r} jobs={jobs} />
-											</span>
-										</span>
-									</button>
-								</li>
-							);
-						})}
-					</ul>
-				</section>
-			</aside>
-
-			<section className="home-time" aria-label="Timeline">
-				<div className="time-bar">
-					<div className="seg" role="group" aria-label="Group by">
-						<button type="button" aria-pressed={!byProject} onClick={() => setParam("by", null)}>
-							Runners
-						</button>
-						<button
-							type="button"
-							aria-pressed={byProject}
-							onClick={() => setParam("by", "project")}
-						>
-							Projects
-						</button>
-					</div>
-					{project && (
-						<button
-							type="button"
-							className="btn"
-							onClick={() => setParam("project", null)}
-							title="Show every project"
-						>
-							{project} <X size={14} aria-hidden="true" />
-						</button>
-					)}
-					<div className="transport">
-						<button
-							type="button"
-							className="btn"
-							onClick={playing ? stopReplay : replay}
-							title={playing ? "Stop and return to now" : "Play back the time on screen"}
-						>
-							{playing ? (
-								<Square size={13} aria-hidden="true" />
-							) : (
-								<Rewind size={15} aria-hidden="true" />
-							)}
-							{playing ? "Stop" : "Replay"}
-						</button>
-						<button
-							type="button"
-							className="btn live-btn"
-							aria-pressed={live}
-							title="Follow the present"
-							onClick={() => {
-								stopReplay();
-								setView({ span: view.span, end: null });
-							}}
-						>
-							<i aria-hidden="true" />
-							Live
-						</button>
-						<select
-							aria-label="Time on screen"
-							value={preset?.key ?? ""}
-							onChange={(e) => {
-								const s = SPANS.find((o) => o.key === e.target.value);
-								if (!s) return;
-								stopReplay();
-								const end = view.end ?? Date.now() + s.ms * 0.05;
-								glide({ from: end - s.ms, to: end });
-							}}
-						>
-							{!preset && <option value="">Custom</option>}
-							{SPANS.map((s) => (
-								<option key={s.key} value={s.key}>
-									{s.label}
-								</option>
-							))}
-						</select>
-						<div className="zoom" role="group" aria-label="Zoom">
-							<button
-								type="button"
-								className="icon-btn"
-								aria-label="Zoom out"
-								onClick={() => glide(zoomWindow(win, 1.8, live ? win.to : (win.from + win.to) / 2))}
-							>
-								<Minus size={16} aria-hidden="true" />
+			<div className="time-bar">
+				<div className="seg" role="group" aria-label="Group by">
+					<button type="button" aria-pressed={!byProject} onClick={() => setParam("by", null)}>
+						Runners
+					</button>
+					<button type="button" aria-pressed={byProject} onClick={() => setParam("by", "project")}>
+						Projects
+					</button>
+				</div>
+				{project && (
+					<button
+						type="button"
+						className="btn"
+						onClick={() => setParam("project", null)}
+						title="Show every project"
+					>
+						{project} <X size={14} aria-hidden="true" />
+					</button>
+				)}
+				{!flat && (
+					<MiniMap
+						bins={bins}
+						from={mapFrom}
+						to={clock}
+						win={win}
+						onWindow={(w) => {
+							stopReplay();
+							const c = clampWindow(w, clock - 7 * DAY, clock);
+							setView({ span: c.to - c.from, end: c.to >= clock - 1000 ? null : c.to });
+						}}
+						reduceMotion={reduceMotion || playing}
+					/>
+				)}
+				<div className="transport">
+					<button
+						type="button"
+						className="btn"
+						onClick={playing ? stopReplay : replay}
+						title={playing ? "Stop" : "Play back the time on screen"}
+					>
+						{playing ? (
+							<Square size={13} aria-hidden="true" />
+						) : (
+							<Rewind size={15} aria-hidden="true" />
+						)}
+						{playing ? "Stop" : "Replay"}
+					</button>
+					<button
+						type="button"
+						className="btn live-btn"
+						aria-pressed={live}
+						title="Follow the present"
+						onClick={() => {
+							stopReplay();
+							const now = Date.now();
+							if (flat) setView({ span: view.span, end: null });
+							else glide({ from: now - view.span, to: now });
+						}}
+					>
+						<i aria-hidden="true" />
+						Live
+					</button>
+					<select
+						aria-label="Time on screen"
+						value={preset?.key ?? ""}
+						onChange={(e) => {
+							const s = SPANS.find((o) => o.key === e.target.value);
+							if (!s) return;
+							stopReplay();
+							const end = view.end ?? Date.now() + (flat ? s.ms * 0.05 : 0);
+							glide({ from: end - s.ms, to: end });
+						}}
+					>
+						{!preset && <option value="">Custom</option>}
+						{SPANS.map((s) => (
+							<option key={s.key} value={s.key}>
+								{s.label}
+							</option>
+						))}
+					</select>
+					{!noStage && (
+						<div className="seg" role="group" aria-label="View">
+							<button type="button" aria-pressed={!flat} onClick={() => setParam("view", null)}>
+								Floor
 							</button>
-							<button
-								type="button"
-								className="icon-btn"
-								aria-label="Zoom in"
-								onClick={() =>
-									glide(zoomWindow(win, 1 / 1.8, live ? win.to : (win.from + win.to) / 2))
-								}
-							>
-								<Plus size={16} aria-hidden="true" />
+							<button type="button" aria-pressed={flat} onClick={() => setParam("view", "flat")}>
+								Flat
 							</button>
 						</div>
-					</div>
+					)}
 				</div>
-				<Timeline
-					clips={clips}
-					heads={heads}
-					trackOf={trackOf}
-					now={clock}
-					view={view}
-					onView={(v) => {
-						cancelAnimationFrame(anim.current);
-						setPlaying(false);
-						setView(v);
-					}}
-					head={head}
-					onHead={(t) => {
-						cancelAnimationFrame(anim.current);
-						setPlaying(false);
-						if (t != null && view.end == null) setView({ span: view.span, end: win.to });
-						setHead(t);
-					}}
-					selected={clip?.id ?? null}
-					onSelect={select}
-					loadedFrom={loadedFrom}
-					reduceMotion={reduceMotion || playing}
-					emphasis={emphasis}
-				/>
-			</section>
+			</div>
 
 			<div className="home-dock">
 				{clip ? (
@@ -510,6 +602,8 @@ export function OverviewPage() {
 						clip={clip}
 						jobs={jobsByRun.get(clip.run.id) ?? []}
 						now={clock}
+						picked={stepId}
+						onStep={setStep}
 						onPick={select}
 						onClose={() => select(null)}
 					/>
@@ -519,7 +613,6 @@ export function OverviewPage() {
 						summaries={projectData?.summaries ?? {}}
 						solo={project}
 						onSolo={(slug) => setParam("project", slug === project ? null : slug)}
-						onRun={openRun}
 					/>
 				)}
 			</div>

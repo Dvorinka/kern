@@ -37,6 +37,8 @@ export interface TrackHead {
 	/** Dims the track: an offline runner, for example. */
 	off?: boolean;
 	bad?: boolean;
+	/** How many jobs it takes at once. */
+	slots?: number;
 }
 
 /** `end: null` follows the clock. */
@@ -59,6 +61,14 @@ const clock = (t: number, secs = false) =>
 	});
 const day = (t: number) =>
 	new Date(t).toLocaleDateString([], { weekday: "short", day: "numeric", month: "short" });
+
+export const useBins = (clips: Clip[], from: number, to: number) =>
+	useMemo(
+		() => density(clips, { from, to }, BINS),
+		// Once a minute is enough for a strip this small.
+		// eslint-disable-next-line react-hooks/exhaustive-deps
+		[clips, Math.round(from / MIN), Math.round(to / MIN)],
+	);
 
 export const viewWindow = (v: View, now: number): Window => {
 	const to = v.end ?? now + v.span * AHEAD;
@@ -285,12 +295,7 @@ export function Timeline({
 		}
 	};
 
-	const bins = useMemo(
-		() => density(clips, { from: earliest, to: latest }, BINS),
-		// Once a minute is enough for a strip this small.
-		// eslint-disable-next-line react-hooks/exhaustive-deps
-		[clips, Math.round(earliest / MIN), Math.round(latest / MIN)],
-	);
+	const bins = useBins(clips, earliest, latest);
 	const marks = ticks(win, width, width < 500 ? 68 : 92);
 	const firstClip = tracks
 		.flatMap((t) => t.clips)
@@ -566,18 +571,27 @@ function ClipCard({
 }) {
 	const box = root?.getBoundingClientRect();
 	if (!box) return null;
-	const { run, job } = clip;
 	const left = Math.max(8, Math.min(x - box.left + 14, box.width - 316));
 	const below = y - box.top + 18;
 	const flip = below + 150 > box.height;
-	const secs = ((clip.end ?? now) - clip.start) / 1000;
-	const state = clip.state === "blocked" || clip.state === "skipped" ? "queued" : clip.state;
 	return (
 		<div
 			className="tl-card"
 			style={flip ? { left, bottom: box.height - (y - box.top) + 14 } : { left, top: below }}
 			role="presentation"
 		>
+			<ClipFacts clip={clip} now={now} />
+		</div>
+	);
+}
+
+/** What a job is, in three lines: for the card that follows the pointer. */
+export function ClipFacts({ clip, now }: { clip: Clip; now: number }) {
+	const { run, job } = clip;
+	const secs = ((clip.end ?? now) - clip.start) / 1000;
+	const state = clip.state === "blocked" || clip.state === "skipped" ? "queued" : clip.state;
+	return (
+		<>
 			<b>{run.commit_message?.split("\n")[0] || `${run.workflow_name} #${run.run_number}`}</b>
 			<p>
 				<span>{run.project_slug}</span>
@@ -597,12 +611,12 @@ function ClipCard({
 			{runFanState(run) === "failed" && clip.state !== "failed" && (
 				<p className="tl-card-note">Another job in this run failed.</p>
 			)}
-		</div>
+		</>
 	);
 }
 
 /** The whole day at a glance; drag the frame to move, its edges to zoom. */
-function MiniMap({
+export function MiniMap({
 	bins,
 	from,
 	to,

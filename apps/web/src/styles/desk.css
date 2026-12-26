@@ -474,6 +474,18 @@ button.desk-row {
 	font-stretch: 100%;
 	letter-spacing: 0;
 }
+.machine-floor {
+	position: relative;
+	height: 280px;
+	margin: 0 -28px;
+	overflow: hidden;
+	border-block: 1px solid var(--line);
+}
+.machine-floor > .btn {
+	position: absolute;
+	top: 12px;
+	left: 14px;
+}
 .machine-time {
 	--head: 0px;
 	margin: 0 -28px;

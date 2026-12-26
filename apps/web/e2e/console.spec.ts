@@ -117,18 +117,26 @@ test("overview and runs filters preserve project and day query parameters", asyn
 	expect(params.get("tab")).toBe("running");
 });
 
-test("an overview issue opens the failing log and picks the job on the timeline", async ({
+test("an overview issue opens the failing log and picks the job on the floor and in the flat view", async ({
 	page,
 }) => {
 	await login(page);
-	await expect(page.getByRole("heading", { level: 1 })).toContainText("to resolve");
-	const issue = page.locator(".issue").filter({ hasText: seeded.slug });
-	const head = issue.locator(".issue-head");
-	if ((await head.getAttribute("aria-expanded")) !== "true") await head.click();
-	await issue.getByRole("button", { name: "Show the log" }).click();
+	await expect(page.locator(".floor canvas")).toBeVisible();
+	const headline = page.getByRole("heading", { level: 1 });
+	await expect(headline).toBeVisible();
+	if (!(await headline.innerText()).includes(seeded.slug)) {
+		const more = page.getByRole("button", { name: /^Show \d+ more$/ });
+		if (await more.isVisible()) await more.click();
+		await page.locator(".lead-rest").getByRole("button", { name: seeded.slug }).first().click();
+	}
+	await expect(headline).toContainText(seeded.slug);
+	await page.getByRole("button", { name: "Show the log" }).click();
 	await expect(page).toHaveURL(/[?&]job=/);
 	await expect(page.locator(".con-log")).toContainText("boom e2e failure");
+	await page.getByRole("button", { name: "Flat", exact: true }).click();
 	await expect(page.locator('.clip[aria-pressed="true"]')).toBeVisible();
+	await page.getByRole("button", { name: "Floor", exact: true }).click();
+	await expect(page.locator(".floor canvas")).toBeVisible();
 	await page.getByRole("button", { name: "Projects", exact: true }).click();
 	await expect(page).toHaveURL(/[?&]by=project/);
 });

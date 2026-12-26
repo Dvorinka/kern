@@ -20,7 +20,11 @@ export default defineConfig({
 		actionTimeout: 12_000,
 		navigationTimeout: 25_000,
 		permissions: ["clipboard-read", "clipboard-write"],
-		...(executablePath ? { launchOptions: { executablePath } } : {}),
+		launchOptions: {
+			// The overview draws with WebGL2; headless machines rarely have a GPU.
+			args: ["--use-angle=swiftshader", "--enable-unsafe-swiftshader"],
+			...(executablePath ? { executablePath } : {}),
+		},
 		...devices["Desktop Chrome"],
 	},
 	projects: [{ name: "chromium", use: { ...devices["Desktop Chrome"] } }],

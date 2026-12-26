@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef } from "react";
 import { Link } from "react-router-dom";
 import { X } from "lucide-react";
 import { client, unwrap } from "../../lib/client";
@@ -32,31 +32,36 @@ const VERB: Record<FanJobState, string> = {
 	skipped: "Skipped after",
 };
 
+/** The step worth reading first: the failure, else where the job is now. */
+export const mainStep = (steps: Step[]): Step | null =>
+	steps.find((s) => s.conclusion === "failure") ??
+	steps.find((s) => s.status === "in_progress" || s.status === "running") ??
+	[...steps].reverse().find((s) => s.started_at) ??
+	null;
+
 /** The job picked on the timeline: its run, steps and log, side by side. */
 export function JobConsole({
 	clip,
 	jobs,
 	now,
+	picked,
+	onStep,
 	onPick,
 	onClose,
 }: {
 	clip: Clip;
 	jobs: Job[];
 	now: number;
+	/** The step to show, or null for the one that matters. */
+	picked: string | null;
+	onStep: (id: string) => void;
 	onPick: (jobId: string) => void;
 	onClose: () => void;
 }) {
 	const { run, job } = clip;
 	const detail = useRunDetail(run.id, clip.end == null);
 	const steps = detail.data?.jobs.find((j) => j.id === job.id)?.steps ?? [];
-	const auto =
-		steps.find((s) => s.conclusion === "failure") ??
-		steps.find((s) => s.status === "in_progress" || s.status === "running") ??
-		[...steps].reverse().find((s) => s.started_at) ??
-		null;
-	const [picked, setPicked] = useState<string | null>(null);
-	useEffect(() => setPicked(null), [job.id]);
-	const step = steps.find((s) => s.id === picked) ?? auto;
+	const step = steps.find((s) => s.id === picked) ?? mainStep(steps);
 	const seconds = ((clip.end ?? now) - clip.start) / 1000;
 	const diagnosis = steps.find((s) => s.conclusion === "failure")?.diagnosis;
 	const longest = Math.max(1, ...steps.map((s) => stepSeconds(s, now)));
@@ -141,7 +146,7 @@ export function JobConsole({
 									className={cls}
 									aria-pressed={s.id === step?.id}
 									disabled={!s.started_at}
-									onClick={() => setPicked(s.id)}
+									onClick={() => onStep(s.id)}
 								>
 									<span>{s.name}</span>
 									<small>{s.started_at ? fmtSecs(secs) : ""}</small>
