@@ -35,10 +35,12 @@ func notifyJobsReady(ctx context.Context, q execer, orgID uuid.UUID) {
 // point sample; without a margin two saturated runners would trade claims.
 const claimCPUMarginPct = 15.0
 
-// claimStarveAfterSeconds is the queue age past which a job stops yielding to
-// longer-estimate work: longest-pole-first ordering (#372) minimises a run's
+// claimStarveAfterSeconds is the maximum wait before FIFO precedence: past
+// this queue age a job stops yielding to longer-estimate and DAG-unblocking
+// work at equal priority. Longest-pole-first ordering (#372) minimises a run's
 // makespan, but under a steady stream of long builds a 40s lint job never
-// reaches the head. Past this age jobs claim FIFO ahead of fresher work.
+// reaches the head. Past this age jobs claim FIFO ahead of fresher work
+// (higher priority and all eligibility gates still order ahead of it).
 const claimStarveAfterSeconds = 180
 
 // OOM retry memory boost (R5.3): an automatic oom requeue records a one-step

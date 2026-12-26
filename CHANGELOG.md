@@ -52,7 +52,8 @@ versions follow [SemVer](https://semver.org/) — minor bumps for features, patc
   load while CPU < 60%, memory/IO PSI < half gate, and memory >= 2x floor) and
   immediate worker/heartbeat wake signals when claim gates clear.
 - Control-plane hot paths: lowered `claimStarveAfterSeconds` from `600` to
-  `180`, added DAG-unblocking job priority among equal-priority fresh jobs,
+  `180` (a maximum 180s wait before FIFO precedence at equal priority;
+  higher priority and eligibility gates still order ahead), added DAG-unblocking job priority among equal-priority fresh jobs,
   materialized runner active loads once in `ClaimJob`, scoped `proj_caps` and
   `token_caps` to the runner's org, short-circuited concurrency-group
   cancellation when no queued job carries a group (migration
