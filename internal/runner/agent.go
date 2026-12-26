@@ -26,15 +26,16 @@ import (
 )
 
 type Config struct {
-	ControlURL    string
-	JoinToken     string
-	Name          string
-	Labels        []string
-	WorkRoot      string
-	Concurrency   int
-	JobCPUs       string
-	JobMemory     string
-	LeaseDuration time.Duration
+	ControlURL     string
+	JoinToken      string
+	Name           string
+	Labels         []string
+	WorkRoot       string
+	Concurrency    int
+	MaxConcurrency int
+	JobCPUs        string
+	JobMemory      string
+	LeaseDuration  time.Duration
 	// MaxLoadPerCPU pauses claiming while loadavg1 exceeds this multiple of
 	// the host's CPU count (KERN_RUNNER_LOAD_GATE). Zero disables the gate.
 	MaxLoadPerCPU float64
@@ -198,6 +199,16 @@ type Agent struct {
 	// jobContainers maps an active job ID to its docker container name, set
 	// once prepare brings the container up (empty for host executors).
 	jobContainers sync.Map
+	// jobMetrics maps an active job ID to its live container metrics sampler
+	// so memAvailable can reuse recent readings without spawning docker stats.
+	jobMetrics sync.Map
+	// trashCh queues renamed job work roots for background removal off the
+	// job completion critical path.
+	trashCh chan string
+	// gateWakeCh wakes waiting workers immediately when a claim gate clears.
+	gateWakeCh chan struct{}
+	// hbWakeCh triggers an immediate heartbeat when a claim gate clears.
+	hbWakeCh chan struct{}
 	// execSessions dedupes heartbeat-delivered exec offers by request ID.
 	execSessions sync.Map
 	// dockerFn stubs the daemon probe in tests; dockerOK caches the result —
@@ -232,12 +243,18 @@ type Agent struct {
 	// warmPool is non-nil when KERN_RUNNER_WARM_POOL > 0; started and closed
 	// by Run on docker-executor agents.
 	warmPool *warmPool
-	// cpuUtilMu guards the last host CPU counters used by the PSI gate's
-	// CPU-quota-throttling exemption.
-	cpuUtilMu      sync.Mutex
-	cpuPrevBusy    uint64
-	cpuPrevTotal   uint64
-	cpuUtilHasPrev bool
+	// cpuUtilMu guards the last host/cgroup CPU counters and cached sample
+	// used by the PSI gate exemption and burst concurrency admission.
+	cpuUtilMu        sync.Mutex
+	cpuPrevBusy      uint64
+	cpuPrevTotal     uint64
+	cpuUtilHasPrev   bool
+	cpuPrevUsageUsec uint64
+	cpuPrevWall      time.Time
+	cpuHasCgroupPrev bool
+	cpuLastPct       float64
+	cpuLastAt        time.Time
+	cpuHasLast       bool
 }
 
 // cgroupPressureSample is the per-controller worst "some avg10" PSI reading.
@@ -256,6 +273,12 @@ func (p cgroupPressureSample) worst() float64 {
 // exists. Memory and IO pressure always apply.
 const psiCPUHostUtilGatePct = 80.0
 
+var (
+	cpuSampleMinWindow = 2 * time.Second
+	cpuNowFn           = time.Now
+	burstCPUMaxPct     = 60.0
+)
+
 // toolsetHealCooldown bounds retries of an unchanged missing set. A sweep
 // runs every 30 heartbeats (~5min); a failed install plan retries after
 // this window rather than every sweep.
@@ -268,7 +291,14 @@ func New(cfg Config, log *zap.Logger) *Agent {
 	if cfg.Concurrency <= 0 {
 		cfg.Concurrency = 1
 	}
-	a := &Agent{cfg: cfg, log: log, pruneCh: make(chan struct{}, 1)}
+	a := &Agent{
+		cfg:        cfg,
+		log:        log,
+		pruneCh:    make(chan struct{}, 1),
+		trashCh:    make(chan string, 64),
+		gateWakeCh: make(chan struct{}, 1),
+		hbWakeCh:   make(chan struct{}, 1),
+	}
 	a.lastActivity.Store(time.Now().UnixNano())
 	if cfg.WarmPool > 0 {
 		a.warmPool = newWarmPool(cfg, log)
@@ -553,9 +583,21 @@ func (a *Agent) Run(ctx context.Context) error {
 		defer wg.Done()
 		a.diskGCLoop(ctx)
 	}()
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		a.trashLoop(ctx)
+	}()
 
-	workers := a.cfg.Concurrency
-	a.log.Info("runner ready", zap.Int("concurrency", workers), zap.Strings("labels", a.labels()))
+	// Seed the first CPU delta baseline so the initial PSI check already has a
+	// previous sample window once jobs begin.
+	_, _ = a.hostCPUUtil()
+
+	workers := max(a.cfg.Concurrency, a.cfg.MaxConcurrency)
+	a.log.Info("runner ready",
+		zap.Int("concurrency", a.cfg.Concurrency),
+		zap.Int("max_concurrency", workers),
+		zap.Strings("labels", a.labels()))
 	for i := 0; i < workers; i++ {
 		wg.Add(1)
 		go func(n int) {
@@ -567,6 +609,44 @@ func (a *Agent) Run(ctx context.Context) error {
 	return nil
 }
 
+func (a *Agent) wakeGates() {
+	select {
+	case a.gateWakeCh <- struct{}{}:
+	default:
+	}
+	select {
+	case a.hbWakeCh <- struct{}{}:
+	default:
+	}
+}
+
+func (a *Agent) trashWorkDir(dir string) {
+	if a.trashCh != nil {
+		select {
+		case a.trashCh <- dir:
+			return
+		default:
+		}
+	}
+	_ = os.RemoveAll(dir)
+}
+
+func (a *Agent) trashLoop(ctx context.Context) {
+	if a.trashCh == nil {
+		return
+	}
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case dir := <-a.trashCh:
+			if err := os.RemoveAll(dir); err != nil {
+				a.log.Warn("trash sweep: remove failed", zap.String("path", dir), zap.Error(err))
+			}
+		}
+	}
+}
+
 func (a *Agent) heartbeatLoop(ctx context.Context) {
 	ticker := time.NewTicker(10 * time.Second)
 	defer ticker.Stop()
@@ -576,44 +656,45 @@ func (a *Agent) heartbeatLoop(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			resp, err := a.sendHeartbeat(ctx)
-			if err != nil {
-				failures++
-				if failures%6 == 1 {
-					a.log.Warn("heartbeat failed", zap.Error(err))
-				}
+		case <-a.hbWakeCh:
+		}
+		resp, err := a.sendHeartbeat(ctx)
+		if err != nil {
+			failures++
+			if failures%6 == 1 {
+				a.log.Warn("heartbeat failed", zap.Error(err))
+			}
+			continue
+		}
+		failures = 0
+		a.envMu.Lock()
+		a.envOverrides = resp.Env
+		a.envMu.Unlock()
+		a.noteToolset(ctx, resp.Toolset, resp.ToolsetHeal)
+		if resp.Deregistered {
+			a.log.Info("runner deregistered; exiting")
+			if a.cancel != nil {
+				a.cancel()
+			}
+			return
+		}
+		// The server only offers an update when the runner opted in
+		// (env self-update or the operator auto_update toggle), so an
+		// offer alone is sufficient license to self-replace.
+		if resp.Update != nil && !a.updating.Load() {
+			go a.maybeSelfUpdate(ctx, resp.Update)
+		}
+		// Live-exec offers ride the heartbeat; one session per request,
+		// only for jobs this runner is actively executing (#132).
+		for _, offer := range resp.Exec {
+			if _, dup := a.execSessions.LoadOrStore(offer.ID, struct{}{}); dup {
 				continue
 			}
-			failures = 0
-			a.envMu.Lock()
-			a.envOverrides = resp.Env
-			a.envMu.Unlock()
-			a.noteToolset(ctx, resp.Toolset, resp.ToolsetHeal)
-			if resp.Deregistered {
-				a.log.Info("runner deregistered; exiting")
-				if a.cancel != nil {
-					a.cancel()
-				}
-				return
+			if _, active := a.activeJobs.Load(offer.JobID); !active {
+				a.execSessions.Delete(offer.ID)
+				continue
 			}
-			// The server only offers an update when the runner opted in
-			// (env self-update or the operator auto_update toggle), so an
-			// offer alone is sufficient license to self-replace.
-			if resp.Update != nil && !a.updating.Load() {
-				go a.maybeSelfUpdate(ctx, resp.Update)
-			}
-			// Live-exec offers ride the heartbeat; one session per request,
-			// only for jobs this runner is actively executing (#132).
-			for _, offer := range resp.Exec {
-				if _, dup := a.execSessions.LoadOrStore(offer.ID, struct{}{}); dup {
-					continue
-				}
-				if _, active := a.activeJobs.Load(offer.JobID); !active {
-					a.execSessions.Delete(offer.ID)
-					continue
-				}
-				go a.execSession(ctx, offer)
-			}
+			go a.execSession(ctx, offer)
 		}
 	}
 }
@@ -633,7 +714,7 @@ func (a *Agent) sendHeartbeat(ctx context.Context) (heartbeatResponse, error) {
 	sample.Deregister = a.retire.Load()
 	sample.ClaimsPaused = a.claimsPaused()
 	sample.Labels = a.labels()
-	sample.Concurrency = a.cfg.Concurrency
+	sample.Concurrency = a.effectiveConcurrency()
 	a.toolsetTicks++
 	if a.toolsetTicks >= 30 {
 		a.toolsetTicks = 0
@@ -701,7 +782,7 @@ func (a *Agent) workerLoop(ctx context.Context, n int) {
 			continue
 		}
 		if a.overLoaded() {
-			sleepCtx(ctx, 5*time.Second)
+			sleepOrWake(ctx, 5*time.Second, a.gateWakeCh)
 			continue
 		}
 		if a.retire.Load() {
@@ -713,18 +794,29 @@ func (a *Agent) workerLoop(ctx context.Context, n int) {
 		if a.diskClaimPaused() {
 			// The work-root filesystem is too full to write job workspaces —
 			// claiming now would just fail later in prepare or mid-step.
-			sleepCtx(ctx, 30*time.Second)
+			sleepOrWake(ctx, 30*time.Second, a.gateWakeCh)
 			continue
 		}
 		if a.memClaimPaused() {
 			// Host memory is at the floor — a claimed job would swap or
 			// OOM-kill. Wait for headroom rather than take doomed work.
-			sleepCtx(ctx, 15*time.Second)
+			sleepOrWake(ctx, 15*time.Second, a.gateWakeCh)
 			continue
 		}
-		// Mark the claim in flight: a 25s poll inside the busy() check let
-		// self-update re-exec the runner mid-claim and burn the lease (#373).
-		a.claiming.Add(1)
+		if n >= a.cfg.Concurrency {
+			// Burst workers only claim when resources have clear headroom, and
+			// ramp one slot above active load to avoid thundering bursts. The
+			// reservation is atomic so two burst workers cannot both pass the
+			// check and exceed the ramp ceiling.
+			if !a.reserveBurstSlot() {
+				sleepOrWake(ctx, 3*time.Second, a.gateWakeCh)
+				continue
+			}
+		} else {
+			// Mark the claim in flight: a 25s poll inside the busy() check let
+			// self-update re-exec the runner mid-claim and burn the lease (#373).
+			a.claiming.Add(1)
+		}
 		claim, err := a.c.claim(ctx, 25)
 		if err != nil {
 			a.claiming.Add(-1)
@@ -829,6 +921,7 @@ func (a *Agent) diskClaimPaused() bool {
 	if !diskUnderPressure(free, total, pct) {
 		if a.diskPaused.CompareAndSwap(true, false) {
 			a.log.Info("disk pressure cleared: resuming claims")
+			a.wakeGates()
 		}
 		return false
 	}
@@ -878,10 +971,18 @@ func (a *Agent) memAvailable() (int64, bool) {
 	}
 	used := own
 	failed := false
-	a.jobContainers.Range(func(_, v any) bool {
+	a.jobContainers.Range(func(k, v any) bool {
 		name, _ := v.(string)
 		if name == "" {
 			return true
+		}
+		if mv, ok := a.jobMetrics.Load(k); ok {
+			if jm, ok := mv.(*jobMetrics); ok {
+				if mem, ok := jm.recentMem(30 * time.Second); ok {
+					used += mem
+					return used < limit
+				}
+			}
 		}
 		mem, ok := dockerMemUsageFn(name)
 		if !ok {
@@ -914,6 +1015,7 @@ func (a *Agent) memClaimPaused() bool {
 	if !ok || avail >= floor {
 		if a.memPaused.CompareAndSwap(true, false) {
 			a.log.Info("memory pressure cleared: resuming claims")
+			a.wakeGates()
 		}
 		return false
 	}
@@ -946,29 +1048,117 @@ var (
 	hostCPUUtilFn     = func(a *Agent) (float64, bool) { return a.hostCPUUtil() }
 )
 
-// hostCPUUtil returns host CPU busy percentage from two /proc/stat samples.
+// hostCPUUtil returns cgroup-scoped (when cpu.max is bounded) or host CPU busy
+// percentage. Samples are cached for cpuSampleMinWindow so concurrent workers
+// and heartbeats do not collapse the delta window to milliseconds.
 func (a *Agent) hostCPUUtil() (float64, bool) {
-	busy, total, ok := cpuCountersFn()
-	if !ok {
-		return 0, false
-	}
 	a.cpuUtilMu.Lock()
 	defer a.cpuUtilMu.Unlock()
-	if !a.cpuUtilHasPrev || total <= a.cpuPrevTotal {
-		a.cpuPrevBusy, a.cpuPrevTotal, a.cpuUtilHasPrev = busy, total, true
-		return 0, false
+	now := cpuNowFn()
+	if a.cpuHasLast && cpuSampleMinWindow > 0 && now.Sub(a.cpuLastAt) < cpuSampleMinWindow {
+		return a.cpuLastPct, true
 	}
-	if busy < a.cpuPrevBusy {
-		a.cpuPrevBusy, a.cpuPrevTotal = busy, total
-		return 0, false
+	if usage, quotaCores, ok := cgroupCPUQuotaCountersFn(); ok && quotaCores > 0 {
+		if !a.cpuHasCgroupPrev || usage < a.cpuPrevUsageUsec || !now.After(a.cpuPrevWall) {
+			a.cpuPrevUsageUsec, a.cpuPrevWall, a.cpuHasCgroupPrev = usage, now, true
+			return a.cpuLastPct, a.cpuHasLast
+		}
+		deltaWallUsec := float64(now.Sub(a.cpuPrevWall)) / float64(time.Microsecond)
+		deltaUsage := float64(usage - a.cpuPrevUsageUsec)
+		a.cpuPrevUsageUsec, a.cpuPrevWall = usage, now
+		if deltaWallUsec <= 0 {
+			return a.cpuLastPct, a.cpuHasLast
+		}
+		pct := max(0, min(100, deltaUsage/(deltaWallUsec*quotaCores)*100))
+		a.cpuLastPct, a.cpuLastAt, a.cpuHasLast = pct, now, true
+		return pct, true
+	}
+	busy, total, ok := cpuCountersFn()
+	if !ok {
+		return a.cpuLastPct, a.cpuHasLast
+	}
+	if !a.cpuUtilHasPrev || busy < a.cpuPrevBusy {
+		a.cpuPrevBusy, a.cpuPrevTotal, a.cpuUtilHasPrev = busy, total, true
+		return a.cpuLastPct, a.cpuHasLast
+	}
+	if total <= a.cpuPrevTotal {
+		return a.cpuLastPct, a.cpuHasLast
 	}
 	busyDelta := busy - a.cpuPrevBusy
 	totalDelta := total - a.cpuPrevTotal
 	a.cpuPrevBusy, a.cpuPrevTotal = busy, total
-	if totalDelta == 0 {
-		return 0, false
+	pct := float64(busyDelta) / float64(totalDelta) * 100
+	a.cpuLastPct, a.cpuLastAt, a.cpuHasLast = pct, now, true
+	return pct, true
+}
+
+// burstSlotAllowed reports whether an elastic burst slot above Concurrency may
+// claim work without pushing the runner into contention. Unknown CPU or
+// memory readings deny burst capacity rather than granting it blindly.
+func (a *Agent) burstSlotAllowed() bool {
+	if a.updating.Load() || a.retire.Load() || a.diskPaused.Load() || a.memPaused.Load() || a.overLoaded() {
+		return false
 	}
-	return float64(busyDelta) / float64(totalDelta) * 100, true
+	if util, ok := hostCPUUtilFn(a); !ok || util >= burstCPUMaxPct {
+		return false
+	}
+	if a.cfg.PsiGate > 0 {
+		if p, ok := cgroupPressuresFn(); ok {
+			if p.Memory >= a.cfg.PsiGate/2 || p.IO >= a.cfg.PsiGate/2 {
+				return false
+			}
+		}
+	}
+	if a.cfg.MemMinFreeBytes > 0 {
+		if avail, ok := a.memAvailable(); !ok || avail < 2*a.cfg.MemMinFreeBytes {
+			return false
+		}
+	}
+	return true
+}
+
+// burstRampAt caps elastic concurrency at one slot above active load.
+func (a *Agent) burstRampAt(active int) int {
+	base := a.cfg.Concurrency
+	if base <= 0 {
+		base = 1
+	}
+	if a.cfg.MaxConcurrency <= base {
+		return base
+	}
+	return max(base, min(a.cfg.MaxConcurrency, active+1))
+}
+
+// effectiveConcurrency reports the slot count advertised on heartbeats and
+// enforced by burst workers. It ramps at most +1 above active load while
+// burstSlotAllowed holds.
+func (a *Agent) effectiveConcurrency() int {
+	base := a.cfg.Concurrency
+	if base <= 0 {
+		base = 1
+	}
+	if a.cfg.MaxConcurrency <= base || !a.burstSlotAllowed() {
+		return base
+	}
+	return a.burstRampAt(int(a.active.Load()))
+}
+
+// reserveBurstSlot atomically reserves one in-flight claim mark for a burst
+// worker when active load plus in-flight claims is below the ramp ceiling.
+func (a *Agent) reserveBurstSlot() bool {
+	if a.cfg.MaxConcurrency <= max(a.cfg.Concurrency, 1) || !a.burstSlotAllowed() {
+		return false
+	}
+	for {
+		active := int(a.active.Load())
+		claiming := a.claiming.Load()
+		if active+int(claiming) >= a.burstRampAt(active) {
+			return false
+		}
+		if a.claiming.CompareAndSwap(claiming, claiming+1) {
+			return true
+		}
+	}
 }
 
 // overLoaded reports whether the claim gate is engaged: loadavg1 above
@@ -998,6 +1188,7 @@ func (a *Agent) overLoaded() bool {
 			if worst <= a.cfg.PsiGate {
 				if a.loadPaused.CompareAndSwap(true, false) {
 					a.log.Info("psi pressure cleared: resuming claims")
+					a.wakeGates()
 				}
 				return false
 			}
@@ -1022,6 +1213,7 @@ func (a *Agent) overLoaded() bool {
 	if !ok || load <= gate {
 		if a.loadPaused.CompareAndSwap(true, false) {
 			a.log.Info("load cleared: resuming claims")
+			a.wakeGates()
 		}
 		return false
 	}
@@ -1152,6 +1344,9 @@ func (a *Agent) runSteps(ctx context.Context, log *zap.Logger, claim *Claim) (st
 	}
 	exec.sweepOrphans = func(ctx context.Context) { a.sweepOrphanServices(ctx) }
 	exec.warm = a.warmPool
+	exec.onMetrics = func(m *jobMetrics) { a.jobMetrics.Store(claim.Job.ID, m) }
+	defer a.jobMetrics.Delete(claim.Job.ID)
+	exec.trashFn = a.trashWorkDir
 	a.envMu.RLock()
 	exec.runnerEnv = a.envOverrides
 	a.envMu.RUnlock()
@@ -1260,6 +1455,20 @@ func sleepCtx(ctx context.Context, d time.Duration) {
 	select {
 	case <-ctx.Done():
 	case <-time.After(d):
+	}
+}
+
+func sleepOrWake(ctx context.Context, d time.Duration, wake <-chan struct{}) {
+	if wake == nil {
+		sleepCtx(ctx, d)
+		return
+	}
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+	case <-wake:
+	case <-t.C:
 	}
 }
 

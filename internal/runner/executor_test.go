@@ -830,6 +830,33 @@ func TestCheckoutViaMirrorFetchesTags(t *testing.T) {
 	if got := gitRun(ws2, "describe", "--tags", "--exact-match"); got != "v1.0.0" {
 		t.Fatalf("re-tagged describe = %q, want v1.0.0", got)
 	}
+
+	// Same-SHA non-tag checkout hits the local mirror without needing a fetch
+	// from origin (proven by pointing RepoURL at a non-existent path while
+	// reusing the mirror keyed by the original RepoURL - here we delete origin
+	// after fetching sha2 onto refs/heads/master).
+	ws3 := filepath.Join(root, "ws3")
+	if err := e.checkoutViaMirror(context.Background(), ClaimRun{
+		RepoURL: origin,
+		Ref:     "refs/heads/master",
+		SHA:     sha2,
+	}, ws3); err != nil {
+		t.Fatalf("seed sha2 on master ref: %v", err)
+	}
+	if err := os.RemoveAll(origin); err != nil {
+		t.Fatal(err)
+	}
+	ws4 := filepath.Join(root, "ws4")
+	if err := e.checkoutViaMirror(context.Background(), ClaimRun{
+		RepoURL: origin,
+		Ref:     "refs/heads/master",
+		SHA:     sha2,
+	}, ws4); err != nil {
+		t.Fatalf("same-SHA mirror fast path failed after origin removal: %v", err)
+	}
+	if got := gitRun(ws4, "rev-parse", "HEAD"); got != sha2 {
+		t.Fatalf("fast-path HEAD = %q, want %q", got, sha2)
+	}
 }
 
 func TestClearMirrorAuth(t *testing.T) {

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -529,5 +530,36 @@ func TestSweepLegacyCacheDirsAt(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(targetDir, "target")); err != nil {
 		t.Errorf("symlink target should remain intact: %v", err)
+	}
+}
+
+func TestTrashDirAndSweepTrash(t *testing.T) {
+	root := t.TempDir()
+	jobDir := filepath.Join(root, "job-1")
+	if err := os.MkdirAll(filepath.Join(jobDir, "workspace"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(jobDir, "workspace", "a.txt"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var got string
+	e := &executor{
+		cfg:     Config{WorkRoot: root},
+		trashFn: func(p string) { got = p },
+	}
+	e.trashDir(jobDir)
+	if _, err := os.Stat(jobDir); !os.IsNotExist(err) {
+		t.Fatalf("jobDir should be renamed out of WorkRoot immediately: %v", err)
+	}
+	if got == "" || !strings.HasPrefix(got, filepath.Join(root, "_trash")) {
+		t.Fatalf("trashFn got %q, want path under _trash", got)
+	}
+	if _, err := os.Stat(got); err != nil {
+		t.Fatalf("trashed dir missing before sweep: %v", err)
+	}
+	a := &Agent{cfg: Config{WorkRoot: root}, log: zap.NewNop()}
+	a.sweepTrash()
+	if _, err := os.Stat(got); !os.IsNotExist(err) {
+		t.Fatalf("sweepTrash did not remove %s: %v", got, err)
 	}
 }

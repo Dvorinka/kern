@@ -66,6 +66,9 @@ func (s *Server) actOnCheckRun(ctx context.Context, body []byte) (status, detail
 	if err != nil {
 		return "ignored", fmt.Sprintf("rerequest %s #%d: %s", run.WorkflowName, run.RunNumber, err)
 	}
+	if s.Orch != nil {
+		s.Orch.TriggerTick()
+	}
 	return "processed", fmt.Sprintf("rerequested %s #%d (%d jobs reset)", run.WorkflowName, run.RunNumber, n)
 }
 
@@ -93,6 +96,9 @@ func (s *Server) actOnCheckSuite(ctx context.Context, body []byte) (status, deta
 		if err != nil {
 			parts = append(parts, fmt.Sprintf("%s #%d (%s)", run.WorkflowName, run.RunNumber, err))
 			continue
+		}
+		if s.Orch != nil {
+			s.Orch.TriggerTick()
 		}
 		parts = append(parts, fmt.Sprintf("%s #%d (%d jobs reset)", run.WorkflowName, run.RunNumber, n))
 	}

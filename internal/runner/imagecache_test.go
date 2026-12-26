@@ -244,3 +244,38 @@ func TestResetCmdFilesGoSide(t *testing.T) {
 		t.Fatalf("PATH_LINES after reset = %q", pathData)
 	}
 }
+
+func TestPullSmartDecisionAndBackgroundDedup(t *testing.T) {
+	now := time.Date(2026, 12, 25, 12, 0, 0, 0, time.UTC)
+	stale := now.Add(-20 * time.Minute)
+	fresh := now.Add(-5 * time.Minute)
+
+	// Cached stale mutable tag refreshes asynchronously without blocking.
+	if s, a := pullSmartDecision(PullPolicySmart, "ubuntu:24.04", true, stale, now); s || !a {
+		t.Fatalf("smart stale present = (%v,%v), want (false,true)", s, a)
+	}
+	// Missing image always pulls synchronously.
+	if s, a := pullSmartDecision(PullPolicySmart, "ubuntu:24.04", false, fresh, now); !s || a {
+		t.Fatalf("smart missing = (%v,%v), want (true,false)", s, a)
+	}
+	// Always policy stays synchronous.
+	if s, a := pullSmartDecision(PullPolicyAlways, "ubuntu:24.04", true, fresh, now); !s || a {
+		t.Fatalf("always present = (%v,%v), want (true,false)", s, a)
+	}
+	// Single-flight background pull dedup.
+	release := make(chan struct{})
+	started := make(chan struct{})
+	img := "test-swr-dedup:latest"
+	if !triggerBackgroundPull(img, func(context.Context) error {
+		close(started)
+		<-release
+		return nil
+	}) {
+		t.Fatal("first background pull should start")
+	}
+	<-started
+	if triggerBackgroundPull(img, func(context.Context) error { return nil }) {
+		t.Fatal("duplicate concurrent background pull should be skipped")
+	}
+	close(release)
+}

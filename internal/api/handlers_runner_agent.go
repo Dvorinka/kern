@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -487,7 +488,15 @@ func (s *Server) respondWithClaim(c *gin.Context, claimed *store.ClaimedJob, run
 	definedVars := map[string]bool{}
 	flakyQuarantine := false
 	quarantinedTests := []string{}
-	if project, err := s.Store.ProjectByID(c.Request.Context(), claimed.Run.ProjectID); err == nil {
+	project := claimed.Project
+	projectOK := project.ID != uuid.Nil
+	if !projectOK {
+		if p, err := s.Store.ProjectByID(c.Request.Context(), claimed.Run.ProjectID); err == nil {
+			project = p
+			projectOK = true
+		}
+	}
+	if projectOK {
 		if secretRows, err := s.Store.SecretsForProject(c.Request.Context(), project.OrgID, project.ID); err == nil {
 			for _, sec := range secretRows {
 				secretNames = append(secretNames, sec.Name)
@@ -532,20 +541,22 @@ func (s *Server) respondWithClaim(c *gin.Context, claimed *store.ClaimedJob, run
 	// needs.* context: the runner resolves needs.<id>.outputs in step bodies and
 	// conditions; by then every needed job has reached a terminal state.
 	needsCtx := map[string]any{}
-	if jobs, err := s.Store.JobsForRunNoSteps(c.Request.Context(), claimed.Job.RunID); err == nil {
-		byJobKey := map[string][]store.Job{}
-		for _, j := range jobs {
-			byJobKey[j.JobKey] = append(byJobKey[j.JobKey], j)
-		}
-		all := orchestrator.NeedsMap(byJobKey)
-		for _, need := range claimed.Job.Needs {
-			if v, ok := all[need]; ok {
-				needsCtx[need] = v
+	if len(claimed.Job.Needs) > 0 {
+		if jobs, err := s.Store.JobsForRunNoSteps(c.Request.Context(), claimed.Job.RunID); err == nil {
+			byJobKey := map[string][]store.Job{}
+			for _, j := range jobs {
+				byJobKey[j.JobKey] = append(byJobKey[j.JobKey], j)
 			}
+			all := orchestrator.NeedsMap(byJobKey)
+			for _, need := range claimed.Job.Needs {
+				if v, ok := all[need]; ok {
+					needsCtx[need] = v
+				}
+			}
+			// Inside a reusable-workflow subgraph the same entries are visible
+			// under the called workflow's local job ids.
+			needsCtx = orchestrator.NeedsWithAliases(claimed.Job.Key, needsCtx)
 		}
-		// Inside a reusable-workflow subgraph the same entries are visible
-		// under the called workflow's local job ids.
-		needsCtx = orchestrator.NeedsWithAliases(claimed.Job.Key, needsCtx)
 	}
 	remediations, _ := s.Store.ApprovedFixes(c.Request.Context(), claimed.Job.ID)
 	policy, _ := s.Store.SelfHealPolicy(c.Request.Context(), claimed.Run.ID)
@@ -576,26 +587,36 @@ func (s *Server) respondWithClaim(c *gin.Context, claimed *store.ClaimedJob, run
 				cloneRepo = hr
 			}
 		}
-		if tok, err := ghApp.CloneToken(c.Request.Context(), cloneRepo); err == nil {
-			cloneToken = tok
-		} else {
-			s.Log.Warn("clone token mint failed; public clones unaffected",
-				zap.String("repo", cloneRepo), zap.Error(err))
-		}
-		var perms map[string]string
-		if secretsEligibleTrust(claimed.Run.TrustLevel) {
-			if len(claimed.Job.Permissions) > 0 && string(claimed.Job.Permissions) != "null" {
-				_ = json.Unmarshal(claimed.Job.Permissions, &perms)
+		reqCtx := c.Request.Context()
+		var wg sync.WaitGroup
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			if tok, err := ghApp.CloneToken(reqCtx, cloneRepo); err == nil {
+				cloneToken = tok
+			} else {
+				s.Log.Warn("clone token mint failed; public clones unaffected",
+					zap.String("repo", cloneRepo), zap.Error(err))
 			}
-		} else {
-			perms = forkTokenPermissions
-		}
-		if tok, _, err := ghApp.RunToken(c.Request.Context(), full, perms); err == nil {
-			githubToken = tok
-		} else {
-			s.Log.Warn("github token mint failed; steps run without GITHUB_TOKEN",
-				zap.String("repo", full), zap.String("job", claimed.Job.Key), zap.Error(err))
-		}
+		}()
+		go func() {
+			defer wg.Done()
+			var perms map[string]string
+			if secretsEligibleTrust(claimed.Run.TrustLevel) {
+				if len(claimed.Job.Permissions) > 0 && string(claimed.Job.Permissions) != "null" {
+					_ = json.Unmarshal(claimed.Job.Permissions, &perms)
+				}
+			} else {
+				perms = forkTokenPermissions
+			}
+			if tok, _, err := ghApp.RunToken(reqCtx, full, perms); err == nil {
+				githubToken = tok
+			} else {
+				s.Log.Warn("github token mint failed; steps run without GITHUB_TOKEN",
+					zap.String("repo", full), zap.String("job", claimed.Job.Key), zap.Error(err))
+			}
+		}()
+		wg.Wait()
 	}
 	cacheToken := s.cacheJobToken(claimed.Job.ID)
 	var oidcToken string
@@ -609,7 +630,9 @@ func (s *Server) respondWithClaim(c *gin.Context, claimed *store.ClaimedJob, run
 		maskValues = append(maskValues, oidcToken)
 	}
 	s.setClaimMasks(claimed.Job.ID, maskValues...)
-	s.maskers.Delete(claimed.Job.ID) // rebuilt masker must include the tokens
+	// Rebuild both the cached masker and any chunked streams from a previous
+	// attempt so the freshly minted claim tokens are masked too.
+	s.dropJobMasking(claimed.Job.ID)
 	c.JSON(http.StatusOK, gin.H{
 		"job": gin.H{
 			"id": claimed.Job.ID, "run_id": claimed.Job.RunID, "key": claimed.Job.Key,
@@ -828,6 +851,8 @@ func (s *Server) addClaimMasks(jobID uuid.UUID, values ...string) {
 
 // maskerForJob collects every secret value that could appear in this job's
 // logs — project/org secrets plus the job's environment-scoped secrets.
+// Failed lookups return a best-effort masker without caching it so a transient
+// database error cannot suppress masking for the whole TTL.
 func (s *Server) maskerForJob(c *gin.Context, job store.Job) *secrets.Masker {
 	if v, ok := s.maskers.Load(job.ID); ok {
 		if e := v.(maskerCacheEntry); time.Now().Before(e.exp) {
@@ -835,28 +860,32 @@ func (s *Server) maskerForJob(c *gin.Context, job store.Job) *secrets.Masker {
 		}
 		s.maskers.Delete(job.ID)
 	}
-	m := s.buildJobMasker(c, job)
-	s.maskers.Store(job.ID, maskerCacheEntry{m: m, exp: time.Now().Add(time.Minute)})
+	m, complete := s.buildJobMasker(c, job)
+	if complete {
+		s.maskers.Store(job.ID, maskerCacheEntry{m: m, exp: time.Now().Add(5 * time.Minute)})
+	}
 	return m
 }
 
-func (s *Server) buildJobMasker(c *gin.Context, job store.Job) *secrets.Masker {
+func (s *Server) buildJobMasker(c *gin.Context, job store.Job) (*secrets.Masker, bool) {
 	run, err := s.Store.Run(c.Request.Context(), job.RunID)
 	if err != nil {
-		return secrets.NewMasker(nil)
+		return secrets.NewMasker(nil), false
 	}
 	project, err := s.Store.ProjectByID(c.Request.Context(), run.ProjectID)
 	if err != nil {
-		return secrets.NewMasker(nil)
+		return secrets.NewMasker(nil), false
 	}
 	rows, err := s.Store.SecretsForProject(c.Request.Context(), project.OrgID, project.ID)
 	if err != nil {
-		return secrets.NewMasker(nil)
+		return secrets.NewMasker(nil), false
 	}
 	if job.Environment != "" {
-		if envRows, err := s.Store.SecretsForEnvironment(c.Request.Context(), project.ID, job.Environment); err == nil {
-			rows = append(rows, envRows...)
+		envRows, err := s.Store.SecretsForEnvironment(c.Request.Context(), project.ID, job.Environment)
+		if err != nil {
+			return secrets.NewMasker(nil), false
 		}
+		rows = append(rows, envRows...)
 	}
 	values := make([]string, 0, len(rows))
 	for _, sec := range rows {
@@ -869,7 +898,35 @@ func (s *Server) buildJobMasker(c *gin.Context, job store.Job) *secrets.Masker {
 	if v, ok := s.claimMasks.Load(job.ID); ok {
 		values = append(values, v.([]string)...)
 	}
-	return secrets.NewMasker(values)
+	return secrets.NewMasker(values), true
+}
+
+// dropJobMasking evicts a job's cached masker and chunked log streams so the
+// next write rebuilds them from current secrets and claim credentials.
+func (s *Server) dropJobMasking(jobID uuid.UUID) {
+	s.maskers.Delete(jobID)
+	prefix := jobID.String() + "/"
+	s.logMasks.Range(func(k, _ any) bool {
+		if key, ok := k.(string); ok && strings.HasPrefix(key, prefix) {
+			s.logMasks.Delete(key)
+		}
+		return true
+	})
+}
+
+// invalidateMaskers refreshes every active job masker after a secret write or
+// delete. Existing chunked streams are dropped so new secrets are masked from
+// the next log chunk on; a held-back partial suffix (bounded by max secret
+// length) is discarded rather than emitted unmasked.
+func (s *Server) invalidateMaskers() {
+	s.maskers.Range(func(k, _ any) bool {
+		s.maskers.Delete(k)
+		return true
+	})
+	s.logMasks.Range(func(k, _ any) bool {
+		s.logMasks.Delete(k)
+		return true
+	})
 }
 
 // logStreamFor returns the chunked masking stream for a job step, creating
@@ -1569,24 +1626,12 @@ func (s *Server) runnerJob(c *gin.Context) (store.Job, store.Runner, bool) {
 		fail(c, http.StatusBadRequest, "invalid_id", "job id must be a uuid")
 		return store.Job{}, store.Runner{}, false
 	}
-	job, err := s.Store.Job(c.Request.Context(), id)
+	job, found, err := s.Store.JobForRunner(c.Request.Context(), id, runner.ID, runner.OrgID)
 	if err != nil {
 		s.internalError(c, err)
 		return store.Job{}, store.Runner{}, false
 	}
-	if job.RunnerID == nil || *job.RunnerID != runner.ID {
-		fail(c, http.StatusNotFound, "not_found", "job is not leased to this runner")
-		return store.Job{}, store.Runner{}, false
-	}
-	// Tenant boundary behind the lease check: the job's project must belong
-	// to the runner's org, so a runner token can never reach — or receive
-	// secrets for — another tenant's job (#368).
-	run, rerr := s.Store.Run(c.Request.Context(), job.RunID)
-	if rerr != nil {
-		s.internalError(c, rerr)
-		return store.Job{}, store.Runner{}, false
-	}
-	if run.OrgID != runner.OrgID {
+	if !found {
 		fail(c, http.StatusNotFound, "not_found", "job is not leased to this runner")
 		return store.Job{}, store.Runner{}, false
 	}

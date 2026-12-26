@@ -39,7 +39,7 @@ const claimCPUMarginPct = 15.0
 // longer-estimate work: longest-pole-first ordering (#372) minimises a run's
 // makespan, but under a steady stream of long builds a 40s lint job never
 // reaches the head. Past this age jobs claim FIFO ahead of fresher work.
-const claimStarveAfterSeconds = 600
+const claimStarveAfterSeconds = 180
 
 // OOM retry memory boost (R5.3): an automatic oom requeue records a one-step
 // memory multiplier on the job row. The multiplier is capped at 2x and the
@@ -109,9 +109,14 @@ func (s *Store) ClaimJob(ctx context.Context, runnerID uuid.UUID, lease time.Dur
 			FROM runners r
 			LEFT JOIN orgs s ON s.id = r.org_id
 			WHERE r.id = $1
+		), active_loads AS MATERIALIZED (
+			-- Aggregate in-progress counts once per claim instead of a
+			-- correlated subquery per online runner.
+			SELECT runner_id, count(*) AS load
+			FROM jobs
+			WHERE status = 'in_progress' AND runner_id IS NOT NULL
+			GROUP BY runner_id
 		), fleet AS MATERIALIZED (
-			-- Per-runner in-progress counts, computed once per claim instead of
-			-- once per (candidate job × peer runner) pair in the yield check.
 			-- claims_paused/cpu_percent feed the yield rule: paused peers
 			-- cannot take work, and among equally busy peers the cooler host
 			-- wins (#310).
@@ -125,8 +130,7 @@ func (s *Store) ClaimJob(ctx context.Context, runnerID uuid.UUID, lease time.Dur
 				CASE WHEN r.memory_bytes > 0
 				     THEN GREATEST(0, r.memory_bytes - COALESCE(r.mem_used_bytes, 0))
 				     ELSE NULL END AS free_mem_bytes,
-				(SELECT count(*) FROM jobs a
-				 WHERE a.runner_id = r.id AND a.status = 'in_progress') AS load,
+				COALESCE(al.load, 0) AS load,
 				-- Version policy (R5.1): compliant means at least
 				-- min_runner_version when configured and not a
 				-- quarantined dev stamp.
@@ -144,13 +148,15 @@ func (s *Store) ClaimJob(ctx context.Context, runnerID uuid.UUID, lease time.Dur
 					)
 				END
 				AND (NOT me.quarantine_dev OR lower(btrim(r.version)) <> 'dev')) AS compliant
-			FROM runners r, me
+			FROM runners r
+			CROSS JOIN me
+			LEFT JOIN active_loads al ON al.runner_id = r.id
 			WHERE r.org_id = me.org_id
 			  AND r.status = 'online'
 			  AND NOT r.draining
 		), proj_caps AS MATERIALIZED (
-			-- Per-project concurrency quota: only projects carrying a
-			-- positive numeric max_concurrent_jobs appear here, so a
+			-- Per-project concurrency quota: only projects in this org carrying
+			-- a positive numeric max_concurrent_jobs appear here, so a
 			-- LEFT JOIN miss means uncapped. The in-progress count is
 			-- computed once per claim, not once per candidate row.
 			SELECT p.id AS project_id,
@@ -160,7 +166,9 @@ func (s *Store) ClaimJob(ctx context.Context, runnerID uuid.UUID, lease time.Dur
 				 WHERE qr.project_id = p.id
 				   AND q.status = 'in_progress') AS running
 			FROM projects p
-			WHERE p.settings->>'max_concurrent_jobs' ~ '^[1-9]\d*$'
+			CROSS JOIN me
+			WHERE p.org_id = me.org_id
+			  AND p.settings->>'max_concurrent_jobs' ~ '^[1-9]\d*$'
 			-- Row lock serializes concurrent claims per capped project —
 			-- without it two claims read the same pre-UPDATE running count
 			-- and overshoot the quota (#372).
@@ -170,14 +178,39 @@ func (s *Store) ClaimJob(ctx context.Context, runnerID uuid.UUID, lease time.Dur
 			-- max_concurrent_jobs may hold only that many in-progress jobs
 			-- at once, so one tenant cannot flood the pool. A LEFT JOIN
 			-- miss (session/webhook runs, uncapped tokens) is uncapped.
+			-- Scope by tokens with queued or running work in this org rather
+			-- than by current org membership: runs dispatched before the
+			-- owner was removed from the org must keep their cap.
 			SELECT t.id AS token_id, t.max_concurrent_jobs AS max_jobs,
 				(SELECT count(*) FROM jobs q
 				 JOIN workflow_runs qr ON qr.id = q.run_id
 				 WHERE qr.dispatch_token_id = t.id
 				   AND q.status = 'in_progress') AS running
 			FROM api_tokens t
+			CROSS JOIN me
 			WHERE t.max_concurrent_jobs > 0
+			  AND EXISTS (
+				SELECT 1
+				FROM workflow_runs qr
+				JOIN jobs q ON q.run_id = qr.id
+				JOIN projects p ON p.id = qr.project_id
+				WHERE qr.dispatch_token_id = t.id
+				  AND p.org_id = me.org_id
+				  AND q.status IN ('queued', 'in_progress')
+			  )
 			FOR UPDATE OF t
+		), unblocking AS MATERIALIZED (
+			-- Precompute once per claim which (run_id, job_key) pairs have a
+			-- waiting dependent instead of scanning jobs per candidate in
+			-- ORDER BY on a deep queue.
+			SELECT DISTINCT dep.run_id, need.job_key
+			FROM jobs dep
+			CROSS JOIN LATERAL unnest(dep.needs) AS need(job_key)
+			JOIN workflow_runs wr ON wr.id = dep.run_id
+			JOIN projects wp ON wp.id = wr.project_id
+			CROSS JOIN me
+			WHERE dep.status = 'waiting'
+			  AND wp.org_id = me.org_id
 		), cancelled AS (
 			-- Job-level concurrency: keep queue depth at 1 per
 			-- (project_id, concurrency_group) and cancel the older in-progress
@@ -198,7 +231,8 @@ func (s *Store) ClaimJob(ctx context.Context, runnerID uuid.UUID, lease time.Dur
 			JOIN projects p ON p.id = o_runs.project_id AND p.org_id = me.org_id
 			JOIN workflow_runs n_runs ON n_runs.project_id = o_runs.project_id
 			JOIN jobs n ON n.run_id = n_runs.id
-			WHERE o_runs.id = o.run_id
+			WHERE EXISTS (SELECT 1 FROM jobs jg WHERE jg.status = 'queued' AND jg.concurrency_group <> '')
+			  AND o_runs.id = o.run_id
 			  AND o.concurrency_group <> ''
 			  AND o.status IN ('queued', 'in_progress')
 			  AND n.id <> o.id
@@ -414,9 +448,18 @@ func (s *Store) ClaimJob(ctx context.Context, runnerID uuid.UUID, lease time.Dur
 			-- steps historically take longest claim earliest, shrinking the
 			-- run's makespan tail; zero-estimate jobs keep FIFO order.
 			-- Starvation guard: a job queued longer than $4 seconds drops
-			-- out of longest-first and claims FIFO ahead of fresher work.
+			-- out of DAG/longest-first ordering and claims FIFO ahead of
+			-- fresher work. Among fresh jobs of equal priority, jobs that
+			-- unblock waiting downstream dependents run ahead of leaf jobs.
 			ORDER BY j.priority DESC,
 				(j.queued_at < now() - make_interval(secs => $4)) DESC,
+				CASE WHEN j.queued_at < now() - make_interval(secs => $4) THEN false
+				     ELSE EXISTS (
+					SELECT 1 FROM unblocking u
+					WHERE u.run_id = j.run_id
+					  AND u.job_key = j.job_key
+				     )
+				END DESC,
 				CASE WHEN j.queued_at < now() - make_interval(secs => $4) THEN 0 ELSE j.est_seconds END DESC,
 				j.queued_at
 			-- Lock the job row (existing claim race guard); the transaction
@@ -530,22 +573,57 @@ func (s *Store) projectByID(ctx context.Context, id uuid.UUID) (Project, error) 
 	return scanProject(s.pool.QueryRow(ctx, `SELECT `+projectColumns+` FROM projects WHERE id = $1`, id))
 }
 
-// RenewLease extends the job lease and records a runner heartbeat.
+// JobForRunner loads a job row without steps and verifies runner lease and org
+// ownership in a single round trip.
+func (s *Store) JobForRunner(ctx context.Context, jobID, runnerID, orgID uuid.UUID) (Job, bool, error) {
+	j, err := scanJob(s.pool.QueryRow(ctx, `
+		SELECT j.id, j.run_id, j.job_key, j.key, j.name, j.status, j.conclusion, j.needs, j.runs_on,
+		       j.image, j.matrix, j.env, j.if_condition, j.timeout_seconds, j.continue_on_error,
+		       j.fail_fast, j.priority, j.attempt, j.runner_id, j.queued_at, j.started_at, j.completed_at,
+		       j.lease_expires_at, j.error, j.outputs, j.outputs_spec, j.environment, j.environment_url,
+		       j.inputs, j.services, j.permissions, j.metrics, j.classification,
+		       j.runner_name, j.runner_version, j.config_warnings,
+		       j.dynamic_matrix_expr, j.dynamic_matrix_spec,
+		       j.max_parallel, j.matrix_group, j.concurrency_group, j.cancel_in_progress,
+		       j.concurrency_group_expr, j.concurrency_cancel_expr, j.boundary, j.mem_boost_factor
+		FROM jobs j
+		JOIN workflow_runs r ON r.id = j.run_id
+		JOIN projects p ON p.id = r.project_id
+		WHERE j.id = $1 AND j.runner_id = $2 AND p.org_id = $3`, jobID, runnerID, orgID))
+	if errors.Is(err, ErrNotFound) {
+		return Job{}, false, nil
+	}
+	if err != nil {
+		return Job{}, false, err
+	}
+	return j, true, nil
+}
+
+// RenewLease extends the job lease and records a runner heartbeat in one query.
 func (s *Store) RenewLease(ctx context.Context, runnerID, jobID uuid.UUID, lease time.Duration) (bool, error) {
-	var expires time.Time
+	var ok int
 	err := s.pool.QueryRow(ctx, `
-		UPDATE jobs SET lease_expires_at = now() + make_interval(secs => $3)
-		WHERE id = $1 AND runner_id = $2 AND status = 'in_progress'
-		RETURNING lease_expires_at`, jobID, runnerID, int(lease.Seconds())).Scan(&expires)
+		WITH upd AS (
+			UPDATE jobs SET lease_expires_at = now() + make_interval(secs => $3)
+			WHERE id = $1 AND runner_id = $2 AND status = 'in_progress'
+			RETURNING id, lease_expires_at
+		), lease_upd AS (
+			UPDATE job_leases SET expires_at = upd.lease_expires_at
+			FROM upd
+			WHERE job_leases.job_id = upd.id AND job_leases.released_at IS NULL
+		), runner_upd AS (
+			UPDATE runners SET last_heartbeat_at = now()
+			FROM upd
+			WHERE runners.id = $2
+		)
+		SELECT 1 FROM upd`, jobID, runnerID, int(lease.Seconds())).Scan(&ok)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
 	}
 	if err != nil {
 		return false, err
 	}
-	_, _ = s.pool.Exec(ctx, `UPDATE job_leases SET expires_at = $1 WHERE job_id = $2 AND released_at IS NULL`, expires, jobID)
-	_, err = s.pool.Exec(ctx, `UPDATE runners SET last_heartbeat_at = now() WHERE id = $1`, runnerID)
-	return true, err
+	return true, nil
 }
 
 // Heartbeat records liveness and the latest utilization snapshot for a runner.
@@ -657,14 +735,14 @@ func (s *Store) SetStepSummary(ctx context.Context, jobID uuid.UUID, number int,
 // A pg_notify wakes live log followers so they do not have to poll (#374).
 func (s *Store) AppendStepLog(ctx context.Context, jobID uuid.UUID, number int, ref string, size int) error {
 	_, err := s.pool.Exec(ctx, `
-		UPDATE steps SET log_ref = $3, log_bytes = log_bytes + $4
-		WHERE job_id = $1 AND number = $2`, jobID, number, ref, size)
-	if err != nil {
-		return err
-	}
-	_, _ = s.pool.Exec(ctx, `SELECT pg_notify('kern_step_log', $1)`,
-		fmt.Sprintf("%s:%d", jobID, number))
-	return nil
+		WITH upd AS (
+			UPDATE steps SET log_ref = $3, log_bytes = log_bytes + $4
+			WHERE job_id = $1 AND number = $2
+			RETURNING 1
+		)
+		SELECT pg_notify('kern_step_log', $5) FROM upd`,
+		jobID, number, ref, size, fmt.Sprintf("%s:%d", jobID, number))
+	return err
 }
 
 func (s *Store) StepLogRef(ctx context.Context, jobID uuid.UUID, number int) (string, int64, error) {

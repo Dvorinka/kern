@@ -26,6 +26,40 @@ versions follow [SemVer](https://semver.org/) — minor bumps for features, patc
   opt-in (`KERN_GEOIP_URL`, `KERN_GEOIP_MMDB`, `KERN_GEOCODE_URL`) with a plain
   "Location off" state, and the Cloudflare Insights CSP allowance is opt-in
   (`KERN_CSP_CLOUDFLARE_INSIGHTS`).
+- Runner cache archive extraction (`archivex.ExtractSplitAuto`) now extracts
+  directly into the workspace and home roots in a single pass with lazy home
+  directory creation instead of re-compressing and triple-passing cache tars;
+  artifact compression uses `zstd.SpeedFastest` (bounded concurrency) and
+  `gzip.BestSpeed`.
+- Runner Docker `prepare()` runs checkout, image pull/metadata inspection,
+  buildx/node setup, egress/service network setup, service image pulls, and
+  remote action prefetch in parallel (`errgroup`), uses single `docker run -d`
+  with an inline sudo shim keepalive, skips creating a per-job bridge network
+  for serviceless privileged jobs, uses per-mirror git locks with a same-SHA
+  local fast-path, moves stale-free work roots into `_trash/` for background
+  removal, and uses stale-while-revalidate background pulls for mutable tags
+  under `PullPolicySmart`.
+- Runner CPU utilization sampling prefers bounded cgroup v2 `cpu.max`/`cpu.stat`
+  counters and caches samples for 2s so concurrent workers and heartbeats do not
+  collapse delta windows; `memAvailable()` reuses recent container samples from
+  the per-job metrics sampler before calling `docker stats`. Added opt-in
+  `KERN_RUNNER_MAX_CONCURRENCY` elastic burst slots (ramping +1 above active
+  load while CPU < 60%, memory/IO PSI < half gate, and memory >= 2x floor) and
+  immediate worker/heartbeat wake signals when claim gates clear.
+- Control-plane hot paths: lowered `claimStarveAfterSeconds` from `600` to
+  `180`, added DAG-unblocking job priority among equal-priority fresh jobs,
+  materialized runner active loads once in `ClaimJob`, scoped `proj_caps` and
+  `token_caps` to the runner's org, short-circuited concurrency-group
+  cancellation when no queued job carries a group (migration
+  `0069_claim_and_concurrency_indexes.sql`), added single-query
+  `Store.JobForRunner`, combined `RenewLease` and `AppendStepLog` into single
+  CTEs, streamed `ghCacheUpload` PATCH bodies straight to blob storage without
+  buffering 256 MiB in heap, compiled `secrets.Masker` with a lazy
+  `strings.Replacer`, raised `maskerForJob` TTL to 5 minutes, reused
+  `claimed.Project` and minted clone/run GitHub tokens in parallel in
+  `respondWithClaim`, triggered coalesced scheduler ticks on run starts,
+  approvals, reruns, and concurrency-group completions, and fanned out
+  webhook processing across 4 repository-sharded FIFO workers.
 
 ### Added
 
@@ -71,6 +105,15 @@ versions follow [SemVer](https://semver.org/) — minor bumps for features, patc
   panels from the unified Fan demo with synthetic data.
 - Unknown addresses, missing runs and pages that crash now say so and offer a
   way back, instead of a raw router error or endless loading.
+- Hardened the engine performance slice after adversarial review: secret
+  writes/deletes now invalidate cached job maskers and chunked log streams,
+  failed masker builds are not cached, claim-time maskers drop any previous
+  attempt's streams, burst-slot reservations are atomic and deny unknown
+  CPU/memory readings, background image refreshes start only after the job's
+  containers are up (credentialed service pulls stay synchronous), truncated
+  `ghcache` PATCH bodies return 400 with detached orphan cleanup, and
+  migration `0069` builds both indexes with `CREATE INDEX CONCURRENTLY`
+  outside a transaction.
 - Self-update rollouts can start on online claim-gate-paused runners (for
   example disk-latched runners) so they receive the runner binary that repairs
   their reclaim path; active jobs still drain before the swap.

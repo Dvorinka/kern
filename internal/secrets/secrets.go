@@ -77,10 +77,11 @@ const minMaskLen = 3
 // their lines so a PEM block or JSON credential cannot leak line by line.
 // Use Mask for complete strings and Stream for chunked byte streams.
 type Masker struct {
-	mu     sync.Mutex
-	values []string // sorted longest-first
-	pis    [][]int  // KMP prefix tables parallel to values
-	maxLen int
+	mu       sync.Mutex
+	values   []string // sorted longest-first
+	pis      [][]int  // KMP prefix tables parallel to values
+	maxLen   int
+	replacer *strings.Replacer
 }
 
 // NewMasker builds a masker over the given secret values.
@@ -126,6 +127,7 @@ func (m *Masker) addOne(v string) {
 	if len(v) > m.maxLen {
 		m.maxLen = len(v)
 	}
+	m.replacer = nil
 }
 
 // Add registers a value discovered at runtime — the runner's ::add-mask::
@@ -144,21 +146,28 @@ func (m *Masker) Mask(s string) string {
 }
 
 func (m *Masker) maskLocked(s string) string {
-	for _, v := range m.values {
-		if strings.Contains(s, v) {
-			s = strings.ReplaceAll(s, v, "***")
-		}
+	if len(m.values) == 0 {
+		return s
 	}
-	return s
+	if m.replacer == nil {
+		pairs := make([]string, 0, len(m.values)*2)
+		for _, v := range m.values {
+			pairs = append(pairs, v, "***")
+		}
+		m.replacer = strings.NewReplacer(pairs...)
+	}
+	return m.replacer.Replace(s)
 }
 
 // MaskBytes masks a complete buffer. For chunked streams use Stream — a
 // secret split across two MaskBytes calls would not be caught here.
 func (m *Masker) MaskBytes(b []byte) []byte {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	if len(m.values) == 0 {
 		return b
 	}
-	return []byte(m.Mask(string(b)))
+	return []byte(m.maskLocked(string(b)))
 }
 
 // NewStream returns a chunked masking stream over the same values.

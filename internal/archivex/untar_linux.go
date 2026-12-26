@@ -56,6 +56,79 @@ func extractSecureLinuxWithin(tr *tar.Reader, root, rel string) (int, error) {
 	return extractSecureLinuxFD(tr, dirfd)
 }
 
+func extractSecureLinuxSplit(tr *tar.Reader, defaultDest, prefix, prefixedDest string) (int, error) {
+	if err := os.MkdirAll(defaultDest, 0o755); err != nil {
+		return 0, err
+	}
+	defFD, err := unix.Open(defaultDest, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return 0, err
+	}
+	defer unix.Close(defFD)
+	defX := &secureUntar{rootfd: defFD}
+
+	preFD := -1
+	var preX *secureUntar
+	defer func() {
+		if preFD >= 0 {
+			_ = unix.Close(preFD)
+		}
+	}()
+
+	count := 0
+	for {
+		hdr, err := tr.Next()
+		if err == io.EOF {
+			return count, nil
+		}
+		if err != nil {
+			return count, err
+		}
+		isPrefixed, name, skip, err := splitTarEntry(hdr.Name, prefix)
+		if err != nil {
+			return count, err
+		}
+		if skip {
+			continue
+		}
+		x := defX
+		if isPrefixed {
+			if preX == nil {
+				if err := os.MkdirAll(prefixedDest, 0o755); err != nil {
+					return count, err
+				}
+				fd, err := unix.Open(prefixedDest, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
+				if err != nil {
+					return count, err
+				}
+				preFD = fd
+				preX = &secureUntar{rootfd: preFD}
+			}
+			x = preX
+		}
+		switch hdr.Typeflag {
+		case tar.TypeDir:
+			if err := x.mkdirAll(name); err != nil {
+				return count, err
+			}
+			count++
+		case tar.TypeReg, tar.TypeRegA:
+			if err := x.writeFile(name, hdr, tr); err != nil {
+				return count, err
+			}
+			count++
+		case tar.TypeSymlink:
+			if !safeLinkTarget(name, hdr.Linkname) {
+				return count, fmt.Errorf("symlink %q escapes destination", hdr.Name)
+			}
+			if err := x.symlink(name, hdr.Linkname); err != nil {
+				return count, err
+			}
+			count++
+		}
+	}
+}
+
 func extractSecureLinuxFD(tr *tar.Reader, rootfd int) (int, error) {
 	x := &secureUntar{rootfd: rootfd}
 	count := 0

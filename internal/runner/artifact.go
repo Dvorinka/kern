@@ -296,13 +296,20 @@ func tarCompressed(files []artifactEntry, out, codec string) error {
 	var cw io.Writer
 	var closeCodec func() error
 	if codec == "zstd" {
-		zw, zerr := zstd.NewWriter(fh)
+		conc := min(runtime.GOMAXPROCS(0), 4)
+		if conc < 1 {
+			conc = 1
+		}
+		zw, zerr := zstd.NewWriter(fh, zstd.WithEncoderLevel(zstd.SpeedFastest), zstd.WithEncoderConcurrency(conc))
 		if zerr != nil {
 			return zerr
 		}
 		cw, closeCodec = zw, zw.Close
 	} else {
-		gw := gzip.NewWriter(fh)
+		gw, gerr := gzip.NewWriterLevel(fh, gzip.BestSpeed)
+		if gerr != nil {
+			return gerr
+		}
 		cw, closeCodec = gw, gw.Close
 	}
 	tw := tar.NewWriter(cw)

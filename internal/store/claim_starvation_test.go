@@ -56,3 +56,57 @@ func TestClaimStarvationGuard(t *testing.T) {
 		t.Fatalf("claimed %v, want starved short job %v (long %v)", got, starved, longFresh2)
 	}
 }
+
+func TestClaimPrioritizesDAGUnblockingJob(t *testing.T) {
+	s, ctx := testStore(t)
+	r := labeledRunner(t, ctx, s, "ci-dag", []string{"ubuntu-latest"}, "docker")
+	pid, wid, vid := fixture(t, ctx, s)
+	params := CreateRunParams{
+		ProjectID: pid, WorkflowID: wid, WorkflowVersionID: vid,
+		Event: "push", Ref: "refs/heads/main", TrustLevel: "trusted",
+	}
+
+	// Long leaf job queued first.
+	leaf := seedDockerRun(t, ctx, s, params, false, []string{"ubuntu-latest"})[0]
+	if _, err := s.pool.Exec(ctx, `UPDATE jobs SET est_seconds = 900 WHERE id = $1`, leaf.ID); err != nil {
+		t.Fatalf("set leaf est: %v", err)
+	}
+
+	// Shorter job that unblocks a waiting downstream dependent.
+	run, err := s.CreateRun(ctx, params, []JobSeed{
+		{Key: "setup", JobKey: "setup", Name: "setup", Needs: []string{}, RunsOn: []string{"ubuntu-latest"}, Image: "ubuntu:24.04",
+			Steps: []StepSeed{{Key: "s1", Name: "run"}}},
+		{Key: "down", JobKey: "down", Name: "down", Needs: []string{"setup"}, RunsOn: []string{"ubuntu-latest"}, Image: "ubuntu:24.04",
+			Steps: []StepSeed{{Key: "s1", Name: "run"}}},
+	})
+	if err != nil {
+		t.Fatalf("create dag run: %v", err)
+	}
+	jobs, err := s.JobsForRunNoSteps(ctx, run.ID)
+	if err != nil || len(jobs) != 2 {
+		t.Fatalf("jobs: %v len=%d", err, len(jobs))
+	}
+	var blocker uuid.UUID
+	for _, j := range jobs {
+		if j.JobKey == "setup" {
+			blocker = j.ID
+		}
+	}
+	if err := s.SetJobQueued(ctx, blocker); err != nil {
+		t.Fatalf("queue blocker: %v", err)
+	}
+	if _, err := s.PromoteQueuedRuns(ctx); err != nil {
+		t.Fatalf("promote dag run: %v", err)
+	}
+	if _, err := s.pool.Exec(ctx, `UPDATE jobs SET est_seconds = 30 WHERE id = $1`, blocker); err != nil {
+		t.Fatalf("set blocker est: %v", err)
+	}
+
+	c, err := s.ClaimJob(ctx, r.ID, 30*time.Second)
+	if err != nil || c == nil {
+		t.Fatalf("claim: %v %v", c, err)
+	}
+	if c.Job.ID != blocker {
+		t.Fatalf("claimed %v, want DAG-unblocking job %v ahead of leaf %v", c.Job.ID, blocker, leaf.ID)
+	}
+}

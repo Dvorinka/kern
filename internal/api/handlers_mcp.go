@@ -780,6 +780,9 @@ func (s *Server) mcpCall(c *gin.Context, req rpcRequest) *rpcResponse {
 				err = rjerr
 				break
 			}
+			if s.Orch != nil {
+				s.Orch.TriggerTick()
+			}
 			s.auditAs(ctx, c, user, "run.rerun_jobs", orig.ID.String())
 			var run store.Run
 			run, err = s.Store.Run(ctx, orig.ID)
@@ -923,6 +926,9 @@ func (s *Server) mcpCall(c *gin.Context, req rpcRequest) *rpcResponse {
 			}
 			err = s.Store.ApproveRunHold(ctx, id)
 			if err == nil {
+				if s.Orch != nil {
+					s.Orch.TriggerTick()
+				}
 				s.auditAs(ctx, c, user, "run.approve", id.String())
 				out = mcpText("run %s approved", id)
 			}

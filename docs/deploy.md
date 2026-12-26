@@ -45,7 +45,11 @@ Copy `.env.example` to `/opt/kern/.env` and fill in:
   is Postgres-backed and org-scoped.
 - Optional: `KERN_RUNNER_CONCURRENCY` (jobs in parallel on this runner; unset
   means one worker per CPU, and `1` gives that single job every CPU unless
-  `KERN_JOB_CPUS` is set), `KERN_RUNNER_LOAD_GATE` (pause claiming above n*CPU
+  `KERN_JOB_CPUS` is set), `KERN_RUNNER_MAX_CONCURRENCY` (elastic burst slot
+  ceiling above `KERN_RUNNER_CONCURRENCY`, ramping +1 slot above active load
+  only while CPU is below 60%, memory/IO PSI stay under half the gate, memory
+  headroom is at least 2x the floor, and no claim gate is engaged; `0` = off),
+  `KERN_RUNNER_LOAD_GATE` (pause claiming above n*CPU
   load; host-wide loadavg inside an LXC, so prefer `KERN_RUNNER_PSI_GATE` on
   shared hosts), `KERN_RUNNER_PSI_GATE` (Linux cgroup v2 PSI `some avg10` gate;
   the compose runner sets `cgroupns: host`, and external containerized agents

@@ -75,12 +75,13 @@ func (e *executor) networkedServices() []ClaimService {
 }
 
 // needsServiceNet reports whether this job requires a per-job bridge:
-// every privileged bridge job (even without services), any port-less service
-// on an unprivileged docker job, and every host-executor service set
-// (inter-service DNS). Legacy host-net privileged jobs and port-only
-// unprivileged jobs publish/share the job or host netns and need no bridge.
+// service-backed privileged bridge jobs, host-executor service sets
+// (inter-service DNS), and unprivileged docker jobs with port-less services.
+// Serviceless privileged jobs use Docker's default bridge (isolated netns per
+// container, host.docker.internal via host-gateway) without paying per-job
+// network create/rm overhead.
 func (e *executor) needsServiceNet() bool {
-	return e.privilegedBridgeJob() ||
+	return (e.privilegedBridgeJob() && len(e.claim.Job.Services) > 0) ||
 		(e.host && len(e.claim.Job.Services) > 0) ||
 		(!e.privileged() && len(e.networkedServices()) > 0)
 }
@@ -103,6 +104,43 @@ func (e *executor) ensureServiceNet(ctx context.Context) error {
 	return nil
 }
 
+// pullServices pulls all declared service images in bounded parallel. Guarded
+// so prepare() can overlap pulls with checkout/job-image pull and startServices
+// skips redundant work when called next.
+func (e *executor) pullServices(ctx context.Context) error {
+	if len(e.claim.Job.Services) == 0 {
+		return nil
+	}
+	e.svcPullMu.Lock()
+	if e.servicesPulled {
+		e.svcPullMu.Unlock()
+		return nil
+	}
+	e.svcPullMu.Unlock()
+	const bootConcurrency = 4
+	services := e.claim.Job.Services
+	pullErrs := make([]error, len(services))
+	var pullGroup errgroup.Group
+	pullGroup.SetLimit(bootConcurrency)
+	for i, svc := range services {
+		i, svc := i, svc
+		pullGroup.Go(func() error {
+			if err := e.pullService(ctx, svc); err != nil {
+				pullErrs[i] = fmt.Errorf("service %s: %w", svc.Name, err)
+			}
+			return nil
+		})
+	}
+	_ = pullGroup.Wait()
+	if err := firstServiceError(pullErrs); err != nil {
+		return err
+	}
+	e.svcPullMu.Lock()
+	e.servicesPulled = true
+	e.svcPullMu.Unlock()
+	return nil
+}
+
 // startServices boots every declared service after the job container exists —
 // localhost-mode services attach to its network namespace. Health is then
 // awaited where the spec carries health options or the image ships a
@@ -111,10 +149,10 @@ func (e *executor) startServices(ctx context.Context) error {
 	if len(e.claim.Job.Services) == 0 {
 		return nil
 	}
-	// A service container orphaned by a dead job squats the host port this
-	// job is about to publish. Sweep before binding — the periodic GC may
-	// not have run yet, and a port collision otherwise fails the whole job.
-	if e.sweepOrphans != nil {
+	// Only host-published services share the host loopback where an orphaned
+	// kern-svc container can squat a port; bridge-mode services live inside
+	// this job's fresh netns (and still retry on isPortBindErr below).
+	if e.usesHostServicePorts() && e.sweepOrphans != nil {
 		e.sweepOrphans(ctx)
 	}
 	if err := e.acquireServicePorts(ctx); err != nil {
@@ -131,26 +169,8 @@ func (e *executor) startServices(ctx context.Context) error {
 	}()
 	net := e.serviceNet()
 	const bootConcurrency = 4
-	// Pull, start and health-wait each run in bounded parallel phases.
-	// Failures are collected per service and reported in declaration order
-	// so concurrent startup stays deterministic. Each service pull keeps its
-	// own throwaway --config credential dir, so registry logins never touch
-	// the daemon's config.json.
 	services := e.claim.Job.Services
-	pullErrs := make([]error, len(services))
-	var pullGroup errgroup.Group
-	pullGroup.SetLimit(bootConcurrency)
-	for i, svc := range services {
-		i, svc := i, svc
-		pullGroup.Go(func() error {
-			if err := e.pullService(ctx, svc); err != nil {
-				pullErrs[i] = fmt.Errorf("service %s: %w", svc.Name, err)
-			}
-			return nil
-		})
-	}
-	_ = pullGroup.Wait()
-	if err := firstServiceError(pullErrs); err != nil {
+	if err := e.pullServices(ctx); err != nil {
 		return err
 	}
 
@@ -223,10 +243,33 @@ func (e *executor) pullService(ctx context.Context, svc ClaimService) error {
 	if policy != PullPolicyAlways {
 		exists = e.imageExists(ctx, svc.Image)
 	}
-	if !imagePullNeeded(policy, svc.Image, exists, lastImagePull(svc.Image), time.Now()) {
+	pullSync, refreshAsync := pullSmartDecision(policy, svc.Image, exists, lastImagePull(svc.Image), time.Now())
+	// Credentialed service pulls stay synchronous instead of carrying the
+	// registry credential object in a background closure past the job.
+	if refreshAsync && svc.Credentials != nil {
+		pullSync, refreshAsync = true, false
+	}
+	if !pullSync {
 		recordImageUse(e.cfg.WorkRoot, svc.Image)
+		if refreshAsync {
+			svcCopy := svc
+			e.queueBackgroundPull(func() {
+				triggerBackgroundPull(svc.Image, func(bctx context.Context) error {
+					return e.pullServiceImage(bctx, svcCopy)
+				})
+			})
+		}
 		return nil
 	}
+	if err := e.pullServiceImage(ctx, svc); err != nil {
+		return err
+	}
+	markImagePulled(svc.Image, time.Now())
+	recordImageUse(e.cfg.WorkRoot, svc.Image)
+	return nil
+}
+
+func (e *executor) pullServiceImage(ctx context.Context, svc ClaimService) error {
 	var pullArgs []string
 	if svc.Credentials != nil && svc.Credentials.Username != "" {
 		cfgDir, cleanup, err := e.registryLogin(ctx, svc.Image, svc.Credentials.Username, svc.Credentials.Password)
@@ -237,12 +280,7 @@ func (e *executor) pullService(ctx context.Context, svc ClaimService) error {
 		pullArgs = append(pullArgs, "--config", cfgDir)
 	}
 	pullArgs = append(pullArgs, "pull", "-q", svc.Image)
-	if err := e.docker(ctx, pullArgs...); err != nil {
-		return err
-	}
-	markImagePulled(svc.Image, time.Now())
-	recordImageUse(e.cfg.WorkRoot, svc.Image)
-	return nil
+	return e.docker(ctx, pullArgs...)
 }
 
 // registryLogin authenticates docker against the registry embedded in image
@@ -1029,18 +1067,31 @@ func (e *executor) stopServiceLogs(ctx context.Context) {
 	e.flushServiceLogs()
 }
 
-// stopServices removes the service containers and the job network; the job
-// container leaves the network when it is removed in cleanup. Services
-// sharing the job netns die with it — the rm calls below are belt and braces.
+// stopServices removes the service containers and forwarders in parallel, then
+// removes the per-job network and releases host port holds.
 func (e *executor) stopServices(ctx context.Context) {
 	e.stopServiceLogs(ctx)
-	for _, svc := range e.claim.Job.Services {
-		_ = exec.CommandContext(ctx, "docker", "rm", "-f", e.serviceContainerName(svc)).Run()
-	}
-	for _, name := range e.svcForwarders {
-		_ = exec.CommandContext(ctx, "docker", "rm", "-f", name).Run()
-	}
+	e.svcForwardMu.Lock()
+	forwarders := append([]string(nil), e.svcForwarders...)
 	e.svcForwarders = nil
+	e.svcForwardMu.Unlock()
+	var wg sync.WaitGroup
+	for _, svc := range e.claim.Job.Services {
+		name := e.serviceContainerName(svc)
+		wg.Add(1)
+		go func(name string) {
+			defer wg.Done()
+			_ = exec.CommandContext(ctx, "docker", "rm", "-f", name).Run()
+		}(name)
+	}
+	for _, name := range forwarders {
+		wg.Add(1)
+		go func(name string) {
+			defer wg.Done()
+			_ = exec.CommandContext(ctx, "docker", "rm", "-f", name).Run()
+		}(name)
+	}
+	wg.Wait()
 	e.stopEgress(ctx)
 	if e.egressRestricted() || e.needsServiceNet() {
 		_ = exec.CommandContext(ctx, "docker", "network", "rm", e.serviceNet()).Run()

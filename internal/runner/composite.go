@@ -16,6 +16,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -25,6 +26,7 @@ import (
 	"github.com/dvorinka/kern/internal/actions"
 	"github.com/dvorinka/kern/internal/expressions"
 	"go.uber.org/zap"
+	"golang.org/x/sync/errgroup"
 )
 
 const (
@@ -561,10 +563,59 @@ func (e *executor) resolveActionSHA(ctx context.Context, repoURL, ref string) st
 	return ""
 }
 
+// prefetchRemoteActions warms the job's remote action trees in bounded
+// parallel during prepare(). Best effort: failures are ignored here so
+// runPreHooks still logs and marks preFailed in declaration order.
+func (e *executor) prefetchRemoteActions(ctx context.Context) {
+	if e.claim == nil || len(e.claim.Steps) == 0 {
+		return
+	}
+	var refs []struct {
+		step StepSpec
+		ref  actions.RemoteRef
+	}
+	seen := map[string]bool{}
+	for _, step := range e.claim.Steps {
+		if step.Uses == "" {
+			continue
+		}
+		ref := strings.TrimSpace(step.Uses)
+		if actions.Classify(ref) != actions.KindRemote {
+			continue
+		}
+		r, err := actions.ParseRemote(ref)
+		if err != nil {
+			continue
+		}
+		key := nonIDRe.ReplaceAllString(r.Owner+"__"+r.Repo+"__"+r.Ref, "-")
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		refs = append(refs, struct {
+			step StepSpec
+			ref  actions.RemoteRef
+		}{step: step, ref: r})
+	}
+	if len(refs) == 0 {
+		return
+	}
+	var g errgroup.Group
+	g.SetLimit(4)
+	for _, item := range refs {
+		item := item
+		g.Go(func() error {
+			_, _, _ = e.fetchAction(ctx, item.step, item.ref)
+			return nil
+		})
+	}
+	_ = g.Wait()
+}
+
 // fetchViaActionCache exports the cached tree for sha into the job's actions
 // dir. The cache itself lives outside the job dir so concurrent jobs share
-// one clone; .git is stripped because actions run without it anyway (the
-// official runner downloads actions as tarballs).
+// one clone; .git is stripped at cache write time so actions export fast and
+// stay small.
 func (e *executor) fetchViaActionCache(ctx context.Context, repoURL string, r actions.RemoteRef, sha, base string) error {
 	cacheKey := nonIDRe.ReplaceAllString(r.Owner+"__"+r.Repo+"__"+sha, "-")
 	// Hold the entry lock across ensure+copy: the prune sweep must not delete
@@ -577,11 +628,25 @@ func (e *executor) fetchViaActionCache(ctx context.Context, repoURL string, r ac
 	if err != nil {
 		return err
 	}
-	if out, err := exec.CommandContext(ctx, "cp", "-a", src+string(os.PathSeparator)+".", base+string(os.PathSeparator)).CombinedOutput(); err != nil {
-		return fmt.Errorf("copy action cache: %s", tailStr(string(out), 200))
+	if err := copyActionTree(ctx, src, base); err != nil {
+		return err
 	}
 	_ = os.RemoveAll(filepath.Join(base, ".git"))
 	e.maybePruneActionCache(filepath.Dir(src))
+	return nil
+}
+
+func copyActionTree(ctx context.Context, src, dst string) error {
+	from := src + string(os.PathSeparator) + "."
+	to := dst + string(os.PathSeparator)
+	if runtime.GOOS == "linux" {
+		if err := exec.CommandContext(ctx, "cp", "-a", "--reflink=auto", from, to).Run(); err == nil {
+			return nil
+		}
+	}
+	if out, err := exec.CommandContext(ctx, "cp", "-a", from, to).CombinedOutput(); err != nil {
+		return fmt.Errorf("copy action cache: %s", tailStr(string(out), 200))
+	}
 	return nil
 }
 
@@ -590,7 +655,10 @@ func actionCacheLock(key string) *sync.Mutex {
 	return v.(*sync.Mutex)
 }
 
-func actionCacheGitDir(dir string) bool {
+func actionCacheReady(dir string) bool {
+	if _, err := os.Stat(filepath.Join(dir, ".kern-complete")); err == nil {
+		return true
+	}
 	st, err := os.Stat(filepath.Join(dir, ".git"))
 	return err == nil && st.IsDir()
 }
@@ -602,7 +670,7 @@ func actionCacheGitDir(dir string) bool {
 func (e *executor) ensureActionCache(ctx context.Context, repoURL, cacheKey, sha, ref string) (string, error) {
 	root := actionCacheRoot(e.cfg.WorkRoot)
 	dir := filepath.Join(root, cacheKey)
-	if actionCacheGitDir(dir) {
+	if actionCacheReady(dir) {
 		touchDir(dir)
 		return dir, nil
 	}
@@ -616,7 +684,7 @@ func (e *executor) ensureActionCache(ctx context.Context, repoURL, cacheKey, sha
 // held — fetchViaActionCache keeps it through the copy (#373).
 func (e *executor) ensureActionCacheLocked(ctx context.Context, repoURL, dir, sha, ref string) (string, error) {
 	root := filepath.Dir(dir)
-	if actionCacheGitDir(dir) {
+	if actionCacheReady(dir) {
 		touchDir(dir)
 		return dir, nil
 	}
@@ -652,8 +720,12 @@ func (e *executor) ensureActionCacheLocked(ctx context.Context, repoURL, dir, sh
 	if err := git("checkout", "-q", "FETCH_HEAD"); err != nil {
 		return "", err
 	}
+	_ = os.RemoveAll(filepath.Join(tmp, ".git"))
+	if err := os.WriteFile(filepath.Join(tmp, ".kern-complete"), []byte(sha+"\n"), 0o644); err != nil {
+		return "", err
+	}
 	if err := os.Rename(tmp, dir); err != nil {
-		if actionCacheGitDir(dir) {
+		if actionCacheReady(dir) {
 			return dir, nil
 		}
 		return "", err

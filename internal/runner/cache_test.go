@@ -179,3 +179,37 @@ func TestExtractCacheArchiveLegacyWorkspaceFlat(t *testing.T) {
 		t.Fatalf("legacy archive created home dir: %v", err)
 	}
 }
+
+func BenchmarkExtractCacheArchive(b *testing.B) {
+	root := b.TempDir()
+	ws := filepath.Join(root, "src-ws")
+	home := filepath.Join(root, "src-home")
+	payload := strings.Repeat("kern-cache-bench-payload-", 256)
+	for i := 0; i < 64; i++ {
+		name := filepath.Join("pkg", string(rune('a'+i%26)), "file-"+string(rune('0'+i%10))+".txt")
+		if err := os.MkdirAll(filepath.Dir(filepath.Join(ws, name)), 0o755); err != nil {
+			b.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(ws, name), []byte(payload), 0o644); err != nil {
+			b.Fatal(err)
+		}
+	}
+	if err := os.MkdirAll(filepath.Join(home, ".cache"), 0o755); err != nil {
+		b.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, ".cache", "blob.bin"), []byte(payload), 0o644); err != nil {
+		b.Fatal(err)
+	}
+	archive := filepath.Join(root, "cache.tar.zst")
+	if _, err := tarCachePaths(ws, home, []string{"pkg", "~/.cache/blob.bin"}, archive); err != nil {
+		b.Fatal(err)
+	}
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		dst := filepath.Join(root, "dst")
+		_ = os.RemoveAll(dst)
+		if err := extractCacheArchive(archive, filepath.Join(dst, "ws"), filepath.Join(dst, "home")); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
