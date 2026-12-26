@@ -4,7 +4,6 @@ package store
 
 import (
 	"context"
-	"database/sql"
 	"encoding/json"
 	"fmt"
 	"strings"
@@ -14,9 +13,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 	_ "github.com/jackc/pgx/v5/stdlib"
-	"github.com/pressly/goose/v3"
-
-	"github.com/dvorinka/kern/migrations"
 )
 
 type Store struct {
@@ -49,21 +45,10 @@ func (s *Store) Close() { s.pool.Close() }
 // Pool exposes the underlying pool for health checks.
 func (s *Store) Pool() *pgxpool.Pool { return s.pool }
 
-// Migrate applies pending migrations. Runs are idempotent.
+// Migrate applies pending migrations. Runs are idempotent and serialized
+// across replicas with a session-level advisory lock.
 func (s *Store) Migrate(ctx context.Context, dsn string) error {
-	db, err := sql.Open("pgx", dsn)
-	if err != nil {
-		return fmt.Errorf("open migration connection: %w", err)
-	}
-	defer db.Close()
-	goose.SetBaseFS(migrations.FS)
-	if err := goose.SetDialect("postgres"); err != nil {
-		return fmt.Errorf("set migration dialect: %w", err)
-	}
-	if err := goose.UpContext(ctx, db, "."); err != nil {
-		return fmt.Errorf("run migrations: %w", err)
-	}
-	return nil
+	return runMigrations(ctx, dsn)
 }
 
 type Org struct {
