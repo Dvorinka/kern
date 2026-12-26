@@ -49,6 +49,11 @@ versions follow [SemVer](https://semver.org/) — minor bumps for features, patc
 
 ### Fixed
 
+- Console polish across every route: raised failed-pill and log line-number
+  contrast to WCAG AA, stopped long queue-reason notes overflowing the 390px
+  overview, kept map labels inside the canvas on small screens, showed queue
+  reasons in overview row notes, and refreshed all six `docs/showcase/*.png`
+  panels from the unified Fan demo with synthetic data.
 - Unknown addresses, missing runs and pages that crash now say so and offer a
   way back, instead of a raw router error or endless loading.
 - Self-update rollouts can start on online claim-gate-paused runners (for

@@ -26,47 +26,56 @@ location lookups by default, and no repository code leaving your machines.
 | Control plane & queue | Self-hosted Go binary + PostgreSQL | Cloud-managed | Cloud-managed |
 | Secrets & logs | AES-256-GCM at rest, server/runner masked, FS or S3 | GitHub cloud | GitHub cloud |
 | Untrusted fork/PR isolation | Sandboxed container, ro root, no secrets, egress proxy | Ephemeral VM | Shared host risk unless custom infra |
-| Fleet management & updates | Slot matrix, world map, Ed25519 rolling updates | Managed | Manual per host |
+| Fleet management & updates | Machine hub, world map, Ed25519 rolling updates | Managed | Manual per host |
 | AI agent integration | Streamable HTTP MCP, `kern exec`, live previews | Third-party | Third-party |
 
 ## Showcase
 
 ### Live Fleet Topology
 <p align="center">
-  <img src="docs/showcase/01-overview-topology.png" width="100%" alt="KERN Overview - Live Fleet Topology and Needs-You triage">
+  <img src="docs/showcase/01-overview-topology.png" width="100%" alt="KERN Overview - wire graph from projects through one hub to machines, with Needs-You triage">
 </p>
 
-Single-screen operational visibility across active pushes, runner slots, approval
-gates, and recent branch outcomes. Idle runners park on Postgres `LISTEN/NOTIFY`
-(`kern_jobs_ready`) for sub-second claims without tight polling.
+Work comes in from every project on the left, meets in one hub, and fans out
+over live wires to your machines on the right. Broken runs open with their
+cause, log and fix in place; queued jobs carry their server-computed queue
+reason; the static dock keeps every route one click away. Idle runners park on
+Postgres `LISTEN/NOTIFY` (`kern_jobs_ready`) for sub-second claims without tight
+polling.
 
-### Execution DAG, Phase Gantt & Diagnostics
+### Job Graph, Timing Trace & Run Diagnostics
 <p align="center">
-  <img src="docs/showcase/02-run-detail-gantt.png" width="100%" alt="KERN Run Detail - Execution DAG, Phase Gantt timeline, ANSI logs, and structured diagnosis">
+  <img src="docs/showcase/02-run-detail-gantt.png" width="100%" alt="KERN Run Detail - job graph, timing trace with phase segments, last-green comparison, and structured diagnosis">
 </p>
 
-Switch between the dependency DAG and per-job phase breakdowns (`checkout`,
-`image pull`, `services`, `cache`, `exec`). Every failure carries a structured
-diagnosis, inline annotations, flaky test signals, and streaming ANSI logs.
+Switch between the job graph and the per-job timing trace with phase boundaries
+(`checkout`, `image pull`, `services`, `cache`, `exec`). Compare the run against
+the last green baseline, jump between recent similar failures, and open a failed
+step at its first error line. Logs use windowed rendering so a 100k-line log
+stays at a few hundred DOM rows with search over the whole loaded output.
 
-### Global Runner Fleet
+### Global Machine Fleet
 <p align="center">
-  <img src="docs/showcase/03-fleet-world-map.png" width="100%" alt="KERN Fleet - Slot matrix and dot-matrix world topology map">
+  <img src="docs/showcase/03-fleet-world-map.png" width="100%" alt="KERN Fleet - hub-wired machines with live slots, CPU and memory, and the world map">
 </p>
 
 Any Docker host, Linux box, macOS host, or Windows machine enrolls outbound-only
-with a single-use token. Monitor live CPU/RAM/disk metrics, bulk drain/undrain
-pools, inspect tool drift, and roll out Ed25519-signed updates with automatic
-quarantine.
+with a single-use token. The Fleet page wires every machine to one hub with its
+live slots, CPU and memory; bulk drain/undrain, edit variables, version-skew
+warnings, and Ed25519-signed rolling updates work from the same screen. Places
+come from opt-in `KERN_GEOIP_URL` or a local MMDB, and the map shows a plain
+"Location off" state until you enable it or place a machine yourself.
 
 ### Paper & Ink Themes + Mobile
 <p align="center">
-  <img src="docs/showcase/04-dual-theme-mobile.png" width="100%" alt="KERN Paper and Ink themes with zero-overflow mobile layout">
+  <img src="docs/showcase/04-dual-theme-mobile.png" width="100%" alt="KERN Paper and Ink themes with zero-overflow 390px mobile layout">
 </p>
 
-A calm, monochrome-first console where fill patterns carry job identity and color
-is reserved for state: live, failed, held, or selected. Verified at desktop and
-390px mobile viewports in both light (`Paper`) and dark (`Ink`) modes.
+A calm, turquoise-on-grey console where color is reserved for state: live,
+failed, held, or waiting, while passed work stays grey. Typography is self-hosted
+SUSE with Red Hat Mono for machine text and logs, with zero external network
+requests. Verified at 1440px desktop and 390px mobile in both light (`Paper`) and
+dark (`Ink`) modes, with keyboard focus and reduced motion.
 
 ### Complete Control Plane
 <p align="center">
@@ -76,7 +85,7 @@ is reserved for state: live, failed, held, or selected. Verified at desktop and
 All 15 console routes ship in the same Go binary: generic OIDC SSO with local
 break-glass login, multi-org switching, protected environments with promotion
 and rollback lineage, usage analytics, artifacts with SLSA metadata provenance,
-caches, webhook/notification deliveries, and contributor invites.
+caches, webhook deliveries, and contributor invites.
 
 ## Architecture
 
@@ -141,6 +150,7 @@ docker run -d --name kern-pg -p 5432:5432 \
 just dev                                       # http://localhost:8080 (admin@kern.local / kern-admin-password)
 just runner                                    # enrolls and starts claiming jobs
 cd apps/web && pnpm install && pnpm dev        # http://localhost:5173
+cd apps/web && pnpm demo                       # sample-data console with no API, on :5199
 ```
 
 ## Key Capabilities

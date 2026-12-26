@@ -4,6 +4,7 @@ import * as d from "./data";
 
 const { iso, now, D, H, M, uid, hex, rnd } = d;
 const signedOut = location.hash.includes("signed-out");
+const geoOff = location.search.includes("geo=off");
 let session = !signedOut;
 let prefs: Record<string, unknown> = {};
 
@@ -268,22 +269,39 @@ function route(method: string, path: string, q: URLSearchParams, body: unknown):
 		case "/projects":
 			return { projects: d.projects, summaries: d.summaries };
 		case "/instance/map":
-			return {
-				control: { lat: 50.08, lng: 14.43, city: "Prague", country: "CZ", source: "manual" },
-				geo_enabled: true,
-				geocode_enabled: true,
-				runners: d.runners.map((r) => ({
-					id: r.id,
-					name: r.name,
-					status: r.status,
-					lat: r.geo_lat,
-					lng: r.geo_lng,
-					city: r.geo_city,
-					country: r.geo_country,
-					geo_source: "manual",
-					jobs: r.active_job_list.map((j) => ({ runner_id: r.id, key: j.key, name: j.name })),
-				})),
-			};
+			return geoOff
+				? {
+						control: null,
+						geo_enabled: false,
+						geocode_enabled: false,
+						runners: d.runners.map((r) => ({
+							id: r.id,
+							name: r.name,
+							status: r.status,
+							lat: null,
+							lng: null,
+							city: "",
+							country: "",
+							geo_source: "",
+							jobs: r.active_job_list.map((j) => ({ runner_id: r.id, key: j.key, name: j.name })),
+						})),
+					}
+				: {
+						control: { lat: 50.08, lng: 14.43, city: "Prague", country: "CZ", source: "manual" },
+						geo_enabled: true,
+						geocode_enabled: true,
+						runners: d.runners.map((r) => ({
+							id: r.id,
+							name: r.name,
+							status: r.status,
+							lat: r.geo_lat,
+							lng: r.geo_lng,
+							city: r.geo_city,
+							country: r.geo_country,
+							geo_source: "manual",
+							jobs: r.active_job_list.map((j) => ({ runner_id: r.id, key: j.key, name: j.name })),
+						})),
+					};
 		case "/instance/update":
 			return {
 				ok: true,

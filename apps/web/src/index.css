@@ -60,7 +60,7 @@
 	--live-text: #0a7268;
 	--slot: #17cdb9;
 	--slot-ink: #04332d;
-	--fail: #e5402f;
+	--fail: #d93827;
 	--fail-ink: #ffffff;
 	--fail-text: #bd2617;
 	--hold: #f0a022;
@@ -836,7 +836,7 @@ input[type="radio"] {
 	width: 56px;
 	padding-right: 16px;
 	text-align: right;
-	color: #7d8a86;
+	color: #a3adab;
 	user-select: none;
 	cursor: pointer;
 	background: none;

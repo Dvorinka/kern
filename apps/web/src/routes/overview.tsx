@@ -112,7 +112,11 @@ export function OverviewPage() {
 		runs,
 		jobsByRun,
 		items,
-	);
+	).map((s) => {
+		if (s.state !== "queued" || !s.run) return s;
+		const reason = queued.find((q) => q.run_id === s.run!.id)?.queue_reason;
+		return reason ? { ...s, note: reason } : s;
+	});
 	const typical = typicalSeconds(runs, jobsByRun);
 	const machines = toMachines(runners);
 	const running = machines.reduce((n, m) => n + m.jobs.length, 0);

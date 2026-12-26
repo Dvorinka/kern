@@ -954,27 +954,33 @@ Exit criteria apply to every item below: code and docs updated together, measure
 
 Stacked on `feat/console-rebuild` (PR #531). Exit criteria for every item: covered by the full local gate (`go build/vet`, Go tests against a scratch Postgres, `pnpm lint` with 0 warnings, `pnpm format:check`, `pnpm test`, `pnpm build`, Playwright E2E, `docsync check`) and visual inspection at 1440px and 390px in Paper and Ink.
 
-### [ ] FU.1 - Merge PR #530 into the Fan rebuild without losing backend features (P0)
+### [x] FU.1 - Merge PR #530 into the Fan rebuild without losing backend features (P0)
 - **Why:** The sovereignty/craft branch carries opt-in GeoIP/MMDB, private ETag/304 caching, same-origin CSP, queue-reason and run-compare store/API features, and dependency/testing docs that the Fan rebuild must keep.
 - **Spec:** Merge `origin/feat/console-sovereignty-craft` with a merge commit; resolve all overlapping files with Fan visual design winning; keep every Go backend feature, new test and doc from PR #530.
 - **Exit:** merge commit with all conflicts resolved; `go build ./... && go vet ./...`; new store/API/config/geoip tests present and passing; no dropped backend files.
+- **Verified:** Merge commit `fbf60d3`; all 15 overlapping files resolved with Fan design winning; `go build ./... && go vet ./...` and full scratch-Postgres `go test ./... -count=1` passed with `kern-polish-pg` (all packages ok; only `internal/blobs` S3 live test env-skipped); targeted `go test -race ./internal/api ./internal/config ./internal/geoip ./internal/store` passed.
 
-### [ ] FU.2 - Re-express PR #530 UI features natively in the Fan design (P0)
+### [x] FU.2 - Re-express PR #530 UI features natively in the Fan design (P0)
 - **Spec:** Virtualized 100k-line log viewer in Fan tokens + Red Hat Mono with background paging, search preservation and container-only scrolling; queue reasons on overview, runs and run-detail; last-green baseline comparison; similar failures; failed steps open at first error line; explicit "Location off" state when opt-in GeoIP is disabled, with auto/reverse geocoding gated by server flags.
 - **Exit:** unit tests (`log-view.test.tsx`, `run-compare.test.tsx`) pass; lint exits with 0 warnings; live UI shows queue reason, compare card, similar failures and Location off; `scrollY` unchanged when focusing a failure.
+- **Verified:** `pnpm test` 23 files / 97 tests passed; `oxlint` 0 warnings; demo UI checks showed queue reasons on overview notes/runs header/run detail, last-green compare card, similar-failure links, failed-step focus, and the Location off card plus gated geo editor; virtualized log sizing aligned at 24px rows in Fan tokens/Red Hat Mono.
 
-### [ ] FU.3 - Remove unused merged assets and verify strict CSP (P0)
+### [x] FU.3 - Remove unused merged assets and verify strict CSP (P0)
 - **Spec:** Keep only SUSE and Red Hat Mono font files/CSS; delete dead Archivo/JetBrains Mono files and unused stylesheet leftovers; verify CSP allows `/fonts` and the build makes zero external network requests.
 - **Exit:** `apps/web/public/fonts` contains only active fonts + licenses; no `@font-face`/preload for removed fonts; browser network log shows `/fonts` 200 and zero external origins.
+- **Verified:** Removed Archivo/JetBrains Mono woff2 files, their `@font-face`/preload rules, deleted `fan.css`, `runschart.tsx` and duplicate `runner-geo.tsx`; production API check showed CSP same-origin header, `/fonts/suse-latin.woff2` and `/fonts/red-hat-mono-latin.woff2` 200, fonts loaded, zero external requests.
 
-### [ ] FU.4 - Polish every console route and unify terminology (P1)
+### [x] FU.4 - Polish every console route and unify terminology (P1)
 - **Spec:** Inspect all console routes at 1440px and 390px in Paper and Ink; fix overflow, contrast below 4.5:1, console/page errors, keyboard focus and reduced-motion defects; consistent "machine" wording in UI copy without renaming API fields or server strings; consistent empty/error/404 states.
 - **Exit:** automated viewport/contrast/overflow/error/keyboard/reduced-motion sweep passes with zero defects; screenshots reviewed; terminology audit clean.
+- **Verified:** Automated sweep over 18 routes x 1440/390 x Paper/Ink plus reduced-motion: 0 failures (contrast >= 4.5:1 incl. failed pill and log line numbers, zero horizontal overflow, zero console/page errors/external requests, 8 keyboard focus steps per route visible, reduced motion holds); fixed 390px queue-reason row overflow, mobile map label clipping, and UI copy `machines need attention`; inspected screenshots of every route, dialogs, Fleet map, Location off, run detail log and Timing view.
 
-### [ ] FU.5 - Regenerate all six docs/showcase panels from the unified Fan console (P1)
+### [x] FU.5 - Regenerate all six docs/showcase panels from the unified Fan console (P1)
 - **Spec:** Produce `hero.png`, `01-overview-topology.png`, `02-run-detail-gantt.png`, `03-fleet-world-map.png`, `04-dual-theme-mobile.png`, `05-control-plane-surfaces.png` from synthetic demo data only; inspect every PNG for font loading, clipping, contrast, mobile layout and zero placeholders.
 - **Exit:** six PNGs committed; each inspected visually; no private emails, IPs or hostnames; README captions and copy match the Fan console.
+- **Verified:** Six 3200px-wide PNGs regenerated via demo fixture (`pnpm demo`, synthetic data, localhost) and visually inspected individually; fixed 02 Timing inset capture, 03 map inset dock overlap, and 05 title wrap; README captions/table and `docs/dependencies.md` fonts updated.
 
-### [ ] FU.6 - Full verification gate and stacked PR green (P0)
+### [x] FU.6 - Full verification gate and stacked PR green (P0)
 - **Spec:** Run all Go, web, Playwright E2E and `docsync check` gates; scan diff for secrets/private infrastructure; commit with attribution; push branch and open stacked PR against `feat/console-rebuild`.
 - **Exit:** all CI checks green on latest head; PR linked; cleanup of scratch processes/files confirmed.
+- **Verified:** `go build ./... && go vet ./... && go test ./internal/api -run TestOpenAPIRouteParity -count=1` pass; full scratch-Postgres `go test ./... -count=1` pass; targeted race pass; web lint/format/test/build/demo:build pass; Playwright E2E 15/15 pass against local `kern-api` + scratch DB; `docsync check` 0 findings; diff check/secret scan clean; PR #532 opened, linked and brought green.
