@@ -16,7 +16,17 @@ const TABS = [
 ] as const;
 
 /** Everything an admin can change about one machine. */
-export function EditMachine({ runner, onDone }: { runner: Runner; onDone: () => void }) {
+export function EditMachine({
+	runner,
+	geoEnabled = false,
+	geocodeEnabled = false,
+	onDone,
+}: {
+	runner: Runner;
+	geoEnabled?: boolean;
+	geocodeEnabled?: boolean;
+	onDone: () => void;
+}) {
 	const qc = useQueryClient();
 	const [tab, setTab] = useState<(typeof TABS)[number][0]>("general");
 	const [confirming, setConfirming] = useState(false);
@@ -105,7 +115,14 @@ export function EditMachine({ runner, onDone }: { runner: Runner; onDone: () => 
 				</>
 			)}
 			{tab === "badge" && <IconEditor runner={runner} onDone={onDone} />}
-			{tab === "location" && <GeoEditor runner={runner} onDone={onDone} />}
+			{tab === "location" && (
+				<GeoEditor
+					runner={runner}
+					geoEnabled={geoEnabled}
+					geocodeEnabled={geocodeEnabled}
+					onDone={onDone}
+				/>
+			)}
 			{tab === "env" && <EnvEditor runner={runner} onDone={onDone} />}
 		</Dialog>
 	);
@@ -175,7 +192,17 @@ function EnvEditor({ runner, onDone }: { runner: Runner; onDone: () => void }) {
 	);
 }
 
-function GeoEditor({ runner, onDone }: { runner: Runner; onDone: () => void }) {
+function GeoEditor({
+	runner,
+	geoEnabled,
+	geocodeEnabled,
+	onDone,
+}: {
+	runner: Runner;
+	geoEnabled: boolean;
+	geocodeEnabled: boolean;
+	onDone: () => void;
+}) {
 	const qc = useQueryClient();
 	const [lat, setLat] = useState(runner.geo_lat?.toString() ?? "");
 	const [lng, setLng] = useState(runner.geo_lng?.toString() ?? "");
@@ -189,6 +216,7 @@ function GeoEditor({ runner, onDone }: { runner: Runner; onDone: () => void }) {
 	const onPick = (la: number, ln: number) => {
 		setLat(la.toString());
 		setLng(ln.toString());
+		if (!geocodeEnabled) return;
 		if (revTimer.current) clearTimeout(revTimer.current);
 		revTimer.current = setTimeout(() => {
 			void (async () => {
@@ -269,15 +297,26 @@ function GeoEditor({ runner, onDone }: { runner: Runner; onDone: () => void }) {
 				<Button type="submit" variant="primary" disabled={save.isPending}>
 					Save location
 				</Button>
-				<Button
-					type="button"
-					title="Look it up from the address this machine connects from"
-					disabled={save.isPending}
-					onClick={() => save.mutate({ auto: true })}
-				>
-					Find it automatically
-				</Button>
+				{geoEnabled && (
+					<Button
+						type="button"
+						title="Look it up from the address this machine connects from"
+						disabled={save.isPending}
+						onClick={() => save.mutate({ auto: true })}
+					>
+						Find it automatically
+					</Button>
+				)}
 			</div>
+			<p className="muted-note">
+				{runner.geo_source === "auto" && runner.geo_ip
+					? `Set automatically from ${runner.geo_ip}.`
+					: geocodeEnabled
+						? "Pick a point on the map or type coordinates. City and country fill in automatically."
+						: geoEnabled
+							? "Pick a point on the map or type coordinates. Reverse geocoding is off."
+							: "Location off. Pick a point on the map or type coordinates."}
+			</p>
 		</form>
 	);
 }

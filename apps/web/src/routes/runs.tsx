@@ -215,7 +215,7 @@ function RunList() {
 					{queued.length > 0 && (
 						<p>
 							{queued.length} {queued.length === 1 ? "job is" : "jobs are"} waiting.{" "}
-							{waitingReason(queued, runners)}
+							{queued[0]?.queue_reason || waitingReason(queued, runners)}
 						</p>
 					)}
 				</div>

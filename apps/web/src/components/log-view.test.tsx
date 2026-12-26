@@ -140,6 +140,95 @@ describe("LogView", () => {
 		expect(document.querySelector("#L1")).toHaveClass("l-sel");
 	});
 
+	it("virtualizes a long log and still searches the whole set", async () => {
+		const lines = Array.from({ length: 5000 }, (_, i) => `line ${i + 1} steady output`);
+		lines[4321] = "line 4322 needle-rare-value";
+		const text = lines.join("\n") + "\n";
+		vi.stubGlobal(
+			"fetch",
+			vi.fn(
+				async () =>
+					new Response(JSON.stringify({ text, size: text.length, next_offset: text.length }), {
+						status: 200,
+						headers: { "Content-Type": "application/json" },
+					}),
+			),
+		);
+		render(<LogView stepId="step-big" active={false} header="big" />);
+		await screen.findByText(/line 1 steady output/);
+		const logRegion = screen.getByRole("log", { name: /big/ });
+		expect(logRegion).toHaveAttribute("data-virtualized", "1");
+		expect(logRegion.querySelectorAll(".l").length).toBeLessThan(300);
+
+		const filter = screen.getByLabelText("Filter log lines");
+		fireEvent.change(filter, { target: { value: "needle-rare-value" } });
+		expect(await screen.findByText(/needle-rare-value/)).toBeInTheDocument();
+		expect(screen.getByLabelText("1 matching lines")).toBeInTheDocument();
+	});
+
+	it("background page pump keeps an active search and exposes later pages", async () => {
+		const page1 =
+			Array.from({ length: 700 }, (_, i) => `line ${i + 1} steady output`).join("\n") + "\n";
+		let resolvePage2: ((r: Response) => void) | undefined;
+		const page2 = new Promise<Response>((resolve) => {
+			resolvePage2 = resolve;
+		});
+		const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+			const url = input instanceof Request ? input.url : input instanceof URL ? input.href : input;
+			if (url.includes("offset=700")) return page2;
+			return new Response(JSON.stringify({ text: page1, size: 1000, next_offset: 700 }), {
+				status: 200,
+				headers: { "Content-Type": "application/json" },
+			});
+		});
+		vi.stubGlobal("fetch", fetchMock);
+
+		render(<LogView stepId="step-paged" active={false} header="paged" />);
+		await screen.findByText(/line 1 steady output/);
+		await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
+
+		const filter = screen.getByLabelText("Filter log lines");
+		fireEvent.change(filter, { target: { value: "steady" } });
+		expect(await screen.findByLabelText("700 matching lines")).toBeInTheDocument();
+
+		resolvePage2?.(
+			new Response(JSON.stringify({ text: "needle-on-page-2\n", size: 1000, next_offset: 1000 }), {
+				status: 200,
+				headers: { "Content-Type": "application/json" },
+			}),
+		);
+		expect(await screen.findByText(/^701 lines/)).toBeInTheDocument();
+		expect(filter).toHaveValue("steady");
+		expect(screen.getByLabelText("700 matching lines")).toBeInTheDocument();
+
+		fireEvent.change(filter, { target: { value: "needle-on-page-2" } });
+		expect(await screen.findByText("needle-on-page-2")).toBeInTheDocument();
+		expect(screen.getByLabelText("1 matching lines")).toBeInTheDocument();
+	});
+
+	it("keeps a line split across page boundaries as one line", async () => {
+		let call = 0;
+		vi.stubGlobal(
+			"fetch",
+			vi.fn(async () => {
+				call++;
+				const body =
+					call === 1
+						? { text: "alpha\nbet", size: 20, next_offset: 8 }
+						: { text: "a\ngamma\n", size: 20, next_offset: 20 };
+				return new Response(JSON.stringify(body), {
+					status: 200,
+					headers: { "Content-Type": "application/json" },
+				});
+			}),
+		);
+		render(<LogView stepId="step-split" active={false} header="split" />);
+		expect(await screen.findByText("beta")).toBeInTheDocument();
+		expect(await screen.findByText("gamma")).toBeInTheDocument();
+		expect(screen.getByText(/^3 lines/)).toBeInTheDocument();
+		expect(screen.queryByText("bet")).not.toBeInTheDocument();
+	});
+
 	it("copy button announces via aria-live region", async () => {
 		vi.stubGlobal(
 			"fetch",

@@ -108,10 +108,19 @@ type Config struct {
 	// ReleaseRepo is the "owner/name" slug checked for newer releases on the
 	// settings page. Empty disables nothing — the endpoint just falls back.
 	ReleaseRepo string
-	// GeoIPURL is the lookup template resolving runner egress IPs to coarse
-	// locations ("{ip}" placeholder; empty ip queries the control plane's own
-	// egress). "off" or "none" disables GeoIP entirely.
+	// GeoIPURL is the opt-in lookup template resolving runner egress IPs to
+	// coarse locations ("{ip}" placeholder; empty ip queries the control
+	// plane's own egress). Empty, "off" or "none" leaves remote GeoIP off.
 	GeoIPURL string
+	// GeoIPMMDB is an optional local MaxMind City .mmdb database. It resolves
+	// runner IPs without any third-party request.
+	GeoIPMMDB string
+	// GeocodeURL is the opt-in reverse-geocoding template for the runner map
+	// editor ({lat}/{lon} placeholders). Empty leaves reverse geocoding off.
+	GeocodeURL string
+	// CSPCloudflareInsights adds static.cloudflareinsights.com to script-src.
+	// Off by default so the console contacts no third party on its own.
+	CSPCloudflareInsights bool
 	// BlobS3, when Bucket is set, selects the S3/MinIO blob driver instead of
 	// the filesystem. AccessKey/SecretKey may stay empty to use the ambient
 	// AWS credential chain (env, IAM).
@@ -202,7 +211,15 @@ func Load() (*Config, error) {
 		Arm64Image:               env("KERN_ARM64_IMAGE", ""),
 		WebDir:                   env("KERN_WEB_DIR", ""),
 		ReleaseRepo:              env("KERN_RELEASE_REPO", "Dvorinka/kern"),
-		GeoIPURL:                 env("KERN_GEOIP_URL", "https://ipwho.is/{ip}"),
+		GeoIPURL:                 env("KERN_GEOIP_URL", ""),
+		GeoIPMMDB:                env("KERN_GEOIP_MMDB", ""),
+		GeocodeURL:               env("KERN_GEOCODE_URL", ""),
+		CSPCloudflareInsights:    boolEnv("KERN_CSP_CLOUDFLARE_INSIGHTS", false),
+	}
+	if cfg.GeoIPMMDB != "" {
+		if _, err := os.Stat(cfg.GeoIPMMDB); err != nil {
+			return nil, fmt.Errorf("KERN_GEOIP_MMDB: %w", err)
+		}
 	}
 	cfg.BlobS3.Endpoint = env("KERN_BLOB_S3_ENDPOINT", "")
 	cfg.BlobS3.Region = env("KERN_BLOB_S3_REGION", "us-east-1")

@@ -4,6 +4,7 @@ import * as d from "./data";
 
 const { iso, now, D, H, M, uid, hex, rnd } = d;
 const signedOut = location.hash.includes("signed-out");
+const geoOff = location.search.includes("geo=off");
 let session = !signedOut;
 let prefs: Record<string, unknown> = {};
 
@@ -268,20 +269,39 @@ function route(method: string, path: string, q: URLSearchParams, body: unknown):
 		case "/projects":
 			return { projects: d.projects, summaries: d.summaries };
 		case "/instance/map":
-			return {
-				control: { lat: 50.08, lng: 14.43, city: "Prague", country: "CZ", source: "manual" },
-				runners: d.runners.map((r) => ({
-					id: r.id,
-					name: r.name,
-					status: r.status,
-					lat: r.geo_lat,
-					lng: r.geo_lng,
-					city: r.geo_city,
-					country: r.geo_country,
-					geo_source: "manual",
-					jobs: r.active_job_list.map((j) => ({ runner_id: r.id, key: j.key, name: j.name })),
-				})),
-			};
+			return geoOff
+				? {
+						control: null,
+						geo_enabled: false,
+						geocode_enabled: false,
+						runners: d.runners.map((r) => ({
+							id: r.id,
+							name: r.name,
+							status: r.status,
+							lat: null,
+							lng: null,
+							city: "",
+							country: "",
+							geo_source: "",
+							jobs: r.active_job_list.map((j) => ({ runner_id: r.id, key: j.key, name: j.name })),
+						})),
+					}
+				: {
+						control: { lat: 50.08, lng: 14.43, city: "Prague", country: "CZ", source: "manual" },
+						geo_enabled: true,
+						geocode_enabled: true,
+						runners: d.runners.map((r) => ({
+							id: r.id,
+							name: r.name,
+							status: r.status,
+							lat: r.geo_lat,
+							lng: r.geo_lng,
+							city: r.geo_city,
+							country: r.geo_country,
+							geo_source: "manual",
+							jobs: r.active_job_list.map((j) => ({ runner_id: r.id, key: j.key, name: j.name })),
+						})),
+					};
 		case "/instance/update":
 			return {
 				ok: true,
@@ -500,9 +520,44 @@ function route(method: string, path: string, q: URLSearchParams, body: unknown):
 		const run = d.runs.find((r) => r.id === seg[1]);
 		if (!run) return undefined;
 		if (seg[2] === "diagnose") return { run, jobs: [], runners: {} };
+		const jobs = d.jobsByRun[run.id];
+		const green = d.runs.find(
+			(r) =>
+				r.id !== run.id &&
+				r.workflow_id === run.workflow_id &&
+				r.ref === run.ref &&
+				r.conclusion === "success",
+		);
+		const failedJob = jobs.find((j) => j.conclusion === "failure");
+		const similar = d.runs
+			.filter(
+				(r) =>
+					r.id !== run.id &&
+					r.project_slug === run.project_slug &&
+					r.conclusion === "failure" &&
+					r.classification === run.classification,
+			)
+			.slice(0, 3)
+			.flatMap((r) => {
+				const j = d.jobsByRun[r.id]?.find((x) => x.conclusion === "failure");
+				if (!j) return [];
+				return [
+					{
+						run_id: r.id,
+						job_id: j.id,
+						workflow_name: r.workflow_name,
+						run_number: r.run_number,
+						project_slug: r.project_slug,
+						job_name: j.name,
+						classification: j.classification || r.classification || "script_failure",
+						failure_step: j.steps?.find((s) => s.conclusion === "failure")?.name ?? "",
+						completed_at: r.completed_at,
+					},
+				];
+			});
 		return {
 			run,
-			jobs: d.jobsByRun[run.id],
+			jobs,
 			plan: null,
 			deployments: d.deployments().filter((x) => x.run_id === run.id),
 			workflow: {
@@ -511,6 +566,8 @@ function route(method: string, path: string, q: URLSearchParams, body: unknown):
 				name: run.workflow_name,
 				commit_sha: run.sha,
 			},
+			baseline: green ? { run: green, jobs: d.jobsByRun[green.id] } : null,
+			similar_failures: failedJob ? similar : [],
 		};
 	}
 	if (seg[0] === "public") {

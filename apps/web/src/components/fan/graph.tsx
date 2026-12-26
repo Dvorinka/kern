@@ -21,7 +21,7 @@ const TONE: Partial<Record<FanJobState, Tone>> = {
 export const jobNote = (j: Job, state: FanJobState): string => {
 	if (state === "skipped") return "Skipped";
 	if (state === "blocked") return "Waits for other jobs";
-	if (state === "queued") return "Waiting for a machine";
+	if (state === "queued") return j.queue_reason || "Waiting for a machine";
 	if (state === "approval") return j.environment ? `Approve ${j.environment}` : "Needs approval";
 	const time = j.started_at ? fmtSecs(jobElapsedSeconds(j)) : "";
 	return [time, j.runner_name && `on ${j.runner_name}`].filter(Boolean).join(" ");

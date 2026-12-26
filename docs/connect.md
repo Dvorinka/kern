@@ -142,7 +142,7 @@ A runner pool is a label. Enroll the machines that should take that work with it
 Mint one token per tenant:
 
 ```sh
-kern token create --name runway-team-a --scopes read,write \
+kern token create --name pool-team-a --scopes read,write \
   --projects team-a --labels pool-a,linux,docker \
   --concurrency 4
 ```
@@ -159,4 +159,4 @@ Artifacts expire 90 days after upload by default; `actions/upload-artifact` acce
 
 ### Server and image deploys
 
-KERN does not build inside the serve node's Docker daemon. A shared runner that mounted a tenant's socket would be the noisy neighbor this grant exists to prevent. The job builds on the pool and pushes to a registry the serve node can pull. Runway records the tag and the serve node pulls it. Static sites stay on the Level 1 path: the `runway-out` artifact comes back and is served locally.
+KERN does not build inside the serve node's Docker daemon. A shared runner that mounted a tenant's socket would be the noisy neighbor this grant exists to prevent. The job builds on the pool and pushes to a registry the serve node can pull. The deployment job records the image tag and the serve node pulls it. Static sites stay on the simpler path: the built site artifact is uploaded and served by the target host.

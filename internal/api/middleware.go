@@ -148,20 +148,25 @@ func (s *Server) requireScope(min string) gin.HandlerFunc {
 	}
 }
 
-// securityHeaders sets a strict baseline on every response. The SPA loads
-// fonts from Google Fonts; everything else is same-origin.
+// securityHeaders sets a strict baseline on every response. Fonts and map
+// data are served from this origin; the only optional script origin is
+// Cloudflare Insights, enabled explicitly by configuration.
 func (s *Server) securityHeaders() gin.HandlerFunc {
 	return func(c *gin.Context) {
+		scriptSrc := "'self'"
+		if s.Cfg != nil && s.Cfg.CSPCloudflareInsights {
+			scriptSrc += " https://static.cloudflareinsights.com"
+		}
+		csp := "default-src 'self'; script-src " + scriptSrc + "; " +
+			"style-src 'self' 'unsafe-inline'; " +
+			"font-src 'self' data:; " +
+			"img-src 'self' data: https://raw.githubusercontent.com https://avatars.githubusercontent.com; " +
+			"connect-src 'self'; " +
+			"frame-ancestors 'none'; base-uri 'self'; form-action 'self' https://github.com"
 		c.Header("X-Content-Type-Options", "nosniff")
 		c.Header("X-Frame-Options", "DENY")
 		c.Header("Referrer-Policy", "no-referrer")
-		c.Header("Content-Security-Policy",
-			"default-src 'self'; script-src 'self' https://static.cloudflareinsights.com; "+
-				"style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; "+
-				"font-src 'self' data: https://fonts.gstatic.com; "+
-				"img-src 'self' data: https://raw.githubusercontent.com https://avatars.githubusercontent.com; "+
-				"connect-src 'self' https://nominatim.openstreetmap.org; "+
-				"frame-ancestors 'none'; base-uri 'self'; form-action 'self' https://github.com")
+		c.Header("Content-Security-Policy", csp)
 		c.Next()
 	}
 }

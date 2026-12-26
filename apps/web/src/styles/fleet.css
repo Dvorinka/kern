@@ -204,6 +204,23 @@ img.rricon {
 .fl-map {
 	margin-top: 44px;
 }
+.map-off {
+	display: grid;
+	gap: 6px;
+	margin-top: 16px;
+	padding: 28px 30px;
+	border-radius: 34px;
+	background: var(--panel);
+}
+.map-off b {
+	font-size: 21px;
+	font-weight: 700;
+}
+.map-off p {
+	max-width: 66ch;
+	margin: 0;
+	color: var(--mute);
+}
 .note {
 	display: flex;
 	flex-wrap: wrap;
@@ -396,6 +413,10 @@ img.rricon {
 	}
 	.map {
 		height: 300px;
+		border-radius: 28px;
+	}
+	.map-off {
+		padding: 22px 20px;
 		border-radius: 28px;
 	}
 	.note {

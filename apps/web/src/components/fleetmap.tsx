@@ -150,15 +150,33 @@ export function FleetMap({
 	if (at) placed.push([at[0] - 24, at[1] - 24, at[0] + 24, at[1] + 24]);
 	const place = ([x, y]: [number, number], text: string, r: number) => {
 		const w = text.length * 8.6 + 6;
+		const right: [number, number, "start" | "end" | "middle", Box] = [
+			x + r + 8,
+			y + 5,
+			"start",
+			[x + r + 8, y - 12, x + r + 8 + w, y + 12],
+		];
+		const left: [number, number, "start" | "end" | "middle", Box] = [
+			x - r - 8,
+			y + 5,
+			"end",
+			[x - r - 8 - w, y - 12, x - r - 8, y + 12],
+		];
 		const options: [number, number, "start" | "end" | "middle", Box][] = [
-			[x + r + 8, y + 5, "start", [x + r + 8, y - 12, x + r + 8 + w, y + 12]],
-			[x - r - 8, y + 5, "end", [x - r - 8 - w, y - 12, x - r - 8, y + 12]],
+			...(x > map.size.w * 0.62 ? [left, right] : [right, left]),
 			[x, y - r - 10, "middle", [x - w / 2, y - r - 28, x + w / 2, y - r - 6]],
 			[x, y + r + 20, "middle", [x - w / 2, y + r + 4, x + w / 2, y + r + 26]],
 		];
 		const fits = (b: Box) =>
 			b[0] > 4 && b[2] < map.size.w - 4 && placed.every((other) => !hits(b, other));
-		const best = options.find((o) => fits(o[3])) ?? options[0]!;
+		const rank = (o: (typeof options)[number]) => {
+			const b = o[3];
+			const collisions = placed.filter((other) => hits(b, other)).length;
+			const overflow = Math.max(0, 4 - b[0]) + Math.max(0, b[2] - (map.size.w - 4));
+			return collisions * 10000 + overflow;
+		};
+		const best =
+			options.find((o) => fits(o[3])) ?? [...options].sort((a, b) => rank(a) - rank(b))[0]!;
 		placed.push(best[3]);
 		return { x: best[0], y: best[1], textAnchor: best[2] };
 	};
@@ -195,7 +213,9 @@ export function FleetMap({
 				)}
 				{pins.map(({ s, p }) => {
 					const n = s.runners.length;
-					const text = n > 1 ? `${s.city}, ${n} machines` : s.city;
+					const short = map.size.w < 480;
+					const text = n > 1 ? (short ? `${s.city} (${n})` : `${s.city}, ${n} machines`) : s.city;
+					const aria = n > 1 ? `${s.city}, ${n} machines` : s.city;
 					return (
 						<g
 							key={s.key}
@@ -203,7 +223,7 @@ export function FleetMap({
 							tabIndex={0}
 							role="button"
 							aria-pressed={activeSiteKey === s.key}
-							aria-label={`${text}, ${s.jobs.length > 0 ? `${s.jobs.length} running` : s.st === "off" ? "offline" : "free"}`}
+							aria-label={`${aria}, ${s.jobs.length > 0 ? `${s.jobs.length} running` : s.st === "off" ? "offline" : "free"}`}
 							onClick={() => !map.dragged() && onSelectSite(s)}
 							onKeyDown={(e) => {
 								if (e.key !== "Enter" && e.key !== " ") return;
@@ -224,8 +244,9 @@ export function FleetMap({
 			{map.controls}
 			{unlocated > 0 && (
 				<p className="map-note">
-					{unlocated} {unlocated === 1 ? "machine has" : "machines have"} no location yet. Set one
-					under Edit.
+					{data.geo_enabled
+						? `${unlocated} ${unlocated === 1 ? "machine has" : "machines have"} no location yet. It resolves on the next heartbeat, or set one under Edit.`
+						: `Location off - ${unlocated} ${unlocated === 1 ? "machine is" : "machines are"} unplaced. Set KERN_GEOIP_URL or KERN_GEOIP_MMDB, or place them under Edit.`}
 				</p>
 			)}
 		</div>

@@ -215,7 +215,6 @@
 }
 .pill small {
 	font-size: 14px;
-	opacity: 0.8;
 }
 .pill .nd {
 	background: var(--panel);
@@ -822,6 +821,122 @@
 	top: 0;
 	bottom: 0;
 	border-left: 3px solid var(--live);
+}
+
+/* ---- compared with last green, and repeated failures ---- */
+.compare-sheet {
+	display: grid;
+	gap: 12px;
+	margin-bottom: 18px;
+}
+.compare-head {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: baseline;
+	gap: 6px 14px;
+}
+.compare-head h2 {
+	margin: 0;
+	font-size: 19px;
+	font-weight: 650;
+	letter-spacing: -0.01em;
+}
+.compare-head a {
+	color: var(--ink);
+	font-size: 14.5px;
+	font-weight: 650;
+	text-decoration: underline;
+	text-decoration-color: var(--passed);
+	text-decoration-thickness: 2px;
+	text-underline-offset: 3px;
+}
+.compare-summary {
+	margin-left: auto;
+	color: var(--mute);
+	font-size: 14.5px;
+	font-variant-numeric: tabular-nums;
+}
+.compare-empty {
+	margin: 0;
+	color: var(--mute);
+}
+.compare-list {
+	display: grid;
+	gap: 4px;
+	margin: 0;
+	padding: 0;
+	list-style: none;
+}
+.compare-row {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 4px 14px;
+	min-height: 40px;
+	padding: 4px 16px;
+	border-radius: 20px;
+	background: var(--ground);
+}
+.compare-row b {
+	font-weight: 650;
+}
+.compare-dur {
+	color: var(--mute);
+	font-size: 14.5px;
+	font-variant-numeric: tabular-nums;
+}
+.compare-tags {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 6px;
+	margin-left: auto;
+}
+.compare-tag {
+	padding: 2px 10px;
+	border-radius: 11px;
+	background: var(--wire);
+	color: var(--ink);
+	font-size: 13px;
+	font-style: normal;
+	font-weight: 600;
+	white-space: nowrap;
+}
+.compare-tag.slow {
+	background: var(--hold);
+	color: var(--hold-ink);
+}
+.compare-tag.fast {
+	background: var(--live);
+	color: var(--live-ink);
+}
+.similar-failures {
+	margin-top: 14px;
+	padding: 12px 16px;
+	border-radius: 22px;
+	background: var(--ground);
+}
+.similar-failures b {
+	display: block;
+	font-size: 14px;
+	font-weight: 650;
+}
+.similar-failures ul {
+	display: grid;
+	gap: 4px;
+	margin: 6px 0 0;
+	padding: 0 0 0 18px;
+}
+.similar-failures li {
+	color: var(--mute);
+	font-size: 14px;
+	overflow-wrap: anywhere;
+}
+.similar-failures a {
+	color: var(--ink);
+	font-weight: 600;
+	text-decoration: underline;
+	text-decoration-color: var(--passed);
+	text-underline-offset: 2px;
 }
 
 @media (max-width: 1260px) {

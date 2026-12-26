@@ -9,7 +9,7 @@ specification see `project.md`; for milestone status see `plan.md`.
 | --- | --- | --- |
 | Control plane | `cmd/api` | HTTP API, auth, workflow compile, scheduler loop, orchestrator, log ingestion |
 | Runner agent | `cmd/runner` | Registers, long-polls for jobs, executes them in ephemeral containers (`KERN_RUNNER_EXECUTOR=host` runs them as local processes instead — trusted tiers only) |
-| CLI | `cmd/kern` | Operator client (`kern`): auth, projects, runs, runners, artifacts, cache, `exec`, `split`, `lint`, `doctor`, `diagnose`, `migrate` |
+| CLI | `cmd/kern` | Operator client (`kern`): auth, projects, runs, runners, artifacts/provenance, releases, tests, cache, secrets, vars, invites, `exec`, `ssh`, `split`, `lint`, `optimize`, `doctor`, `diagnose`, `migrate` |
 | Migrator | `cmd/migrate` | Applies goose migrations and exits (also runs inside `cmd/api` at boot) |
 | Updater | `deployments/kern-updater.sh` | Compose-profile sidecar that polls `GET /update/plan` and applies signed releases (git fast-forward + rebuild). External runners self-update via `KERN_RUNNER_UPDATE=1` |
 
@@ -105,8 +105,9 @@ docker jobs share the runner host network namespace.
 The proxy strips inbound cookies/authorization and outbound `Set-Cookie`, adds
 no-referrer/nosniff/noindex headers. Application websocket upgrades are
 proxied over the tunnel byte stream. The tunnel hub is intentionally in-memory
-and single-process; control-plane restarts drop connections and runners
-reconnect. Multi-replica preview routing is not yet supported.
+and single-process; control-plane restarts drop connections and runners reconnect. Live-preview
+routing remains per-replica in-process state; use one replica or sticky routing
+when preview tunnels are enabled in HA.
 
 ## Scheduler
 
@@ -233,17 +234,30 @@ Postgres (`gh_cache_uploads`, `gh_cache_upload_chunks`, migration `0056`) with
 immutable per-offset chunk objects in the blob store, so PATCH and commit work
 across API replicas.
 
-## ADR-001: pgx with hand-written scans instead of sqlc
+## ADR-001: pgx with hand-written scans
 
-The skill default is sqlc. The query surface moved fast during M0–M3 (claim
-CTEs, reaper UPDATEs, joined run/job reads) and hand-written SQL with explicit
-`Scan` lists made mismatches visible at code-review time. Revisit when the
-schema stabilises; the store is one package, so adoption is local.
+The query surface includes claim CTEs, reaper UPDATEs, and joined run/job
+reads. Hand-written SQL with explicit `Scan` lists keeps parameter and column
+mismatches visible at code-review time, and the store lives in one package so
+an ORM or code generator can be adopted locally later if desired.
 
-## ADR-002: local auth instead of Better Auth
+## ADR-002: local-first auth with OIDC SSO
 
-Better Auth is a Node service; the control plane is one Go binary with no Node
-runtime. Argon2id + hashed opaque tokens covers the same ground with zero new
-dependencies and keeps runner/API/user credentials on one code path
-(`internal/auth`). A hosted identity provider is a deployment concern, not an
-M0 one.
+The control plane is one Go binary with no Node runtime. Local argon2id
+passwords, HMAC-signed HttpOnly sessions, and hashed API/runner tokens keep
+user, CLI, and runner credentials on one code path (`internal/auth`). Generic
+OIDC SSO (`internal/oidc/client.go`) layers federated login and JIT
+provisioning on top without removing local break-glass login; SAML and SCIM
+remain out of scope.
+
+## Observability and HA
+
+The control plane emits structured `zap` logs, Sentry-compatible error hooks,
+and optional OTLP/HTTP traces with `traceparent` propagation to runner steps.
+`/api/v1/metrics` is an authenticated Prometheus registry fed by a background
+DB collector refreshed every 15 seconds (not per scrape). Login rate-limit
+buckets, scheduler leadership, concurrency groups, and quotas are enforced in
+Postgres so multiple API replicas share state; MCP streamable-HTTP sessions and
+live-preview tunnels remain per-process state in the current release. Native
+TLS can be enabled directly with `KERN_TLS_CERT`/`KERN_TLS_KEY`, or terminated
+at a proxy/tunnel.

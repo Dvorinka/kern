@@ -60,7 +60,7 @@
 	--live-text: #0a7268;
 	--slot: #17cdb9;
 	--slot-ink: #04332d;
-	--fail: #e5402f;
+	--fail: #d93827;
 	--fail-ink: #ffffff;
 	--fail-text: #bd2617;
 	--hold: #f0a022;
@@ -714,6 +714,25 @@ input[type="radio"] {
 	background: var(--log-ink);
 	color: var(--log);
 }
+.ltrunc {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 6px;
+	padding: 4px 20px 8px;
+	color: var(--hold);
+	font-size: 13.5px;
+}
+.ltrunc button {
+	padding: 0;
+	border: 0;
+	background: none;
+	color: var(--live);
+	font: 600 13.5px var(--sans);
+	text-decoration: underline;
+	text-underline-offset: 3px;
+	cursor: pointer;
+}
 .lchip .c {
 	font-weight: 500;
 	opacity: 0.75;
@@ -775,7 +794,7 @@ input[type="radio"] {
 	padding: 6px 0 16px;
 	overflow: auto;
 	font-size: 13.5px;
-	line-height: 1.75;
+	line-height: 24px;
 	scrollbar-color: #45504d transparent;
 }
 .log:focus-visible {
@@ -817,7 +836,7 @@ input[type="radio"] {
 	width: 56px;
 	padding-right: 16px;
 	text-align: right;
-	color: #7d8a86;
+	color: #a3adab;
 	user-select: none;
 	cursor: pointer;
 	background: none;

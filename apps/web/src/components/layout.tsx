@@ -236,7 +236,7 @@ export function Layout() {
 	const alerts: Record<string, string | false | undefined> = {
 		"/": needsCount > 0 && `${needsCount} to resolve`,
 		"/runs": runningCount > 0 && `${runningCount} jobs running`,
-		"/runners": offlineCount > 0 && `${offlineCount} runners need attention`,
+		"/runners": offlineCount > 0 && `${offlineCount} machines need attention`,
 		"/settings": update?.available && `${update.latest} is available`,
 	};
 	const link = (item: (typeof PAGES)[number]) => (

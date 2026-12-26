@@ -519,12 +519,24 @@ export function RunnersPage() {
 				</section>
 			)}
 
-			{mapData && sites.length > 0 && (
+			{allRunners.length > 0 && mapData && (
 				<section aria-label="Map" className="fl-map">
 					<h2 className="sec">Where they are</h2>
-					<Suspense fallback={<div className="map" />}>
-						<FleetMap data={mapData} activeSiteKey={siteFilter} onSelectSite={selectSite} />
-					</Suspense>
+					{!mapData.geo_enabled &&
+					!mapData.control &&
+					!mapData.runners.some((r) => r.lat != null && r.lng != null) ? (
+						<div className="map-off" data-testid="location-off">
+							<b>Location off</b>
+							<p>
+								Automatic GeoIP is disabled. Machines stay unplaced until you set KERN_GEOIP_URL or
+								KERN_GEOIP_MMDB, or place them under Edit.
+							</p>
+						</div>
+					) : (
+						<Suspense fallback={<div className="map" />}>
+							<FleetMap data={mapData} activeSiteKey={siteFilter} onSelectSite={selectSite} />
+						</Suspense>
+					)}
 				</section>
 			)}
 
@@ -533,7 +545,14 @@ export function RunnersPage() {
 					<EnrollMachine onDone={() => setParam("enroll", null)} />
 				</Dialog>
 			)}
-			{edited && canAdmin && <EditMachine runner={edited} onDone={() => setEditing(null)} />}
+			{edited && canAdmin && (
+				<EditMachine
+					runner={edited}
+					geoEnabled={Boolean(mapData?.geo_enabled)}
+					geocodeEnabled={Boolean(mapData?.geocode_enabled)}
+					onDone={() => setEditing(null)}
+				/>
+			)}
 			{bulkDeleteOpen && canAdmin && (
 				<Dialog
 					title={`Remove ${plural(sel.size, "machine")}?`}
