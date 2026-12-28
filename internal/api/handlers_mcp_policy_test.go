@@ -27,8 +27,8 @@ func TestMCPLegacyAliasesAllNormalize(t *testing.T) {
 			}
 		}
 	}
-	if len(seen) != 29 {
-		t.Fatalf("canonical tools = %d, want 29", len(seen))
+	if len(seen) != 30 {
+		t.Fatalf("canonical tools = %d, want 30", len(seen))
 	}
 	if _, _, _, _, err := mcpNormalizeCall("kern_not_a_tool", nil); err == nil {
 		t.Fatal("unknown tool should fail normalization")
@@ -40,6 +40,18 @@ func TestMCPConfirmPolicyCoversRiskyWrites(t *testing.T) {
 		{"control_run", "cancel"},
 		{"control_run", "approve"},
 		{"control_run", "clear_cancelled"},
+		{"control_run", "clear"},
+		{"control_run", "prune"},
+		{"control_run", "delete"},
+		{"control_run", "cancel_bulk"},
+		{"manage_project", "archive"},
+		{"manage_project", "unarchive"},
+		{"manage_project", "delete"},
+		{"manage_project", "clear"},
+		{"manage_artifacts", "prune"},
+		{"manage_artifacts", "cache_prune"},
+		{"manage_system", "queue_cleanup"},
+		{"manage_system", "maintenance"},
 		{"manage_runners", "drain"},
 		{"manage_runners", "delete"},
 		{"manage_preview", "revoke"},
@@ -79,6 +91,8 @@ func TestMCPConfirmPolicyCoversRiskyWrites(t *testing.T) {
 		{"manage_artifacts", "list"},
 		{"manage_project", "sync"},
 		{"manage_secrets", "set"},
+		{"manage_system", "queue_summary"},
+		{"manage_system", "diagnostics"},
 	}
 	for _, tc := range mustNotConfirm {
 		if mcpPolicyFor(tc.tool, tc.action).Confirm {
@@ -99,6 +113,8 @@ func TestMCPConfirmPolicyCoversRiskyWrites(t *testing.T) {
 	for _, tc := range []struct{ tool, action string }{
 		{"manage_org", "list_members"}, {"list_audit", "list"}, {"exec_job", "run"},
 		{"manage_runners", "drain"}, {"manage_settings", "set"}, {"manage_deployments", "env_set"},
+		{"manage_system", "diagnostics"}, {"manage_system", "maintenance"},
+		{"manage_project", "delete"},
 	} {
 		p := mcpPolicyFor(tc.tool, tc.action)
 		if p.Scope != "admin" || p.Role != "admin" {

@@ -168,7 +168,7 @@ count stays in the jobs table — the payload field only corroborates it.
   clients without tight DB polling.
 - **MCP server:** `/api/v1/mcp` implements Streamable HTTP (`2025-06-18` /
   `2025-03-26`) with `POST`/`GET`/`DELETE`, sessions (`Mcp-Session-Id`),
-  resources, prompts, tool annotations, and 29 canonical task-shaped tools
+  resources, prompts, tool annotations, and 30 canonical task-shaped tools
   (legacy `kern_*` names remain aliases for one release). `kern mcp serve` is a
   stdio bridge to the same endpoint with the same auth/scopes; risky writes
   preview until `confirm=true`; every write is audited with the token identity;

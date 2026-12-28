@@ -48,7 +48,7 @@ KERN `v1.0.0`.
 | Guide | Purpose |
 | --- | --- |
 | [cli.md](cli.md) | Generated `kern` CLI reference: profiles, JSON output, exit codes, confirmations, command coverage |
-| [mcp.md](mcp.md) | Generated MCP reference: 29 task-shaped tools, schemas, aliases, transports, safety contract |
+| [mcp.md](mcp.md) | Generated MCP reference: 30 task-shaped tools, schemas, aliases, transports, safety contract |
 | [coverage.md](coverage.md) | Generated API coverage map: every operation mapped to CLI, MCP tool, or design exclusion |
 | [../llms.txt](../llms.txt) | Plain-text index for AI agents |
 | [remote-exec.md](remote-exec.md) | `kern exec` remote workspace offload, artifacts, and live previews |

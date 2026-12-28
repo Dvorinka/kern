@@ -151,8 +151,8 @@ func TestMigrateConcurrentFresh(t *testing.T) {
 			t.Fatalf("concurrent fresh migration failed: %v", err)
 		}
 	}
-	if got := migrationVersion(t, ctx, dsn); got != 69 {
-		t.Fatalf("version after concurrent fresh migrate = %d, want 69", got)
+	if got := migrationVersion(t, ctx, dsn); got != 70 {
+		t.Fatalf("version after concurrent fresh migrate = %d, want 70", got)
 	}
 	checkMigration0069Indexes(t, ctx, dsn, true)
 }
@@ -188,22 +188,27 @@ func TestMigrateUpgradeFrom0068DownUp(t *testing.T) {
 	if err := st.Migrate(ctx, dsn); err != nil {
 		t.Fatalf("upgrade 68->69: %v", err)
 	}
-	if got := migrationVersion(t, ctx, dsn); got != 69 {
-		t.Fatalf("version after upgrade = %d, want 69", got)
+	if got := migrationVersion(t, ctx, dsn); got != 70 {
+		t.Fatalf("version after upgrade = %d, want 70", got)
 	}
 	checkMigration0069Indexes(t, ctx, dsn, true)
 
-	// Normal down/up of 0069: the down drops both indexes concurrently and a
-	// subsequent Migrate rebuilds them healthy.
+	// Normal down/up of 0069 (after rolling back 0070): the down drops both
+	// indexes concurrently and a subsequent Migrate rebuilds them healthy.
+	rollbackLatestMigration(t, ctx, dsn)
+	if got := migrationVersion(t, ctx, dsn); got != 69 {
+		t.Fatalf("version after 0070 down = %d, want 69", got)
+	}
+	checkMigration0069Indexes(t, ctx, dsn, true)
 	rollbackLatestMigration(t, ctx, dsn)
 	if got := migrationVersion(t, ctx, dsn); got != 68 {
-		t.Fatalf("version after down = %d, want 68", got)
+		t.Fatalf("version after 0069 down = %d, want 68", got)
 	}
 	if err := st.Migrate(ctx, dsn); err != nil {
 		t.Fatalf("re-upgrade 68->69: %v", err)
 	}
-	if got := migrationVersion(t, ctx, dsn); got != 69 {
-		t.Fatalf("version after re-upgrade = %d, want 69", got)
+	if got := migrationVersion(t, ctx, dsn); got != 70 {
+		t.Fatalf("version after re-upgrade = %d, want 70", got)
 	}
 	checkMigration0069Indexes(t, ctx, dsn, true)
 }
@@ -236,8 +241,8 @@ func TestMigrateRecoversInterruptedIndex(t *testing.T) {
 	if err := st.Migrate(ctx, dsn); err != nil {
 		t.Fatalf("recover interrupted index: %v", err)
 	}
-	if got := migrationVersion(t, ctx, dsn); got != 69 {
-		t.Fatalf("version after recovery = %d, want 69", got)
+	if got := migrationVersion(t, ctx, dsn); got != 70 {
+		t.Fatalf("version after recovery = %d, want 70", got)
 	}
 	checkMigration0069Indexes(t, ctx, dsn, true)
 	db, err = sql.Open("pgx", dsn)

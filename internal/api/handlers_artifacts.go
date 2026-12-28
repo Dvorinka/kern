@@ -136,6 +136,18 @@ func (s *Server) jobArtifacts(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"artifacts": names})
 }
 
+func parseOptionalInt64(raw string) (*int64, bool) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil, true
+	}
+	n, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil || n < 0 {
+		return nil, false
+	}
+	return &n, true
+}
+
 func (s *Server) listArtifacts(c *gin.Context) {
 	user, _ := currentUser(c)
 	var runID *uuid.UUID
@@ -146,7 +158,43 @@ func (s *Server) listArtifacts(c *gin.Context) {
 		}
 		runID = &id
 	}
-	rows, err := s.Store.Artifacts(c.Request.Context(), user.OrgID, runID, parseInt(c.DefaultQuery("limit", "200"), 200))
+	var projectID *uuid.UUID
+	if slug := strings.TrimSpace(c.Query("project")); slug != "" {
+		p, err := s.Store.Project(c.Request.Context(), user.OrgID, slug)
+		if err != nil {
+			s.writeErr(c, err)
+			return
+		}
+		projectID = &p.ID
+	}
+	minBytes, okMin := parseOptionalInt64(c.Query("min_size"))
+	maxBytes, okMax := parseOptionalInt64(c.Query("max_size"))
+	if !okMin || !okMax {
+		fail(c, http.StatusBadRequest, "invalid_size", "min_size and max_size must be non-negative byte counts")
+		return
+	}
+	older, okOlder := parseOptionalInt64(c.Query("older_than_seconds"))
+	if !okOlder {
+		fail(c, http.StatusBadRequest, "invalid_age", "older_than_seconds must be a non-negative integer")
+		return
+	}
+	olderSecs := int64(0)
+	if older != nil {
+		olderSecs = *older
+	}
+	limit := parseInt(c.DefaultQuery("limit", "200"), 200)
+	if limit <= 0 || limit > 1000 {
+		limit = 200
+	}
+	offset := parseInt(c.DefaultQuery("offset", "0"), 0)
+	if offset < 0 {
+		offset = 0
+	}
+	rows, total, err := s.Store.ArtifactsFiltered(c.Request.Context(), store.ArtifactFilter{
+		OrgID: user.OrgID, RunID: runID, ProjectID: projectID,
+		Name: strings.TrimSpace(c.Query("name")), OlderThanSeconds: olderSecs,
+		MinBytes: minBytes, MaxBytes: maxBytes, Limit: limit, Offset: offset,
+	})
 	if err != nil {
 		s.internalError(c, err)
 		return
@@ -158,6 +206,9 @@ func (s *Server) listArtifacts(c *gin.Context) {
 	}
 	c.JSON(http.StatusOK, gin.H{
 		"artifacts": rows,
+		"total":     total,
+		"limit":     limit,
+		"offset":    offset,
 		"stats":     gin.H{"count": count, "bytes": bytes, "largest": largest, "runs": runs},
 	})
 }

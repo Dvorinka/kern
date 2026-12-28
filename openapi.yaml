@@ -483,6 +483,34 @@ paths:
                 properties:
                   revoked: { type: integer }
 
+  /system/diagnostics:
+    get:
+      tags: [instance]
+      summary: Admin DB/table/storage/retention diagnostics scoped to the org
+      responses:
+        "200":
+          description: Database size, allowlisted table bloat/activity, org row counts, storage sums, blob disk and retention status
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SystemDiagnosticsResponse"
+  /system/maintenance:
+    post:
+      tags: [instance]
+      summary: Run safe VACUUM/ANALYZE or prune targets (admin, write scope)
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SystemMaintenanceRequest"
+      responses:
+        "200":
+          description: Planned/executed statements or prune result
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SystemMaintenanceResponse"
+        "400": { $ref: "#/components/responses/Error" }
   /overview:
     get:
       tags: [meta]
@@ -647,6 +675,87 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ProjectDetailResponse"
+        "404": { $ref: "#/components/responses/Error" }
+    patch:
+      tags: [projects]
+      summary: Archive or unarchive a project (admin); archived projects refuse new runs
+      parameters: [{ $ref: "#/components/parameters/Project" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [archived]
+              properties:
+                archived: { type: boolean }
+      responses:
+        "200":
+          description: Updated project
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProjectResponse"
+        "400": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+    delete:
+      tags: [projects]
+      summary: Permanently delete a project and cascade its rows/blobs (admin)
+      description: >-
+        Cancels active runs/jobs, removes project-owned workflows, versions,
+        runs, jobs, steps, artifacts, cache entries, secrets, vars,
+        environments, deployments, invites, previews, releases, notifications,
+        source bundles and blob objects, then deletes the project row. Audit
+        logged as project.delete. Concurrent deletes return 404 for the loser.
+      parameters: [{ $ref: "#/components/parameters/Project" }]
+      responses:
+        "200":
+          description: Deleted counts and blob cleanup result
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProjectDeleteResult"
+        "404": { $ref: "#/components/responses/Error" }
+  /projects/{project}/delete-impact:
+    get:
+      tags: [projects]
+      summary: Dry-run preview of project deletion impact (admin)
+      parameters: [{ $ref: "#/components/parameters/Project" }]
+      responses:
+        "200":
+          description: Counts of project-owned rows and bytes
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProjectDeleteImpact"
+        "404": { $ref: "#/components/responses/Error" }
+  /projects/{project}/clear:
+    post:
+      tags: [projects]
+      summary: Prune terminal runs and cache entries for a project (admin)
+      parameters: [{ $ref: "#/components/parameters/Project" }]
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                older_than_seconds: { type: integer, minimum: 0, default: 0 }
+                dry_run: { type: boolean, default: false }
+      responses:
+        "200":
+          description: Prune summary and blob cleanup result
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  dry_run: { type: boolean }
+                  project: { type: string }
+                  runs: { $ref: "#/components/schemas/RunPruneResult" }
+                  cache_entries: { $ref: "#/components/schemas/CleanupResult" }
+                  blobs_deleted: { type: integer }
+                  blob_errors: { type: integer }
         "404": { $ref: "#/components/responses/Error" }
   /projects/{project}/sync:
     post:
@@ -980,6 +1089,106 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/RunsResponse"
+  /queue/summary:
+    get:
+      tags: [runs]
+      summary: Queue depth, oldest/waiting/stuck/unmatched jobs and runner claim gates
+      parameters:
+        - { name: project, in: query, schema: { type: string } }
+      responses:
+        "200":
+          description: Queue diagnostic snapshot scoped to the caller's org
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/QueueSummary"
+  /queue/cleanup:
+    post:
+      tags: [runs]
+      summary: Cancel orphaned queued/waiting jobs whose run is already terminal (write)
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                dry_run: { type: boolean, default: false }
+      responses:
+        "200":
+          description: Cleanup preview/result
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [dry_run, cancelled_jobs]
+                properties:
+                  dry_run: { type: boolean }
+                  cancelled_jobs: { type: integer }
+  /runs/prune:
+    post:
+      tags: [runs]
+      summary: Delete terminal runs matching project/status/age (write)
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RunAdminRequest"
+      responses:
+        "200":
+          description: Prune preview/result with blob refs cleaned
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RunPruneResult"
+        "400": { $ref: "#/components/responses/Error" }
+  /runs/clear:
+    post:
+      tags: [runs]
+      summary: Hide terminal runs matching project/status/age from default lists (write)
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RunAdminRequest"
+      responses:
+        "200":
+          description: Cleared run count
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [dry_run, cleared]
+                properties:
+                  dry_run: { type: boolean }
+                  cleared: { type: integer }
+  /runs/cancel-bulk:
+    post:
+      tags: [runs]
+      summary: Cancel active runs by project/PR/ref/age, for stale PR cleanup (write)
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                project: { type: string }
+                pr: { type: integer }
+                ref: { type: string }
+                status: { type: string, description: comma-separated active statuses; default all active }
+                older_than_seconds: { type: integer, minimum: 0, default: 0 }
+                dry_run: { type: boolean, default: false }
+      responses:
+        "200":
+          description: Cancel preview/result
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [dry_run, runs, jobs]
+                properties:
+                  dry_run: { type: boolean }
+                  runs: { type: integer }
+                  jobs: { type: integer }
   /runs/jobs:
     get:
       tags: [runs]
@@ -1042,6 +1251,18 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/RunDetail"
+        "404": { $ref: "#/components/responses/Error" }
+    delete:
+      tags: [runs]
+      summary: Permanently delete one run and its cascade/blobs (write)
+      parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+      responses:
+        "200":
+          description: Deleted run counts and blob cleanup
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RunPruneResult"
         "404": { $ref: "#/components/responses/Error" }
   /runs/{id}/cancel:
     post:
@@ -1467,17 +1688,39 @@ paths:
   /artifacts:
     get:
       tags: [artifacts]
-      summary: List artifacts (optionally ?run_id=)
+      summary: List artifacts with project/age/size/name filters and pagination
       parameters:
         - { name: run_id, in: query, schema: { type: string, format: uuid } }
-        - { name: limit, in: query, schema: { type: integer } }
+        - { name: project, in: query, schema: { type: string } }
+        - { name: name, in: query, schema: { type: string, description: "case-insensitive artifact name substring" } }
+        - { name: older_than_seconds, in: query, schema: { type: integer, minimum: 0 } }
+        - { name: min_size, in: query, schema: { type: integer, minimum: 0, description: "minimum size in bytes" } }
+        - { name: max_size, in: query, schema: { type: integer, minimum: 0, description: "maximum size in bytes" } }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 1000, default: 200 } }
+        - { name: offset, in: query, schema: { type: integer, minimum: 0 } }
       responses:
         "200":
-          description: Artifacts
+          description: Artifacts page
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/ArtifactsResponse"
+  /artifacts/prune:
+    post:
+      tags: [artifacts]
+      summary: Bulk-delete artifacts by project and age (write)
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/DataPruneRequest"
+      responses:
+        "200":
+          description: Prune preview/result with blob cleanup
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CleanupResult"
   /artifacts/{id}/download:
     get:
       tags: [artifacts]
@@ -1540,14 +1783,38 @@ paths:
   /cache:
     get:
       tags: [cache]
-      summary: List cache entries
+      summary: List cache entries with project/key/age/size filters and pagination
+      parameters:
+        - { name: project, in: query, schema: { type: string } }
+        - { name: key, in: query, schema: { type: string, description: "case-insensitive cache key substring" } }
+        - { name: older_than_seconds, in: query, schema: { type: integer, minimum: 0, description: "last-used age threshold in seconds" } }
+        - { name: min_size, in: query, schema: { type: integer, minimum: 0 } }
+        - { name: max_size, in: query, schema: { type: integer, minimum: 0 } }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 1000, default: 200 } }
+        - { name: offset, in: query, schema: { type: integer, minimum: 0 } }
       responses:
         "200":
-          description: Cache entries
+          description: Cache entries page
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/CacheResponse"
+  /cache/prune:
+    post:
+      tags: [cache]
+      summary: Bulk-delete cache entries by project and last-use age (write)
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/DataPruneRequest"
+      responses:
+        "200":
+          description: Prune preview/result with blob cleanup
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CleanupResult"
   /cache/{id}:
     delete:
       tags: [cache]
@@ -2600,6 +2867,234 @@ components:
         local_path: { type: string }
         created_at: { type: string, format: date-time }
         updated_at: { type: string, format: date-time }
+        archived: { type: boolean, description: "Archived projects keep history/settings but refuse new runs" }
+        archived_at: { type: string, format: date-time, nullable: true }
+    ProjectDeleteImpact:
+      type: object
+      required: [project_id, slug, name, archived, runs, active_runs, jobs, workflows, workflow_versions, secrets, vars, environments, deployments, invites, artifacts, artifact_bytes, cache_entries, cache_bytes, previews, test_results, releases, notify_deliveries, step_logs, step_log_bytes, source_bundles, blob_refs]
+      properties:
+        project_id: { type: string, format: uuid }
+        slug: { type: string }
+        name: { type: string }
+        archived: { type: boolean }
+        runs: { type: integer }
+        active_runs: { type: integer }
+        jobs: { type: integer }
+        workflows: { type: integer }
+        workflow_versions: { type: integer }
+        secrets: { type: integer }
+        vars: { type: integer }
+        environments: { type: integer }
+        deployments: { type: integer }
+        invites: { type: integer }
+        artifacts: { type: integer }
+        artifact_bytes: { type: integer, format: int64 }
+        cache_entries: { type: integer }
+        cache_bytes: { type: integer, format: int64 }
+        previews: { type: integer }
+        test_results: { type: integer }
+        releases: { type: integer }
+        notify_deliveries: { type: integer }
+        step_logs: { type: integer }
+        step_log_bytes: { type: integer, format: int64 }
+        source_bundles: { type: integer }
+        blob_refs: { type: integer }
+    ProjectDeleteResult:
+      allOf:
+        - $ref: "#/components/schemas/ProjectDeleteImpact"
+        - type: object
+          required: [runs_cancelled, jobs_cancelled, blobs_deleted, blob_errors]
+          properties:
+            runs_cancelled: { type: integer }
+            jobs_cancelled: { type: integer }
+            blobs_deleted: { type: integer }
+            blob_errors: { type: integer }
+    RunAdminRequest:
+      type: object
+      properties:
+        project: { type: string }
+        status: { type: string, description: "comma-separated statuses/conclusions (failed aliases failure)" }
+        older_than_seconds: { type: integer, minimum: 0 }
+        dry_run: { type: boolean, default: false }
+    DataPruneRequest:
+      type: object
+      properties:
+        project: { type: string }
+        older_than_seconds: { type: integer, minimum: 0 }
+        dry_run: { type: boolean, default: false }
+    RunPruneResult:
+      type: object
+      required: [dry_run, runs, jobs, artifacts, artifact_bytes, step_logs, step_log_bytes, source_bundles, blobs, blobs_deleted]
+      properties:
+        dry_run: { type: boolean }
+        runs: { type: integer }
+        jobs: { type: integer }
+        artifacts: { type: integer }
+        artifact_bytes: { type: integer, format: int64 }
+        step_logs: { type: integer }
+        step_log_bytes: { type: integer, format: int64 }
+        source_bundles: { type: integer }
+        blobs: { type: integer }
+        blobs_deleted: { type: integer }
+    CleanupResult:
+      type: object
+      required: [dry_run, entries, bytes, blobs, blobs_deleted]
+      properties:
+        dry_run: { type: boolean }
+        entries: { type: integer }
+        bytes: { type: integer, format: int64 }
+        blobs: { type: integer }
+        blobs_deleted: { type: integer }
+    QueueSummary:
+      type: object
+      required: [generated_at, totals, by_project, by_workflow, by_status, oldest, waiting, stuck, unmatched, runners, unmatched_queued_jobs]
+      properties:
+        generated_at: { type: string, format: date-time }
+        totals:
+          type: object
+          additionalProperties: { type: integer }
+        by_project:
+          type: array
+          items:
+            type: object
+            properties:
+              project_id: { type: string, format: uuid }
+              project_slug: { type: string }
+              queued: { type: integer }
+              waiting: { type: integer }
+              waiting_approval: { type: integer }
+              in_progress: { type: integer }
+              active_runs: { type: integer }
+              oldest_queued_at: { type: string, format: date-time, nullable: true }
+              oldest_age_seconds: { type: integer, format: int64 }
+        by_workflow:
+          type: array
+          items:
+            type: object
+            properties:
+              project_slug: { type: string }
+              workflow_id: { type: string, format: uuid }
+              workflow_name: { type: string }
+              workflow_path: { type: string }
+              queued: { type: integer }
+              waiting: { type: integer }
+              waiting_approval: { type: integer }
+              in_progress: { type: integer }
+              active_runs: { type: integer }
+              oldest_queued_at: { type: string, format: date-time, nullable: true }
+              oldest_age_seconds: { type: integer, format: int64 }
+        by_status:
+          type: array
+          items:
+            type: object
+            properties:
+              kind: { type: string, enum: [job, run] }
+              status: { type: string }
+              count: { type: integer }
+        oldest:
+          type: array
+          items: { $ref: "#/components/schemas/QueueJobSummary" }
+        waiting:
+          type: array
+          items: { $ref: "#/components/schemas/QueueJobSummary" }
+        stuck:
+          type: array
+          items: { $ref: "#/components/schemas/QueueJobSummary" }
+        unmatched:
+          type: array
+          items: { $ref: "#/components/schemas/QueueJobSummary" }
+        runners:
+          type: object
+          properties:
+            total: { type: integer }
+            online: { type: integer }
+            offline: { type: integer }
+            draining: { type: integer }
+            claims_paused: { type: integer }
+            online_slots: { type: integer }
+            paused:
+              type: array
+              items:
+                type: object
+                properties:
+                  id: { type: string, format: uuid }
+                  name: { type: string }
+                  status: { type: string }
+                  draining: { type: boolean }
+                  claims_paused: { type: string }
+                  concurrency: { type: integer }
+        unmatched_queued_jobs: { type: integer }
+    QueueJobSummary:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        run_id: { type: string, format: uuid }
+        run_number: { type: integer }
+        run_status: { type: string }
+        project_slug: { type: string }
+        workflow_name: { type: string }
+        workflow_path: { type: string }
+        job_key: { type: string }
+        name: { type: string }
+        status: { type: string }
+        needs: { type: array, items: { type: string } }
+        runs_on: { type: array, items: { type: string } }
+        priority: { type: integer }
+        queued_at: { type: string, format: date-time }
+        age_seconds: { type: integer, format: int64 }
+        lease_expires_at: { type: string, format: date-time, nullable: true }
+        queue_reason: { type: string }
+        stuck_reason: { type: string }
+        paused_matches: { type: integer }
+    SystemDiagnosticsResponse:
+      type: object
+      required: [generated_at, database_bytes, tables, org_row_counts, storage]
+      properties:
+        generated_at: { type: string, format: date-time }
+        database_bytes: { type: integer, format: int64 }
+        tables:
+          type: array
+          items:
+            type: object
+            properties:
+              table: { type: string }
+              total_bytes: { type: integer, format: int64 }
+              table_bytes: { type: integer, format: int64 }
+              index_bytes: { type: integer, format: int64 }
+              live_tuples: { type: integer, format: int64 }
+              dead_tuples: { type: integer, format: int64 }
+              seq_scans: { type: integer, format: int64 }
+              seq_tup_read: { type: integer, format: int64 }
+              last_vacuum: { type: string, format: date-time, nullable: true }
+              last_autovacuum: { type: string, format: date-time, nullable: true }
+              last_analyze: { type: string, format: date-time, nullable: true }
+              last_autoanalyze: { type: string, format: date-time, nullable: true }
+        org_row_counts:
+          type: object
+          additionalProperties: { type: integer, format: int64 }
+        storage:
+          type: object
+          additionalProperties: { type: integer, format: int64 }
+        blob_store:
+          type: object
+          additionalProperties: true
+        retention:
+          type: object
+          additionalProperties: true
+    SystemMaintenanceRequest:
+      type: object
+      required: [action]
+      properties:
+        action: { type: string, enum: [vacuum, analyze, prune] }
+        tables: { type: array, items: { type: string }, description: "allowlisted table names" }
+        target: { type: string, enum: [runs, artifacts, cache, step_logs, workflow_versions, webhook_deliveries, notify_deliveries, audit_events, test_results] }
+        project: { type: string }
+        status: { type: string, description: "comma-separated run statuses for target=runs" }
+        older_than_seconds: { type: integer, minimum: 0 }
+        dry_run: { type: boolean, default: false }
+    SystemMaintenanceResponse:
+      type: object
+      additionalProperties: true
     ProjectCreate:
       type: object
       required: [slug, name]
@@ -3152,6 +3647,9 @@ components:
       required: [entries, stats]
       properties:
         entries: { type: array, items: { $ref: "#/components/schemas/CacheEntry" } }
+        total: { type: integer, description: "total matching entries before limit/offset" }
+        limit: { type: integer }
+        offset: { type: integer }
         stats: { $ref: "#/components/schemas/CacheStats" }
     ArtifactStats:
       type: object
@@ -3166,6 +3664,9 @@ components:
       required: [artifacts, stats]
       properties:
         artifacts: { type: array, items: { $ref: "#/components/schemas/Artifact" } }
+        total: { type: integer, description: "total matching artifacts before limit/offset" }
+        limit: { type: integer }
+        offset: { type: integer }
         stats: { $ref: "#/components/schemas/ArtifactStats" }
     WebhookDelivery:
       type: object

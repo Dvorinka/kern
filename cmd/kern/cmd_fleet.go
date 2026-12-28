@@ -585,35 +585,96 @@ func (c *cli) runnerInstall(ctx context.Context, args []string) error {
 
 func (c *cli) cmdArtifacts(ctx context.Context, args []string) error {
 	if len(args) == 0 {
-		return fmt.Errorf("usage: kern artifacts list|download|delete")
+		return fmt.Errorf("usage: kern artifacts list|download|delete|provenance|prune")
 	}
 	if err := c.requireAuth(); err != nil {
 		return err
 	}
 	switch args[0] {
+	case "prune":
+		return c.pruneData(ctx, "artifacts", "/artifacts/prune", args[1:])
 	case "list":
-		opts, _ := parseFlags(args[1:], "limit", "run")
+		opts, _ := parseFlagsEx(args[1:], []string{"all"},
+			"limit", "offset", "run", "project", "name", "older-than", "min-size", "max-size")
 		q := url.Values{}
+		if v := opts["offset"]; v != "" {
+			q.Set("offset", v)
+		}
 		if v := opts["limit"]; v != "" {
 			q.Set("limit", v)
 		}
-		// A project-scoped token is refused unless it names the run.
 		if v := opts["run"]; v != "" {
 			q.Set("run_id", v)
 		}
+		if v := first(opts["project"], c.project); v != "" {
+			q.Set("project", v)
+		}
+		if v := opts["name"]; v != "" {
+			q.Set("name", v)
+		}
+		if v := opts["older-than"]; v != "" {
+			secs, err := parseAgeSeconds(v, 0)
+			if err != nil {
+				return err
+			}
+			q.Set("older_than_seconds", strconv.FormatInt(secs, 10))
+		}
+		for _, key := range []struct{ flag, query string }{
+			{"min-size", "min_size"}, {"max-size", "max_size"},
+		} {
+			size, err := parseByteSize(opts[key.flag])
+			if err != nil {
+				return err
+			}
+			if size != nil {
+				q.Set(key.query, strconv.FormatInt(*size, 10))
+			}
+		}
 		var out struct {
 			Artifacts []artifact `json:"artifacts"`
+			Total     int        `json:"total"`
 		}
-		if err := c.api().get(ctx, "/artifacts", q, &out); err != nil {
-			return err
+		artifacts := []artifact{}
+		if opts["all"] == "true" {
+			pageLimit := 500
+			start := 0
+			for {
+				pageQ := url.Values{}
+				for k, vals := range q {
+					pageQ[k] = vals
+				}
+				pageQ.Set("limit", strconv.Itoa(pageLimit))
+				pageQ.Set("offset", strconv.Itoa(start))
+				var page struct {
+					Artifacts []artifact `json:"artifacts"`
+					Total     int        `json:"total"`
+				}
+				if err := c.api().get(ctx, "/artifacts", pageQ, &page); err != nil {
+					return err
+				}
+				artifacts = append(artifacts, page.Artifacts...)
+				out.Total = page.Total
+				start += len(page.Artifacts)
+				if len(page.Artifacts) == 0 || start >= page.Total {
+					break
+				}
+			}
+		} else {
+			if err := c.api().get(ctx, "/artifacts", q, &out); err != nil {
+				return err
+			}
+			artifacts = out.Artifacts
 		}
-		c.orJSON(out.Artifacts, func() {
-			rows := make([][]string, 0, len(out.Artifacts))
-			for _, a := range out.Artifacts {
+		c.orJSON(artifacts, func() {
+			rows := make([][]string, 0, len(artifacts))
+			for _, a := range artifacts {
 				rows = append(rows, []string{shortID(a.ID), a.Name, a.ProjectSlug,
 					fmt.Sprintf("%d", a.RunNumber), humanBytes(a.SizeBytes), relT(a.CreatedAt)})
 			}
 			table([]string{"ID", "NAME", "PROJECT", "RUN#", "SIZE", "AGE"}, rows)
+			if out.Total > len(artifacts) {
+				fmt.Printf("showing %d of %d matching artifacts - use --all or --offset to page\n", len(artifacts), out.Total)
+			}
 		})
 	case "download":
 		opts, pos := parseFlags(args[1:], "out")
@@ -693,31 +754,93 @@ func (c *cli) cmdArtifacts(ctx context.Context, args []string) error {
 
 func (c *cli) cmdCache(ctx context.Context, args []string) error {
 	if len(args) == 0 {
-		return fmt.Errorf("usage: kern cache list|delete")
+		return fmt.Errorf("usage: kern cache list|delete|prune")
 	}
 	if err := c.requireAuth(); err != nil {
 		return err
 	}
 	switch args[0] {
+	case "prune":
+		return c.pruneData(ctx, "cache", "/cache/prune", args[1:])
 	case "list":
-		opts, _ := parseFlags(args[1:], "limit")
+		opts, _ := parseFlagsEx(args[1:], []string{"all"},
+			"limit", "offset", "project", "key", "name", "older-than", "min-size", "max-size")
 		q := url.Values{}
+		if v := opts["offset"]; v != "" {
+			q.Set("offset", v)
+		}
 		if v := opts["limit"]; v != "" {
 			q.Set("limit", v)
 		}
+		if v := first(opts["project"], c.project); v != "" {
+			q.Set("project", v)
+		}
+		if v := first(opts["key"], opts["name"]); v != "" {
+			q.Set("key", v)
+		}
+		if v := opts["older-than"]; v != "" {
+			secs, err := parseAgeSeconds(v, 0)
+			if err != nil {
+				return err
+			}
+			q.Set("older_than_seconds", strconv.FormatInt(secs, 10))
+		}
+		for _, key := range []struct{ flag, query string }{
+			{"min-size", "min_size"}, {"max-size", "max_size"},
+		} {
+			size, err := parseByteSize(opts[key.flag])
+			if err != nil {
+				return err
+			}
+			if size != nil {
+				q.Set(key.query, strconv.FormatInt(*size, 10))
+			}
+		}
 		var out struct {
 			Entries []cacheEntry `json:"entries"`
+			Total   int          `json:"total"`
 		}
-		if err := c.api().get(ctx, "/cache", q, &out); err != nil {
-			return err
+		entries := []cacheEntry{}
+		if opts["all"] == "true" {
+			pageLimit := 500
+			start := 0
+			for {
+				pageQ := url.Values{}
+				for k, vals := range q {
+					pageQ[k] = vals
+				}
+				pageQ.Set("limit", strconv.Itoa(pageLimit))
+				pageQ.Set("offset", strconv.Itoa(start))
+				var page struct {
+					Entries []cacheEntry `json:"entries"`
+					Total   int          `json:"total"`
+				}
+				if err := c.api().get(ctx, "/cache", pageQ, &page); err != nil {
+					return err
+				}
+				entries = append(entries, page.Entries...)
+				out.Total = page.Total
+				start += len(page.Entries)
+				if len(page.Entries) == 0 || start >= page.Total {
+					break
+				}
+			}
+		} else {
+			if err := c.api().get(ctx, "/cache", q, &out); err != nil {
+				return err
+			}
+			entries = out.Entries
 		}
-		c.orJSON(out.Entries, func() {
-			rows := make([][]string, 0, len(out.Entries))
-			for _, e := range out.Entries {
+		c.orJSON(entries, func() {
+			rows := make([][]string, 0, len(entries))
+			for _, e := range entries {
 				rows = append(rows, []string{shortID(e.ID), e.Key, e.Scope,
 					humanBytes(e.SizeBytes), relT(e.LastUsedAt)})
 			}
 			table([]string{"ID", "KEY", "SCOPE", "SIZE", "LAST USED"}, rows)
+			if out.Total > len(entries) {
+				fmt.Printf("showing %d of %d matching cache entries - use --all or --offset to page\n", len(entries), out.Total)
+			}
 		})
 	case "delete":
 		id, err := strarg(args, 1, "cache id")
@@ -737,239 +860,6 @@ func (c *cli) cmdCache(ctx context.Context, args []string) error {
 		})
 	default:
 		return fmt.Errorf("unknown cache subcommand %q", args[0])
-	}
-	return nil
-}
-
-func (c *cli) cmdSettings(ctx context.Context, args []string) error {
-	if len(args) == 0 {
-		return fmt.Errorf("usage: kern settings get|set <key> [value] [--project S]")
-	}
-	if err := c.requireAuth(); err != nil {
-		return err
-	}
-	opts, pos := parseFlags(args[1:], "project")
-	path := "/settings"
-	if first(opts["project"], c.project) != "" {
-		path = "/projects/" + first(opts["project"], c.project) + "/settings"
-	}
-	switch args[0] {
-	case "get":
-		var out struct {
-			SelfHeal            string `json:"self_heal"`
-			PublicCI            string `json:"public_ci"`
-			AutoUpdate          string `json:"auto_update"`
-			AutoConcurrency     string `json:"auto_concurrency"`
-			RunnerAutostart     string `json:"runner_autostart"`
-			DiskAlertPct        string `json:"disk_alert_pct"`
-			ForkGate            string `json:"fork_gate"`
-			PrTrust             string `json:"pr_trust"`
-			FlakyQuarantine     string `json:"flaky_quarantine"`
-			MaxConcurrentJobs   string `json:"max_concurrent_jobs"`
-			MaxTransientRetries string `json:"max_transient_retries"`
-			PrimeWorkflow       string `json:"prime_workflow"`
-			PrimeAuto           string `json:"prime_auto"`
-			Toolset             string `json:"toolset"`
-		}
-		if err := c.api().get(ctx, path, nil, &out); err != nil {
-			return err
-		}
-		if c.json {
-			printJSON(out)
-		} else {
-			fmt.Println("self_heal:", out.SelfHeal)
-			ac := out.AutoConcurrency
-			if ac == "" {
-				if path == "/settings" {
-					ac = "on"
-				} else {
-					ac = "inherit"
-				}
-			}
-			fmt.Println("auto_concurrency:", ac)
-			if path == "/settings" {
-				v := out.PublicCI
-				if v == "" {
-					v = "off"
-				}
-				fmt.Println("public_ci:", v)
-				v = out.AutoUpdate
-				if v == "" {
-					v = "off"
-				}
-				fmt.Println("auto_update:", v)
-				v = out.RunnerAutostart
-				if v == "" {
-					v = "on"
-				}
-				fmt.Println("runner_autostart:", v)
-				v = out.DiskAlertPct
-				if v == "" {
-					v = "10"
-				}
-				fmt.Println("disk_alert_pct:", v)
-			} else {
-				v := out.ForkGate
-				if v == "" {
-					v = "off"
-				}
-				fmt.Println("fork_gate:", v)
-				v = out.PrTrust
-				if v == "" {
-					v = "off"
-				}
-				fmt.Println("pr_trust:", v)
-				v = out.FlakyQuarantine
-				if v == "" {
-					v = "off"
-				}
-				fmt.Println("flaky_quarantine:", v)
-				v = out.MaxConcurrentJobs
-				if v == "" {
-					v = "0"
-				}
-				fmt.Println("max_concurrent_jobs:", v)
-				fmt.Println("prime_workflow:", out.PrimeWorkflow)
-				v = out.PrimeAuto
-				if v == "" {
-					v = "off"
-				}
-				fmt.Println("prime_auto:", v)
-			}
-			v := out.MaxTransientRetries
-			if v == "" {
-				v = "1"
-			}
-			fmt.Println("max_transient_retries:", v)
-			if path == "/settings" {
-				fmt.Println("toolset:", out.Toolset)
-			}
-		}
-	case "set":
-		if len(pos) < 2 {
-			return fmt.Errorf("usage: kern settings set self_heal off|auto|approve [--project S] | public_ci on|off | auto_update on|off | fork_gate off|all|first-time --project S | pr_trust off|trusted --project S")
-		}
-		body := map[string]any{}
-		switch pos[0] {
-		case "self_heal":
-			body["self_heal"] = pos[1]
-		case "auto_concurrency":
-			if path == "/settings" {
-				if pos[1] != "on" && pos[1] != "off" {
-					return fmt.Errorf("usage: kern settings set auto_concurrency on|off")
-				}
-			} else if pos[1] != "inherit" && pos[1] != "on" && pos[1] != "off" {
-				return fmt.Errorf("usage: kern settings set auto_concurrency inherit|on|off --project S")
-			}
-			body["auto_concurrency"] = pos[1]
-		case "prime_workflow":
-			if path == "/settings" {
-				return fmt.Errorf("prime_workflow is a project setting — pass --project S")
-			}
-			body["prime_workflow"] = pos[1]
-		case "prime_auto":
-			if path == "/settings" {
-				return fmt.Errorf("prime_auto is a project setting — pass --project S")
-			}
-			if pos[1] != "on" && pos[1] != "off" {
-				return fmt.Errorf("usage: kern settings set prime_auto on|off --project S")
-			}
-			body["prime_auto"] = pos[1]
-		case "public_ci":
-			if path != "/settings" {
-				return fmt.Errorf("public_ci is an org setting")
-			}
-			if pos[1] != "on" && pos[1] != "off" {
-				return fmt.Errorf("usage: kern settings set public_ci on|off")
-			}
-			body["public_ci"] = pos[1]
-		case "auto_update":
-			if path != "/settings" {
-				return fmt.Errorf("auto_update is an org setting")
-			}
-			if pos[1] != "on" && pos[1] != "off" {
-				return fmt.Errorf("usage: kern settings set auto_update on|off")
-			}
-			body["auto_update"] = pos[1]
-		case "disk_alert_pct":
-			if path != "/settings" {
-				return fmt.Errorf("disk_alert_pct is an org setting")
-			}
-			if _, err := strconv.ParseFloat(pos[1], 64); err != nil {
-				return fmt.Errorf("usage: kern settings set disk_alert_pct <0-100>")
-			}
-			body["disk_alert_pct"] = pos[1]
-		case "runner_autostart":
-			if path != "/settings" {
-				return fmt.Errorf("runner_autostart is an org setting")
-			}
-			if pos[1] != "on" && pos[1] != "off" {
-				return fmt.Errorf("usage: kern settings set runner_autostart on|off")
-			}
-			body["runner_autostart"] = pos[1]
-		case "fork_gate":
-			if path == "/settings" {
-				return fmt.Errorf("fork_gate is a project setting — pass --project S")
-			}
-			switch pos[1] {
-			case "off", "all", "first-time":
-			default:
-				return fmt.Errorf("usage: kern settings set fork_gate off|all|first-time --project S")
-			}
-			body["fork_gate"] = pos[1]
-		case "pr_trust":
-			if path == "/settings" {
-				return fmt.Errorf("pr_trust is a project setting — pass --project S")
-			}
-			if pos[1] != "off" && pos[1] != "trusted" {
-				return fmt.Errorf("usage: kern settings set pr_trust off|trusted --project S")
-			}
-			body["pr_trust"] = pos[1]
-		case "flaky_quarantine":
-			if path == "/settings" {
-				return fmt.Errorf("flaky_quarantine is a project setting — pass --project S")
-			}
-			if pos[1] != "off" && pos[1] != "on" {
-				return fmt.Errorf("usage: kern settings set flaky_quarantine off|on --project S")
-			}
-			body["flaky_quarantine"] = pos[1]
-		case "max_concurrent_jobs":
-			if path == "/settings" {
-				return fmt.Errorf("max_concurrent_jobs is a project setting — pass --project S")
-			}
-			n, err := strconv.Atoi(pos[1])
-			if err != nil || n < 0 {
-				return fmt.Errorf("usage: kern settings set max_concurrent_jobs <n> --project S (0 disables the quota)")
-			}
-			body["max_concurrent_jobs"] = n
-		case "toolset":
-			if path != "/settings" {
-				return fmt.Errorf("toolset is an org setting")
-			}
-			body["toolset"] = pos[1]
-		case "max_transient_retries":
-			if pos[1] != "inherit" {
-				n, err := strconv.Atoi(pos[1])
-				if err != nil || n < 0 || n > 10 {
-					return fmt.Errorf("usage: kern settings set max_transient_retries <0-10|inherit> [--project S]")
-				}
-			}
-			if path == "/settings" && pos[1] == "inherit" {
-				return fmt.Errorf("inherit is only valid with --project S (org default is 1)")
-			}
-			body["max_transient_retries"] = pos[1]
-		default:
-			return fmt.Errorf("usage: kern settings set self_heal off|auto|approve [--project S] | public_ci on|off | auto_update on|off | fork_gate off|all|first-time --project S | pr_trust off|trusted --project S")
-		}
-		var out map[string]string
-		if err := c.api().put(ctx, path, body, &out); err != nil {
-			return err
-		}
-		c.orJSON(map[string]any{"key": pos[0], "value": pos[1]}, func() {
-			fmt.Println(pos[0], "=", pos[1])
-		})
-	default:
-		return fmt.Errorf("unknown settings subcommand %q", args[0])
 	}
 	return nil
 }

@@ -825,8 +825,8 @@ func TestE2EMCPHTTPFindFailedRunDiagnoseRerun(t *testing.T) {
 	}
 	result, _ := resp["result"].(map[string]any)
 	tools, _ := result["tools"].([]any)
-	if len(tools) != 29 {
-		t.Fatalf("canonical tools/list count = %d, want 29", len(tools))
+	if len(tools) != 30 {
+		t.Fatalf("canonical tools/list count = %d, want 30", len(tools))
 	}
 	rawTools, _ := json.Marshal(tools)
 	t.Logf("MCP_TOOL_METRICS tools=%d bytes=%d est_tokens_4b=%d", len(tools), len(rawTools), (len(rawTools)+3)/4)
@@ -905,8 +905,8 @@ func TestE2EMCPStdioFindFailedRunDiagnoseRerun(t *testing.T) {
 	listResp := stdio.send("tools/list", nil, false)
 	result, _ := listResp["result"].(map[string]any)
 	tools, _ := result["tools"].([]any)
-	if len(tools) != 29 {
-		t.Fatalf("stdio tools/list count = %d, want 29", len(tools))
+	if len(tools) != 30 {
+		t.Fatalf("stdio tools/list count = %d, want 30", len(tools))
 	}
 	if got := mcpFindFailedRun(t, stdio.callTool, seed.Slug, seed.RunID); got != "failure" {
 		t.Fatalf("seeded run conclusion = %q", got)

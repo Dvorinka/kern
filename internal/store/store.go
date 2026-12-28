@@ -69,17 +69,19 @@ type User struct {
 }
 
 type Project struct {
-	ID            uuid.UUID `json:"id"`
-	OrgID         uuid.UUID `json:"org_id"`
-	Slug          string    `json:"slug"`
-	Name          string    `json:"name"`
-	Provider      string    `json:"provider"`
-	RepoFullName  string    `json:"repo_full_name"`
-	RepoURL       string    `json:"repo_url"`
-	DefaultBranch string    `json:"default_branch"`
-	LocalPath     string    `json:"local_path"`
-	CreatedAt     time.Time `json:"created_at"`
-	UpdatedAt     time.Time `json:"updated_at"`
+	ID            uuid.UUID  `json:"id"`
+	OrgID         uuid.UUID  `json:"org_id"`
+	Slug          string     `json:"slug"`
+	Name          string     `json:"name"`
+	Provider      string     `json:"provider"`
+	RepoFullName  string     `json:"repo_full_name"`
+	RepoURL       string     `json:"repo_url"`
+	DefaultBranch string     `json:"default_branch"`
+	LocalPath     string     `json:"local_path"`
+	CreatedAt     time.Time  `json:"created_at"`
+	UpdatedAt     time.Time  `json:"updated_at"`
+	ArchivedAt    *time.Time `json:"archived_at"`
+	Archived      bool       `json:"archived"`
 }
 
 type Workflow struct {

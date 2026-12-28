@@ -303,6 +303,10 @@ func (s *Server) triggerRun(c *gin.Context) {
 		s.internalError(c, err)
 		return
 	}
+	if p.Archived {
+		fail(c, http.StatusConflict, "project_archived", "project is archived; unarchive it before starting runs")
+		return
+	}
 	workflowID, err := uuid.Parse(c.Param("workflowID"))
 	if err != nil {
 		fail(c, http.StatusBadRequest, "invalid_id", "workflow id must be a uuid")
@@ -521,6 +525,9 @@ func (s *Server) triggerRunByPath(c *gin.Context) {
 // shared with the kern_trigger_run MCP tool. Client-facing failures are
 // statusError values; anything else is an internal error.
 func (s *Server) startRunByPath(ctx context.Context, user store.User, p store.Project, req triggerRequest, grantLabels []string, dispatchID uuid.UUID) (store.Run, error) {
+	if p.Archived {
+		return store.Run{}, &statusError{http.StatusConflict, "project_archived", "project is archived; unarchive it before starting runs"}
+	}
 	path := normWorkflowPath(req.WorkflowPath)
 	if path == "" {
 		return store.Run{}, &statusError{http.StatusBadRequest, "invalid_path", "workflow_path is required and must be repo-relative"}

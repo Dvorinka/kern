@@ -6,6 +6,7 @@ Primary entry points:
 - docs/mcp.md - MCP server over streamable HTTP (/api/v1/mcp) and stdio (kern mcp serve), tool catalog, safety contract.
 - docs/cli.md - kern command surface, profiles, JSON output, exit codes, confirmations.
 - docs/coverage.md - every API operation mapped to CLI, MCP tool, or explicit exclusion.
+- CLI queue and maintenance: kern queue summary|oldest|stuck|cleanup, kern projects delete|archive|unarchive|clear, kern runs prune|clear|delete|cancel-stale, kern artifacts|cache prune, kern system diagnostics|maintenance.
 - docs/connect.md - repository binding, runner labels, token grants, MCP clients.
 - docs/security-isolation.md - trust tiers, tenant isolation, secret masking.
 - docs/compatibility.md - GitHub Actions feature matrix.

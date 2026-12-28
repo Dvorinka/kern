@@ -16,6 +16,7 @@ import type {
 } from "../lib/types";
 import { useRunDetails } from "../lib/use-run-details";
 import type { ShellContext } from "../components/layout";
+import { Dialog } from "../components/fan/dialog";
 import { Ribbon } from "../components/fan/graph";
 import { ProjectTile, StateNode, STATE_WORD } from "../components/fan/marks";
 import { CommitInput, Setting } from "../components/fan/setting";
@@ -151,6 +152,43 @@ export function ProjectDetailPage({ slug }: { slug: string }) {
 			qc.invalidateQueries({ queryKey: ["projects"] });
 		},
 	});
+	const [deleteOpen, setDeleteOpen] = useState(false);
+	const archive = useMutation({
+		mutationFn: async (archived: boolean) =>
+			unwrap(
+				await client.PATCH("/projects/{project}", {
+					params: { path: { project: slug } },
+					body: { archived },
+				}),
+			),
+		onSuccess: () => {
+			void refetch();
+			void qc.invalidateQueries({ queryKey: ["projects"] });
+		},
+	});
+	const remove = useMutation({
+		mutationFn: async () =>
+			unwrap(
+				await client.DELETE("/projects/{project}", {
+					params: { path: { project: slug } },
+				}),
+			),
+		onSuccess: () => {
+			setDeleteOpen(false);
+			void qc.invalidateQueries({ queryKey: ["projects"] });
+			nav("/projects");
+		},
+	});
+	const { data: impact, isLoading: impactLoading } = useQuery({
+		queryKey: ["project-delete-impact", slug],
+		queryFn: async () =>
+			unwrap(
+				await client.GET("/projects/{project}/delete-impact", {
+					params: { path: { project: slug } },
+				}),
+			),
+		enabled: canAdmin && deleteOpen,
+	});
 	const [dispatchWf, setDispatchWf] = useState<string | null>(null);
 	const trigger = useMutation({
 		mutationFn: async (args: {
@@ -282,21 +320,78 @@ export function ProjectDetailPage({ slug }: { slug: string }) {
 					>
 						{sync.isPending ? "Syncing..." : "Sync workflows"}
 					</Button>
+					{canAdmin && (
+						<Button onClick={() => archive.mutate(!project.archived)} disabled={archive.isPending}>
+							{archive.isPending
+								? "Saving..."
+								: project.archived
+									? "Unarchive project"
+									: "Archive project"}
+						</Button>
+					)}
+					{canAdmin && (
+						<Button variant="danger" onClick={() => setDeleteOpen(true)}>
+							Delete project
+						</Button>
+					)}
 					<Button
 						variant="primary"
 						onClick={() => openRun(project.slug)}
-						disabled={!canWrite}
-						title={canWrite ? undefined : WRITE_ONLY_TITLE}
+						disabled={!canWrite || project.archived}
+						title={
+							project.archived
+								? "Archived projects refuse new runs until unarchived"
+								: canWrite
+									? undefined
+									: WRITE_ONLY_TITLE
+						}
 					>
 						Run a workflow
 					</Button>
 				</div>
 			</header>
-			{syncResult && <SyncResult result={syncResult} />}
-			{sync.error && (
-				<p className="form-err" role="alert">
-					{sync.error.message}
+			{project.archived && (
+				<p className="form-err" role="status">
+					This project is archived. New runs are refused until you unarchive it.
 				</p>
+			)}
+			{syncResult && <SyncResult result={syncResult} />}
+			{(sync.error ?? archive.error ?? remove.error) && (
+				<p className="form-err" role="alert">
+					{(sync.error ?? archive.error ?? remove.error)!.message}
+				</p>
+			)}
+			{deleteOpen && (
+				<Dialog title={`Delete project ${project.slug}?`} onClose={() => setDeleteOpen(false)}>
+					<p>
+						This permanently deletes the project, its workflows and versions, runs, jobs, steps,
+						artifacts, cache, secrets, variables, environments, deployments, invites and blob
+						objects. It cannot be undone.
+					</p>
+					{impactLoading || !impact ? (
+						<Spinner />
+					) : (
+						<p role="status">
+							{impact.runs} run(s) ({impact.active_runs} active), {impact.jobs} job(s),{" "}
+							{impact.workflows} workflow(s), {impact.secrets} secret(s), {impact.vars} var(s),{" "}
+							{impact.environments} environment(s), {impact.deployments} deployment(s),{" "}
+							{impact.invites} invite(s), {impact.artifacts} artifact(s) (
+							{bytes(impact.artifact_bytes)}), {impact.cache_entries} cache entr
+							{impact.cache_entries === 1 ? "y" : "ies"} ({bytes(impact.cache_bytes)}),{" "}
+							{impact.source_bundles} source bundle(s) and {impact.blob_refs} blob reference(s).
+						</p>
+					)}
+					<div className="acts dialog-acts">
+						<Button
+							variant="danger"
+							disabled={remove.isPending || !impact}
+							onClick={() => remove.mutate()}
+						>
+							{remove.isPending ? "Deleting..." : "Delete project"}
+						</Button>
+						<Button onClick={() => setDeleteOpen(false)}>Cancel</Button>
+					</div>
+				</Dialog>
 			)}
 
 			<div className="chips tabs" role="tablist" aria-label="Project sections">

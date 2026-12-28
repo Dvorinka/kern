@@ -30,7 +30,7 @@ Setup & Navigation:
   context list|use|current|set-url|rm   manage multiple KERN servers/profiles (alias: ctx)
   open [runs|runners|projects|settings] open active KERN web UI in your browser (alias: web)
   status [--watch]      control-plane dashboard: meta, queue, runner counts
-  top [--interval 2s]   live top view of runners, load, and active jobs
+  top [--interval 2s] [--json]   live top view of runners, load, and active jobs (--json: one snapshot)
   doctor                control-plane + fleet health check
   upgrade [--check]     self-update kern from the latest GitHub release
   metrics               print the Prometheus text exposition endpoint
@@ -49,6 +49,9 @@ MCP & agent onboarding:
 
 Projects:
   projects list|show|create|sync|workflows|readiness|disable|source upload|resolve
+  projects delete <slug> [--dry-run] [--yes]     purge project, cascade rows and blobs
+  projects archive|unarchive <slug> [--dry-run] [--yes]  block/allow new runs
+  projects clear <slug> [--older-than 30d] [--dry-run] [--yes]  prune terminal runs/cache
   init [--slug S] [--name N] [--branch B] [--no-sync]
                         bootstrap a project in KERN for the current git repo
   migrate <owner/name|github-url>        import workflows into a new/existing project
@@ -66,11 +69,22 @@ Runs:
   runs queued [--limit N]                              queued/waiting jobs in claim order
   runs tests <run-id>                                  ingested test results for a run
   runs clear-cancelled [--project S] --yes             hide cancelled runs from default lists
+  runs prune [--project S] [--status failed,cancelled] [--older-than 30d] --dry-run|--yes
+  runs clear [--project S] [--status failed,cancelled] [--older-than D] --dry-run|--yes
+  runs delete <run-id> [--dry-run] [--yes]             permanently delete one run and blobs
+  runs cancel-stale [--project S] [--pr N] [--ref R] [--older-than D] --dry-run|--yes
   runs remediate <job-id> --step N [--dismiss]         approve or dismiss autoheal fix
   steps summary <step-id>                              Markdown step summary
   previews create <job-id> --port N | list <job-id> | revoke <preview-id> --yes
   logs <run-id> [-f]                      alias for runs logs
   diagnose <run-id> [--tail N] [--job K] [-i]  pasteable failure bundle
+
+Queue & diagnostics:
+  queue [summary] [--project S] [--json]              queue depth by project/workflow/status
+  queue oldest|waiting|stuck|unmatched|runners [--project S]
+  queue cleanup [--dry-run] [--yes]                   cancel orphaned queued jobs
+  system diagnostics [--json]                         DB/table/blob storage/retention diagnostics
+  system maintenance <vacuum|analyze|prune> [--tables a,b] [--target runs|artifacts|cache|step_logs|workflow_versions|webhook_deliveries|notify_deliveries|audit_events|test_results] [--project S] [--status S] [--older-than 30d] [--dry-run] [--yes]
 
 Remote offload:
   exec [<workflow>|--run CMD|-- CMD] [--dir DIR] [--pull DIR] [--exclude GLOB]
@@ -83,12 +97,21 @@ Remote offload:
                         run a workflow job locally — no push, no server
 
 Settings:
-  settings get [--project S]
+  settings get [--project S] | list | keys [--project S]
   settings set <key> <value> [--project S]
-                        keys: self_heal, auto_concurrency, max_transient_retries,
-                              public_ci, auto_update, runner_autostart, disk_alert_pct,
-                              toolset, fork_gate, pr_trust, max_concurrent_jobs,
-                              prime_workflow, prime_auto
+  settings unset <key> [--project S]        reset key to its default
+  org keys:     self_heal, public_ci, auto_update, auto_concurrency,
+                runner_autostart, notify_url, notify_secret (stdin/prompt),
+                notify_events, notify_format, disk_alert_pct,
+                max_transient_retries, toolset, min_runner_version,
+                quarantine_dev_runners, agent_webhook_url,
+                agent_webhook_secret (stdin/prompt), agent_auto_token,
+                auto_connect_repos
+  project keys: self_heal, fork_gate, pr_trust, flaky_quarantine,
+                auto_concurrency, icon_path, notify_url, artifact_quota_mb,
+                max_concurrent_jobs, max_transient_retries, prime_workflow,
+                prime_auto, on_pr_close, agent_webhook_url,
+                agent_webhook_secret (stdin/prompt)
 
 Runners:
   runners list
@@ -199,11 +222,32 @@ Use -c/--context <name> on any command to target a context without switching.
   runs queued [--limit N]
   runs tests <run-id>
   runs clear-cancelled [--project S] --yes
+  runs prune [--project S] [--status failed,cancelled] [--older-than 30d] --dry-run|--yes
+  runs clear [--project S] [--status failed,cancelled] [--older-than D] --dry-run|--yes
+  runs delete <run-id> [--dry-run] [--yes]
+  runs cancel-stale [--project S] [--pr N] [--ref R] [--older-than D] --dry-run|--yes
   runs remediate <job-id> --step N [--dismiss]   approve or dismiss autoheal fix
   steps summary <step-id>
   previews create|list|revoke ...                live preview URLs
   logs <run-id> [-f]                   alias for runs logs
   diagnose <run-id> [--tail N] [--job K] [-i]
+`
+	case "queue":
+		return `kern queue - queue diagnostics and orphan cleanup
+
+  queue [summary] [--project S] [--json]        totals, per-project/workflow/status tables
+  queue oldest|waiting|stuck|unmatched|runners [--project S]
+  queue cleanup [--dry-run] [--yes]             cancel queued/waiting jobs of finished runs
+`
+	case "system":
+		return `kern system - database/storage diagnostics and safe maintenance
+
+  system diagnostics [--json]                   DB/table bloat, org rows, storage, retention
+  system storage [--json]                       alias for diagnostics
+  system maintenance vacuum|analyze|prune [flags] [--dry-run] [--yes]
+      --tables a,b                              allowlisted tables for vacuum/analyze
+      --target runs|artifacts|cache|step_logs|workflow_versions|webhook_deliveries|notify_deliveries|audit_events|test_results
+      --project S --status failed,cancelled --older-than 30d
 `
 	case "config":
 		return `kern config — local CLI config (~/.config/kern/config.json)
@@ -218,15 +262,26 @@ Use -c/--context <name> on any command to target a context without switching.
 		return `kern settings — org and project automation policy
 
   settings get [--project S]
+  settings list [--project S]
+  settings keys [--project S]
   settings set <key> <value> [--project S]
+  settings unset <key> [--project S]        reset to the scope default
 
 Org keys:     self_heal (off|auto|approve), auto_concurrency (on|off),
               max_transient_retries (0-10), public_ci (on|off), auto_update (on|off),
-              runner_autostart (on|off), disk_alert_pct (0-100), toolset (csv)
+              runner_autostart (on|off), disk_alert_pct (0-100), toolset (csv),
+              notify_url (http(s)|empty), notify_secret (stdin/prompt),
+              notify_events (success,failure,cancelled,skipped), notify_format (kern|slack),
+              min_runner_version (vX.Y.Z|empty), quarantine_dev_runners (on|off),
+              agent_webhook_url (http(s)|empty), agent_webhook_secret (stdin/prompt),
+              agent_auto_token (on|off), auto_connect_repos (on|off)
 Project keys: self_heal (inherit|off|auto|approve), auto_concurrency (inherit|on|off),
               max_transient_retries (inherit|0-10), fork_gate (off|all|first-time),
               pr_trust (off|trusted), flaky_quarantine (off|on),
-              max_concurrent_jobs (N), prime_workflow (path), prime_auto (on|off)
+              max_concurrent_jobs (N), artifact_quota_mb (N, 0 disables),
+              icon_path (repo-relative|empty), notify_url (http(s)|off|empty),
+              prime_workflow (path|empty), prime_auto (on|off), on_pr_close (workflow|empty),
+              agent_webhook_url (http(s)|off|empty), agent_webhook_secret (stdin/prompt)
 `
 	case "projects":
 		return `kern projects — repositories and workflows
@@ -237,6 +292,9 @@ Project keys: self_heal (inherit|off|auto|approve), auto_concurrency (inherit|on
   projects workflows <slug>           list discovered workflows
   projects readiness <slug> <wf>      release/tag cutover preflight
   projects disable <slug> <wf> [--enable] --yes   disable/enable a workflow
+  projects archive|unarchive <slug> [--dry-run] [--yes]
+  projects delete <slug> [--dry-run] [--yes]      permanently purge project + blobs
+  projects clear <slug> [--older-than 30d] [--dry-run] [--yes]
   projects source upload <slug> <file> [--sha256 D]   upload a tar.gz source bundle
   projects source resolve <slug> --sha256 D           resolve a content-addressed bundle
   migrate <owner/name|github-url>     import workflows into a project
@@ -265,8 +323,10 @@ Project keys: self_heal (inherit|off|auto|approve), auto_concurrency (inherit|on
   artifacts download <id> [--out FILE]
   artifacts delete <id>
   artifacts provenance <id>          in-toto/SLSA-style metadata attestation
+  artifacts prune [--project S] [--older-than 30d] [--dry-run] [--yes]
   cache list
   cache delete <id>
+  cache prune [--project S] [--older-than 30d] [--dry-run] [--yes]
 `
 	case "releases":
 		return `kern releases — releases recorded from GitHub release webhooks
@@ -701,6 +761,12 @@ func dispatch(c *cli, args []string) int {
 		} else {
 			err = c.cmdRuns(rctx, rest)
 		}
+	case "queue":
+		err = c.cmdQueue(ctx, rest)
+	case "system":
+		sctx, sstop := signal.NotifyContext(context.Background(), os.Interrupt)
+		defer sstop()
+		err = c.cmdSystem(sctx, rest)
 	case "diagnose":
 		err = c.cmdDiagnose(ctx, rest)
 	case "doctor":

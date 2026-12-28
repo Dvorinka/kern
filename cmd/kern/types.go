@@ -31,14 +31,16 @@ type apiToken struct {
 }
 
 type project struct {
-	ID            string    `json:"id"`
-	Slug          string    `json:"slug"`
-	Name          string    `json:"name"`
-	RepoURL       string    `json:"repo_url"`
-	RepoFullName  string    `json:"repo_full_name"`
-	LocalPath     string    `json:"local_path"`
-	DefaultBranch string    `json:"default_branch"`
-	CreatedAt     time.Time `json:"created_at"`
+	ID            string     `json:"id"`
+	Slug          string     `json:"slug"`
+	Name          string     `json:"name"`
+	RepoURL       string     `json:"repo_url"`
+	RepoFullName  string     `json:"repo_full_name"`
+	LocalPath     string     `json:"local_path"`
+	DefaultBranch string     `json:"default_branch"`
+	CreatedAt     time.Time  `json:"created_at"`
+	Archived      bool       `json:"archived"`
+	ArchivedAt    *time.Time `json:"archived_at"`
 }
 
 type workflow struct {

@@ -97,7 +97,7 @@ caches, webhook deliveries, and contributor invites.
 | --- | --- |
 | `cmd/api` | Control plane: HTTP API, auth/OIDC, static compiler, scheduler, orchestrator, webhooks, MCP |
 | `cmd/runner` | Outbound-only runner agent: Docker and host executors, egress proxy, GC, self-update |
-| `cmd/kern` | Operator CLI: auth, projects, runs, logs, `diagnose`, `exec`, `ssh`, `optimize`, `invite`, `doctor`, `mcp serve`, `mcp install` |
+| `cmd/kern` | Operator CLI: auth, projects (lifecycle delete/archive/clear), runs, logs, `diagnose`, `exec`, `ssh`, `optimize`, `invite`, `doctor`, `queue`, `system` diagnostics/maintenance, `mcp serve`, `mcp install` |
 | `cmd/migrate` | Standalone goose schema migrator (also runs automatically on `cmd/api` boot) |
 | `internal/` | Core Go packages - see [docs/architecture.md](docs/architecture.md) |
 | `apps/web` | React 19 + Vite + Tailwind v4 Fan console powered by generated OpenAPI 3.1 types |
@@ -204,7 +204,7 @@ cd apps/web && pnpm demo                       # sample-data console with no API
 - **CLI & agentic tooling:** `kern exec` remote offload, `kern ssh` admin live
   shell, shared live previews, `kern diagnose`, `kern optimize --profile`,
   GitHub device-flow contributor invites, and a task-shaped MCP server over
-  streamable HTTP (`/api/v1/mcp`) and stdio (`kern mcp serve`) with 29 canonical
+  streamable HTTP (`/api/v1/mcp`) and stdio (`kern mcp serve`) with 30 canonical
   tools, legacy `kern_*` aliases, previews for risky writes and token-attributed
   audit rows. `kern mcp install <client>` writes Claude Code, Codex, Cursor,
   OpenCode and VS Code configs safely.

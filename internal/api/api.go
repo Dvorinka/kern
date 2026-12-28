@@ -695,6 +695,10 @@ func (s *Server) buildRouter() *gin.Engine {
 		auth.GET("/projects", s.listProjects)
 		admin.POST("/projects", s.createProject)
 		auth.GET("/projects/:project", s.getProject)
+		admin.PATCH("/projects/:project", s.patchProject)
+		admin.DELETE("/projects/:project", s.deleteProject)
+		admin.GET("/projects/:project/delete-impact", s.projectDeleteImpact)
+		admin.POST("/projects/:project/clear", s.clearProject)
 		write.POST("/projects/:project/sync", s.syncProject)
 		write.PUT("/projects/:project/source", s.uploadSource)
 		auth.GET("/projects/:project/source/resolve", s.resolveSource)
@@ -711,11 +715,17 @@ func (s *Server) buildRouter() *gin.Engine {
 		auth.GET("/github-app/status", s.githubAppStatus)
 		admin.DELETE("/github-app/:id", s.deleteGitHubApp)
 
+		auth.GET("/queue/summary", s.queueSummary)
+		write.POST("/queue/cleanup", s.queueCleanup)
 		auth.GET("/logs/search", s.searchLogs)
 		auth.GET("/runs", s.listRuns)
 		auth.GET("/runs/jobs", s.runsJobs)
 		auth.GET("/runs/day-counts", s.dayCounts)
+		write.POST("/runs/prune", s.pruneRuns)
+		write.POST("/runs/clear", s.clearRuns)
+		write.POST("/runs/cancel-bulk", s.cancelRunsBulk)
 		auth.GET("/runs/:id", s.getRun)
+		write.DELETE("/runs/:id", s.deleteRun)
 		auth.GET("/jobs", s.queuedJobs)
 		write.POST("/runs/:id/cancel", s.cancelRun)
 		admin.POST("/runs/:id/approve", s.approveRun)
@@ -740,7 +750,11 @@ func (s *Server) buildRouter() *gin.Engine {
 		admin.PATCH("/instance/geo", s.patchControlGeo)
 
 		auth.GET("/cache", s.listCache)
+		write.POST("/cache/prune", s.pruneCache)
 		write.DELETE("/cache/:id", s.deleteCache)
+
+		admin.GET("/system/diagnostics", s.systemDiagnostics)
+		admin.POST("/system/maintenance", s.systemMaintenance)
 
 		auth.GET("/webhooks/deliveries", s.listWebhookDeliveries)
 		auth.GET("/webhooks/deliveries/:id", s.getWebhookDelivery)
@@ -857,6 +871,7 @@ func (s *Server) buildRouter() *gin.Engine {
 	api.GET("/cache-dl/:token", s.ghCacheDownload)
 
 	auth.GET("/artifacts", s.listArtifacts)
+	write.POST("/artifacts/prune", s.pruneArtifacts)
 	auth.GET("/artifacts/:id/download", s.getArtifact)
 	auth.GET("/artifacts/:id/provenance", s.getArtifactProvenance)
 	write.DELETE("/artifacts/:id", s.deleteArtifact)
@@ -1010,6 +1025,10 @@ func (s *Server) internalError(c *gin.Context, err error) {
 	}
 	if errors.Is(err, orchestrator.ErrWorkflowDisabled) {
 		fail(c, http.StatusConflict, "workflow_disabled", err.Error())
+		return
+	}
+	if errors.Is(err, orchestrator.ErrProjectArchived) {
+		fail(c, http.StatusConflict, "project_archived", err.Error())
 		return
 	}
 	if errors.Is(err, store.ErrOrgRunQuota) {

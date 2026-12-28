@@ -1121,6 +1121,8 @@ func (s *Server) mcpCall(c *gin.Context, req rpcRequest) *rpcResponse {
 		out, err = s.mcpControlRunSpecial(c, user, action, call.Arguments)
 	case "manage_artifacts":
 		out, err = s.mcpManageArtifactsNew(c, user, action, call.Arguments)
+	case "manage_system":
+		out, err = s.mcpManageSystem(c, user, action, call.Arguments)
 	case "manage_secrets":
 		out, err = s.mcpManageSecretsNew(c, action, call.Arguments)
 	case "manage_runners":
@@ -1189,7 +1191,7 @@ func (s *Server) mcpCall(c *gin.Context, req rpcRequest) *rpcResponse {
 				out = mcpAddMeta(m, map[string]any{"ui": s.mcpLink("/runners")})
 			case "manage_deployments":
 				out = mcpAddMeta(m, map[string]any{"ui": s.mcpLink("/environments")})
-			case "manage_settings", "manage_org", "manage_tokens", "list_audit":
+			case "manage_settings", "manage_org", "manage_tokens", "list_audit", "manage_system":
 				out = mcpAddMeta(m, map[string]any{"ui": s.mcpLink("/settings")})
 			}
 		}

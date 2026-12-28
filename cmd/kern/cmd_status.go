@@ -115,6 +115,10 @@ func (c *cli) printStatus(ctx context.Context, ndjson bool) error {
 	if err := c.api().get(ctx, "/runners", nil, &fleet); err != nil {
 		return err
 	}
+	var qsum *queueSummaryView
+	if sum, qerr := c.fetchQueueSummary(ctx, ""); qerr == nil {
+		qsum = &sum
+	}
 	o := ov.Overview
 	online, draining, offline := 0, 0, 0
 	var lastBeat *time.Time
@@ -141,6 +145,9 @@ func (c *cli) printStatus(ctx context.Context, ndjson bool) error {
 			"runners_total": o.RunnersTotal, "last_heartbeat": lastBeat,
 			"last_run": o.LastRunAt,
 		}
+		if qsum != nil {
+			payload["queue"] = qsum
+		}
 		if ndjson {
 			printNDJSON(payload)
 		} else {
@@ -151,7 +158,13 @@ func (c *cli) printStatus(ctx context.Context, ndjson bool) error {
 	fmt.Printf("%s %s · %s · %s\n", meta.Name, meta.Version, meta.Env, c.server)
 	fmt.Printf("runs:    %d active · %d total (%d ok, %d failed)\n", o.RunsActive, o.RunsTotal, o.RunsSuccess, o.RunsFailure)
 	fmt.Printf("queue:   %d queued · %d running", o.JobsQueued, o.JobsRunning)
-	if ov.UnmatchedQueued > 0 {
+	if qsum != nil {
+		fmt.Printf(" · %d active runs · %d stuck · %d unmatched",
+			qsum.Totals.ActiveRuns, len(qsum.Stuck), qsum.UnmatchedQueued)
+		if qsum.Runners.ClaimsPaused > 0 {
+			fmt.Printf(" · %d runner(s) claims-paused", qsum.Runners.ClaimsPaused)
+		}
+	} else if ov.UnmatchedQueued > 0 {
 		fmt.Printf(" · %d unmatched (no runner)", ov.UnmatchedQueued)
 	}
 	fmt.Println()

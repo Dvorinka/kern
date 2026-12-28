@@ -57,7 +57,11 @@ func (c *cli) cmdProjects(ctx context.Context, args []string) error {
 			return nil
 		}
 		p := out.Project
-		fmt.Printf("%s (%s)\n  source: %s%s  branch: %s\n", p.Name, p.Slug,
+		archived := ""
+		if p.Archived {
+			archived = " [archived]"
+		}
+		fmt.Printf("%s (%s)%s\n  source: %s%s  branch: %s\n", p.Name, p.Slug, archived,
 			p.RepoURL, p.LocalPath, p.DefaultBranch)
 		rows := make([][]string, 0, len(out.Workflows))
 		for _, w := range out.Workflows {
@@ -88,6 +92,12 @@ func (c *cli) cmdProjects(ctx context.Context, args []string) error {
 		} else {
 			fmt.Printf("project %s created\n", out.Project.Slug)
 		}
+	case "delete", "rm":
+		return c.projectDelete(ctx, rest)
+	case "archive", "unarchive":
+		return c.projectArchive(ctx, sub, rest)
+	case "clear":
+		return c.projectClear(ctx, rest)
 	case "sync":
 		slug, err := strarg(rest, 0, "project slug")
 		if err != nil {
@@ -689,6 +699,14 @@ func (c *cli) cmdRuns(ctx context.Context, args []string) error {
 			return err
 		}
 		c.orJSON(out, func() { fmt.Printf("%d cancelled run(s) cleared from default lists\n", out.Cleared) })
+	case "prune":
+		return c.runsPrune(ctx, rest)
+	case "clear":
+		return c.runsClear(ctx, rest)
+	case "delete", "rm":
+		return c.runsDelete(ctx, rest)
+	case "cancel-stale", "cancel-bulk":
+		return c.runsCancelStale(ctx, rest)
 	case "remediate":
 		opts, pos := parseFlagsEx(rest, []string{"dismiss"}, "step")
 		jobID, err := strarg(pos, 0, "job id")
