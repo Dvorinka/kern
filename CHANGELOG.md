@@ -5,6 +5,48 @@ versions follow [SemVer](https://semver.org/) — minor bumps for features, patc
 
 ## [Unreleased]
 
+### Added
+
+- Project lifecycle end to end: `DELETE /api/v1/projects/{project}` (admin)
+  cancels active runs/jobs, cascades all project-owned rows, removes artifacts,
+  cache, logs, source bundles and other project blobs, and audits
+  `project.delete`; `GET /projects/{project}/delete-impact` is the dry-run
+  preview, `PATCH /projects/{project}` archives/unarchives (archived projects
+  refuse new runs with `409 project_archived`), and
+  `POST /projects/{project}/clear` prunes terminal runs and cache. CLI
+  `kern projects delete|archive|unarchive|clear`, MCP `manage_project`
+  actions, and the project detail UI expose the same operations. Migration
+  `0070_projects_archived.sql` adds `projects.archived_at`.
+- Operator queue and maintenance CLI/API: `kern queue summary|oldest|waiting|stuck|unmatched|runners|cleanup`
+  (`GET /queue/summary`, `POST /queue/cleanup`) reports queue depth by
+  project/workflow/status with claim-gate reasons, paused runners, unmatched
+  jobs, lease/stuck state and job age; `kern system diagnostics|storage|maintenance`
+  (`GET /system/diagnostics`, `POST /system/maintenance`) reports database,
+  table sizes/bloat/seq scans, org row counts, artifact/cache/log storage,
+  blob-disk usage, queue wait p95 and retention/sweep status, and runs safe
+  allowlisted `VACUUM (ANALYZE)`/`ANALYZE` or batched org-scoped prune
+  targets. `kern runs prune|clear|delete|cancel-stale`, `kern artifacts prune`,
+  and `kern cache prune` cover terminal run cleanup, hiding runs, stale PR/ref
+  cancellation, and bulk artifact/cache blob cleanup with `--dry-run` previews,
+  `--yes` gates, audit rows and reclaimed-blob counts.
+- Artifact/cache list filters and pagination: `GET /artifacts` and `GET /cache`
+  accept `project`, `name`/`key`, `older_than_seconds`, `min_size`/`max_size`,
+  `limit` and `offset`; `kern artifacts list --all` / `kern cache list --all`
+  page through the full result set, and both support the same filters with
+  human size suffixes (`1GB`, `512MB`).
+- `kern settings get|list|set|unset|keys` now covers every org and project
+  policy key the API accepts, including `artifact_quota_mb`,
+  `max_concurrent_jobs`, `notify_*`, `agent_webhook_*`,
+  `min_runner_version`, `quarantine_dev_runners`, `auto_connect_repos`,
+  `prime_workflow`, `prime_auto`, `on_pr_close`, `icon_path`, and secret keys
+  through stdin/prompt only.
+- MCP `manage_system` tool (30 canonical tools) plus new
+  `manage_project`/`control_run`/`manage_artifacts` actions, with preview-first
+  confirmation, admin/role/scope checks, tenant isolation, and audit rows.
+- Runbook note for Postgres parallel query `/dev/shm` exhaustion (`No space
+  left on device`) and Compose `shm_size` guidance; retention/runbook docs
+  updated for manual cleanup commands.
+
 ### Changed
 
 - Redesigned the web console around the logo: work comes in on the left, meets

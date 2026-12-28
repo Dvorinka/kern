@@ -34,9 +34,10 @@ with the hourly retention sweep after 24h; no operator knob is required.
 
 ## Not retained — by design
 
-- **Run/job rows** are never deleted; the `cleared` flag hides them from
-  list views (`kern runs clear-cancelled`). Postgres stays the source of
-  truth for history.
+- **Run/job rows** follow the manual operator commands: `cleared` hides rows
+  (`kern runs clear-cancelled`/`kern runs clear`), while `kern runs prune` and
+  `kern runs delete` remove terminal rows and their artifacts/logs/source blobs.
+  Postgres stays the source of truth for kept history.
 - **Exec session blobs** (`exec/<job>/<exec>.{out,stdin}`) follow
   `KERN_LOG_RETENTION` — they are log-class data.
 - **Artifacts** are quota-bound per project (`artifact_quota_mb`) and per

@@ -666,6 +666,11 @@ func TestTenantIsolationExhaustiveREST(t *testing.T) {
 
 		// Dashboard/collection reads.
 		{route: "GET /api/v1/overview", path: api + "/overview", auth: "session", want: 200},
+		{route: "GET /api/v1/queue/summary", path: api + "/queue/summary", auth: "session", want: 200},
+		{route: "GET /api/v1/queue/summary", path: api + "/queue/summary?project=" + A.project.Slug,
+			auth: "session", want: 404},
+		{route: "POST /api/v1/queue/cleanup", path: api + "/queue/cleanup", auth: "session", want: 200,
+			body: map[string]any{"dry_run": true}},
 		{route: "GET /api/v1/projects", path: api + "/projects", auth: "session", want: 200},
 		{route: "GET /api/v1/projects", path: api + "/projects?summary=1", auth: "session", want: 200},
 		{route: "POST /api/v1/projects", path: api + "/projects", auth: "session", want: 201,
@@ -685,7 +690,14 @@ func TestTenantIsolationExhaustiveREST(t *testing.T) {
 		{route: "GET /api/v1/jobs", path: api + "/jobs", auth: "session", want: 200},
 		{route: "POST /api/v1/runs/clear-cancelled", path: api + "/runs/clear-cancelled?project=" + A.project.Slug,
 			auth: "session", want: 404},
+		{route: "POST /api/v1/runs/prune", path: api + "/runs/prune", auth: "session", want: 404,
+			body: map[string]any{"project": A.project.Slug, "status": "cancelled", "older_than_seconds": 0, "dry_run": true}},
+		{route: "POST /api/v1/runs/clear", path: api + "/runs/clear", auth: "session", want: 404,
+			body: map[string]any{"project": A.project.Slug, "status": "cancelled", "older_than_seconds": 0, "dry_run": true}},
+		{route: "POST /api/v1/runs/cancel-bulk", path: api + "/runs/cancel-bulk", auth: "session", want: 404,
+			body: map[string]any{"project": A.project.Slug, "pr": 1, "dry_run": true}},
 		{route: "GET /api/v1/runs/:id", path: api + "/runs/" + A.run.ID.String(), auth: "session", want: 404},
+		{route: "DELETE /api/v1/runs/:id", path: api + "/runs/" + A.run.ID.String(), auth: "session", want: 404},
 		{route: "GET /api/v1/runs/:id", path: api + "/runs/" + A.run.ID.String()[:8], auth: "session", want: 404},
 		{route: "POST /api/v1/runs/:id/cancel", path: api + "/runs/" + A.run.ID.String() + "/cancel",
 			auth: "session", want: 404},
@@ -708,6 +720,14 @@ func TestTenantIsolationExhaustiveREST(t *testing.T) {
 
 		// Projects and project-scoped surfaces.
 		{route: "GET /api/v1/projects/:project", path: api + "/projects/" + A.project.Slug, auth: "session", want: 404},
+		{route: "GET /api/v1/projects/:project/delete-impact", path: api + "/projects/" + A.project.Slug +
+			"/delete-impact", auth: "session", want: 404},
+		{route: "PATCH /api/v1/projects/:project", path: api + "/projects/" + A.project.Slug,
+			auth: "session", want: 404, body: map[string]any{"archived": true}},
+		{route: "DELETE /api/v1/projects/:project", path: api + "/projects/" + A.project.Slug,
+			auth: "session", want: 404},
+		{route: "POST /api/v1/projects/:project/clear", path: api + "/projects/" + A.project.Slug + "/clear",
+			auth: "session", want: 404, body: map[string]any{"dry_run": true}},
 		{route: "POST /api/v1/projects/:project/sync", path: api + "/projects/" + A.project.Slug + "/sync",
 			auth: "session", want: 404},
 		{route: "PUT /api/v1/projects/:project/source", path: api + "/projects/" + A.project.Slug + "/source",
@@ -785,6 +805,8 @@ func TestTenantIsolationExhaustiveREST(t *testing.T) {
 
 		// Cache, webhooks, deployments, members, settings, usage, audit.
 		{route: "GET /api/v1/cache", path: api + "/cache", auth: "session", want: 200},
+		{route: "POST /api/v1/cache/prune", path: api + "/cache/prune", auth: "session", want: 404,
+			body: map[string]any{"project": A.project.Slug, "older_than_seconds": 0, "dry_run": true}},
 		{route: "DELETE /api/v1/cache/:id", path: api + "/cache/" + A.cache.ID.String(),
 			auth: "session", want: 404},
 		{route: "GET /api/v1/webhooks/deliveries", path: api + "/webhooks/deliveries", auth: "session", want: 200},
@@ -819,6 +841,9 @@ func TestTenantIsolationExhaustiveREST(t *testing.T) {
 		{route: "GET /api/v1/instance/update", path: api + "/instance/update", auth: "session", want: 200},
 		{route: "GET /api/v1/geo/reverse", path: api + "/geo/reverse?lat=999&lon=0", auth: "session", want: 400},
 		{route: "GET /api/v1/metrics", path: api + "/metrics", auth: "session", want: 200},
+		{route: "GET /api/v1/system/diagnostics", path: api + "/system/diagnostics", auth: "session", want: 200},
+		{route: "POST /api/v1/system/maintenance", path: api + "/system/maintenance", auth: "session", want: 200,
+			body: map[string]any{"action": "vacuum", "tables": []string{"jobs"}, "dry_run": true}},
 		{route: "GET /api/v1/events/stream", path: api + "/events/stream?once=1", auth: "session", want: 200},
 		{route: "POST /api/v1/mcp", path: api + "/mcp", auth: "session", want: 200,
 			body: map[string]any{"jsonrpc": "2.0", "id": 1, "method": "ping"}},
@@ -859,6 +884,8 @@ func TestTenantIsolationExhaustiveREST(t *testing.T) {
 			auth: "session", want: 404},
 		{route: "GET /api/v1/artifacts", path: api + "/artifacts", auth: "session", want: 200},
 		{route: "GET /api/v1/artifacts", path: api + "/artifacts?run_id=" + A.run.ID.String(), auth: "session", want: 200},
+		{route: "POST /api/v1/artifacts/prune", path: api + "/artifacts/prune", auth: "session", want: 404,
+			body: map[string]any{"project": A.project.Slug, "older_than_seconds": 0, "dry_run": true}},
 		{route: "GET /api/v1/artifacts/:id/download", path: api + "/artifacts/" + A.artifact.ID.String() + "/download",
 			auth: "session", want: 404},
 		{route: "GET /api/v1/artifacts/:id/provenance", path: api + "/artifacts/" + A.artifact.ID.String() + "/provenance",
@@ -1207,6 +1234,8 @@ func TestTenantIsolationExhaustiveMCP(t *testing.T) {
 		{"get_usage", map[string]any{}, false},
 		{"list_audit", map[string]any{"action": "list"}, false},
 		{"manage_org", map[string]any{"action": "list_orgs"}, false},
+		{"manage_system", map[string]any{"action": "diagnostics"}, false},
+		{"manage_system", map[string]any{"action": "queue_summary"}, false},
 	}
 	for _, p := range probes {
 		toolsCalled[p.name] = true

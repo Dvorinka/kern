@@ -1032,6 +1032,83 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/system/diagnostics": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Admin DB/table/storage/retention diagnostics scoped to the org */
+        get: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Database size, allowlisted table bloat/activity, org row counts, storage sums, blob disk and retention status */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["SystemDiagnosticsResponse"];
+                    };
+                };
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/system/maintenance": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Run safe VACUUM/ANALYZE or prune targets (admin, write scope) */
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: {
+                content: {
+                    "application/json": components["schemas"]["SystemMaintenanceRequest"];
+                };
+            };
+            responses: {
+                /** @description Planned/executed statements or prune result */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["SystemMaintenanceResponse"];
+                    };
+                };
+                400: components["responses"]["Error"];
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/overview": {
         parameters: {
             query?: never;
@@ -1473,6 +1550,160 @@ export interface paths {
         };
         put?: never;
         post?: never;
+        /**
+         * Permanently delete a project and cascade its rows/blobs (admin)
+         * @description Cancels active runs/jobs, removes project-owned workflows, versions, runs, jobs, steps, artifacts, cache entries, secrets, vars, environments, deployments, invites, previews, releases, notifications, source bundles and blob objects, then deletes the project row. Audit logged as project.delete. Concurrent deletes return 404 for the loser.
+         */
+        delete: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    /** @description Project slug or id */
+                    project: components["parameters"]["Project"];
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Deleted counts and blob cleanup result */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ProjectDeleteResult"];
+                    };
+                };
+                404: components["responses"]["Error"];
+            };
+        };
+        options?: never;
+        head?: never;
+        /** Archive or unarchive a project (admin); archived projects refuse new runs */
+        patch: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    /** @description Project slug or id */
+                    project: components["parameters"]["Project"];
+                };
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": {
+                        archived: boolean;
+                    };
+                };
+            };
+            responses: {
+                /** @description Updated project */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ProjectResponse"];
+                    };
+                };
+                400: components["responses"]["Error"];
+                404: components["responses"]["Error"];
+            };
+        };
+        trace?: never;
+    };
+    "/projects/{project}/delete-impact": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Dry-run preview of project deletion impact (admin) */
+        get: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    /** @description Project slug or id */
+                    project: components["parameters"]["Project"];
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Counts of project-owned rows and bytes */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ProjectDeleteImpact"];
+                    };
+                };
+                404: components["responses"]["Error"];
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/projects/{project}/clear": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Prune terminal runs and cache entries for a project (admin) */
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    /** @description Project slug or id */
+                    project: components["parameters"]["Project"];
+                };
+                cookie?: never;
+            };
+            requestBody?: {
+                content: {
+                    "application/json": {
+                        /** @default 0 */
+                        older_than_seconds?: number;
+                        /** @default false */
+                        dry_run?: boolean;
+                    };
+                };
+            };
+            responses: {
+                /** @description Prune summary and blob cleanup result */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            dry_run?: boolean;
+                            project?: string;
+                            runs?: components["schemas"]["RunPruneResult"];
+                            cache_entries?: components["schemas"]["CleanupResult"];
+                            blobs_deleted?: number;
+                            blob_errors?: number;
+                        };
+                    };
+                };
+                404: components["responses"]["Error"];
+            };
+        };
         delete?: never;
         options?: never;
         head?: never;
@@ -2246,6 +2477,228 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/queue/summary": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Queue depth, oldest/waiting/stuck/unmatched jobs and runner claim gates */
+        get: {
+            parameters: {
+                query?: {
+                    project?: string;
+                };
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Queue diagnostic snapshot scoped to the caller's org */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["QueueSummary"];
+                    };
+                };
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/queue/cleanup": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Cancel orphaned queued/waiting jobs whose run is already terminal (write) */
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: {
+                content: {
+                    "application/json": {
+                        /** @default false */
+                        dry_run?: boolean;
+                    };
+                };
+            };
+            responses: {
+                /** @description Cleanup preview/result */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            dry_run: boolean;
+                            cancelled_jobs: number;
+                        };
+                    };
+                };
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/runs/prune": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Delete terminal runs matching project/status/age (write) */
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: {
+                content: {
+                    "application/json": components["schemas"]["RunAdminRequest"];
+                };
+            };
+            responses: {
+                /** @description Prune preview/result with blob refs cleaned */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["RunPruneResult"];
+                    };
+                };
+                400: components["responses"]["Error"];
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/runs/clear": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Hide terminal runs matching project/status/age from default lists (write) */
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: {
+                content: {
+                    "application/json": components["schemas"]["RunAdminRequest"];
+                };
+            };
+            responses: {
+                /** @description Cleared run count */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            dry_run: boolean;
+                            cleared: number;
+                        };
+                    };
+                };
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/runs/cancel-bulk": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Cancel active runs by project/PR/ref/age, for stale PR cleanup (write) */
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: {
+                content: {
+                    "application/json": {
+                        project?: string;
+                        pr?: number;
+                        ref?: string;
+                        /** @description comma-separated active statuses; default all active */
+                        status?: string;
+                        /** @default 0 */
+                        older_than_seconds?: number;
+                        /** @default false */
+                        dry_run?: boolean;
+                    };
+                };
+            };
+            responses: {
+                /** @description Cancel preview/result */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            dry_run: boolean;
+                            runs: number;
+                            jobs: number;
+                        };
+                    };
+                };
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/runs/jobs": {
         parameters: {
             query?: never;
@@ -2434,7 +2887,30 @@ export interface paths {
         };
         put?: never;
         post?: never;
-        delete?: never;
+        /** Permanently delete one run and its cascade/blobs (write) */
+        delete: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    id: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Deleted run counts and blob cleanup */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["RunPruneResult"];
+                    };
+                };
+                404: components["responses"]["Error"];
+            };
+        };
         options?: never;
         head?: never;
         patch?: never;
@@ -3494,12 +3970,18 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** List artifacts (optionally ?run_id=) */
+        /** List artifacts with project/age/size/name filters and pagination */
         get: {
             parameters: {
                 query?: {
                     run_id?: string;
+                    project?: string;
+                    name?: string;
+                    older_than_seconds?: number;
+                    min_size?: number;
+                    max_size?: number;
                     limit?: number;
+                    offset?: number;
                 };
                 header?: never;
                 path?: never;
@@ -3507,7 +3989,7 @@ export interface paths {
             };
             requestBody?: never;
             responses: {
-                /** @description Artifacts */
+                /** @description Artifacts page */
                 200: {
                     headers: {
                         [name: string]: unknown;
@@ -3520,6 +4002,46 @@ export interface paths {
         };
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/artifacts/prune": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Bulk-delete artifacts by project and age (write) */
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: {
+                content: {
+                    "application/json": components["schemas"]["DataPruneRequest"];
+                };
+            };
+            responses: {
+                /** @description Prune preview/result with blob cleanup */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["CleanupResult"];
+                    };
+                };
+            };
+        };
         delete?: never;
         options?: never;
         head?: never;
@@ -3725,17 +4247,25 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** List cache entries */
+        /** List cache entries with project/key/age/size filters and pagination */
         get: {
             parameters: {
-                query?: never;
+                query?: {
+                    project?: string;
+                    key?: string;
+                    older_than_seconds?: number;
+                    min_size?: number;
+                    max_size?: number;
+                    limit?: number;
+                    offset?: number;
+                };
                 header?: never;
                 path?: never;
                 cookie?: never;
             };
             requestBody?: never;
             responses: {
-                /** @description Cache entries */
+                /** @description Cache entries page */
                 200: {
                     headers: {
                         [name: string]: unknown;
@@ -3748,6 +4278,46 @@ export interface paths {
         };
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/cache/prune": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Bulk-delete cache entries by project and last-use age (write) */
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: {
+                content: {
+                    "application/json": components["schemas"]["DataPruneRequest"];
+                };
+            };
+            responses: {
+                /** @description Prune preview/result with blob cleanup */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["CleanupResult"];
+                    };
+                };
+            };
+        };
         delete?: never;
         options?: never;
         head?: never;
@@ -6791,6 +7361,235 @@ export interface components {
             created_at: string;
             /** Format: date-time */
             updated_at: string;
+            /** @description Archived projects keep history/settings but refuse new runs */
+            archived?: boolean;
+            /** Format: date-time */
+            archived_at?: string | null;
+        };
+        ProjectDeleteImpact: {
+            /** Format: uuid */
+            project_id: string;
+            slug: string;
+            name: string;
+            archived: boolean;
+            runs: number;
+            active_runs: number;
+            jobs: number;
+            workflows: number;
+            workflow_versions: number;
+            secrets: number;
+            vars: number;
+            environments: number;
+            deployments: number;
+            invites: number;
+            artifacts: number;
+            /** Format: int64 */
+            artifact_bytes: number;
+            cache_entries: number;
+            /** Format: int64 */
+            cache_bytes: number;
+            previews: number;
+            test_results: number;
+            releases: number;
+            notify_deliveries: number;
+            step_logs: number;
+            /** Format: int64 */
+            step_log_bytes: number;
+            source_bundles: number;
+            blob_refs: number;
+        };
+        ProjectDeleteResult: components["schemas"]["ProjectDeleteImpact"] & {
+            runs_cancelled: number;
+            jobs_cancelled: number;
+            blobs_deleted: number;
+            blob_errors: number;
+        };
+        RunAdminRequest: {
+            project?: string;
+            /** @description comma-separated statuses/conclusions (failed aliases failure) */
+            status?: string;
+            older_than_seconds?: number;
+            /** @default false */
+            dry_run: boolean;
+        };
+        DataPruneRequest: {
+            project?: string;
+            older_than_seconds?: number;
+            /** @default false */
+            dry_run: boolean;
+        };
+        RunPruneResult: {
+            dry_run: boolean;
+            runs: number;
+            jobs: number;
+            artifacts: number;
+            /** Format: int64 */
+            artifact_bytes: number;
+            step_logs: number;
+            /** Format: int64 */
+            step_log_bytes: number;
+            source_bundles: number;
+            blobs: number;
+            blobs_deleted: number;
+        };
+        CleanupResult: {
+            dry_run: boolean;
+            entries: number;
+            /** Format: int64 */
+            bytes: number;
+            blobs: number;
+            blobs_deleted: number;
+        };
+        QueueSummary: {
+            /** Format: date-time */
+            generated_at: string;
+            totals: {
+                [key: string]: number;
+            };
+            by_project: {
+                /** Format: uuid */
+                project_id?: string;
+                project_slug?: string;
+                queued?: number;
+                waiting?: number;
+                waiting_approval?: number;
+                in_progress?: number;
+                active_runs?: number;
+                /** Format: date-time */
+                oldest_queued_at?: string | null;
+                /** Format: int64 */
+                oldest_age_seconds?: number;
+            }[];
+            by_workflow: {
+                project_slug?: string;
+                /** Format: uuid */
+                workflow_id?: string;
+                workflow_name?: string;
+                workflow_path?: string;
+                queued?: number;
+                waiting?: number;
+                waiting_approval?: number;
+                in_progress?: number;
+                active_runs?: number;
+                /** Format: date-time */
+                oldest_queued_at?: string | null;
+                /** Format: int64 */
+                oldest_age_seconds?: number;
+            }[];
+            by_status: {
+                /** @enum {string} */
+                kind?: "job" | "run";
+                status?: string;
+                count?: number;
+            }[];
+            oldest: components["schemas"]["QueueJobSummary"][];
+            waiting: components["schemas"]["QueueJobSummary"][];
+            stuck: components["schemas"]["QueueJobSummary"][];
+            unmatched: components["schemas"]["QueueJobSummary"][];
+            runners: {
+                total?: number;
+                online?: number;
+                offline?: number;
+                draining?: number;
+                claims_paused?: number;
+                online_slots?: number;
+                paused?: {
+                    /** Format: uuid */
+                    id?: string;
+                    name?: string;
+                    status?: string;
+                    draining?: boolean;
+                    claims_paused?: string;
+                    concurrency?: number;
+                }[];
+            };
+            unmatched_queued_jobs: number;
+        };
+        QueueJobSummary: {
+            /** Format: uuid */
+            id?: string;
+            /** Format: uuid */
+            run_id?: string;
+            run_number?: number;
+            run_status?: string;
+            project_slug?: string;
+            workflow_name?: string;
+            workflow_path?: string;
+            job_key?: string;
+            name?: string;
+            status?: string;
+            needs?: string[];
+            runs_on?: string[];
+            priority?: number;
+            /** Format: date-time */
+            queued_at?: string;
+            /** Format: int64 */
+            age_seconds?: number;
+            /** Format: date-time */
+            lease_expires_at?: string | null;
+            queue_reason?: string;
+            stuck_reason?: string;
+            paused_matches?: number;
+        };
+        SystemDiagnosticsResponse: {
+            /** Format: date-time */
+            generated_at: string;
+            /** Format: int64 */
+            database_bytes: number;
+            tables: {
+                table?: string;
+                /** Format: int64 */
+                total_bytes?: number;
+                /** Format: int64 */
+                table_bytes?: number;
+                /** Format: int64 */
+                index_bytes?: number;
+                /** Format: int64 */
+                live_tuples?: number;
+                /** Format: int64 */
+                dead_tuples?: number;
+                /** Format: int64 */
+                seq_scans?: number;
+                /** Format: int64 */
+                seq_tup_read?: number;
+                /** Format: date-time */
+                last_vacuum?: string | null;
+                /** Format: date-time */
+                last_autovacuum?: string | null;
+                /** Format: date-time */
+                last_analyze?: string | null;
+                /** Format: date-time */
+                last_autoanalyze?: string | null;
+            }[];
+            org_row_counts: {
+                [key: string]: number;
+            };
+            storage: {
+                [key: string]: number;
+            };
+            blob_store?: {
+                [key: string]: unknown;
+            };
+            retention?: {
+                [key: string]: unknown;
+            };
+        };
+        SystemMaintenanceRequest: {
+            /** @enum {string} */
+            action: "vacuum" | "analyze" | "prune";
+            /** @description allowlisted table names */
+            tables?: string[];
+            /** @enum {string} */
+            target?: "runs" | "artifacts" | "cache" | "step_logs" | "workflow_versions" | "webhook_deliveries" | "notify_deliveries" | "audit_events" | "test_results";
+            project?: string;
+            /** @description comma-separated run statuses for target=runs */
+            status?: string;
+            older_than_seconds?: number;
+            /** @default false */
+            dry_run: boolean;
+        };
+        SystemMaintenanceResponse: {
+            [key: string]: unknown;
         };
         ProjectCreate: {
             slug: string;
@@ -7396,6 +8195,10 @@ export interface components {
         };
         CacheResponse: {
             entries: components["schemas"]["CacheEntry"][];
+            /** @description total matching entries before limit/offset */
+            total?: number;
+            limit?: number;
+            offset?: number;
             stats: components["schemas"]["CacheStats"];
         };
         ArtifactStats: {
@@ -7408,6 +8211,10 @@ export interface components {
         };
         ArtifactsResponse: {
             artifacts: components["schemas"]["Artifact"][];
+            /** @description total matching artifacts before limit/offset */
+            total?: number;
+            limit?: number;
+            offset?: number;
             stats: components["schemas"]["ArtifactStats"];
         };
         WebhookDelivery: {

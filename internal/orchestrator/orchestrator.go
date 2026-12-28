@@ -69,6 +69,10 @@ type Orchestrator struct {
 	OrgMaxRunsPerHour  int
 	lastRetentionSweep time.Time
 	lastLoginSweep     time.Time
+	// Atomic mirrors of the last sweep timestamps for read-only diagnostics
+	// while the scheduler goroutine writes the plain time fields above.
+	lastRetentionSweepUnix atomic.Int64
+	lastLoginSweepUnix     atomic.Int64
 	// BlobMinFreePercent keeps this share of the blob filesystem free by
 	// evicting least-recently-used cache entries fleet-wide
 	// (KERN_BLOB_MIN_FREE_PERCENT). Zero disables it.
@@ -271,6 +275,11 @@ func (o *Orchestrator) TriggerTick() {
 // error", which read as a seed-path crash).
 var ErrWorkflowDisabled = errors.New("workflow is disabled")
 
+// ErrProjectArchived marks StartRun refusals for archived projects: history
+// stays readable, but no new automatic, webhook, cron, dispatch or rerun work
+// starts until the project is unarchived.
+var ErrProjectArchived = errors.New("project is archived")
+
 // jobSeedFromPlan turns one compiled job plan into the persisted seed shape,
 // resolving runs-on against matrix, workflow_call/dispatch inputs and project
 // vars. baseInputs override plan inputs (dispatch inputs / inherited caller
@@ -349,6 +358,13 @@ func (o *Orchestrator) StartRun(ctx context.Context, p store.CreateRunParams) (s
 	}
 	if wf.Disabled {
 		return store.Run{}, fmt.Errorf("%w: %s", ErrWorkflowDisabled, wf.Name)
+	}
+	project, err := o.Store.ProjectByID(ctx, wf.ProjectID)
+	if err != nil {
+		return store.Run{}, err
+	}
+	if project.Archived {
+		return store.Run{}, fmt.Errorf("%w: %s", ErrProjectArchived, project.Slug)
 	}
 	version, err := o.Store.WorkflowVersion(ctx, p.WorkflowVersionID)
 	if err != nil {
@@ -634,6 +650,7 @@ func (o *Orchestrator) runMaintenance(ctx context.Context) {
 	// of the operator retention toggles.
 	if time.Since(o.lastLoginSweep) > time.Hour {
 		o.lastLoginSweep = time.Now()
+		o.lastLoginSweepUnix.Store(o.lastLoginSweep.Unix())
 		if n, err := o.Store.PruneLoginAttempts(ctx, 24*time.Hour); err != nil {
 			o.Log.Error("prune login attempts", zap.Error(err))
 		} else if n > 0 {
@@ -646,6 +663,7 @@ func (o *Orchestrator) runMaintenance(ctx context.Context) {
 	if time.Since(o.lastRetentionSweep) > time.Hour &&
 		(o.LogRetention > 0 || o.WebhookRetention > 0 || o.WebhookIgnoredRetention > 0 || o.AuditRetention > 0 || o.NotifyRetention > 0 || o.SourceRetention > 0 || o.CacheProjectMaxBytes > 0 || o.WorkflowVersionRetention > 0 || o.TestResultsRetention > 0) {
 		o.lastRetentionSweep = time.Now()
+		o.lastRetentionSweepUnix.Store(o.lastRetentionSweep.Unix())
 		if o.Blobs != nil && o.CacheProjectMaxBytes > 0 {
 			if refs, err := o.Store.DeleteAllProjectCacheOverflow(ctx, o.CacheProjectMaxBytes); err != nil {
 				o.Log.Error("prune project cache overflow", zap.Error(err))
@@ -1479,6 +1497,37 @@ func autoConcurrencyOff(raw json.RawMessage) bool {
 	}
 	v, _ := m["auto_concurrency"].(string)
 	return v == "off"
+}
+
+// MaintenanceStatus exposes the configured retention policy and the last
+// hourly sweep timestamps for operator diagnostics (system diagnostics API).
+func (o *Orchestrator) MaintenanceStatus() map[string]any {
+	if o == nil {
+		return map[string]any{}
+	}
+	last := func(ns ...int64) any {
+		for _, n := range ns {
+			if n > 0 {
+				return time.Unix(n, 0).UTC()
+			}
+		}
+		return nil
+	}
+	return map[string]any{
+		"log_retention":              o.LogRetention.String(),
+		"webhook_retention":          o.WebhookRetention.String(),
+		"webhook_ignored_retention":  o.WebhookIgnoredRetention.String(),
+		"audit_retention":            o.AuditRetention.String(),
+		"notify_retention":           o.NotifyRetention.String(),
+		"source_retention":           o.SourceRetention.String(),
+		"workflow_version_retention": o.WorkflowVersionRetention.String(),
+		"test_results_retention":     o.TestResultsRetention.String(),
+		"cache_max_age":              o.CacheMaxAge.String(),
+		"cache_project_max_bytes":    o.CacheProjectMaxBytes,
+		"blob_min_free_percent":      o.BlobMinFreePercent,
+		"last_retention_sweep":       last(o.lastRetentionSweepUnix.Load()),
+		"last_login_sweep":           last(o.lastLoginSweepUnix.Load()),
+	}
 }
 
 // sweepSourceBundles reclaims uploaded workspace bundles no recent run

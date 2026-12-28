@@ -20,9 +20,10 @@ Profiles live in `~/.config/kern/config.json` (mode 0600); manage them with `ker
 - Noun then verb: `kern <noun> <verb>` (for example `kern runs list`, `kern secrets set`).
 - `--json` is available on every command and prints one JSON document to stdout; errors go to stderr as `{"error":"...","code":...}` or `kern: ...`.
 - Exit codes: `0` success, `1` command/remote error, `2` usage or flag error; `runs wait` exits non-zero when the run concludes failed or cancelled.
-- Risky writes (`delete`, `cancel`, `approve`, `revoke`, `drain`, `rollback`, `promote`, `reject`, `clear-cancelled`) require `--yes`. `--dry-run` prints the planned change as JSON or text and exits without a mutation.
+- Risky writes (`delete`, `prune`, `clear`, `cancel`, `approve`, `revoke`, `drain`, `rollback`, `promote`, `reject`, `archive`, `clear-cancelled`, `queue cleanup`, `system maintenance`) require `--yes`. `--dry-run` prints the planned change as JSON or text and exits without a mutation.
 - Non-interactive when there is no TTY: commands fail with the next step instead of hanging on a prompt.
 - Streaming: `kern runs logs --follow`, `kern runs wait`, `kern runs watch`, `kern status --watch`, `kern top` and `kern ssh` block and stream while you wait.
+- Queue and maintenance: `kern queue summary|oldest|stuck|cleanup`, `kern projects delete|archive|unarchive|clear`, `kern runs prune|clear|delete|cancel-stale`, `kern artifacts prune`, `kern cache prune`, `kern system diagnostics|maintenance`. Every prune/maintenance command supports `--dry-run` before `--yes`.
 - Shell completion: `kern completion bash|zsh|fish`.
 
 ## MCP commands
@@ -43,6 +44,7 @@ Every non-excluded API operation maps to at least one CLI command or MCP tool. T
 | `kern artifacts download` | `GET /artifacts/{id}/download` |
 | `kern artifacts list` | `GET /artifacts` |
 | `kern artifacts provenance` | `GET /artifacts/{id}/provenance` |
+| `kern artifacts prune` | `POST /artifacts/prune` |
 | `kern audit export` | `GET /audit/export` |
 | `kern audit list` | `GET /audit` |
 | `kern auth login` | `POST /auth/cli/poll`, `POST /auth/cli/start`, `POST /auth/login` |
@@ -51,6 +53,7 @@ Every non-excluded API operation maps to at least one CLI command or MCP tool. T
 | `kern auth status` | `GET /auth/me` |
 | `kern cache delete` | `DELETE /cache/{id}` |
 | `kern cache list` | `GET /cache` |
+| `kern cache prune` | `POST /cache/prune` |
 | `kern deliveries notifications` | `GET /notifications/deliveries` |
 | `kern deliveries webhook` | `GET /webhooks/deliveries/{id}` |
 | `kern deliveries webhooks` | `GET /webhooks/deliveries` |
@@ -83,7 +86,11 @@ Every non-excluded API operation maps to at least one CLI command or MCP tool. T
 | `kern previews create` | `POST /jobs/{id}/previews` |
 | `kern previews list` | `GET /jobs/{id}/previews` |
 | `kern previews revoke` | `DELETE /previews/{id}` |
+| `kern projects archive` | `PATCH /projects/{project}` |
+| `kern projects clear` | `POST /projects/{project}/clear` |
 | `kern projects create` | `POST /projects` |
+| `kern projects delete` | `DELETE /projects/{project}` |
+| `kern projects delete --dry-run` | `GET /projects/{project}/delete-impact` |
 | `kern projects disable` | `PATCH /projects/{project}/workflows/{workflowID}` |
 | `kern projects list` | `GET /projects` |
 | `kern projects readiness` | `GET /projects/{project}/workflows/{workflowID}/readiness` |
@@ -92,6 +99,8 @@ Every non-excluded API operation maps to at least one CLI command or MCP tool. T
 | `kern projects source upload` | `PUT /projects/{project}/source` |
 | `kern projects sync` | `POST /projects/{project}/sync` |
 | `kern projects workflows` | `GET /projects/{project}/workflows` |
+| `kern queue cleanup` | `POST /queue/cleanup` |
+| `kern queue summary` | `GET /queue/summary` |
 | `kern releases list` | `GET /releases` |
 | `kern releases list --project` | `GET /projects/{project}/releases` |
 | `kern runners control-geo` | `PATCH /instance/geo` |
@@ -106,12 +115,16 @@ Every non-excluded API operation maps to at least one CLI command or MCP tool. T
 | `kern runners self-update` | `POST /runners/{id}/auto-update` |
 | `kern runs approve` | `POST /runs/{id}/approve` |
 | `kern runs cancel` | `POST /runs/{id}/cancel` |
+| `kern runs cancel-stale` | `POST /runs/cancel-bulk` |
+| `kern runs clear` | `POST /runs/clear` |
 | `kern runs clear-cancelled` | `POST /runs/clear-cancelled` |
 | `kern runs counts` | `GET /runs/day-counts` |
+| `kern runs delete` | `DELETE /runs/{id}` |
 | `kern runs jobs` | `GET /runs/jobs` |
 | `kern runs list` | `GET /runs` |
 | `kern runs logs` | `GET /steps/{stepID}/logs` |
 | `kern runs logs --search` | `GET /logs/search` |
+| `kern runs prune` | `POST /runs/prune` |
 | `kern runs queued` | `GET /jobs` |
 | `kern runs remediate` | `POST /jobs/{id}/remediate` |
 | `kern runs remediate --dismiss` | `POST /jobs/{id}/remediate-dismiss` |
@@ -133,6 +146,8 @@ Every non-excluded API operation maps to at least one CLI command or MCP tool. T
 | `kern ssh` | `DELETE /exec/{id}`, `GET /exec/{id}`, `POST /exec/{id}/resize`, `POST /exec/{id}/stdin`, `POST /jobs/{id}/exec` |
 | `kern status` | `GET /meta`, `GET /overview` |
 | `kern steps summary` | `GET /steps/{stepID}/summary` |
+| `kern system diagnostics` | `GET /system/diagnostics` |
+| `kern system maintenance` | `POST /system/maintenance` |
 | `kern tests flakes` | `GET /projects/{project}/flakes` |
 | `kern token create` | `POST /auth/tokens` |
 | `kern token delete` | `DELETE /auth/tokens/{id}` |

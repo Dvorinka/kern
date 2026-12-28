@@ -1190,3 +1190,32 @@ adopt the same source/precedence model.
 - **Guardrails / Non-Goals:** do not require a restart for hot settings; report
   genuinely unconfigured managed env paths explicitly.
 
+
+## CLI Full Parity, Project Lifecycle & Maintenance (`feat/kern-cli-full-parity`)
+
+Operator-facing parity pass on top of `v1.1.1`: safe project lifecycle delete/archive/clear, queue diagnostics, bulk cleanup, system diagnostics and maintenance, list pagination/filters, settings-key parity, MCP/OpenAPI/generated docs and console actions.
+
+### [x] CP.1 - Project lifecycle delete, archive and clear end to end (P0)
+- **Spec:** Add migration `0070_projects_archived.sql`; store `SetProjectArchived`, `ProjectDeleteImpact`, `DeleteProject` (cancel active runs/jobs, cascade project-owned rows, clean workflow version bodies, return blob refs/prefixes and filter still-referenced shared source bundles), `ClearProject` via run/cache prune; admin API `DELETE/PATCH /projects/{project}`, `GET /projects/{project}/delete-impact`, `POST /projects/{project}/clear`; archived projects refuse new runs in `Orchestrator.StartRun`; CLI `kern projects delete|archive|unarchive|clear` with dry-run/yes gating; MCP `manage_project` preview/confirm actions; UI archive/delete with delete-impact dialog; audit rows and tenant/grant guards.
+- **Exit:** store/API/MCP/CLI/UI tests cover admin/owner authorization, not-found/conflict/concurrent delete races, cross-org 404, blob cleanup, shared source bundle preservation, archive refusal and dry-run previews.
+- **Verified:** `TestProjectArchiveAndDeleteLifecycle`, `TestAdminProjectLifecycleQueueAndCleanupAPI`, `TestStartRunArchivedProject`, `TestNewAdminCLICommandsAgainstMock`; web lint/format/test/build.
+
+### [x] CP.2 - Queue diagnostics and cleanup (P0)
+- **Spec:** Store/API `GET /queue/summary` (totals, per-project, per-workflow, per-status, oldest, waiting, stuck, unmatched with claim-gate reasons, paused runner states, active run counts, job age/lease state) and `POST /queue/cleanup` for orphaned queued jobs; CLI `kern queue summary|oldest|waiting|stuck|unmatched|runners|cleanup`; `kern status --json` and `kern top --json` include the queue snapshot.
+- **Exit:** unmatched versus claim-paused reasons match runner gates; orphan cleanup is dry-run/yes gated and audited; project filter is org-scoped.
+- **Verified:** `TestQueueSummaryAndOrphanCleanup`, `TestAdminProjectLifecycleQueueAndCleanupAPI`, `TestNewAdminCLICommandsAgainstMock`.
+
+### [x] CP.3 - Runs, artifacts and cache cleanup, filters and pagination (P0)
+- **Spec:** Store/API run prune/clear/delete/cancel-bulk endpoints with batching, blob cleanup and audit; artifact/cache prune endpoints; artifact/cache list filters (`project`, name/key, age, size) and limit/offset pagination; CLI `kern runs prune|clear|delete|cancel-stale`, `kern artifacts prune`, `kern cache prune`, `kern artifacts list --all ...`, `kern cache list --all ...` with `--dry-run`/`--yes` and reclaimed-blob counts; MCP actions for the same.
+- **Exit:** destructive gates, org/project isolation, shared blob preservation, real DB integration tests and mock CLI request assertions.
+- **Verified:** `TestRunsPruneClearDeleteAndCancelBulk`, `TestRunBlobCleanupPreservesSharedSourceBundle`, `TestPruneCleanupMaintenanceAndDiagnostics`, `TestAdminProjectLifecycleQueueAndCleanupAPI`, `TestNewAdminCLICommandsAgainstMock`.
+
+### [x] CP.4 - System diagnostics, maintenance, settings parity, MCP/UI/docs (P1)
+- **Spec:** Admin `GET /system/diagnostics` (database/table sizes and bloat stats, org row counts, artifact/cache/log storage, blob disk, queue wait p95, retention/sweep status and queue snapshot); admin `POST /system/maintenance` allowlisted `VACUUM (ANALYZE)`/`ANALYZE` plus batched org-scoped prune targets; CLI `kern system diagnostics|storage|maintenance`; MCP `manage_system` canonical tool; CLI settings parity for every existing org/project policy key and secret stdin/prompt input; docs (CLI/MCP/coverage/runbook/SHM note/retention/settings contract) and CHANGELOG.
+- **Exit:** generated OpenAPI/agentdocs fresh, route parity and exhaustive tenant isolation tests cover every new route/tool, and maintenance SQL stays behind a strict table allowlist.
+- **Verified:** `TestOpenAPIRouteParity`, `TestCoverageDecisionsComplete`, `TestGeneratedDocsFresh`, `TestToolCatalogShape`, `TestTenantIsolationExhaustiveREST/MCP`, `TestAdminProjectLifecycleQueueAndCleanupAPI`.
+
+### [x] CP.5 - Full gates and PR (P0)
+- **Spec:** Run Go build/vet/tests with scratch Postgres, migration up/down/up, race on touched packages, web lint/format/test/build, docsync, diff audit/secret scan, commit with attribution, push branch and open PR.
+- **Exit:** all gates green; no deploy/production mutation.
+- **Verified:** `go build ./... && go vet ./...` pass; `go test ./... -count=1` (no-DB CI gate) pass; fresh scratch Postgres per package: `internal/api`, `internal/store`, `internal/orchestrator`, `cmd/kern` (including live E2E) pass; `go test -race ./internal/api ./internal/store ./internal/orchestrator` pass on isolated fresh scratch DBs; `go test ./migrations -run TestMigrationsApply` up/down/up including `0070_projects_archived.sql` passes on a fresh DB; web `pnpm lint --threads=1`, `pnpm format:check`, `pnpm test` (24 files / 108 tests), `pnpm build` pass; headless Playwright checks at 1440/390 Paper/Ink for project archive/delete dialog show zero overflow and zero page errors; `docsync check --baseline .docsync-baseline.txt` 0 findings; diff audit and secret scan clean. Note: running every package against one shared scratch DB in `cmd/kern`-then-`internal/store` order hits the pre-existing shared-database test-order cases already recorded in IN.5; isolated per-package fresh DBs are used for verification.

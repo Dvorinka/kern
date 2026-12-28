@@ -253,6 +253,86 @@ func (s *Store) CacheEntryByID(ctx context.Context, orgID, id uuid.UUID) (CacheE
 	return e, err
 }
 
+// CacheEntryFilter selects a paginated cache window with operator filters.
+type CacheEntryFilter struct {
+	OrgID            uuid.UUID
+	ProjectID        *uuid.UUID
+	Key              string
+	OlderThanSeconds int64
+	MinBytes         *int64
+	MaxBytes         *int64
+	Limit            int
+	Offset           int
+}
+
+func cacheFilterArgs(f CacheEntryFilter, withPage bool) []any {
+	var minSize, maxSize any
+	if f.MinBytes != nil {
+		minSize = *f.MinBytes
+	}
+	if f.MaxBytes != nil {
+		maxSize = *f.MaxBytes
+	}
+	older := f.OlderThanSeconds
+	if older < 0 {
+		older = 0
+	}
+	args := []any{f.OrgID, f.ProjectID, f.Key, older, minSize, maxSize}
+	if withPage {
+		args = append(args, f.Limit, f.Offset)
+	}
+	return args
+}
+
+const cacheFilterWhere = `
+	FROM cache_entries c
+	JOIN projects p ON p.id = c.project_id
+	WHERE p.org_id = $1
+	  AND ($2::uuid IS NULL OR c.project_id = $2)
+	  AND ($3 = '' OR c.key ILIKE '%' || $3 || '%')
+	  AND ($4::bigint = 0 OR c.last_used_at < now() - make_interval(secs => $4))
+	  AND ($5::bigint IS NULL OR c.size_bytes >= $5)
+	  AND ($6::bigint IS NULL OR c.size_bytes <= $6)`
+
+// CacheEntriesFiltered returns one bounded page plus the total matching rows.
+func (s *Store) CacheEntriesFiltered(ctx context.Context, f CacheEntryFilter) ([]CacheEntry, int, error) {
+	limit := f.Limit
+	if limit <= 0 {
+		limit = 200
+	}
+	if limit > 1000 {
+		limit = 1000
+	}
+	offset := f.Offset
+	if offset < 0 {
+		offset = 0
+	}
+	f.Limit, f.Offset = limit, offset
+	var total int
+	if err := s.pool.QueryRow(ctx, `SELECT count(*) `+cacheFilterWhere,
+		cacheFilterArgs(f, false)...).Scan(&total); err != nil {
+		return nil, 0, err
+	}
+	rows, err := s.pool.Query(ctx, `
+		SELECT c.id, c.project_id, c.key, c.version, c.scope, c.size_bytes, c.blob_ref,
+		       c.created_at, c.last_used_at, c.expires_at `+cacheFilterWhere+`
+		ORDER BY c.last_used_at DESC, c.id DESC LIMIT $7 OFFSET $8`,
+		cacheFilterArgs(f, true)...)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer rows.Close()
+	out := []CacheEntry{}
+	for rows.Next() {
+		e, err := scanCacheEntry(rows)
+		if err != nil {
+			return nil, 0, err
+		}
+		out = append(out, e)
+	}
+	return out, total, rows.Err()
+}
+
 // CacheEntryStats reports org-wide totals for the cache page — the entry
 // list is a bounded window, the KPIs must not be.
 func (s *Store) CacheEntryStats(ctx context.Context, orgID uuid.UUID) (count int, bytes int64, largest int64, projects int, err error) {

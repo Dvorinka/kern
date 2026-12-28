@@ -35,6 +35,9 @@ job whose `runs_on` labels match an online runner. A queued job means one of:
 - **Orphaned rows** — jobs whose run already concluded are reaped by
   `CancelOrphanedJobs`; if the queue count still looks wrong, check
   `kern status` vs `SELECT count(*) FROM jobs WHERE status='queued'`.
+  `kern queue summary --json` breaks the queue down by project, workflow and
+  status with oldest/waiting/stuck/unmatched jobs and paused runner claim
+  gates; `kern queue cleanup --dry-run` then `--yes` cancels orphaned jobs.
 
 Diagnose a specific run with `kern diagnose <run-id>` — it bundles statuses,
 labels and the failing step's log tail.
@@ -188,6 +191,18 @@ either `toolset heal failed` or `toolset tool has no windows install plan`.
 - Autovacuum defaults are adequate at current scale; under heavy
   `jobs`/`steps` churn watch `pg_stat_user_tables.n_dead_tup` and tighten
   per-table `autovacuum_vacuum_scale_factor` (deploy.md §6).
+- Operator diagnostics: `kern system diagnostics` (or `--json`) reports the
+  database size, allowlisted table size/bloat/seq-scan stats, org row counts,
+  artifact/cache/log storage sums, blob-disk free space, queue wait p95 and
+  retention/sweep status. Safe maintenance is `kern system maintenance
+  vacuum|analyze|prune ...`; destructive prune targets require `--dry-run`
+  review then `--yes`, and batch through the same org-scoped paths as the API.
+- Parallel query shared memory: the default container `/dev/shm` is only
+  64 MB, so a large parallel hash/sort can fail with
+  `could not resize shared memory segment ... No space left on device`
+  (SQLSTATE 53100). Raise `shm_size` (Compose `shm_size: 256mb` or Docker
+  `--shm-size=256m`), or reduce `max_parallel_workers_per_gather` for the
+  database, rather than retrying the query.
 - Connection sanity: `docker exec <pg> psql -U kern -d kern -c 'select count(*)
   from jobs'` — the compose service is `kern-db`/`postgres` depending on your
   `.env`; check `docker compose ps` for the real name.
@@ -207,7 +222,7 @@ either `toolset heal failed` or `toolset tool has no windows install plan`.
 | Action cache entries | `KERN_CACHE_MAX_AGE` / `KERN_CACHE_PROJECT_MAX_BYTES` / `KERN_CACHE_MAX_BYTES` | 7d / 10 GiB per project / 10 GiB per archive |
 | Blob disk free space | `KERN_BLOB_MIN_FREE_PERCENT` | 15% floor; least-recently-used cache is evicted fleet-wide below it |
 
-Time-based sweeps run in the orchestrator loop (including on startup); the project cache byte cap is enforced both after cache saves and in the hourly sweep. There is no manual "delete run" - retention is the only deletion path for logs.
+Time-based sweeps run in the orchestrator loop (including on startup); the project cache byte cap is enforced both after cache saves and in the hourly sweep. Operators can also run bounded manual cleanup after reviewing a `--dry-run` preview with `--yes`: `kern runs prune`/`clear`/`delete`/`cancel-stale`, `kern artifacts prune`, `kern cache prune`, `kern queue cleanup`, `kern projects clear`/`delete`, and `kern system maintenance prune --target ...`. List commands (`kern artifacts list`, `kern cache list`) support `--project`, `--older-than`, `--min-size`/`--max-size`, name/key filters, `--limit`/`--offset`, and `--all` for full pagination. Project deletion cascades rows and removes project-owned blobs; typed confirmations and audit rows apply to every write.
 
 ## Deploy / rollback
 

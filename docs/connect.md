@@ -86,7 +86,7 @@ Or open **Connect** in the console (`/connect`): create a scoped token, copy
 the config snippet for your client, and see each token's last-connected timestamp
 (`api_tokens.last_used_at`, refreshed when an agent initializes MCP).
 
-The 29 canonical tools are grouped by job, not by endpoint (`find_projects`,
+The 30 canonical tools are grouped by job, not by endpoint (`find_projects`,
 `get_project`, `find_runs`, `get_run`, `diagnose_run`, `control_run`,
 `manage_project`, `manage_runners`, `manage_deployments`, `manage_secrets`,
 `manage_tokens`, `manage_org`, `manage_invites`, `list_webhooks`, `list_audit`,

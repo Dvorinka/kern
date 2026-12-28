@@ -351,6 +351,16 @@ func (s *Server) constrainGrant() gin.HandlerFunc {
 			fail(c, http.StatusForbidden, "token_scoped", "this token is limited by its grant")
 			return
 		}
+		// Project lifecycle operations (archive/unarchive, clear, delete) are
+		// admin-wide destructive actions, never granted by a project-scoped
+		// token even when it also carries admin scope.
+		if (path == "/api/v1/projects/:project" &&
+			(c.Request.Method == http.MethodDelete || c.Request.Method == http.MethodPatch)) ||
+			path == "/api/v1/projects/:project/delete-impact" ||
+			path == "/api/v1/projects/:project/clear" {
+			fail(c, http.StatusForbidden, "token_scoped", "project lifecycle operations are not available to grant-restricted tokens")
+			return
+		}
 		if pr := tokenPR(c); pr > 0 && !prRouteAllowed(c.Request.Method, path) {
 			fail(c, http.StatusForbidden, "token_scoped", fmt.Sprintf("this token is limited to pull request #%d", pr))
 			return

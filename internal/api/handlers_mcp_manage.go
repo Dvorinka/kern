@@ -300,8 +300,41 @@ func (s *Server) mcpManageProject(c *gin.Context, user store.User, action string
 		q := url.Values{"sha256": {strings.TrimSpace(mcpArgStringOr(args, "sha256"))}}
 		return s.mcpCallHandler(c, s.resolveSource, "GET", "/api/v1/projects/"+slug+"/source/resolve",
 			gin.Params{{Key: "project", Value: slug}}, q, nil, nil, nil)
+	case "archive", "unarchive":
+		if slug == "" {
+			return nil, fmt.Errorf("project is required")
+		}
+		return s.mcpCallHandler(c, s.patchProject, "PATCH", "/api/v1/projects/"+slug,
+			gin.Params{{Key: "project", Value: slug}}, nil,
+			map[string]any{"archived": action == "archive"}, nil, nil)
+	case "clear":
+		if slug == "" {
+			return nil, fmt.Errorf("project is required")
+		}
+		body := map[string]any{"dry_run": false}
+		if raw, ok := args["older_than_seconds"]; ok {
+			body["older_than_seconds"] = mcpDecodeAny(raw)
+		}
+		return s.mcpCallHandler(c, s.clearProject, "POST", "/api/v1/projects/"+slug+"/clear",
+			gin.Params{{Key: "project", Value: slug}}, nil, body, nil, nil)
+	case "delete":
+		if slug == "" {
+			return nil, fmt.Errorf("project is required")
+		}
+		return s.mcpCallHandler(c, s.deleteProject, "DELETE", "/api/v1/projects/"+slug,
+			gin.Params{{Key: "project", Value: slug}}, nil, nil, nil, nil)
 	}
 	return nil, fmt.Errorf("unknown manage_project action %q", action)
+}
+
+func mcpControlAdminBody(args map[string]json.RawMessage, keys ...string) map[string]any {
+	body := map[string]any{"dry_run": false}
+	for _, k := range keys {
+		if raw, ok := args[k]; ok {
+			body[k] = mcpDecodeAny(raw)
+		}
+	}
+	return body
 }
 
 func (s *Server) mcpFindRuns(c *gin.Context, user store.User, action string, args map[string]json.RawMessage) (any, error) {
@@ -480,6 +513,22 @@ func (s *Server) mcpControlRunSpecial(c *gin.Context, user store.User, action st
 			q.Set("project", slug)
 		}
 		return s.mcpCallHandler(c, s.clearCancelledRuns, "POST", "/api/v1/runs/clear-cancelled", nil, q, nil, nil, nil)
+	case "delete":
+		raw := strings.TrimSpace(mcpArgStringOr(args, "run_id"))
+		if raw == "" {
+			return nil, fmt.Errorf("run_id is required")
+		}
+		return s.mcpCallHandler(c, s.deleteRun, "DELETE", "/api/v1/runs/"+raw,
+			gin.Params{{Key: "id", Value: raw}}, nil, nil, nil, nil)
+	case "prune":
+		body := mcpControlAdminBody(args, "project", "status", "older_than_seconds")
+		return s.mcpCallHandler(c, s.pruneRuns, "POST", "/api/v1/runs/prune", nil, nil, body, nil, nil)
+	case "clear":
+		body := mcpControlAdminBody(args, "project", "status", "older_than_seconds")
+		return s.mcpCallHandler(c, s.clearRuns, "POST", "/api/v1/runs/clear", nil, nil, body, nil, nil)
+	case "cancel_bulk":
+		body := mcpControlAdminBody(args, "project", "pr", "ref", "status", "older_than_seconds")
+		return s.mcpCallHandler(c, s.cancelRunsBulk, "POST", "/api/v1/runs/cancel-bulk", nil, nil, body, nil, nil)
 	case "remediate_dismiss":
 		id, err := uuid.Parse(mcpArgStringOr(args, "job_id"))
 		if err != nil {
@@ -561,8 +610,47 @@ func (s *Server) mcpManageArtifactsNew(c *gin.Context, user store.User, action s
 		}
 		return s.mcpCallHandler(c, s.deleteCache, "DELETE", "/api/v1/cache/"+id,
 			gin.Params{{Key: "id", Value: id}}, nil, nil, nil, nil)
+	case "prune":
+		body := mcpControlAdminBody(args, "project", "older_than_seconds")
+		return s.mcpCallHandler(c, s.pruneArtifacts, "POST", "/api/v1/artifacts/prune", nil, nil, body, nil, nil)
+	case "cache_prune":
+		body := mcpControlAdminBody(args, "project", "older_than_seconds")
+		return s.mcpCallHandler(c, s.pruneCache, "POST", "/api/v1/cache/prune", nil, nil, body, nil, nil)
 	}
 	return nil, fmt.Errorf("unknown manage_artifacts action %q", action)
+}
+
+func (s *Server) mcpManageSystem(c *gin.Context, user store.User, action string, args map[string]json.RawMessage) (any, error) {
+	switch action {
+	case "diagnostics", "storage":
+		return s.mcpCallHandler(c, s.systemDiagnostics, "GET", "/api/v1/system/diagnostics", nil, nil, nil, nil, nil)
+	case "queue_summary":
+		q := url.Values{}
+		if slug := mcpArgStringOr(args, "project"); slug != "" {
+			q.Set("project", slug)
+		}
+		return s.mcpCallHandler(c, s.queueSummary, "GET", "/api/v1/queue/summary", nil, q, nil, nil, nil)
+	case "queue_cleanup":
+		return s.mcpCallHandler(c, s.queueCleanup, "POST", "/api/v1/queue/cleanup", nil, nil,
+			map[string]any{"dry_run": false}, nil, nil)
+	case "maintenance":
+		body := map[string]any{
+			"action":  mcpArgStringOr(args, "maintenance_action"),
+			"dry_run": false,
+		}
+		for _, k := range []string{"target", "project", "status"} {
+			if v := mcpArgStringOr(args, k); v != "" {
+				body[k] = v
+			}
+		}
+		for _, k := range []string{"tables", "older_than_seconds"} {
+			if raw, ok := args[k]; ok {
+				body[k] = mcpDecodeAny(raw)
+			}
+		}
+		return s.mcpCallHandler(c, s.systemMaintenance, "POST", "/api/v1/system/maintenance", nil, nil, body, nil, nil)
+	}
+	return nil, fmt.Errorf("unknown manage_system action %q", action)
 }
 
 func (s *Server) mcpManageSecretsNew(c *gin.Context, action string, args map[string]json.RawMessage) (any, error) {

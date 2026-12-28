@@ -131,10 +131,14 @@ policy currently live in `orgs.settings` JSON plus project settings
 `GET/PUT /api/v1/projects/:project/settings`). The UI at
 `apps/web/src/routes/settings.tsx` covers org/project policy, while image,
 OIDC, GitHub App, cache/retention, blob/S3, quotas, CORS, and scheduling
-settings are env-only. `cmd/kern/cmd_fleet.go` implements only a subset in
-`kern settings get|set`; MCP has no settings tools. Add a typed registry and
-instance-settings table (next migration after
-`migrations/0068_scheduler_active_run_indexes.sql`), resolve settings over ENV, extend the
-settings endpoints and UI Runtime tab, make CLI registry-driven including
-`list|get|set|unset|sync|diff|schema`, and add MCP read/preview/confirm-write
-tools plus a schema resource.
+settings are env-only. The CLI now exposes every existing org/project policy
+key via `kern settings get|list|set|unset|keys` (including `artifact_quota_mb`,
+`max_concurrent_jobs`, `notify_*`, `agent_webhook_*`, `min_runner_version`,
+`quarantine_dev_runners`, `auto_connect_repos`, and secret input via
+stdin/prompt); MCP still reads/writes project/org policy through
+`manage_settings`, with no runtime registry surface yet. Add a typed registry
+and instance-settings table (next migration after
+`migrations/0070_projects_archived.sql`), resolve settings over
+ENV, extend the settings endpoints and UI Runtime tab, make CLI
+registry-driven including `list|get|set|unset|sync|diff|schema`, and add MCP
+read/preview/confirm-write tools plus a schema resource.

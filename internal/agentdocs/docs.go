@@ -125,9 +125,10 @@ func RenderCLI(ops []Operation) string {
 	b.WriteString("- Noun then verb: `kern <noun> <verb>` (for example `kern runs list`, `kern secrets set`).\n")
 	b.WriteString("- `--json` is available on every command and prints one JSON document to stdout; errors go to stderr as `{\"error\":\"...\",\"code\":...}` or `kern: ...`.\n")
 	b.WriteString("- Exit codes: `0` success, `1` command/remote error, `2` usage or flag error; `runs wait` exits non-zero when the run concludes failed or cancelled.\n")
-	b.WriteString("- Risky writes (`delete`, `cancel`, `approve`, `revoke`, `drain`, `rollback`, `promote`, `reject`, `clear-cancelled`) require `--yes`. `--dry-run` prints the planned change as JSON or text and exits without a mutation.\n")
+	b.WriteString("- Risky writes (`delete`, `prune`, `clear`, `cancel`, `approve`, `revoke`, `drain`, `rollback`, `promote`, `reject`, `archive`, `clear-cancelled`, `queue cleanup`, `system maintenance`) require `--yes`. `--dry-run` prints the planned change as JSON or text and exits without a mutation.\n")
 	b.WriteString("- Non-interactive when there is no TTY: commands fail with the next step instead of hanging on a prompt.\n")
 	b.WriteString("- Streaming: `kern runs logs --follow`, `kern runs wait`, `kern runs watch`, `kern status --watch`, `kern top` and `kern ssh` block and stream while you wait.\n")
+	b.WriteString("- Queue and maintenance: `kern queue summary|oldest|stuck|cleanup`, `kern projects delete|archive|unarchive|clear`, `kern runs prune|clear|delete|cancel-stale`, `kern artifacts prune`, `kern cache prune`, `kern system diagnostics|maintenance`. Every prune/maintenance command supports `--dry-run` before `--yes`.\n")
 	b.WriteString("- Shell completion: `kern completion bash|zsh|fish`.\n\n")
 	b.WriteString("## MCP commands\n\n")
 	b.WriteString("```sh\nkern mcp serve                        # stdio MCP bridge over the active profile / KERN_TOKEN\nkern mcp install claude               # claude | codex | cursor | opencode | vscode; previews the KERN entry, writes safely\nkern mcp install codex --dry-run      # preview the config change only\n```\n\n")
@@ -224,6 +225,7 @@ Primary entry points:
 - docs/mcp.md - MCP server over streamable HTTP (/api/v1/mcp) and stdio (kern mcp serve), tool catalog, safety contract.
 - docs/cli.md - kern command surface, profiles, JSON output, exit codes, confirmations.
 - docs/coverage.md - every API operation mapped to CLI, MCP tool, or explicit exclusion.
+- CLI queue and maintenance: kern queue summary|oldest|stuck|cleanup, kern projects delete|archive|unarchive|clear, kern runs prune|clear|delete|cancel-stale, kern artifacts|cache prune, kern system diagnostics|maintenance.
 - docs/connect.md - repository binding, runner labels, token grants, MCP clients.
 - docs/security-isolation.md - trust tiers, tenant isolation, secret masking.
 - docs/compatibility.md - GitHub Actions feature matrix.

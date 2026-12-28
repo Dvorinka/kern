@@ -62,6 +62,7 @@ Each installer previews only the intended KERN entry (never the raw previous con
 | `get_usage` | observability | true | false | - |
 | `list_audit` | observability | true | false | - |
 | `exec_job` | jobs | false | true | `kern_exec_job` |
+| `manage_system` | operations | false | true | - |
 
 Legacy `kern_*` names remain accepted as aliases in `tools/call` for one release; `tools/list` advertises only the canonical task-shaped tools.
 
@@ -203,9 +204,9 @@ Input schema:
 
 ### `manage_project`
 
-**Create or change a project**
+**Create, archive, clear or delete a project**
 
-Change project state: create (admin), sync workflows from the repo, disable/enable a workflow, upload or resolve a source bundle for offload. Writes need the write scope; create needs admin scope and role. Use manage_settings for project policy.
+Change project state: create (admin), sync workflows from the repo, disable/enable a workflow, upload or resolve a source bundle for offload, archive/unarchive, clear terminal runs/cache, or permanently delete the project with its cascade (admin, confirm=true). Delete/clear/archive are previewed until confirm=true and are not available to restricted tokens. Use manage_settings for project policy.
 
 Annotations: `{"destructiveHint":false,"idempotentHint":false,"openWorldHint":false,"readOnlyHint":false}`
 
@@ -223,9 +224,18 @@ Input schema:
         "sync",
         "set_workflow",
         "upload_source",
-        "resolve_source"
+        "resolve_source",
+        "archive",
+        "unarchive",
+        "clear",
+        "delete"
       ],
       "type": "string"
+    },
+    "confirm": {
+      "default": false,
+      "description": "explicit confirmation for a risky write; without true the call returns a preview and changes nothing",
+      "type": "boolean"
     },
     "content_base64": {
       "description": "tar.gz source bundle, base64 encoded (action=upload_source, max 8 MiB decoded)",
@@ -247,6 +257,10 @@ Input schema:
     "name": {
       "description": "display name (action=create)",
       "type": "string"
+    },
+    "older_than_seconds": {
+      "description": "age cutoff for action=clear; 0 clears all terminal runs and cache",
+      "type": "integer"
     },
     "project": {
       "description": "project slug (required for every action except create)",
@@ -859,6 +873,10 @@ Input schema:
         "rerun",
         "rerun_failed",
         "clear_cancelled",
+        "clear",
+        "prune",
+        "delete",
+        "cancel_bulk",
         "remediate",
         "remediate_dismiss"
       ],
@@ -881,8 +899,28 @@ Input schema:
       },
       "type": "array"
     },
+    "older_than_seconds": {
+      "description": "age cutoff in seconds (prune/clear/cancel_bulk); 0 means no cutoff",
+      "type": "integer"
+    },
+    "pr": {
+      "description": "pull request number filter (cancel_bulk)",
+      "type": "integer"
+    },
+    "project": {
+      "description": "project slug filter (clear/prune/cancel_bulk)",
+      "type": "string"
+    },
+    "ref": {
+      "description": "git ref filter (cancel_bulk)",
+      "type": "string"
+    },
     "run_id": {
-      "description": "run UUID or unambiguous prefix",
+      "description": "run UUID or unambiguous prefix (cancel/approve/rerun/delete)",
+      "type": "string"
+    },
+    "status": {
+      "description": "comma-separated statuses/conclusions (clear/prune/cancel_bulk)",
       "type": "string"
     },
     "step": {
@@ -1097,7 +1135,9 @@ Input schema:
         "provenance",
         "delete",
         "cache_list",
-        "cache_delete"
+        "cache_delete",
+        "prune",
+        "cache_prune"
       ],
       "type": "string"
     },
@@ -1118,6 +1158,14 @@ Input schema:
       "default": 100,
       "description": "max rows, default 100",
       "type": "integer"
+    },
+    "older_than_seconds": {
+      "description": "age cutoff seconds (prune/cache_prune); default 30 days, 0 means all",
+      "type": "integer"
+    },
+    "project": {
+      "description": "project slug filter (prune/cache_prune)",
+      "type": "string"
     },
     "run_id": {
       "description": "run UUID or prefix filter (list)",
@@ -1703,6 +1751,87 @@ Input schema:
       "default": 60,
       "description": "seconds to wait, 1-120, default 60",
       "type": "integer"
+    }
+  },
+  "required": [
+    "action"
+  ],
+  "type": "object"
+}
+```
+
+### `manage_system`
+
+**Queue diagnostics, storage diagnostics and maintenance**
+
+Operator diagnostics and remediation: queue summary (by project/workflow/status, oldest/waiting/stuck/unmatched jobs, paused runners), admin database/table/blob-storage/retention diagnostics, cancel orphaned queued jobs (write, confirm=true), or run safe maintenance: VACUUM/ANALYZE on allowlisted tables or prune runs/artifacts/cache/step_logs/workflow_versions/webhook_deliveries/notify_deliveries/audit_events/test_results (admin, confirm=true). All results are org-scoped; physical table sizes are database infrastructure metadata.
+
+Annotations: `{"destructiveHint":true,"idempotentHint":false,"openWorldHint":false,"readOnlyHint":false}`
+
+Input schema:
+
+```json
+{
+  "properties": {
+    "action": {
+      "description": "operation",
+      "enum": [
+        "diagnostics",
+        "storage",
+        "queue_summary",
+        "queue_cleanup",
+        "maintenance"
+      ],
+      "type": "string"
+    },
+    "confirm": {
+      "default": false,
+      "description": "explicit confirmation for a risky write; without true the call returns a preview and changes nothing",
+      "type": "boolean"
+    },
+    "maintenance_action": {
+      "description": "maintenance operation when action=maintenance",
+      "enum": [
+        "vacuum",
+        "analyze",
+        "prune"
+      ],
+      "type": "string"
+    },
+    "older_than_seconds": {
+      "description": "age cutoff in seconds for prune targets; default 30 days",
+      "type": "integer"
+    },
+    "project": {
+      "description": "project slug filter",
+      "type": "string"
+    },
+    "status": {
+      "description": "comma-separated run statuses (prune target=runs)",
+      "type": "string"
+    },
+    "tables": {
+      "description": "allowlisted table names for vacuum/analyze",
+      "items": {
+        "description": "table",
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "target": {
+      "description": "prune target",
+      "enum": [
+        "runs",
+        "artifacts",
+        "cache",
+        "step_logs",
+        "workflow_versions",
+        "webhook_deliveries",
+        "notify_deliveries",
+        "audit_events",
+        "test_results"
+      ],
+      "type": "string"
     }
   },
   "required": [

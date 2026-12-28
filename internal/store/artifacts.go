@@ -207,6 +207,90 @@ func (s *Store) Artifacts(ctx context.Context, orgID uuid.UUID, runID *uuid.UUID
 	return out, rows.Err()
 }
 
+// ArtifactFilter selects a paginated artifact window with operator filters.
+type ArtifactFilter struct {
+	OrgID            uuid.UUID
+	RunID            *uuid.UUID
+	ProjectID        *uuid.UUID
+	Name             string
+	OlderThanSeconds int64
+	MinBytes         *int64
+	MaxBytes         *int64
+	Limit            int
+	Offset           int
+}
+
+func artifactFilterArgs(f ArtifactFilter, withPage bool) []any {
+	var minSize, maxSize any
+	if f.MinBytes != nil {
+		minSize = *f.MinBytes
+	}
+	if f.MaxBytes != nil {
+		maxSize = *f.MaxBytes
+	}
+	older := f.OlderThanSeconds
+	if older < 0 {
+		older = 0
+	}
+	args := []any{f.OrgID, f.RunID, f.ProjectID, f.Name, older, minSize, maxSize}
+	if withPage {
+		args = append(args, f.Limit, f.Offset)
+	}
+	return args
+}
+
+const artifactFilterWhere = `
+	FROM artifacts a
+	JOIN workflow_runs r ON r.id = a.run_id
+	JOIN projects p ON p.id = r.project_id
+	WHERE p.org_id = $1
+	  AND ($2::uuid IS NULL OR a.run_id = $2)
+	  AND ($3::uuid IS NULL OR r.project_id = $3)
+	  AND ($4 = '' OR a.name ILIKE '%' || $4 || '%')
+	  AND ($5::bigint = 0 OR a.created_at < now() - make_interval(secs => $5))
+	  AND ($6::bigint IS NULL OR a.size_bytes >= $6)
+	  AND ($7::bigint IS NULL OR a.size_bytes <= $7)`
+
+// ArtifactsFiltered returns one bounded page plus the total matching rows.
+func (s *Store) ArtifactsFiltered(ctx context.Context, f ArtifactFilter) ([]Artifact, int, error) {
+	limit := f.Limit
+	if limit <= 0 {
+		limit = 200
+	}
+	if limit > 1000 {
+		limit = 1000
+	}
+	offset := f.Offset
+	if offset < 0 {
+		offset = 0
+	}
+	f.Limit, f.Offset = limit, offset
+	var total int
+	if err := s.pool.QueryRow(ctx, `SELECT count(*) `+artifactFilterWhere,
+		artifactFilterArgs(f, false)...).Scan(&total); err != nil {
+		return nil, 0, err
+	}
+	rows, err := s.pool.Query(ctx, `
+		SELECT a.id, a.run_id, a.job_id, a.name, a.size_bytes, a.sha256, a.blob_ref,
+		       a.created_at, a.expires_at, r.run_number, p.slug `+artifactFilterWhere+`
+		ORDER BY a.created_at DESC, a.id DESC LIMIT $8 OFFSET $9`,
+		artifactFilterArgs(f, true)...)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer rows.Close()
+	out := []Artifact{}
+	for rows.Next() {
+		var a Artifact
+		if err := rows.Scan(&a.ID, &a.RunID, &a.JobID, &a.Name, &a.SizeBytes, &a.SHA256,
+			&a.BlobRef, &a.CreatedAt, &a.ExpiresAt, &a.RunNumber, &a.ProjectSlug); err != nil {
+			return nil, 0, err
+		}
+		out = append(out, a)
+	}
+	return out, total, rows.Err()
+}
+
 // ArtifactStats reports whole-scope totals for the artifacts page — the
 // list is a bounded window, the KPIs must not be.
 func (s *Store) ArtifactStats(ctx context.Context, orgID uuid.UUID, runID *uuid.UUID) (count int, bytes int64, largest int64, runs int, err error) {

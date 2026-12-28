@@ -17,18 +17,37 @@ func (c *cli) cmdTop(ctx context.Context, args []string) error {
 			interval = d
 		}
 	}
+	if c.json {
+		var ov map[string]any
+		if err := c.api().get(ctx, "/overview", nil, &ov); err != nil {
+			return err
+		}
+		var runnersResp map[string]any
+		_ = c.api().get(ctx, "/runners", nil, &runnersResp)
+		var runsResp map[string]any
+		_ = c.api().get(ctx, "/runs?limit=8", nil, &runsResp)
+		var queue map[string]any
+		_ = c.api().get(ctx, "/queue/summary", nil, &queue)
+		printJSON(map[string]any{
+			"overview": ov,
+			"runners":  runnersResp["runners"],
+			"runs":     runsResp["runs"],
+			"queue":    queue,
+		})
+		return nil
+	}
 	fmt.Print("\x1b[?1049h\x1b[?25l")
 	defer fmt.Print("\x1b[?25h\x1b[?1049l")
 	for {
 		var ov struct {
 			Overview struct {
-				RunsActive     int     `json:"runs_active"`
-				JobsQueued     int     `json:"jobs_queued"`
-				JobsRunning    int     `json:"jobs_running"`
-				RunnersOnline  int     `json:"runners_online"`
-				RunnersTotal   int     `json:"runners_total"`
-				AvgQueueSecs   float64 `json:"avg_queue_seconds"`
-				AvgRunSecs     float64 `json:"avg_run_seconds"`
+				RunsActive    int     `json:"runs_active"`
+				JobsQueued    int     `json:"jobs_queued"`
+				JobsRunning   int     `json:"jobs_running"`
+				RunnersOnline int     `json:"runners_online"`
+				RunnersTotal  int     `json:"runners_total"`
+				AvgQueueSecs  float64 `json:"avg_queue_seconds"`
+				AvgRunSecs    float64 `json:"avg_run_seconds"`
 			} `json:"overview"`
 		}
 		var runnersResp struct {

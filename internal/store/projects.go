@@ -22,20 +22,22 @@ func (s *Store) CreateProject(ctx context.Context, orgID uuid.UUID, slug, name, 
 		INSERT INTO projects (org_id, slug, name, repo_url, repo_full_name, local_path, default_branch)
 		VALUES ($1, $2, $3, $4, $5, $6, $7)
 		RETURNING id, org_id, slug, name, provider, repo_full_name, repo_url, default_branch,
-		          local_path, created_at, updated_at`,
+		          local_path, created_at, updated_at, archived_at`,
 		orgID, slug, name, repoURL, repoFullName, localPath, branch).
 		Scan(&p.ID, &p.OrgID, &p.Slug, &p.Name, &p.Provider, &p.RepoFullName, &p.RepoURL,
-			&p.DefaultBranch, &p.LocalPath, &p.CreatedAt, &p.UpdatedAt)
+			&p.DefaultBranch, &p.LocalPath, &p.CreatedAt, &p.UpdatedAt, &p.ArchivedAt)
+	p.Archived = p.ArchivedAt != nil
 	return p, err
 }
 
 const projectColumns = `id, org_id, slug, name, provider, repo_full_name, repo_url, default_branch,
-	local_path, created_at, updated_at`
+	local_path, created_at, updated_at, archived_at`
 
 func scanProject(row pgx.Row) (Project, error) {
 	var p Project
 	err := row.Scan(&p.ID, &p.OrgID, &p.Slug, &p.Name, &p.Provider, &p.RepoFullName, &p.RepoURL,
-		&p.DefaultBranch, &p.LocalPath, &p.CreatedAt, &p.UpdatedAt)
+		&p.DefaultBranch, &p.LocalPath, &p.CreatedAt, &p.UpdatedAt, &p.ArchivedAt)
+	p.Archived = p.ArchivedAt != nil
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Project{}, ErrNotFound
 	}

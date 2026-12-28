@@ -137,11 +137,47 @@ func (s *Server) cacheRestore(c *gin.Context) {
 	c.DataFromReader(http.StatusOK, size, "application/gzip", rc, nil)
 }
 
-// listCache exposes the org's cache entries to operators (CLI and web).
+// listCache exposes the org's cache entries to operators (CLI and web),
+// with project/key/age/size filters and limit/offset pagination.
 func (s *Server) listCache(c *gin.Context) {
 	user, _ := currentUser(c)
-	entries, err := s.Store.CacheEntries(c.Request.Context(), user.OrgID,
-		parseInt(c.DefaultQuery("limit", "200"), 200))
+	var projectID *uuid.UUID
+	if slug := strings.TrimSpace(c.Query("project")); slug != "" {
+		p, err := s.Store.Project(c.Request.Context(), user.OrgID, slug)
+		if err != nil {
+			s.writeErr(c, err)
+			return
+		}
+		projectID = &p.ID
+	}
+	minBytes, okMin := parseOptionalInt64(c.Query("min_size"))
+	maxBytes, okMax := parseOptionalInt64(c.Query("max_size"))
+	if !okMin || !okMax {
+		fail(c, http.StatusBadRequest, "invalid_size", "min_size and max_size must be non-negative byte counts")
+		return
+	}
+	older, okOlder := parseOptionalInt64(c.Query("older_than_seconds"))
+	if !okOlder {
+		fail(c, http.StatusBadRequest, "invalid_age", "older_than_seconds must be a non-negative integer")
+		return
+	}
+	olderSecs := int64(0)
+	if older != nil {
+		olderSecs = *older
+	}
+	limit := parseInt(c.DefaultQuery("limit", "200"), 200)
+	if limit <= 0 || limit > 1000 {
+		limit = 200
+	}
+	offset := parseInt(c.DefaultQuery("offset", "0"), 0)
+	if offset < 0 {
+		offset = 0
+	}
+	entries, total, err := s.Store.CacheEntriesFiltered(c.Request.Context(), store.CacheEntryFilter{
+		OrgID: user.OrgID, ProjectID: projectID,
+		Key: strings.TrimSpace(c.Query("key")), OlderThanSeconds: olderSecs,
+		MinBytes: minBytes, MaxBytes: maxBytes, Limit: limit, Offset: offset,
+	})
 	if err != nil {
 		s.internalError(c, err)
 		return
@@ -153,6 +189,9 @@ func (s *Server) listCache(c *gin.Context) {
 	}
 	c.JSON(http.StatusOK, gin.H{
 		"entries": entries,
+		"total":   total,
+		"limit":   limit,
+		"offset":  offset,
 		"stats":   gin.H{"count": count, "bytes": bytes, "largest": largest, "projects": projects},
 	})
 }

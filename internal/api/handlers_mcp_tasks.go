@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -306,6 +307,10 @@ func mcpPolicyFor(tool, action string) mcpPolicy {
 			return admin
 		case "resolve_source":
 			return read
+		case "archive", "unarchive", "delete", "clear":
+			p := admin
+			p.Confirm = true
+			return p
 		case "sync", "set_workflow", "upload_source":
 			return write
 		}
@@ -325,7 +330,7 @@ func mcpPolicyFor(tool, action string) mcpPolicy {
 			p := write
 			p.Confirm = true
 			return p
-		case "clear_cancelled":
+		case "clear_cancelled", "clear", "prune", "delete", "cancel_bulk":
 			p := write
 			p.Confirm = true
 			return p
@@ -350,8 +355,23 @@ func mcpPolicyFor(tool, action string) mcpPolicy {
 		switch action {
 		case "list", "provenance", "cache_list":
 			return read
-		case "delete", "cache_delete":
+		case "delete", "cache_delete", "prune", "cache_prune":
 			p := write
+			p.Confirm = true
+			return p
+		}
+	case "manage_system":
+		switch action {
+		case "queue_summary":
+			return read
+		case "queue_cleanup":
+			p := write
+			p.Confirm = true
+			return p
+		case "diagnostics", "storage":
+			return admin
+		case "maintenance":
+			p := admin
 			p.Confirm = true
 			return p
 		}
@@ -459,7 +479,7 @@ func mcpPreviewEnvelope(tool, action string, target map[string]any) map[string]a
 func (s *Server) mcpPreflight(c *gin.Context, user store.User, tool, action string, args map[string]json.RawMessage) (map[string]any, error) {
 	ctx := c.Request.Context()
 	switch tool + "/" + action {
-	case "control_run/cancel", "control_run/approve":
+	case "control_run/cancel", "control_run/approve", "control_run/delete":
 		raw := mcpArgStringOr(args, "run_id")
 		id, err := s.mcpResolveRunID(c, raw)
 		if err != nil {
@@ -470,6 +490,65 @@ func (s *Server) mcpPreflight(c *gin.Context, user store.User, tool, action stri
 			return nil, fmt.Errorf("run not found")
 		}
 		return map[string]any{"run_id": run.ID, "run_number": run.RunNumber, "project": run.ProjectSlug, "workflow": run.WorkflowName, "status": run.Status, "conclusion": run.Conclusion}, nil
+	case "control_run/prune", "control_run/clear", "control_run/cancel_bulk":
+		slug := strings.TrimSpace(mcpArgStringOr(args, "project"))
+		var projectID *uuid.UUID
+		if slug != "" {
+			p, err := s.Store.Project(ctx, user.OrgID, slug)
+			if err != nil {
+				return nil, fmt.Errorf("project not found")
+			}
+			projectID = &p.ID
+		}
+		statuses := splitStatusList(mcpArgStringOr(args, "status"))
+		olderSeconds := mcpArgInt(args, "older_than_seconds", 0)
+		if _, has := args["older_than_seconds"]; !has && action == "prune" {
+			olderSeconds = defaultPruneAgeSeconds
+		}
+		if olderSeconds < 0 {
+			olderSeconds = 0
+		}
+		older := time.Duration(olderSeconds) * time.Second
+		target := map[string]any{
+			"project": slug, "status": mcpArgStringOr(args, "status"),
+			"older_than_seconds": olderSeconds,
+		}
+		switch action {
+		case "prune":
+			res, err := s.Store.PruneRuns(ctx, store.RunPruneFilter{
+				OrgID: user.OrgID, ProjectID: projectID, Statuses: statuses, OlderThan: older, DryRun: true,
+			})
+			if err != nil {
+				return nil, err
+			}
+			target["runs"] = res.Runs
+			target["jobs"] = res.Jobs
+		case "clear":
+			res, err := s.Store.ClearRuns(ctx, store.RunPruneFilter{
+				OrgID: user.OrgID, ProjectID: projectID, Statuses: statuses, OlderThan: older, DryRun: true,
+			})
+			if err != nil {
+				return nil, err
+			}
+			target["cleared"] = res.Cleared
+		case "cancel_bulk":
+			pr := ""
+			if n := mcpArgInt(args, "pr", 0); n > 0 {
+				pr = strconv.Itoa(n)
+			}
+			target["pr"] = pr
+			target["ref"] = mcpArgStringOr(args, "ref")
+			res, err := s.Store.CancelRunsBulk(ctx, store.RunCancelBulkFilter{
+				OrgID: user.OrgID, ProjectID: projectID, PR: pr, Ref: mcpArgStringOr(args, "ref"),
+				Statuses: statuses, OlderThan: older, DryRun: true,
+			})
+			if err != nil {
+				return nil, err
+			}
+			target["runs"] = res.Runs
+			target["jobs"] = res.Jobs
+		}
+		return target, nil
 	case "control_run/clear_cancelled":
 		t := map[string]any{"scope": "org", "effect": "hide all cancelled runs from default lists"}
 		if slug := mcpArgStringOr(args, "project"); slug != "" {
@@ -730,6 +809,86 @@ func (s *Server) mcpPreflight(c *gin.Context, user store.User, tool, action stri
 			return nil, fmt.Errorf("exec session not found")
 		}
 		return map[string]any{"exec_id": ex.ID, "job_id": ex.JobID, "state": ex.State}, nil
+	case "manage_project/archive", "manage_project/unarchive", "manage_project/delete", "manage_project/clear":
+		slug := mcpArgStringOr(args, "project")
+		if slug == "" {
+			return nil, fmt.Errorf("project is required")
+		}
+		p, err := s.Store.Project(ctx, user.OrgID, slug)
+		if err != nil {
+			return nil, fmt.Errorf("project not found")
+		}
+		target := map[string]any{
+			"project": p.Slug, "project_id": p.ID, "archived": p.Archived,
+			"operation": strings.TrimPrefix(tool+"/"+action, "manage_project/"),
+		}
+		if action == "delete" || action == "clear" {
+			impact, ierr := s.Store.ProjectDeleteImpact(ctx, user.OrgID, p.Slug)
+			if ierr != nil {
+				return nil, ierr
+			}
+			target["impact"] = impact
+		}
+		if action == "clear" {
+			target["older_than_seconds"] = mcpArgInt(args, "older_than_seconds", 0)
+		}
+		return target, nil
+	case "manage_artifacts/prune", "manage_artifacts/cache_prune":
+		slug := mcpArgStringOr(args, "project")
+		var projectID *uuid.UUID
+		if slug != "" {
+			p, err := s.Store.Project(ctx, user.OrgID, slug)
+			if err != nil {
+				return nil, fmt.Errorf("project not found")
+			}
+			projectID = &p.ID
+		}
+		older := mcpArgInt(args, "older_than_seconds", defaultPruneAgeSeconds)
+		if _, ok := args["older_than_seconds"]; !ok {
+			older = defaultPruneAgeSeconds
+		}
+		age := time.Duration(older) * time.Second
+		if action == "prune" {
+			res, err := s.Store.PruneArtifacts(ctx, user.OrgID, projectID, age, true)
+			if err != nil {
+				return nil, err
+			}
+			return map[string]any{"project": slug, "older_than_seconds": older, "artifacts": res.Entries, "bytes": res.Bytes}, nil
+		}
+		res, err := s.Store.PruneCacheEntries(ctx, user.OrgID, projectID, age, true)
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{"project": slug, "older_than_seconds": older, "entries": res.Entries, "bytes": res.Bytes}, nil
+	case "manage_system/queue_cleanup":
+		n, err := s.Store.CleanupOrphanedJobs(ctx, user.OrgID, true)
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{"scope": "org", "orphaned_jobs": n, "effect": "cancel queued/waiting jobs whose run is already terminal"}, nil
+	case "manage_system/maintenance":
+		body := map[string]any{
+			"action":  mcpArgStringOr(args, "maintenance_action"),
+			"dry_run": true,
+		}
+		for _, k := range []string{"target", "project", "status"} {
+			if v := mcpArgStringOr(args, k); v != "" {
+				body[k] = v
+			}
+		}
+		for _, k := range []string{"tables", "older_than_seconds"} {
+			if raw, ok := args[k]; ok {
+				body[k] = mcpDecodeAny(raw)
+			}
+		}
+		out, err := s.mcpCallHandler(c, s.systemMaintenance, "POST", "/api/v1/system/maintenance", nil, nil, body, nil, nil)
+		if err != nil {
+			return nil, err
+		}
+		if m, ok := out.(map[string]any); ok {
+			return m, nil
+		}
+		return map[string]any{"result": out}, nil
 	}
 	return map[string]any{"tool": tool, "action": action}, nil
 }
