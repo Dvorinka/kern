@@ -1,0 +1,47 @@
+name: parcelot-scan
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+  schedule:
+    - cron: "17 4 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  security-events: write
+  actions: read
+
+concurrency:
+  group: parcelot-scan-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  parcelot-scan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - name: Set up Go 1.27.5 for standard-library scanning
+        uses: actions/setup-go@v7
+        with:
+          go-version: "1.27.5"
+      - name: Run Parcelot CI scan
+        uses: Dvorinka/parcelot@c6c01a7dd64591a6bbaed30746ca01716160d8cb # main (v2.1.2)
+        with:
+          fail-on: critical
+          # Local critical gate plus SARIF upload; control-plane upload stays disabled for this repository.
+          upload: false
+          sarif: .cache/parcelot.sarif
+          sbom: .cache/parcelot.cdx.json
+          upload-sarif: true
+      - name: Upload Parcelot scan artifacts
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: parcelot-scan
+          if-no-files-found: warn
+          path: |
+            .cache/parcelot.sarif
+            .cache/parcelot.cdx.json
