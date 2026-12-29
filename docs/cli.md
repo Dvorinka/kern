@@ -22,7 +22,7 @@ Profiles live in `~/.config/kern/config.json` (mode 0600); manage them with `ker
 - Exit codes: `0` success, `1` command/remote error, `2` usage or flag error; `runs wait` exits non-zero when the run concludes failed or cancelled.
 - Risky writes (`delete`, `prune`, `clear`, `cancel`, `approve`, `revoke`, `drain`, `rollback`, `promote`, `reject`, `archive`, `clear-cancelled`, `queue cleanup`, `system maintenance`) require `--yes`. `--dry-run` prints the planned change as JSON or text and exits without a mutation.
 - Non-interactive when there is no TTY: commands fail with the next step instead of hanging on a prompt.
-- Streaming: `kern runs logs --follow`, `kern runs wait`, `kern runs watch`, `kern status --watch`, `kern top` and `kern ssh` block and stream while you wait.
+- Streaming and CI gates: `kern runs logs --follow`, `kern runs logs --failed`, `kern runs wait [--failed-logs]`, `kern runs watch`, `kern status --watch`, `kern top` and `kern ssh` block and stream while you wait. `kern runs trigger --watch --failed-logs` and `kern runs rerun --failed --watch --failed-logs` gate automation on the run conclusion and print failed-step logs on failure; `kern runs trigger --trust-level trusted|protected|deployment|pull_request|fork` selects the trust tier on manual dispatches.
 - Queue and maintenance: `kern queue summary|oldest|stuck|cleanup`, `kern projects delete|archive|unarchive|clear`, `kern runs prune|clear|delete|cancel-stale`, `kern artifacts prune`, `kern cache prune`, `kern system diagnostics|maintenance`. Every prune/maintenance command supports `--dry-run` before `--yes`.
 - Shell completion: `kern completion bash|zsh|fish`.
 

@@ -64,6 +64,8 @@ inferred from an opaque failure:
   the trusted/protected profile: root, writable rootfs, docker socket) and
   `kern-sandboxed` (can run the hardened untrusted profile). Host executors
   advertise neither; they never claim `pull_request` or `fork` work.
+  `kern doctor` warns when an online docker runner still lacks either label
+  so a fleet upgrade lands before workflows request the capability.
 - Job environment: every job receives `KERN_TRUST_LEVEL`,
   `KERN_JOB_PRIVILEGED` (`true`/`false`) and `KERN_JOB_CAPABILITIES`
   (comma-separated: `privileged` or `sandboxed`, plus `root`/`sudo`,
