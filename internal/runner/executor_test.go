@@ -750,6 +750,37 @@ func TestRewriteWorktreeGitdir(t *testing.T) {
 	}
 }
 
+func TestEnsureWorkspaceLinkCreatesAndUpdatesLink(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("symlink semantics differ")
+	}
+	root := t.TempDir()
+	links := filepath.Join(root, "github", "workspaces")
+	workRoot := filepath.Join(root, "jobs", "job-1")
+	if err := os.MkdirAll(filepath.Join(workRoot, "workspace"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	ensureWorkspaceLink(links, "job-1", workRoot)
+	link := filepath.Join(links, "job-1")
+	target, err := os.Readlink(link)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if target != filepath.Join(workRoot, "workspace") {
+		t.Fatalf("target = %q, want %q", target, filepath.Join(workRoot, "workspace"))
+	}
+	// Re-running with a different root updates the existing link.
+	nextRoot := filepath.Join(root, "jobs", "job-1-warm")
+	ensureWorkspaceLink(links, "job-1", nextRoot)
+	target, err = os.Readlink(link)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if target != filepath.Join(nextRoot, "workspace") {
+		t.Fatalf("updated target = %q, want %q", target, filepath.Join(nextRoot, "workspace"))
+	}
+}
+
 // checkoutViaMirror fetches by SHA on tag runs too; without --tags --force,
 // release tools like GoReleaser see zero tags in the worktree or fail on a
 // moved tag.

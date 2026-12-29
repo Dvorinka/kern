@@ -146,6 +146,10 @@ versions follow [SemVer](https://semver.org/) — minor bumps for features, patc
 
 ### Fixed
 
+- Multi-slot Docker runners no longer let a sibling job's `git worktree prune`
+  delete a live checkout: the host-side `/github/workspaces/<job>` symlink is
+  created before mirror checkout rewrites the worktree admin gitdir to its
+  container path, so prune sees every running worktree as valid.
 - Final visual QA pass on the Fan console: canceled and skipped synthetic step
   logs return a complete `next_offset` and load-more stops on non-progress
   instead of duplicating lines or showing false truncation; Connect technical
