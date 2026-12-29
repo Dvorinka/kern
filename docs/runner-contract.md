@@ -177,9 +177,65 @@ the cache cold.
 ## Job container hardening (untrusted tiers)
 
 uid 1000, `--cap-drop ALL`, `no-new-privileges`, `--read-only`, `/tmp` and
-`/run` as small noexec tmpfs. No docker socket — `runs.image: Dockerfile`
+`/run` as small noexec tmpfs. No docker socket - `runs.image: Dockerfile`
 builds and sock mounts are trusted-tier features. Steps run under
 `bash -eo pipefail`.
+
+## Capabilities, standard env and privileged requests
+
+Runner capability labels:
+
+- `kern-privileged` - docker executor can run trusted/protected jobs with the
+  privileged profile (root, writable rootfs, docker socket).
+- `kern-sandboxed` - docker executor can run pull_request, deployment and fork
+  jobs in the hardened profile. Host executors advertise neither label.
+
+Every job environment carries:
+
+| Variable | Value |
+| --- | --- |
+| `USER`, `LOGNAME` | `root` in privileged containers, `runner` in sandboxed containers; host steps inherit the runner process identity |
+| `HOME`, `SHELL`, `RUNNER_ENVIRONMENT` | `/github/home`, selected shell (`/bin/bash` or `/bin/sh`), `self-hosted` |
+| `KERN_TRUST_LEVEL` | run trust tier (`trusted`, `protected`, `deployment`, `pull_request`, `fork`) |
+| `KERN_JOB_PRIVILEGED` | `true` for trusted/protected, `false` otherwise |
+| `KERN_JOB_CAPABILITIES` | comma-separated actual profile, e.g. `sandboxed,uid-1000,no-new-privileges,read-only-rootfs,container` or `privileged,root,sudo,container,docker-socket,writable-rootfs`; fork adds `egress-restricted` |
+
+Requesting privileged runtime:
+
+```yaml
+jobs:
+  runtime-verify:
+    runs-on: [self-hosted, kern-privileged]
+    env:
+      KERN_JOB_PRIVILEGED: "1"   # optional explicit assertion
+```
+
+`trusted` and `protected` runs already have the privileged profile. A
+`pull_request`, `fork` or `deployment` run that makes the request fails before
+image pull or container start with a `privilege_required` diagnosis (also
+written to the first step log) explaining the trust tier and the remedy.
+Same-repo `pull_request` runs can be promoted only by project setting
+`pr_trust=trusted`; fork PRs can never be promoted. The request value is
+consumed by the runner: steps always see the actual `KERN_JOB_PRIVILEGED`
+(`true`/`false`) and `KERN_JOB_CAPABILITIES` values, because workflow env
+cannot override the reserved capability keys.
+
+Sandboxed containers mount a read-only `/kern/sandbox-bin/sudo` shim ahead of
+the image's sudo on `PATH`. It exits 1 with an actionable message naming the
+hardening flags and the trust remedies. Direct image-sudo failures (`no new
+privileges`) are classified as `privilege_required` too. Container hardening
+flags are unchanged.
+
+## Failure metadata for GitHub checks
+
+Check-run `output.summary` names the last failed `<job>/<step>` with exit code,
+masked diagnosis kind/summary/suggestion and a direct session-authenticated
+`<public-url>/runs/<run-id>?job=<job>&step=<n>` log link; `output.text` carries
+the masked log tail excerpt and the same link. Prepare/preflight failures
+without a failed step include the masked job error. Commit status descriptions
+name the last failed job/step within GitHub's 140-character cap. Full logs
+remain on the authenticated `GET /api/v1/steps/:id/logs` route and
+`kern runs logs`.
 
 ## Cache-aware placement and warm standby pool
 

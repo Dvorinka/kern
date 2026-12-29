@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/url"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -74,6 +76,85 @@ func runPagePath(public bool, id string) string {
 		return "/ci/" + id
 	}
 	return "/runs/" + id
+}
+
+// runLogURL is the direct, access-controlled KERN log link: the run page with
+// the failing job/step preselected. It always uses /runs/:id (session auth)
+// even when public_ci is on, because logs never move to the public surface.
+func (s *Server) runLogURL(run store.Run, jobKey string, step int) string {
+	if s == nil || s.Cfg == nil || run.ID == uuid.Nil {
+		return ""
+	}
+	u := strings.TrimRight(s.Cfg.PublicBaseURL, "/") + "/runs/" + run.ID.String()
+	q := url.Values{}
+	if jobKey != "" {
+		q.Set("job", jobKey)
+	}
+	if step > 0 {
+		q.Set("step", strconv.Itoa(step))
+	}
+	if enc := q.Encode(); enc != "" {
+		u += "?" + enc
+	}
+	return u
+}
+
+// failureLogURL is the direct authenticated log link for the last failed
+// step, or the run page when the failure happened before any step ran.
+func (s *Server) failureLogURL(run store.Run, jobs []store.Job) string {
+	if job, st, ok := lastFailedStep(jobs); ok {
+		return s.runLogURL(run, jobLabelOf(job), st.Number)
+	}
+	return s.runLogURL(run, "", 0)
+}
+
+// jobLabelOf picks the identifier the dashboard and runs-on use for a job.
+func jobLabelOf(j store.Job) string {
+	if k := strings.TrimSpace(j.JobKey); k != "" {
+		return k
+	}
+	if k := strings.TrimSpace(j.Key); k != "" {
+		return k
+	}
+	return strings.TrimSpace(j.Name)
+}
+
+// jobDisplayName is the human-facing job name for check output.
+func jobDisplayName(j store.Job) string {
+	if n := strings.TrimSpace(j.Name); n != "" {
+		return n
+	}
+	return jobLabelOf(j)
+}
+
+// lastFailedStep returns the final failed/timed-out step in job order, used
+// for check summaries, status descriptions and direct log links.
+func lastFailedStep(jobs []store.Job) (store.Job, store.Step, bool) {
+	var gotJob store.Job
+	var gotStep store.Step
+	found := false
+	for _, j := range jobs {
+		for _, st := range j.Steps {
+			if st.Conclusion != "failure" && st.Conclusion != "timed_out" {
+				continue
+			}
+			gotJob, gotStep, found = j, st, true
+		}
+	}
+	return gotJob, gotStep, found
+}
+
+// truncateRunes bounds a string for GitHub's 140-character commit-status
+// description without splitting a UTF-8 rune.
+func truncateRunes(s string, max int) string {
+	if max <= 0 || len([]rune(s)) <= max {
+		return s
+	}
+	r := []rune(s)
+	if max <= 3 {
+		return string(r[:max])
+	}
+	return string(r[:max-3]) + "..."
 }
 
 type publicRun struct {
@@ -315,12 +396,28 @@ func (s *Server) postJobCheck(ctx context.Context, run store.Run, job store.Job,
 	if name == "" {
 		name = job.Key
 	}
+	failed := status == "completed" && (conclusion == "failure" || conclusion == "timed_out")
+	if failed && len(job.Steps) == 0 && s.Store != nil {
+		if steps, serr := s.Store.StepsForJob(ctx, job.ID); serr == nil {
+			job.Steps = steps
+		}
+	}
+	detailsURL := s.runPageURL(ctx, run)
+	logURL := s.runLogURL(run, jobLabelOf(job), 0)
 	var text string
-	if status == "completed" && (conclusion == "failure" || conclusion == "timed_out") {
-		text = s.checkLogExcerpt(ctx, []store.Job{job})
+	if failed {
+		text = s.checkLogExcerpt(ctx, run, []store.Job{job})
 	}
 	summary, title := jobCheckNarrative(ctx, s, run, job, name, status, conclusion)
-	detailsURL := s.runPageURL(ctx, run)
+	if failed {
+		if fj, st, ok := lastFailedStep([]store.Job{job}); ok {
+			title = truncateRunes(name+": "+conclusion+" - "+st.Name, 120)
+			logURL = s.runLogURL(run, jobLabelOf(fj), st.Number)
+			summary += failureSummaryBlock(fj, st, logURL)
+		} else if msg := strings.TrimSpace(job.Error); msg != "" {
+			summary += jobErrorSummaryBlock(msg, logURL)
+		}
+	}
 	check := github.CheckRun{
 		Name: "kern/" + run.WorkflowName + " / " + name, HeadSHA: run.SHA,
 		Status: status, Conclusion: conclusion,
@@ -392,9 +489,11 @@ const checkTextCap = 8000
 
 // checkLogExcerpt builds the check-run output.text for a failed check: each
 // failed step's name, exit code and diagnosis, plus the tail of its stored
-// log (masked at upload time), so Checks API consumers can diagnose a lane
-// without opening the dashboard (#324). At most three steps are quoted.
-func (s *Server) checkLogExcerpt(ctx context.Context, jobs []store.Job) string {
+// log (masked at upload time) and a direct authenticated KERN log link, so
+// Checks API consumers can diagnose a lane without opening the dashboard
+// (#324). At most three entries are quoted. Prepare/preflight failures with
+// no failed step carry the masked job error instead.
+func (s *Server) checkLogExcerpt(ctx context.Context, run store.Run, jobs []store.Job) string {
 	var b strings.Builder
 	shown := 0
 	for _, j := range jobs {
@@ -404,19 +503,22 @@ func (s *Server) checkLogExcerpt(ctx context.Context, jobs []store.Job) string {
 				steps = st
 			}
 		}
-		name := j.Name
-		if name == "" {
-			name = j.Key
-		}
+		name := jobDisplayName(j)
+		label := jobLabelOf(j)
+		hadFailedStep := false
 		for _, st := range steps {
 			if st.Conclusion != "failure" && st.Conclusion != "timed_out" {
 				continue
 			}
+			hadFailedStep = true
 			if shown >= 3 || b.Len() > checkTextCap {
 				return b.String()
 			}
 			shown++
 			fmt.Fprintf(&b, "### %s — %s\n\n", name, st.Name)
+			if link := s.runLogURL(run, label, st.Number); link != "" {
+				fmt.Fprintf(&b, "Logs: %s\n\n", link)
+			}
 			if st.ExitCode != nil {
 				fmt.Fprintf(&b, "exit code %d\n\n", *st.ExitCode)
 			}
@@ -426,6 +528,20 @@ func (s *Server) checkLogExcerpt(ctx context.Context, jobs []store.Job) string {
 			if tail := s.logTail(ctx, st.LogRef, 4096); tail != "" {
 				fmt.Fprintf(&b, "```\n%s\n```\n\n", tail)
 			}
+		}
+		if hadFailedStep || (j.Conclusion != "failure" && j.Conclusion != "timed_out") {
+			continue
+		}
+		if msg := strings.TrimSpace(j.Error); msg != "" {
+			if shown >= 3 || b.Len() > checkTextCap {
+				return b.String()
+			}
+			shown++
+			fmt.Fprintf(&b, "### %s\n\n", name)
+			if link := s.runLogURL(run, label, 0); link != "" {
+				fmt.Fprintf(&b, "Logs: %s\n\n", link)
+			}
+			fmt.Fprintf(&b, "```\n%s\n```\n\n", msg)
 		}
 	}
 	return b.String()
@@ -531,18 +647,34 @@ func githubCheck(state string, run store.Run) (status, conclusion string) {
 
 func statusDescription(run store.Run, state string, jobs []store.Job) string {
 	if len(jobs) == 0 {
-		return "KERN " + run.WorkflowName + ": " + state
+		return truncateRunes("KERN "+run.WorkflowName+": "+state, 140)
 	}
 	failed := 0
 	for _, j := range jobs {
-		if j.Conclusion == "failure" {
+		if j.Conclusion == "failure" || j.Conclusion == "timed_out" {
 			failed++
 		}
 	}
+	counts := fmt.Sprintf("(%d jobs)", len(jobs))
 	if failed > 0 {
-		return fmt.Sprintf("KERN %s: %s (%d/%d jobs failed)", run.WorkflowName, state, failed, len(jobs))
+		counts = fmt.Sprintf("(%d/%d jobs failed)", failed, len(jobs))
 	}
-	return fmt.Sprintf("KERN %s: %s (%d jobs)", run.WorkflowName, state, len(jobs))
+	desc := fmt.Sprintf("KERN %s: %s %s", run.WorkflowName, state, counts)
+	if (state == "failure" || state == "error") && failed > 0 {
+		if job, st, ok := lastFailedStep(jobs); ok {
+			desc = fmt.Sprintf("KERN %s: %s - %s/%s failed %s",
+				run.WorkflowName, state, jobLabelOf(job), st.Name, counts)
+		} else {
+			for _, j := range jobs {
+				if (j.Conclusion == "failure" || j.Conclusion == "timed_out") && strings.TrimSpace(j.Error) != "" {
+					desc = fmt.Sprintf("KERN %s: %s - %s: %s %s",
+						run.WorkflowName, state, jobLabelOf(j), mdCell(j.Error), counts)
+					break
+				}
+			}
+		}
+	}
+	return truncateRunes(desc, 140)
 }
 
 func checkTitle(run store.Run, state string) string {
@@ -553,7 +685,54 @@ func checkTitle(run store.Run, state string) string {
 	return fmt.Sprintf("%s #%d %s", run.WorkflowName, run.RunNumber, label)
 }
 
+// failureSummaryBlock renders the last failed step (or job-level error) for
+// check summaries - kind, summary, suggestion and the direct authenticated
+// log link. The diagnosis detail field carries log content and stays private.
+func failureSummaryBlock(job store.Job, st store.Step, logURL string) string {
+	var b strings.Builder
+	label := jobLabelOf(job)
+	fmt.Fprintf(&b, "\n**Failed step:** `%s` / `%s`", mdCell(label), mdCell(st.Name))
+	if st.ExitCode != nil {
+		fmt.Fprintf(&b, " (exit code %d)", *st.ExitCode)
+	}
+	b.WriteString("\n")
+	if line := stepDiagnosisLine(st); line != "" {
+		b.WriteString("\n" + line + "\n")
+	}
+	if logURL != "" {
+		b.WriteString("\n**Logs:** " + logURL + "\n")
+	}
+	return b.String()
+}
+
+func jobErrorSummaryBlock(msg, logURL string) string {
+	var b strings.Builder
+	b.WriteString("\n**Job error:** " + mdCell(strings.TrimSpace(msg)) + "\n")
+	if logURL != "" {
+		b.WriteString("\n**Logs:** " + logURL + "\n")
+	}
+	return b.String()
+}
+
+// failureDigest picks the failure block for a set of jobs, preferring a
+// failed step and falling back to a failed job's prepare/preflight error.
+func failureDigest(jobs []store.Job, logURL string) string {
+	if job, st, ok := lastFailedStep(jobs); ok {
+		return failureSummaryBlock(job, st, logURL)
+	}
+	for _, j := range jobs {
+		if (j.Conclusion == "failure" || j.Conclusion == "timed_out") && strings.TrimSpace(j.Error) != "" {
+			return jobErrorSummaryBlock(j.Error, logURL)
+		}
+	}
+	return ""
+}
+
 func checkSummary(run store.Run, jobs []store.Job) string {
+	return checkSummaryWithLog(run, jobs, "")
+}
+
+func checkSummaryWithLog(run store.Run, jobs []store.Job, logURL string) string {
 	var b strings.Builder
 	sha := run.SHA
 	if len(sha) > 7 {
@@ -580,48 +759,26 @@ func checkSummary(run store.Run, jobs []store.Job) string {
 		}
 	}
 	s := b.String()
-	diag := firstFailureDiagnosis(jobs)
-	if diag != "" {
-		// Reserve room for the diagnosis: truncate the table, never the
-		// finding itself.
-		if len(s)+len(diag) > 6000 {
-			s = s[:6000-len(diag)]
+	block := failureDigest(jobs, logURL)
+	if block != "" {
+		// Reserve room for the failure block: truncate the table, never the
+		// finding or its log link.
+		if len(s)+len(block) > 6000 {
+			cut := 6000 - len(block)
+			if cut < 0 {
+				cut = 0
+			}
+			if cut > len(s) {
+				cut = len(s)
+			}
+			s = s[:cut]
 		}
-		s += diag
+		s += block
 	}
 	if len(s) > 6000 {
 		return s[:6000]
 	}
 	return s
-}
-
-// firstFailureDiagnosis renders the first failing step's diagnosis for the
-// check-run summary — kind, summary and suggestion only. The detail field
-// carries log content and stays private, matching publicDiagnosisOf.
-func firstFailureDiagnosis(jobs []store.Job) string {
-	for _, j := range jobs {
-		for _, st := range j.Steps {
-			if st.Conclusion != "failure" || len(st.Diagnosis) == 0 {
-				continue
-			}
-			var d struct {
-				Kind       string `json:"kind"`
-				Summary    string `json:"summary"`
-				Suggestion string `json:"suggestion"`
-			}
-			if json.Unmarshal(st.Diagnosis, &d) != nil || d.Kind == "" {
-				continue
-			}
-			var b strings.Builder
-			fmt.Fprintf(&b, "\n**Failure — %s / %s:** `%s` — %s",
-				j.JobKey, st.Name, d.Kind, mdCell(d.Summary))
-			if d.Suggestion != "" {
-				fmt.Fprintf(&b, "\n%s", mdCell(d.Suggestion))
-			}
-			return b.String()
-		}
-	}
-	return ""
 }
 
 func mdCell(s string) string {

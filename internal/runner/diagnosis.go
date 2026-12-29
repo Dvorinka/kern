@@ -182,6 +182,14 @@ func diagnose(step StepSpec, exitCode int, logTail, stepErr, jobMemory, trustLev
 		return fail("unsupported_action",
 			"The step uses an action KERN does not support yet",
 			"replace the uses: step with a run: equivalent; see docs/compatibility.md")
+	case strings.Contains(lower, "no new privileges") ||
+		strings.Contains(lower, "sudo is unavailable in this sandboxed job"):
+		// The image's stock sudo (or our sandbox shim) explains the boundary
+		// in plain terms; report the same actionable verdict to dashboards
+		// and check metadata instead of a generic script_failure.
+		return fail("privilege_required",
+			"Step requires privileged runtime capabilities (sudo/root/package installation/systemd/podman) that sandboxed jobs do not have",
+			"run this job on a trusted/protected tier: enable project setting pr_trust=trusted for same-repo pull_request runs, or trigger on push, workflow_dispatch or pull_request_target; fork PRs can never be promoted")
 	case untrusted && (daemonSigRe.MatchString(lower) || missingBinary(logTail) == "docker"):
 		return fail("docker_unavailable",
 			"Docker is unavailable in untrusted pull-request jobs",

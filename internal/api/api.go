@@ -571,18 +571,19 @@ func (s *Server) wireCommitStatus() {
 					zap.String("run", run.ID.String()), zap.Int("skipped", skipped))
 			}
 		}
-		// A failed run's check quotes the failing steps' log tails so the
-		// cause is visible from the Checks API (#324).
+		// A failed run's check quotes the failing steps' log tails and a
+		// direct authenticated KERN log link so the cause is visible from the
+		// Checks API (#324).
 		var text string
-		if conclusion == "failure" {
-			text = s.checkLogExcerpt(ctx, jobs)
+		if conclusion == "failure" || conclusion == "timed_out" {
+			text = s.checkLogExcerpt(ctx, run, jobs)
 		}
 		if !s.isGHSkipped("check", repo, run.SHA) {
 			check := github.CheckRun{
 				Name: "kern/" + run.WorkflowName, HeadSHA: run.SHA,
 				Status: status, Conclusion: conclusion, DetailsURL: target,
 				ExternalID: run.ID.String(), Title: checkTitle(run, state),
-				Summary: checkSummary(run, jobs), Text: text, Annotations: anns,
+				Summary: checkSummaryWithLog(run, jobs, s.failureLogURL(run, jobs)), Text: text, Annotations: anns,
 			}
 			err := s.githubCall(ctx, func(callCtx context.Context) error {
 				return cl.UpsertCheckRun(callCtx, repo, check)

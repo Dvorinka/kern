@@ -55,6 +55,41 @@ Docker-action and lifecycle-hook sibling containers
 (`internal/runner/dockeraction.go`, `internal/runner/lifecycle.go`) receive the same
 hardening flags as the job container.
 
+## Capability signals and privileged runtime requests
+
+The execution profile is visible to workflows and operators instead of being
+inferred from an opaque failure:
+
+- Runner labels: docker-executor runners advertise `kern-privileged` (can run
+  the trusted/protected profile: root, writable rootfs, docker socket) and
+  `kern-sandboxed` (can run the hardened untrusted profile). Host executors
+  advertise neither; they never claim `pull_request` or `fork` work.
+- Job environment: every job receives `KERN_TRUST_LEVEL`,
+  `KERN_JOB_PRIVILEGED` (`true`/`false`) and `KERN_JOB_CAPABILITIES`
+  (comma-separated: `privileged` or `sandboxed`, plus `root`/`sudo`,
+  `uid-1000`/`no-new-privileges`/`read-only-rootfs`, `container` or
+  `host-executor`, `docker-socket`, `writable-rootfs`, `host-network`,
+  `egress-restricted` as applicable). Standard login variables (`USER`,
+  `LOGNAME`, `HOME`, `SHELL`, `RUNNER_ENVIRONMENT`) are set in job containers.
+- Explicit request: a workflow can request the privileged profile with
+  `runs-on: [self-hosted, kern-privileged]` or job env
+  `KERN_JOB_PRIVILEGED=1`. On `trusted`/`protected` runs the request is
+  already satisfied. On `pull_request`, `fork` or `deployment` runs the job
+  fails before any image pull or container start with a `privilege_required`
+  diagnosis naming the actual trust level and the remedy. Same-repo
+  `pull_request` runs are promoted only by the project's `pr_trust=trusted`
+  setting; `fork` runs can never be promoted by a workflow or runner label.
+  The request value is consumed by the runner; steps always observe the actual
+  `KERN_JOB_PRIVILEGED` and `KERN_JOB_CAPABILITIES` values because workflow
+  env cannot override those reserved keys.
+- Sandboxed jobs mount a read-only `sudo` shim ahead of the image's own sudo.
+  It exits non-zero with a plain explanation and remediation instead of the
+  stock `no new privileges` message; the image's `--cap-drop ALL`,
+  `--security-opt no-new-privileges`, read-only rootfs, uid 1000 and noexec
+  tmpfs are unchanged. The runner also classifies a stock `no new privileges`
+  failure (for example a direct `/usr/bin/sudo` call) as `privilege_required`.
+  The shim and capability env vars never grant privileges.
+
 Operator-managed runner environment overrides are withheld from
 egress-restricted `fork` jobs. Those jobs execute hostile code, and runner
 env commonly carries private mirror endpoints, internal hosts, credentials
@@ -72,6 +107,26 @@ or host networking. `KERN_RUNNER_HOST_NET=1` restores legacy `--network host`
 for privileged docker jobs only; service ports then publish on the host
 loopback and serialize through `hostPortLocks` (see
 [docs/runner-contract.md](runner-contract.md)).
+
+## Check and status metadata for failed runs
+
+A KERN check run is not a GitHub Actions job, so GitHub has no Actions log for
+it. To keep failures inspectable from check/status metadata without opening the
+dashboard or exposing full logs:
+
+- The commit status description names the last failed `<job>/<step>` (capped at
+  GitHub's 140-character limit) when one exists.
+- The run and per-job check-run `output.summary` include a **Failed step**
+  block with exit code, masked diagnosis kind/summary/suggestion and a
+  **Logs** link. Prepare/preflight failures without a failed step include the
+  masked job error instead.
+- The check-run `output.text` includes each failed step's masked log tail and
+  the same direct log link. The link is always
+  `<public-url>/runs/<run-id>?job=<job>&step=<n>`, which requires KERN session
+  authentication and org/project authorization even when `public_ci` is on;
+  full logs remain on the authenticated `GET /api/v1/steps/:id/logs` route and
+  `kern runs logs`.
+- Check-run `details_url` keeps the existing public-or-private run page link.
 
 ## Job OIDC tokens (`id-token: write`)
 
@@ -268,7 +323,7 @@ masked wherever they could surface:
 | Job error | masked with the job's masker before `FinishJob` persists it; surfaces in dashboard, notifications, MCP |
 | Public run page | diagnosis trimmed to `kind`/`summary`/`suggestion` — `detail` never leaves the authenticated view |
 | Notifications | built from masked `diagnosis->>summary` and masked `job.Error` |
-| Check-run payloads to GitHub | workflow/job/step **names and statuses only** — no logs, errors or outputs |
+| Check-run payloads to GitHub | workflow/job/step names, statuses, masked step diagnosis fields (kind/summary/suggestion), a masked log-tail excerpt and a direct session-authenticated KERN log URL; raw diagnosis `detail`, full logs and env stay behind KERN auth |
 | `audit_events` | records secret **names** on write/delete, never values |
 
 **Known residual (GitHub parity, documented not fixed):** artifacts and

@@ -7,6 +7,22 @@ versions follow [SemVer](https://semver.org/) — minor bumps for features, patc
 
 ### Added
 
+- Runner capability and failure-metadata fixes from the Parcelot PR debugging
+  pass: job containers now set standard `USER`, `LOGNAME`, `HOME`, `SHELL` and
+  `RUNNER_ENVIRONMENT`; every job exports `KERN_TRUST_LEVEL`,
+  `KERN_JOB_PRIVILEGED` and `KERN_JOB_CAPABILITIES`; docker runners advertise
+  `kern-privileged` and `kern-sandboxed` capability labels; workflows can
+  request the privileged profile with `runs-on: [self-hosted,
+  kern-privileged]` or `KERN_JOB_PRIVILEGED=1` (sandboxed tiers fail preflight
+  with a `privilege_required` diagnosis; same-repo PRs are promoted only by
+  `pr_trust=trusted`, fork PRs never); sandboxed containers get an actionable
+  `/kern/sandbox-bin/sudo` shim ahead of image sudo and stock `no new
+  privileges` failures classify as `privilege_required`. GitHub check
+  summaries and commit status descriptions now name the last failed
+  `<job>/<step>` with exit code, masked diagnosis, a direct session-authenticated
+  KERN log URL and (in check text) the masked log-tail excerpt; prepare
+  failures surface the masked job error. Container hardening flags are
+  unchanged.
 - Project lifecycle end to end: `DELETE /api/v1/projects/{project}` (admin)
   cancels active runs/jobs, cascades all project-owned rows, removes artifacts,
   cache, logs, source bundles and other project blobs, and audits

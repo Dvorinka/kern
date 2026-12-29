@@ -8,6 +8,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/dvorinka/kern/internal/config"
 	"github.com/dvorinka/kern/internal/store"
 )
 
@@ -105,6 +106,89 @@ func TestJobCheckMapping(t *testing.T) {
 		if st != tc.wantSt || c != tc.wantConc {
 			t.Fatalf("%s/%s -> %s/%s, want %s/%s", tc.state, tc.conc, st, c, tc.wantSt, tc.wantConc)
 		}
+	}
+}
+
+func TestRunLogURLDirectAndAuthenticated(t *testing.T) {
+	run := store.Run{ID: uuid.MustParse("11111111-1111-1111-1111-111111111111")}
+	s := &Server{Cfg: &config.Config{PublicBaseURL: "https://kern.example/"}}
+	if got := s.runLogURL(run, "build test", 2); got != "https://kern.example/runs/"+run.ID.String()+"?job=build+test&step=2" {
+		t.Fatalf("runLogURL = %q", got)
+	}
+	// The log link always stays on the session-authenticated /runs route,
+	// never the public /ci surface, even when public_ci is on.
+	if strings.Contains(s.runLogURL(run, "build", 1), "/ci/") {
+		t.Fatal("log URL must not target the public run page")
+	}
+	jobs := []store.Job{
+		{JobKey: "lint", Steps: []store.Step{{Number: 1, Name: "vet", Conclusion: "success"}}},
+		{JobKey: "build", Steps: []store.Step{
+			{Number: 1, Name: "compile", Conclusion: "failure"},
+			{Number: 2, Name: "runtime-verify", Conclusion: "failure"},
+		}},
+	}
+	if got := s.failureLogURL(run, jobs); got != "https://kern.example/runs/"+run.ID.String()+"?job=build&step=2" {
+		t.Fatalf("failureLogURL = %q, want last failed step link", got)
+	}
+}
+
+func TestCheckSummaryFailedStepAndLogLink(t *testing.T) {
+	exit := 1
+	run := store.Run{WorkflowName: "CI", RunNumber: 95, Event: "pull_request", SHA: "abcdef123456"}
+	jobs := []store.Job{{
+		JobKey: "build", Name: "build", Conclusion: "failure",
+		Steps: []store.Step{
+			{Number: 1, Name: "compile", Conclusion: "success"},
+			{Number: 2, Name: "runtime-verify", Conclusion: "failure", ExitCode: &exit,
+				Diagnosis: json.RawMessage(`{"kind":"privilege_required","summary":"needs root","suggestion":"enable pr_trust=trusted","detail":"SECRET-LOG-LINE"}`)},
+		},
+	}}
+	link := "https://kern.example/runs/abc?job=build&step=2"
+	sum := checkSummaryWithLog(run, jobs, link)
+	for _, want := range []string{
+		"**Failed step:**", "build", "runtime-verify", "exit code 1",
+		"privilege_required", "needs root", "enable pr_trust=trusted", "**Logs:** " + link,
+	} {
+		if !strings.Contains(sum, want) {
+			t.Errorf("summary missing %q:\n%s", want, sum)
+		}
+	}
+	if strings.Contains(sum, "SECRET-LOG-LINE") {
+		t.Fatalf("summary leaked diagnosis detail:\n%s", sum)
+	}
+
+	// A prepare/preflight failure with no failed step still surfaces the job
+	// error and direct log link.
+	errSum := checkSummaryWithLog(run, []store.Job{{
+		JobKey: "build", Name: "build", Conclusion: "failure",
+		Error: "privilege_required: job requested privileged runtime",
+	}}, link)
+	if !strings.Contains(errSum, "**Job error:**") || !strings.Contains(errSum, "privilege_required") ||
+		!strings.Contains(errSum, "**Logs:** "+link) {
+		t.Fatalf("job error summary missing actionable context:\n%s", errSum)
+	}
+}
+
+func TestStatusDescriptionNamesFailedStep(t *testing.T) {
+	run := store.Run{WorkflowName: "CI"}
+	jobs := []store.Job{
+		{JobKey: "lint", Conclusion: "success"},
+		{JobKey: "build", Conclusion: "failure", Steps: []store.Step{
+			{Number: 1, Name: "compile", Conclusion: "success"},
+			{Number: 2, Name: "runtime-verify", Conclusion: "failure"},
+		}},
+	}
+	desc := statusDescription(run, "failure", jobs)
+	if !strings.Contains(desc, "build/runtime-verify failed") || !strings.Contains(desc, "(1/2 jobs failed)") {
+		t.Fatalf("description = %q", desc)
+	}
+	if len([]rune(desc)) > 140 {
+		t.Fatalf("description exceeds GitHub 140-char cap: %d", len([]rune(desc)))
+	}
+	long := store.Run{WorkflowName: strings.Repeat("W", 100)}
+	desc = statusDescription(long, "failure", jobs)
+	if len([]rune(desc)) > 140 || !strings.HasSuffix(desc, "...") {
+		t.Fatalf("long description not capped: %q (%d runes)", desc, len([]rune(desc)))
 	}
 }
 
