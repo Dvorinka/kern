@@ -7,6 +7,19 @@ versions follow [SemVer](https://semver.org/) — minor bumps for features, patc
 
 ### Added
 
+- Systemd-capable privileged runner profile: Linux host executors on a
+  systemd host auto-detect systemd, advertise `kern-systemd`, export
+  `KERN_JOB_SYSTEMD=true` and `systemd` in `KERN_JOB_CAPABILITIES`, and fall
+  back to `user.Current` for `USER`/`LOGNAME` on bare systemd units.
+  `KERN_RUNNER_LABELS_ONLY=1` suppresses automatic OS/arch/docker labels so a
+  dedicated `kern-systemd` pool never claims generic `ubuntu-latest` jobs.
+  Jobs whose shell steps invoke `systemd-run`, `loginctl enable-linger` or
+  user-scope `systemctl` fail preflight (`systemd_unavailable`) before
+  package installs on Docker/non-systemd executors, with runtime systemd
+  errors diagnosed the same. `runs-on` `vars.*`/`inputs.*` expressions no
+  longer emit a false compile warning (both resolve at seed time). Docs cover
+  the non-root host-runner setup (passwordless sudo, linger, Docker group,
+  dedicated labels).
 - CLI failure-inspection and CI-gate automation: `kern runs logs --failed`
   selects only `failure`/`timed_out` steps and falls back to a failed job's
   masked job error when prepare/preflight failed before a step log existed;

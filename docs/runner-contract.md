@@ -189,16 +189,20 @@ Runner capability labels:
   privileged profile (root, writable rootfs, docker socket).
 - `kern-sandboxed` - docker executor can run pull_request, deployment and fork
   jobs in the hardened profile. Host executors advertise neither label.
+- `kern-systemd` - Linux host executor on a systemd host (PID 1 plus
+  `systemd-run`); can run trusted jobs that use `systemd-run --user --scope`,
+  `systemctl --user`, or `loginctl enable-linger`.
 
 Every job environment carries:
 
 | Variable | Value |
 | --- | --- |
-| `USER`, `LOGNAME` | `root` in privileged containers, `runner` in sandboxed containers; host steps inherit the runner process identity |
+| `USER`, `LOGNAME` | `root` in privileged containers, `runner` in sandboxed containers; host steps inherit the runner process identity with a `user.Current` fallback for bare systemd units |
 | `HOME`, `SHELL`, `RUNNER_ENVIRONMENT` | `/github/home`, selected shell (`/bin/bash` or `/bin/sh`), `self-hosted` |
 | `KERN_TRUST_LEVEL` | run trust tier (`trusted`, `protected`, `deployment`, `pull_request`, `fork`) |
 | `KERN_JOB_PRIVILEGED` | `true` for trusted/protected, `false` otherwise |
-| `KERN_JOB_CAPABILITIES` | comma-separated actual profile, e.g. `sandboxed,uid-1000,no-new-privileges,read-only-rootfs,container` or `privileged,root,sudo,container,docker-socket,writable-rootfs`; fork adds `egress-restricted` |
+| `KERN_JOB_SYSTEMD` | `true` only on a systemd-capable host executor, `false` in Docker job containers and non-systemd hosts |
+| `KERN_JOB_CAPABILITIES` | comma-separated actual profile, e.g. `sandboxed,uid-1000,no-new-privileges,read-only-rootfs,container` or `privileged,root,sudo,container,docker-socket,writable-rootfs`; fork adds `egress-restricted`; a systemd host executor adds `host-executor,host-user,systemd` |
 
 Requesting privileged runtime:
 
@@ -225,6 +229,80 @@ the image's sudo on `PATH`. It exits 1 with an actionable message naming the
 hardening flags and the trust remedies. Direct image-sudo failures (`no new
 privileges`) are classified as `privilege_required` too. Container hardening
 flags are unchanged.
+
+## Systemd-capable privileged host runner profile
+
+Docker job containers never have systemd as PID 1, so workflows that call
+`systemd-run --user --scope`, `systemctl --user`, or `loginctl enable-linger`
+must run on a Linux host executor installed directly on a systemd host. Use a
+dedicated non-root user with passwordless sudo, Docker group membership, a
+user D-Bus session, and linger enabled.
+
+Host prerequisites:
+
+- Ubuntu 26.04 is the reference host (matching GitHub Actions
+  `ubuntu-latest` and Podman 5.7). On Ubuntu 24.04, Podman 4.9's `podman
+  unshare` wrapper can report exit 0 for an OOM-killed child, failing probes
+  that assert a non-zero exit from the memory limit (such as Parcelot's
+  `runtime-verify`); use Podman 5.7+ for that workload.
+- systemd as PID 1 with an active `user@<uid>.service` and linger enabled.
+- Packages for runtime-sandbox verification: `sudo bubblewrap slirp4netns
+  nftables podman uidmap dbus-user-session docker.io docker-compose-v2
+  build-essential git curl ca-certificates` (`build-essential` supplies the C
+  compiler required by `go test -race`).
+- `/dev/net/tun` available to the runner user; rootless `slirp4netns` opens it
+  when the host is an unprivileged LXC. On Proxmox, pass the device through
+  (`pct set <ctid> --dev0 /dev/net/tun`) and restart the container.
+- Subordinate UID/GID ranges in `/etc/subuid` and `/etc/subgid` that fall
+  inside the container's mapped UID range (for an unprivileged LXC, a range
+  such as `kern-systemd:2000:60000` rather than the default `100000:65536`),
+  otherwise rootless Podman fails writing `uid_map`.
+
+Use a dedicated non-root user:
+
+```sh
+useradd -m -s /bin/bash kern-systemd
+passwd -d kern-systemd
+usermod -aG docker kern-systemd
+printf 'kern-systemd ALL=(ALL) NOPASSWD:ALL\n' >/etc/sudoers.d/kern-systemd
+chmod 440 /etc/sudoers.d/kern-systemd
+loginctl enable-linger kern-systemd
+mkdir -p /opt/kern/work-systemd && chown kern-systemd:kern-systemd /opt/kern/work-systemd
+
+# enroll/register once, then run as kern-systemd with dedicated labels only
+KERN_CONTROL_URL=https://kern.example.com \
+KERN_RUNNER_TOKEN=kernr_... \
+KERN_RUNNER_EXECUTOR=host \
+KERN_RUNNER_LABELS_ONLY=1 \
+KERN_RUNNER_LABELS=kern-systemd \
+KERN_RUNNER_CONCURRENCY=1 \
+KERN_WORK_ROOT=/opt/kern/work-systemd \
+  kern-runner
+```
+
+Install `kern-runner` (or a systemd unit with `User=kern-systemd` and the same
+Environment= lines). `KERN_RUNNER_LABELS_ONLY=1` suppresses automatic
+`ubuntu-latest`/`linux`/`x64`/`docker` labels so this dedicated pool never
+steals ordinary jobs; it advertises `self-hosted`, `kern`, `kern-systemd`, any
+`KERN_RUNNER_LABELS`, and its runner name. Point workflows at it with
+`runs-on: [self-hosted, kern-systemd]` (or a project var fallback like
+`runs-on: ${{ vars.PARCELOT_RUNTIME_RUNNER || 'ubuntu-latest' }}`).
+
+Preflight: a job whose shell steps contain `systemd-run`,
+`loginctl enable-linger`, or user-scope `systemctl` fails before checkout/image
+start on any non-systemd executor with a `systemd_unavailable` diagnosis
+naming this profile. Runtime systemd errors are also classified as
+`systemd_unavailable`. Use a systemd host runner instead of installing
+packages into a Docker job container only to fail at `systemd-run`.
+
+For workflows shared with GitHub Actions, select the runner with a project
+variable fallback, for example
+`runs-on: ${{ vars.PARCELOT_RUNTIME_RUNNER || 'ubuntu-latest' }}`: set the
+project variable to `kern-systemd` in KERN (resolved at run seed time) and
+leave the GitHub repository variable unset so GitHub Actions uses
+`ubuntu-latest`. This pool claims only `trusted`/`protected` runs (host
+executors never claim `pull_request`/`fork`), so runtime verification should
+be triggered by tag push, schedule, or trusted manual dispatch.
 
 ## Failure metadata for GitHub checks
 

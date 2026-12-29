@@ -190,6 +190,12 @@ func diagnose(step StepSpec, exitCode int, logTail, stepErr, jobMemory, trustLev
 		return fail("privilege_required",
 			"Step requires privileged runtime capabilities (sudo/root/package installation/systemd/podman) that sandboxed jobs do not have",
 			"run this job on a trusted/protected tier: enable project setting pr_trust=trusted for same-repo pull_request runs, or trigger on push, workflow_dispatch or pull_request_target; fork PRs can never be promoted")
+	case strings.Contains(lower, "system has not been booted with systemd as init system") ||
+		strings.Contains(lower, "failed to connect to user scope bus") ||
+		strings.Contains(lower, "failed to connect to system scope bus"):
+		return fail("systemd_unavailable",
+			"Step requires host systemd (PID 1 user/system scope bus) but this executor is not systemd-capable",
+			"run this job on a systemd-capable privileged host runner: request runs-on: [self-hosted, kern-systemd] with KERN_RUNNER_EXECUTOR=host, KERN_RUNNER_LABELS_ONLY=1 and KERN_RUNNER_LABELS=kern-systemd; Docker job containers do not have systemd PID 1")
 	case untrusted && (daemonSigRe.MatchString(lower) || missingBinary(logTail) == "docker"):
 		return fail("docker_unavailable",
 			"Docker is unavailable in untrusted pull-request jobs",

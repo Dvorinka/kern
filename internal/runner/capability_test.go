@@ -12,7 +12,15 @@ import (
 
 // Standard GitHub-compatible login vars and the explicit capability contract
 // must both be present in the job container environment.
+func stubHostSystemd(t *testing.T, enabled bool) {
+	t.Helper()
+	old := hostSystemdProbe
+	hostSystemdProbe = func() bool { return enabled }
+	t.Cleanup(func() { hostSystemdProbe = old })
+}
+
 func TestJobEnvStandardVarsAndCapabilities(t *testing.T) {
+	stubHostSystemd(t, false)
 	newExec := func(level string) *executor {
 		t.Helper()
 		cfg := Config{WorkRoot: t.TempDir(), Name: "cap-runner"}
@@ -78,13 +86,16 @@ func TestJobEnvStandardVarsAndCapabilities(t *testing.T) {
 		t.Errorf("fork capabilities must advertise egress-restricted: %q", fork["KERN_JOB_CAPABILITIES"])
 	}
 
-	// Host steps inherit USER/LOGNAME from the runner process; jobEnv must
-	// not synthesize container values over them.
+	// Host steps inherit USER/LOGNAME from the runner process (with a
+	// user.Current fallback for bare systemd units), never container values.
 	host := newExec("trusted")
 	host.host = true
 	henv := host.jobEnv()
-	if _, ok := henv["USER"]; ok {
-		t.Errorf("host jobEnv must not synthesize USER: %q", henv["USER"])
+	if henv["USER"] == "" || henv["USER"] == "runner" {
+		t.Errorf("host jobEnv USER = %q, want inherited/fallback host user", henv["USER"])
+	}
+	if henv["LOGNAME"] == "" || henv["LOGNAME"] == "runner" {
+		t.Errorf("host jobEnv LOGNAME = %q, want inherited/fallback host user", henv["LOGNAME"])
 	}
 	if _, ok := henv["PATH"]; ok {
 		t.Errorf("host jobEnv must not override PATH: %q", henv["PATH"])
@@ -95,6 +106,81 @@ func TestJobEnvStandardVarsAndCapabilities(t *testing.T) {
 	if strings.Contains(henv["KERN_JOB_CAPABILITIES"], ",root") ||
 		strings.Contains(henv["KERN_JOB_CAPABILITIES"], "docker-socket") {
 		t.Errorf("host capabilities falsely claimed container root/socket: %q", henv["KERN_JOB_CAPABILITIES"])
+	}
+	if henv["KERN_JOB_SYSTEMD"] != "false" || strings.Contains(henv["KERN_JOB_CAPABILITIES"], "systemd") {
+		t.Errorf("non-systemd host claimed systemd: %q / %q", henv["KERN_JOB_SYSTEMD"], henv["KERN_JOB_CAPABILITIES"])
+	}
+}
+
+func TestSystemdCapabilityPreflightAndLabels(t *testing.T) {
+	stubHostSystemd(t, true)
+	steps := []StepSpec{{Number: 1, Run: "sudo apt-get update\nsudo systemd-run --user --scope --quiet true\n"}}
+	claim := &Claim{Run: ClaimRun{TrustLevel: "trusted"}}
+	claim.Job.Image = "ubuntu:24.04"
+	claim.Job.ID = "systemd-host"
+	claim.Steps = steps
+	e, err := newJobExecutor(Config{WorkRoot: t.TempDir(), Executor: "host"}, &client{}, claim, nil, nil, zap.NewNop())
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.host = true
+	if !e.hasSystemd() || e.systemdPreflight() != nil {
+		t.Fatalf("systemd host executor must pass preflight: has=%v preflight=%+v", e.hasSystemd(), e.systemdPreflight())
+	}
+	env := e.jobEnv()
+	if env["KERN_JOB_SYSTEMD"] != "true" || !strings.Contains(env["KERN_JOB_CAPABILITIES"], "systemd") {
+		t.Fatalf("systemd host capability contract wrong: %q / %q", env["KERN_JOB_SYSTEMD"], env["KERN_JOB_CAPABILITIES"])
+	}
+
+	// A Docker job container never has systemd pid 1, even on a systemd host.
+	dockerClaim := &Claim{Run: ClaimRun{TrustLevel: "trusted"}}
+	dockerClaim.Job.Image = "ubuntu:24.04"
+	dockerClaim.Job.ID = "systemd-docker"
+	dockerClaim.Steps = steps
+	de, err := newJobExecutor(Config{WorkRoot: t.TempDir()}, &client{}, dockerClaim, nil, nil, zap.NewNop())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if de.hasSystemd() {
+		t.Fatal("docker job container must not claim systemd capability")
+	}
+	d := de.systemdPreflight()
+	if d == nil || d.Kind != "systemd_unavailable" {
+		t.Fatalf("docker systemd preflight = %+v, want systemd_unavailable", d)
+	}
+	if !strings.Contains(d.Suggestion, "kern-systemd") || !strings.Contains(d.Suggestion, "KERN_RUNNER_LABELS_ONLY") {
+		t.Fatalf("systemd suggestion not actionable: %q", d.Suggestion)
+	}
+
+	stubHostSystemd(t, false)
+	if got := e.systemdPreflight(); got == nil || got.Kind != "systemd_unavailable" {
+		t.Fatalf("non-systemd host preflight = %+v, want systemd_unavailable", got)
+	}
+
+	// Label profile: a labels-only host runner exposes kern-systemd but none
+	// of the generic OS/ubuntu/docker labels that would steal normal jobs.
+	host := &Agent{cfg: Config{Executor: "host", LabelsOnly: true, Labels: []string{"kern-systemd"}, Name: "systemd-903"}}
+	stubHostSystemd(t, true)
+	ls := host.labelsFor("linux", "amd64")
+	for _, want := range []string{"self-hosted", "kern", "kern-systemd", "systemd-903"} {
+		if !hasLabel(ls, want) {
+			t.Errorf("labels-only systemd runner %v missing %q", ls, want)
+		}
+	}
+	for _, bad := range []string{"ubuntu-latest", "linux-x64", "x64", "docker", "kern-docker"} {
+		if hasLabel(ls, bad) {
+			t.Errorf("labels-only systemd runner %v leaked generic label %q", ls, bad)
+		}
+	}
+	darwinHost := &Agent{cfg: Config{Executor: "host"}}
+	if hasLabel(darwinHost.labelsFor("darwin", "amd64"), "kern-systemd") {
+		t.Error("non-linux host must not advertise kern-systemd")
+	}
+	if got := jobRequiresSystemd([]StepSpec{{Run: "# systemd-run --user\n echo ok"}}); got {
+		t.Error("commented systemd command must not trigger preflight")
+	}
+	if !jobRequiresSystemd([]StepSpec{{Run: "sudo loginctl enable-linger \"$USER\""}}) {
+		t.Error("loginctl enable-linger must trigger systemd preflight")
 	}
 }
 
@@ -199,22 +285,41 @@ func TestDiagnosePrivilegeRequired(t *testing.T) {
 	}
 }
 
+func TestDiagnoseSystemdUnavailable(t *testing.T) {
+	for _, tail := range []string{
+		"System has not been booted with systemd as init system (PID 1). Can't operate.",
+		"Failed to connect to user scope bus via local transport: No such file or directory",
+	} {
+		d := diagnose(StepSpec{}, 1, tail, "", "1g", "trusted", nil)
+		if d.Kind != "systemd_unavailable" {
+			t.Fatalf("kind = %q, want systemd_unavailable for %q", d.Kind, tail)
+		}
+		if !strings.Contains(d.Suggestion, "kern-systemd") || !strings.Contains(d.Suggestion, "KERN_RUNNER_LABELS_ONLY") {
+			t.Fatalf("suggestion not actionable: %q", d.Suggestion)
+		}
+		if d.Retryable || d.Fixable {
+			t.Fatalf("systemd_unavailable must not auto-retry/fix: %+v", d)
+		}
+	}
+}
+
 func TestReservedCapabilityKeysCannotBeOverriddenByWorkflowEnv(t *testing.T) {
 	b := newEnvBuilder(&Claim{}, nil)
 	b.jobEnv = map[string]string{"KERN_JOB_PRIVILEGED": "1", "KERN_TRUST_LEVEL": "trusted", "NORMAL": "ok"}
 	step := StepSpec{Env: map[string]string{
 		"KERN_JOB_CAPABILITIES": "privileged",
+		"KERN_JOB_SYSTEMD":      "true",
 		"RUNNER_ENVIRONMENT":    "github-hosted",
 		"STEP_KEY":              "keep",
 	}}
 	content, extra := b.render(step)
 	for _, bad := range []string{"KERN_JOB_PRIVILEGED=1", "KERN_TRUST_LEVEL=trusted",
-		"KERN_JOB_CAPABILITIES=privileged", "RUNNER_ENVIRONMENT=github-hosted"} {
+		"KERN_JOB_CAPABILITIES=privileged", "KERN_JOB_SYSTEMD=true", "RUNNER_ENVIRONMENT=github-hosted"} {
 		if strings.Contains(content, bad) {
 			t.Errorf("reserved capability key leaked into step env file: %q\n%s", bad, content)
 		}
 	}
-	for _, key := range []string{"KERN_JOB_PRIVILEGED", "KERN_TRUST_LEVEL", "KERN_JOB_CAPABILITIES", "RUNNER_ENVIRONMENT"} {
+	for _, key := range []string{"KERN_JOB_PRIVILEGED", "KERN_TRUST_LEVEL", "KERN_JOB_CAPABILITIES", "KERN_JOB_SYSTEMD", "RUNNER_ENVIRONMENT"} {
 		if _, ok := extra[key]; ok {
 			t.Errorf("reserved capability key rode extra -e args: %s", key)
 		}
@@ -225,6 +330,7 @@ func TestReservedCapabilityKeysCannotBeOverriddenByWorkflowEnv(t *testing.T) {
 }
 
 func TestLabelsSecurityCapabilities(t *testing.T) {
+	stubHostSystemd(t, false)
 	docker := &Agent{cfg: Config{Executor: "docker"}}
 	ls := docker.labelsFor("linux", "amd64")
 	for _, want := range []string{privilegedCapabilityLabel, sandboxedCapabilityLabel} {
