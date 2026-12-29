@@ -59,11 +59,13 @@ Projects:
 Runs:
   runs list [--status S] [--branch B] [--cause C] [--pr N] [--workflow W] [--limit N]
   runs show <run-id>
-  runs trigger [<project>] <workflow> [--ref R] [-f k=v] [--each-runner] [--runners a,b]
-               [--split N | --split-auto] [--watch|-w] [--open]
-  runs cancel|approve|rerun <run-id> [--failed | --job K]
-  runs logs <run-id> [--job KEY] [--step N] [--follow|-f] [--out DIR]
-  runs wait <run-id> [--interval 5s] [--timeout 30m]   block until the run concludes
+  runs trigger [<project>] <workflow> [--ref R] [--trust-level L] [-f k=v]
+               [--each-runner] [--runners a,b] [--split N | --split-auto]
+               [--watch|-w] [--failed-logs] [--open]
+  runs cancel|approve <run-id> [--yes]
+  runs rerun <run-id> [--failed | --job K] [--watch] [--failed-logs]
+  runs logs <run-id> [--job KEY] [--step N] [--failed] [--follow|-f] [--out DIR]
+  runs wait <run-id> [--interval 5s] [--timeout 30m] [--failed-logs]  block until the run concludes
   runs jobs <run-id...>                                jobs for a comma-separated run id list
   runs counts [--project S] [--days N]                 per-day run counts
   runs queued [--limit N]                              queued/waiting jobs in claim order
@@ -212,11 +214,13 @@ Use -c/--context <name> on any command to target a context without switching.
             [--branch|--ref REF] [--cause|--classification C] [--pr N] [--workflow W]
   runs show <run-id>                  run + job/step detail (short ids work)
   runs wait <run-id> [--interval 5s] [--timeout 30m]
-  runs trigger [<project>] <workflow> [--event E] [--ref R] [--sha S]
+  runs trigger [<project>] <workflow> [--event E] [--ref R] [--sha S] [--trust-level L]
             [-f key=value] [--inputs '{"k":"v"}'] [--each-runner] [--runners a,b]
-            [--split N | --split-auto] [--watch|-w] [--open]
-  runs cancel|approve|rerun <run-id> [--failed | --job KEY]
-  runs logs <run-id> [--job KEY] [--step N] [--follow|-f] [--out DIR]
+            [--split N | --split-auto] [--watch|-w] [--failed-logs] [--open]
+  runs cancel|approve <run-id> [--yes]
+  runs rerun <run-id> [--failed | --job KEY] [--watch] [--failed-logs]
+  runs logs <run-id> [--job KEY] [--step N] [--failed] [--follow|-f] [--out DIR]
+  runs wait <run-id> [--interval 5s] [--timeout 30m] [--failed-logs]
   runs jobs <run-ids comma-separated>
   runs counts [--project S] [--days N]
   runs queued [--limit N]

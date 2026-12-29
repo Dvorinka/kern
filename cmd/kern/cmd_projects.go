@@ -396,12 +396,12 @@ func (c *cli) cmdRuns(ctx context.Context, args []string) error {
 	case "watch":
 		return c.runsWatch(ctx, rest)
 	case "wait":
-		opts, pos := parseFlags(rest, "interval", "timeout")
+		opts, pos := parseFlagsEx(rest, []string{"failed-logs"}, "interval", "timeout")
 		id, err := strarg(pos, 0, "run id")
 		if err != nil {
 			return err
 		}
-		return c.waitRun(ctx, id, opts["interval"], opts["timeout"])
+		return c.waitRun(ctx, id, opts["interval"], opts["timeout"], opts["failed-logs"] == "true")
 	case "trigger":
 		// Extract repeatable -f/--field key=value inputs and short -w/--watch before standard parsing.
 		kvInputs := map[string]any{}
@@ -440,8 +440,8 @@ func (c *cli) cmdRuns(ctx context.Context, args []string) error {
 			norm = append(norm, a)
 		}
 		opts, pos := parseFlagsEx(norm,
-			[]string{"each-runner", "split-auto", "watch", "open"},
-			"event", "ref", "sha", "inputs", "workflow-path", "runners", "split", "interval", "timeout")
+			[]string{"each-runner", "split-auto", "watch", "open", "failed-logs"},
+			"event", "ref", "sha", "inputs", "workflow-path", "runners", "split", "interval", "timeout", "trust-level")
 		var slug, wf string
 		switch len(pos) {
 		case 0:
@@ -458,6 +458,9 @@ func (c *cli) cmdRuns(ctx context.Context, args []string) error {
 		}
 		body := map[string]any{
 			"event": opts["event"], "ref": opts["ref"], "sha": opts["sha"],
+		}
+		if tl := opts["trust-level"]; tl != "" {
+			body["trust_level"] = tl
 		}
 		if opts["each-runner"] == "true" {
 			body["each_runner"] = true
@@ -511,7 +514,7 @@ func (c *cli) cmdRuns(ctx context.Context, args []string) error {
 			if !c.json {
 				fmt.Fprintf(os.Stderr, "run %s (#%d) triggered — waiting…\n", shortID(out.Run.ID), out.Run.RunNumber)
 			}
-			return c.waitRun(ctx, out.Run.ID, opts["interval"], opts["timeout"])
+			return c.waitRun(ctx, out.Run.ID, opts["interval"], opts["timeout"], opts["failed-logs"] == "true")
 		}
 		if c.json {
 			printJSON(out.Run)
@@ -524,7 +527,7 @@ func (c *cli) cmdRuns(ctx context.Context, args []string) error {
 		if err != nil {
 			return err
 		}
-		opts, _ := parseFlagsEx(rest[1:], []string{"failed"}, "job")
+		opts, _ := parseFlagsEx(rest[1:], []string{"failed", "watch", "failed-logs"}, "job", "interval", "timeout")
 		body := map[string]any{}
 		if opts["failed"] == "true" {
 			body["failed"] = true
@@ -538,6 +541,12 @@ func (c *cli) cmdRuns(ctx context.Context, args []string) error {
 		}
 		if err := c.api().post(ctx, "/runs/"+id+"/rerun", body, &out); err != nil {
 			return err
+		}
+		if opts["watch"] == "true" {
+			if !c.json {
+				fmt.Fprintf(os.Stderr, "run %s rerun - waiting...\n", shortID(out.Run.ID))
+			}
+			return c.waitRun(ctx, out.Run.ID, opts["interval"], opts["timeout"], opts["failed-logs"] == "true")
 		}
 		if c.json {
 			printJSON(out.Run)
@@ -577,7 +586,7 @@ func (c *cli) cmdRuns(ctx context.Context, args []string) error {
 			}
 			norm = append(norm, a)
 		}
-		opts, pos := parseFlagsEx(norm, []string{"follow"}, "job", "step", "follow", "out", "search", "project", "limit")
+		opts, pos := parseFlagsEx(norm, []string{"follow", "failed"}, "job", "step", "follow", "out", "search", "project", "limit")
 		if opts["search"] != "" {
 			return c.searchLogs(ctx, opts["search"], first(pos...), first(opts["project"], c.project), opts["limit"])
 		}
@@ -589,7 +598,7 @@ func (c *cli) cmdRuns(ctx context.Context, args []string) error {
 		if follow == "false" {
 			follow = ""
 		}
-		return c.runLogs(ctx, id, opts["job"], opts["step"], follow, opts["out"])
+		return c.runLogs(ctx, id, opts["job"], opts["step"], follow, opts["out"], opts["failed"] == "true")
 	case "jobs":
 		if len(rest) == 0 {
 			return fmt.Errorf("usage: kern runs jobs <run-id...>")
@@ -776,7 +785,7 @@ func (c *cli) resolveWorkflow(ctx context.Context, slug, want string) (string, e
 // outcome plus any failed jobs — the monitoring primitive scripts and
 // agents use to gate on CI completion. --interval (default 5s) and
 // --timeout (default 30m, 0 = forever) tune the poll.
-func (c *cli) waitRun(ctx context.Context, id, intervalStr, timeoutStr string) error {
+func (c *cli) waitRun(ctx context.Context, id, intervalStr, timeoutStr string, failedLogs bool) error {
 	interval := 5 * time.Second
 	if intervalStr != "" {
 		d, err := time.ParseDuration(intervalStr)
@@ -800,14 +809,37 @@ func (c *cli) waitRun(ctx context.Context, id, intervalStr, timeoutStr string) e
 		}
 		r := out.Run
 		if r.Status == "completed" || r.Status == "failed" || r.Status == "cancelled" {
+			failedRun := r.Conclusion == "failure" || r.Conclusion == "timed_out"
 			if c.json {
 				printJSON(out)
 			} else {
 				fmt.Printf("run %s #%d — %s %s (%s)\n", shortID(r.ID), r.RunNumber, r.Status, r.Conclusion, r.Event)
 				for _, j := range out.Jobs {
-					if j.Conclusion == "failure" || j.Conclusion == "cancelled" {
-						fmt.Printf("  %s: %s\n", j.Name, j.Conclusion)
+					if j.Conclusion != "failure" && j.Conclusion != "timed_out" && j.Conclusion != "cancelled" {
+						continue
 					}
+					fmt.Printf("  %s: %s\n", j.Name, j.Conclusion)
+					if j.Error != "" {
+						fmt.Printf("    error: %s\n", j.Error)
+					}
+					for _, st := range j.Steps {
+						if st.Conclusion != "failure" && st.Conclusion != "timed_out" {
+							continue
+						}
+						extra := ""
+						if st.ExitCode != nil {
+							extra = fmt.Sprintf(" (exit %d)", *st.ExitCode)
+						}
+						fmt.Printf("    step %d %s%s\n", st.Number, st.Name, extra)
+					}
+				}
+				if failedRun {
+					fmt.Printf("  logs: kern runs logs %s --failed\n", shortID(r.ID))
+				}
+			}
+			if failedLogs && !c.json && failedRun {
+				if lerr := c.runLogs(ctx, id, "", "", "", "", true); lerr != nil {
+					fmt.Fprintln(os.Stderr, "logs:", lerr)
 				}
 			}
 			// CI gating depends on the exit code: a concluded-but-failed run
@@ -880,6 +912,9 @@ func (c *cli) showRun(ctx context.Context, id string) error {
 		if j.QueueReason != "" {
 			fmt.Printf("      → queued: %s (runs-on: %s)\n", j.QueueReason, strings.Join(j.RunsOn, ", "))
 		}
+		if j.Error != "" {
+			fmt.Printf("      → error: %s\n", j.Error)
+		}
 		for _, st := range j.Steps {
 			mark := " "
 			switch st.Conclusion {
@@ -893,6 +928,9 @@ func (c *cli) showRun(ctx context.Context, id string) error {
 				mark = "!"
 			}
 			stepLine := fmt.Sprintf("    %s %-36s %s", mark, st.Name, st.Status)
+			if st.ExitCode != nil && *st.ExitCode != 0 {
+				stepLine += fmt.Sprintf("  exit %d", *st.ExitCode)
+			}
 			if st.StartedAt != nil {
 				stepLine += "  " + dur(*st.StartedAt, st.FinishedAt)
 			}
@@ -920,37 +958,71 @@ func (c *cli) showRun(ctx context.Context, id string) error {
 			}
 		}
 	}
+	if r.Conclusion == "failure" || r.Conclusion == "timed_out" || r.Conclusion == "cancelled" {
+		fmt.Printf("\nlogs: kern runs logs %s --failed\ndiagnose: kern diagnose %s\n", shortID(r.ID), shortID(r.ID))
+	}
 	return nil
 }
 
-// logTarget pairs a step with its job directory name for --out exports.
+// logTarget pairs a step (or a prepare/preflight job error) with its job
+// directory name for --out exports.
 type logTarget struct {
-	job string
-	st  step
+	job    string
+	st     step
+	jobErr string
+}
+
+// selectLogTargets picks the steps (or job-level error) a logs invocation
+// should fetch. failedOnly keeps failure/timed_out steps; a failed job that
+// never produced a failed step still surfaces its masked job error so
+// prepare/preflight failures are inspectable without a separate diagnose call.
+func selectLogTargets(out runDetail, jobFilter, stepFilter string, failedOnly bool) []logTarget {
+	var targets []logTarget
+	for _, j := range out.Jobs {
+		if jobFilter != "" && j.Key != jobFilter && j.JobKey != jobFilter && j.Name != jobFilter {
+			continue
+		}
+		label := first(j.JobKey, j.Key, j.Name)
+		selected := 0
+		for _, st := range j.Steps {
+			if stepFilter != "" && fmt.Sprintf("%d", st.Number) != stepFilter {
+				continue
+			}
+			if failedOnly && st.Conclusion != "failure" && st.Conclusion != "timed_out" {
+				continue
+			}
+			targets = append(targets, logTarget{job: label, st: st})
+			selected++
+		}
+		if selected == 0 && stepFilter == "" && strings.TrimSpace(j.Error) != "" &&
+			(j.Conclusion == "failure" || j.Conclusion == "timed_out") {
+			targets = append(targets, logTarget{job: label, jobErr: strings.TrimSpace(j.Error)})
+		}
+	}
+	return targets
+}
+
+func logTargetHeader(t logTarget) string {
+	name := t.st.Name
+	if name == "" {
+		name = "job error"
+	}
+	if t.job == "" {
+		return name
+	}
+	return t.job + " / " + name
 }
 
 // runLogs pages through step logs; --follow polls until every selected step is
 // terminal. Sequential per-step streaming keeps ordering readable. With --out
 // each step lands in <dir>/run-<id>/<job>/<step>.log plus a run.json summary.
-func (c *cli) runLogs(ctx context.Context, runID, jobFilter, stepFilter, follow, outDir string) error {
+func (c *cli) runLogs(ctx context.Context, runID, jobFilter, stepFilter, follow, outDir string, failedOnly bool) error {
 	collect := func() (runDetail, []logTarget, error) {
 		var out runDetail
 		if err := c.api().get(ctx, "/runs/"+runID, nil, &out); err != nil {
 			return out, nil, err
 		}
-		var targets []logTarget
-		for _, j := range out.Jobs {
-			if jobFilter != "" && j.Key != jobFilter && j.JobKey != jobFilter && j.Name != jobFilter {
-				continue
-			}
-			for _, st := range j.Steps {
-				if stepFilter != "" && fmt.Sprintf("%d", st.Number) != stepFilter {
-					continue
-				}
-				targets = append(targets, logTarget{job: first(j.JobKey, j.Key, j.Name), st: st})
-			}
-		}
-		return out, targets, nil
+		return out, selectLogTargets(out, jobFilter, stepFilter, failedOnly), nil
 	}
 	var out runDetail
 	var targets []logTarget
@@ -975,6 +1047,12 @@ func (c *cli) runLogs(ctx context.Context, runID, jobFilter, stepFilter, follow,
 		}
 	}
 	if len(targets) == 0 {
+		if failedOnly {
+			if out.Run.Status == "completed" && (out.Run.Conclusion == "success" || out.Run.Conclusion == "") {
+				return nil
+			}
+			return fmt.Errorf("no failed steps matched")
+		}
 		return fmt.Errorf("no steps matched")
 	}
 
@@ -990,6 +1068,21 @@ func (c *cli) runLogs(ctx context.Context, runID, jobFilter, stepFilter, follow,
 	}
 	for _, t := range targets {
 		var f *os.File
+		if t.st.ID == "" {
+			// Job-level prepare/preflight error, not a runner step log.
+			if dir != "" {
+				jd := filepath.Join(dir, fileSafe(t.job))
+				if err := os.MkdirAll(jd, 0o755); err != nil {
+					return err
+				}
+				if err := os.WriteFile(filepath.Join(jd, "job-error.log"), []byte(t.jobErr+"\n"), 0o644); err != nil {
+					return err
+				}
+			} else {
+				fmt.Printf("== %s\n%s\n", logTargetHeader(t), t.jobErr)
+			}
+			continue
+		}
 		if dir != "" {
 			jd := filepath.Join(dir, fileSafe(t.job))
 			if err := os.MkdirAll(jd, 0o755); err != nil {
@@ -1001,7 +1094,7 @@ func (c *cli) runLogs(ctx context.Context, runID, jobFilter, stepFilter, follow,
 				return err
 			}
 		} else {
-			fmt.Printf("== %s\n", t.st.Name)
+			fmt.Printf("== %s\n", logTargetHeader(t))
 		}
 		offset := int64(0)
 		for {

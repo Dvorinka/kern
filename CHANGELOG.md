@@ -7,6 +7,18 @@ versions follow [SemVer](https://semver.org/) — minor bumps for features, patc
 
 ### Added
 
+- CLI failure-inspection and CI-gate automation: `kern runs logs --failed`
+  selects only `failure`/`timed_out` steps and falls back to a failed job's
+  masked job error when prepare/preflight failed before a step log existed;
+  `kern runs wait --failed-logs`, `kern runs trigger --watch --failed-logs`,
+  and `kern runs rerun --failed --watch --failed-logs` print failed-step
+  summaries and logs while preserving the run-conclusion exit code;
+  `kern runs trigger --trust-level trusted|protected|deployment|pull_request|fork`
+  exposes manual-dispatch trust selection; `kern runs show` now prints job
+  errors, non-zero step exit codes, and direct `runs logs --failed` /
+  `diagnose` hints; `kern doctor` warns when online docker runners lack the
+  `kern-privileged`/`kern-sandboxed` capability labels; and `runs logs`
+  headers include the job name so multi-job output is unambiguous.
 - Runner capability and failure-metadata fixes from the Parcelot PR debugging
   pass: job containers now set standard `USER`, `LOGNAME`, `HOME`, `SHELL` and
   `RUNNER_ENVIRONMENT`; every job exports `KERN_TRUST_LEVEL`,

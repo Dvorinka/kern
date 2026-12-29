@@ -237,6 +237,11 @@ func (c *cli) doctorFleet(ctx context.Context, add func(string, string, string))
 			add("runner "+r.Name, "warn", d)
 			continue
 		}
+		if missing := missingCapabilityLabels(r); len(missing) > 0 {
+			add("runner "+r.Name, "warn", fmt.Sprintf(
+				"missing capability label(s) %s - update the runner for explicit kern-privileged/kern-sandboxed runs-on requests",
+				strings.Join(missing, ", ")))
+		}
 		if r.ClaimsPaused != "" {
 			add("runner "+r.Name, "warn", "claims paused: "+r.ClaimsPaused)
 		}
@@ -292,6 +297,32 @@ func (c *cli) doctorFleet(ctx context.Context, add func(string, string, string))
 		}
 	}
 	return runners.Runners
+}
+
+// missingCapabilityLabels reports the capability labels a docker (or
+// default/unreported) runner lacks. Host executors never claim untrusted
+// tiers and do not advertise the container profiles, so they are skipped.
+func missingCapabilityLabels(r runnerRow) []string {
+	if r.Executor == "host" {
+		return nil
+	}
+	hasPriv, hasSandbox := false, false
+	for _, l := range r.Labels {
+		switch strings.TrimSpace(l) {
+		case "kern-privileged":
+			hasPriv = true
+		case "kern-sandboxed":
+			hasSandbox = true
+		}
+	}
+	var missing []string
+	if !hasPriv {
+		missing = append(missing, "kern-privileged")
+	}
+	if !hasSandbox {
+		missing = append(missing, "kern-sandboxed")
+	}
+	return missing
 }
 
 // fleetNewestVersion returns the newest comparable runner version in the

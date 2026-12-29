@@ -128,6 +128,7 @@ type runnerRow struct {
 	MemoryBytes     int64             `json:"memory_bytes"`
 	DiskBytes       int64             `json:"disk_bytes"`
 	Labels          []string          `json:"labels"`
+	Executor        string            `json:"executor"`
 	Version         string            `json:"version"`
 	Status          string            `json:"status"`
 	Draining        bool              `json:"draining"`
