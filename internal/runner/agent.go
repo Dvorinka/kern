@@ -500,6 +500,14 @@ func (a *Agent) labelsFor(goos, arch string) []string {
 	if a.executor() == "docker" && a.dockerOK() {
 		base = append(base, "docker")
 	}
+	// Security-profile capability labels: docker runners can execute both
+	// the privileged profile (trusted/protected: root, writable rootfs,
+	// docker socket) and the hardened sandbox profile (pull_request,
+	// deployment, fork). Host executors never claim untrusted tiers, so they
+	// advertise neither container profile.
+	if a.executor() == "docker" {
+		base = append(base, privilegedCapabilityLabel, sandboxedCapabilityLabel)
+	}
 	// kern-docker is the inverse capability: a usable docker CLI+daemon
 	// inside host-executed jobs (image builds). Host executors only — the
 	// docker label already means container execution, not CLI access.
@@ -1350,6 +1358,13 @@ func (a *Agent) runSteps(ctx context.Context, log *zap.Logger, claim *Claim) (st
 	a.envMu.RLock()
 	exec.runnerEnv = a.envOverrides
 	a.envMu.RUnlock()
+	// Refuse an explicit privileged-runtime request on a sandboxed trust
+	// tier before pulling an image or starting a container: a clear
+	// privilege_required diagnosis, never a silent downgrade.
+	if d := exec.privilegePreflight(); d != nil {
+		exec.failPreflight(ctx, d)
+		return "", nil, nil, fmt.Errorf("%s: %s", d.Kind, d.Summary)
+	}
 	// queue_ms covers claim-to-prepare overhead on the runner side: secrets
 	// fetch, executor construction, work-root init. The server-side queue
 	// wait (queued_at -> started_at) is already on the job row.

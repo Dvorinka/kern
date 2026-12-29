@@ -55,7 +55,12 @@ matrix and [ROADMAP.md](../ROADMAP.md) for any tracked gap.
 - Project `pr_trust=trusted` promotes same-repo pull requests to the trusted
   tier when needed (for example Docker-in-job lanes); genuine external forks
   remain sandboxed. Use `fork_gate` (`off`, `all`, `first-time`) if you want
-  approval holds for fork pull requests.
+  approval holds for fork pull requests. Workflows that need root, package
+  installation, systemd, podman or the Docker socket can declare
+  `runs-on: [self-hosted, kern-privileged]` (or `KERN_JOB_PRIVILEGED=1`); on a
+  sandboxed tier that fails preflight with a `privilege_required` diagnosis
+  instead of an opaque sudo error. Job env also carries `KERN_TRUST_LEVEL`,
+  `KERN_JOB_PRIVILEGED` and `KERN_JOB_CAPABILITIES`.
 - `permissions:` narrows the per-run GitHub token for trusted tiers; fork and
   `pull_request` runs receive a forced read-only token and no repository
   secrets.

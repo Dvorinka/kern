@@ -1204,7 +1204,7 @@ func (b *envBuilder) render(step StepSpec) (string, map[string]string) {
 	var out strings.Builder
 	extra := map[string]string{}
 	writeKV := func(k, v string) {
-		if k == "" || strings.ContainsAny(k, " =\n") {
+		if k == "" || strings.ContainsAny(k, " =\n") || isReservedCapabilityKey(k) {
 			return
 		}
 		v = strings.TrimRight(v, "\n")

@@ -25,6 +25,7 @@ import (
 	"regexp"
 	"runtime"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -37,18 +38,38 @@ import (
 )
 
 const (
-	containerWorkspace = "/github/workspace"
-	containerCmdDir    = "/github/cmd"
-	containerScriptDir = "/kern/scripts"
-	containerCacheDir  = "/kern/cache"
-	containerTmpDir    = "/kern/tmp"
-	jobUID             = 1000 // container process runs unprivileged
+	containerWorkspace  = "/github/workspace"
+	containerCmdDir     = "/github/cmd"
+	containerScriptDir  = "/kern/scripts"
+	containerCacheDir   = "/kern/cache"
+	containerTmpDir     = "/kern/tmp"
+	containerSandboxBin = "/kern/sandbox-bin"
+	jobUID              = 1000 // container process runs unprivileged
 
 	// privilegedKeepaliveCmd installs a passthrough sudo shim inline at
 	// container start (avoiding a separate docker exec roundtrip) and waits on
 	// sleep so SIGTERM exits promptly.
 	privilegedKeepaliveCmd = `command -v sudo >/dev/null || { printf '#!/bin/sh\nexec "$@"\n' > /usr/local/bin/sudo && chmod +x /usr/local/bin/sudo; }; trap 'exit 0' TERM INT; while true; do sleep 30 & wait $!; done`
 	sandboxKeepaliveCmd    = `trap 'exit 0' TERM INT; while true; do sleep 30 & wait $!; done`
+
+	// sandboxSudoShim replaces an image's sudo in sandboxed jobs. The stock
+	// sudo error ("The no new privileges flag is set") is opaque; this exits
+	// non-zero with the actual trust boundary and the supported remedies.
+	sandboxSudoShim = `#!/bin/sh
+cat >&2 <<'EOF'
+KERN: sudo is unavailable in this sandboxed job (uid 1000, --cap-drop ALL, no-new-privileges, read-only rootfs).
+KERN: this step requires privileged runtime capabilities (root, package installation, systemd, podman, docker socket).
+KERN: trusted/protected runs are privileged; for same-repo pull_request runs enable project setting pr_trust=trusted, or trigger the workflow on a trusted ref (push, workflow_dispatch, pull_request_target).
+KERN: fork PR runs can never be promoted. The job's actual capabilities are in KERN_JOB_CAPABILITIES.
+EOF
+exit 1
+`
+)
+
+// Capability labels advertised by runners and accepted as workflow requests.
+const (
+	privilegedCapabilityLabel = "kern-privileged"
+	sandboxedCapabilityLabel  = "kern-sandboxed"
 )
 
 // cacheDir is the runner-level persistent cache root on the host: it lives
@@ -749,6 +770,9 @@ func (e *executor) envAuditLine() string {
 		envNames = append(envNames, k)
 	}
 	for k := range e.claim.Job.Env {
+		if isReservedCapabilityKey(k) {
+			continue
+		}
 		envNames = append(envNames, k)
 	}
 	sort.Strings(envNames)
@@ -769,6 +793,8 @@ func (e *executor) envAuditLine() string {
 		b.WriteString(" | undefined refs: ")
 		b.WriteString(strings.Join(e.claim.ConfigWarnings, " "))
 	}
+	b.WriteString(" | capabilities: ")
+	b.WriteString(strings.Join(e.jobCapabilities(), ","))
 	return b.String()
 }
 
@@ -992,6 +1018,15 @@ func (e *executor) startContainer(ctx context.Context) error {
 		"-v", filepath.Join(workRoot, "home")+":"+containerActionHome,
 	)
 	if !e.privileged() {
+		// Sandboxed jobs get an actionable sudo shim ahead of the image's
+		// own sudo (which otherwise fails with an opaque no-new-privileges
+		// error). The mount is read-only and does not alter container
+		// hardening: uid 1000, cap-drop ALL, no-new-privileges and the
+		// read-only rootfs all stay in place.
+		if err := e.writeSandboxShims(workRoot); err != nil {
+			return err
+		}
+		args = append(args, "-v", filepath.Join(workRoot, "sandbox-bin")+":"+containerSandboxBin+":ro")
 		// The rootfs is read-only, and JVM-based actions resolve user.home
 		// via getpwuid — not $HOME — so they would write into the image's
 		// own home (e.g. ~/.gradle) and fail. Give uid 1000's passwd home
@@ -1215,15 +1250,15 @@ func (e *executor) jobEnv() map[string]string {
 		"RUSTUP_HOME":         e.cachePath() + "/rustup",
 		"SCCACHE_DIR":         e.cachePath() + "/sccache",
 		// The provisioned node bin dir leads PATH so its bundled yarn,
-		// yarnpkg and corepack shims resolve inside JS actions too —
+		// yarnpkg and corepack shims resolve inside JS actions too -
 		// setup-node@v4 runs `yarn --version` on seeing a lockfile and
 		// hard-fails when PATH lacks it (the per-step env file only
 		// covers run steps, not the action's own process). The tail is
-		// the image's own PATH — docker -e replaces it wholesale, so a
+		// the image's own PATH - docker -e replaces it wholesale, so a
 		// fixed base list would break toolchain images (golang:'s
-		// /usr/local/go/bin).
-		"PATH": e.nodeBinDir("node20") + ":" + defaultStr(e.imagePath,
-			"/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"),
+		// /usr/local/go/bin). Sandboxed jobs prepend /kern/sandbox-bin so
+		// the actionable sudo shim wins over the image's opaque sudo.
+		"PATH": e.jobPath(),
 		// RUNNER_TEMP must be exec-allowed: setup-* actions extract and run
 		// installers there, and the container's /tmp tmpfs is noexec.
 		"RUNNER_TEMP": e.tmpPath(),
@@ -1234,8 +1269,15 @@ func (e *executor) jobEnv() map[string]string {
 		"TMPDIR":   e.tmpPath(),
 		// Actions resolve $HOME for tool state (setup-go GOPATH, npm config);
 		// images may carry no writable home for uid 1000 at all.
-		"HOME":                    e.actionHomePath(),
-		"GITHUB_WORKSPACE":        e.wsPath(),
+		"HOME":               e.actionHomePath(),
+		"GITHUB_WORKSPACE":   e.wsPath(),
+		"RUNNER_ENVIRONMENT": "self-hosted",
+		// Explicit runtime capability contract: workflows (and agents
+		// debugging them) can branch on / report the actual execution profile
+		// instead of guessing from trust_level or probing sudo.
+		"KERN_TRUST_LEVEL":        e.trustLevel(),
+		"KERN_JOB_PRIVILEGED":     strconv.FormatBool(e.privileged()),
+		"KERN_JOB_CAPABILITIES":   strings.Join(e.jobCapabilities(), ","),
 		"GITHUB_REPOSITORY":       defaultStr(e.claim.Run.RepoFullName, e.claim.Run.Project),
 		"GITHUB_REPOSITORY_OWNER": repoOwner(e.claim.Run.RepoFullName),
 		"GITHUB_SHA":              e.claim.Run.SHA,
@@ -1275,6 +1317,18 @@ func (e *executor) jobEnv() map[string]string {
 		"GIT_CONFIG_COUNT":   "1",
 		"GIT_CONFIG_KEY_0":   "safe.directory",
 		"GIT_CONFIG_VALUE_0": "*",
+	}
+	// Standard POSIX login vars GitHub-hosted runners provide; images often
+	// leave them unset, which breaks `set -u` scripts that read $USER. Host
+	// steps inherit the runner process's own identity from os.Environ, so
+	// only container jobs need synthetic values.
+	if !e.host {
+		user := e.jobUser()
+		env["USER"] = user
+		env["LOGNAME"] = user
+	}
+	if shell := e.jobShell(); shell != "" {
+		env["SHELL"] = shell
 	}
 	if e.privileged() {
 		// Persistent BuildKit: jobs reuse one docker-container builder and
@@ -1566,6 +1620,191 @@ func (e *executor) jobDiskBudget() int64 {
 
 func (e *executor) privileged() bool {
 	return e.claim.Run.TrustLevel == "trusted" || e.claim.Run.TrustLevel == "protected"
+}
+
+// trustLevel is the run's effective trust tier ("" treated as unspecified).
+func (e *executor) trustLevel() string {
+	if e.claim == nil {
+		return ""
+	}
+	if level := strings.TrimSpace(e.claim.Run.TrustLevel); level != "" {
+		return level
+	}
+	return "pull_request"
+}
+
+// jobUser is the login name standard tooling sees as $USER/$LOGNAME in the
+// job container. It mirrors the step uid: root for privileged tiers, runner
+// for the uid-1000 sandbox.
+func (e *executor) jobUser() string {
+	if e.privileged() {
+		return "root"
+	}
+	return "runner"
+}
+
+// jobPath composes the container PATH: sandbox shim dir (sandboxed only),
+// provisioned node bin dir, then the image's own PATH.
+func (e *executor) jobPath() string {
+	base := e.nodeBinDir("node20") + ":" + defaultStr(e.imagePath,
+		"/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin")
+	if e.host {
+		return base
+	}
+	if !e.privileged() {
+		return containerSandboxBin + ":" + base
+	}
+	return base
+}
+
+// jobShell resolves the shell path exposed as $SHELL once metadata/prepare
+// has selected it; empty before preparation so tests and host setup keep the
+// inherited value.
+func (e *executor) jobShell() string {
+	if e.shell != "" {
+		return e.shell
+	}
+	if e.host {
+		return ""
+	}
+	e.mu.Lock()
+	meta := e.cachedImageMeta
+	e.mu.Unlock()
+	if meta != nil && meta.HasBash {
+		return "/bin/bash"
+	}
+	return "/bin/sh"
+}
+
+// jobCapabilities enumerates the actual runtime security profile for the
+// KERN_JOB_CAPABILITIES env contract and the first-step audit line.
+func (e *executor) jobCapabilities() []string {
+	caps := []string{}
+	if e.privileged() {
+		caps = append(caps, "privileged")
+	} else {
+		caps = append(caps, "sandboxed")
+	}
+	if e.host {
+		// Host steps run as the runner's own user; do not claim container
+		// root/sudo/docker-socket capabilities here.
+		caps = append(caps, "host-executor", "host-user")
+	} else {
+		caps = append(caps, "container")
+		if e.privileged() {
+			caps = append(caps, "root", "sudo", "docker-socket", "writable-rootfs")
+		} else {
+			caps = append(caps, "uid-1000", "no-new-privileges", "read-only-rootfs")
+		}
+	}
+	if e.host || e.privilegedHostNetJob() {
+		caps = append(caps, "host-network")
+	}
+	if e.egressRestricted() {
+		caps = append(caps, "egress-restricted")
+	}
+	return caps
+}
+
+// isReservedCapabilityKey reports whether a workflow/job env key belongs to
+// the runner-owned capability contract and must not be overridden by the
+// per-step env file (docker exec --env-file would otherwise mask the actual
+// profile whenever a workflow sets KERN_JOB_PRIVILEGED as its request).
+func isReservedCapabilityKey(k string) bool {
+	switch k {
+	case "KERN_TRUST_LEVEL", "KERN_JOB_PRIVILEGED", "KERN_JOB_CAPABILITIES", "RUNNER_ENVIRONMENT":
+		return true
+	}
+	return false
+}
+
+// requestsPrivilegedRuntime reports whether the workflow explicitly asked
+// for the privileged execution profile via the documented kern-privileged
+// runs-on label or KERN_JOB_PRIVILEGED env var.
+func requestsPrivilegedRuntime(claim *Claim) bool {
+	if claim == nil {
+		return false
+	}
+	for _, label := range claim.Job.RunsOn {
+		if strings.EqualFold(strings.TrimSpace(label), privilegedCapabilityLabel) {
+			return true
+		}
+	}
+	switch strings.ToLower(strings.TrimSpace(claim.Job.Env["KERN_JOB_PRIVILEGED"])) {
+	case "1", "true", "yes", "on":
+		return true
+	}
+	return false
+}
+
+// privilegePreflight returns a structured failure when a job explicitly
+// requests privileged runtime capabilities but its trust tier is sandboxed.
+// Trusted/protected runs are already privileged; fork and pull_request runs
+// can never self-promote (only the project's pr_trust setting promotes
+// same-repo PRs at run creation).
+func (e *executor) privilegePreflight() *diagnosis {
+	if !requestsPrivilegedRuntime(e.claim) || e.privileged() {
+		return nil
+	}
+	level := e.trustLevel()
+	suggestion := "run the job on a trusted/protected tier: enable project setting pr_trust=trusted for same-repo pull_request runs, or trigger on push, workflow_dispatch or pull_request_target"
+	switch level {
+	case "fork":
+		suggestion = "fork PR runs can never be promoted; run this job on a trusted ref (push, workflow_dispatch, pull_request_target) or after merge"
+	case "deployment":
+		suggestion = "deployment runs stay sandboxed; move the privileged steps to a trusted/protected job triggered on push or workflow_dispatch"
+	}
+	d := &diagnosis{
+		Kind: "privilege_required",
+		Summary: fmt.Sprintf("Job requested privileged runtime capabilities (runs-on kern-privileged or KERN_JOB_PRIVILEGED) "+
+			"but trust_level=%q runs sandboxed (uid 1000, cap-drop ALL, no-new-privileges, read-only rootfs)", level),
+		Suggestion: suggestion,
+		AgentPrompt: fmt.Sprintf("A KERN CI job explicitly requested privileged runtime capabilities but ran under "+
+			"trust_level=%q, which is sandboxed. %s. Do not weaken runner isolation; change the trigger/trust tier "+
+			"or remove the privileged steps.", level, suggestion),
+	}
+	return d
+}
+
+// failPreflight records a preflight refusal as a failed first step (with its
+// log and structured diagnosis) and marks remaining steps skipped, so the
+// dashboard, `kern runs logs`, and GitHub check metadata all carry the
+// actionable error instead of an empty job.
+func (e *executor) failPreflight(ctx context.Context, d *diagnosis) {
+	if e.log != nil {
+		e.log.Warn("job preflight failed", zap.String("kind", d.Kind), zap.String("reason", d.Summary))
+	}
+	if len(e.claim.Steps) == 0 {
+		return
+	}
+	first := e.claim.Steps[0]
+	_ = e.c.startStep(ctx, e.jobID, first.Number)
+	e.logStep(first, "KERN: "+d.Summary)
+	if d.Suggestion != "" {
+		e.logStep(first, "KERN: remediation: "+d.Suggestion)
+	}
+	_ = e.c.finishStep(context.Background(), e.jobID, first.Number, "failure", 1, d, nil)
+	for _, st := range e.claim.Steps[1:] {
+		_ = e.c.finishStep(context.Background(), e.jobID, st.Number, "skipped", 0, nil, nil)
+	}
+}
+
+// writeSandboxShims creates the read-only shim directory mounted into
+// sandboxed job containers. Only the actionable sudo shim is installed; the
+// underlying no-new-privileges/cap-drop/read-only hardening is unchanged.
+func (e *executor) writeSandboxShims(workRoot string) error {
+	dir := filepath.Join(workRoot, "sandbox-bin")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return fmt.Errorf("create sandbox shim dir: %w", err)
+	}
+	shim := filepath.Join(dir, "sudo")
+	if err := os.WriteFile(shim, []byte(sandboxSudoShim), 0o755); err != nil {
+		return fmt.Errorf("write sandbox sudo shim: %w", err)
+	}
+	if err := os.Chmod(shim, 0o755); err != nil {
+		return fmt.Errorf("chmod sandbox sudo shim: %w", err)
+	}
+	return nil
 }
 
 // execUID is the uid steps run as inside the job container.

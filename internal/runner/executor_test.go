@@ -590,12 +590,20 @@ func TestJobEnvPathComposition(t *testing.T) {
 	base := "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 
 	e.imagePath = imgPath
-	if got := e.jobEnv()["PATH"]; got != nodeBin+":"+imgPath {
-		t.Fatalf("PATH = %q, want node bin + image PATH", got)
+	// Default (empty trust level) is the sandboxed profile, which prepends the
+	// actionable sudo shim directory before the node bin dir.
+	wantPrefix := containerSandboxBin + ":"
+	if got := e.jobEnv()["PATH"]; got != wantPrefix+nodeBin+":"+imgPath {
+		t.Fatalf("sandboxed PATH = %q, want shim + node bin + image PATH", got)
 	}
 	e.imagePath = ""
-	if got := e.jobEnv()["PATH"]; got != nodeBin+":"+base {
-		t.Fatalf("PATH = %q, want node bin + base fallback", got)
+	if got := e.jobEnv()["PATH"]; got != wantPrefix+nodeBin+":"+base {
+		t.Fatalf("sandboxed PATH = %q, want shim + node bin + base fallback", got)
+	}
+	e.claim.Run.TrustLevel = "trusted"
+	e.imagePath = imgPath
+	if got := e.jobEnv()["PATH"]; got != nodeBin+":"+imgPath {
+		t.Fatalf("privileged PATH = %q, want node bin + image PATH", got)
 	}
 	e.host = true
 	if got, ok := e.jobEnv()["PATH"]; ok {
