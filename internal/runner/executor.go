@@ -573,6 +573,11 @@ func (e *executor) prepare(ctx context.Context) error {
 		return e.prepareHost(ctx)
 	}
 
+	// Publish the host-side workspace path before checkout rewrites the
+	// worktree admin gitdir to its container path. Otherwise a sibling job
+	// on the same multi-slot runner can run `git worktree prune` in the
+	// window before the container starts and delete this live worktree.
+	e.ensureJobWorkspaceLink()
 	g, gctx := errgroup.WithContext(ctx)
 	g.Go(func() error {
 		e.phases.start("checkout")
@@ -1077,14 +1082,28 @@ func (e *executor) finishContainerStart(ctx context.Context, meta imageMetadata,
 		if !e.cfg.Local && dirExists("/github") {
 			_ = os.Remove("/github/workspace")
 			_ = os.Symlink(filepath.Join(e.workRoot(), "workspace"), "/github/workspace")
-			wsLinks := filepath.Join("/github", "workspaces")
-			if err := os.MkdirAll(wsLinks, 0o755); err == nil {
-				link := filepath.Join(wsLinks, sanitizeID(e.claim.Job.ID))
-				_ = os.Remove(link)
-				_ = os.Symlink(filepath.Join(e.workRoot(), "workspace"), link)
-			}
+			e.ensureJobWorkspaceLink()
 		}
 	}
+}
+
+// ensureJobWorkspaceLink points the host-side per-job path at this job's
+// workspace so worktree gitdir files rewritten to the container path remain
+// resolvable by host-side git commands such as `git worktree prune`.
+func (e *executor) ensureJobWorkspaceLink() {
+	if e.host || e.cfg.Local || !dirExists("/github") {
+		return
+	}
+	ensureWorkspaceLink(filepath.Join("/github", "workspaces"), sanitizeID(e.claim.Job.ID), e.workRoot())
+}
+
+func ensureWorkspaceLink(linksDir, jobID, workRoot string) {
+	if err := os.MkdirAll(linksDir, 0o755); err != nil {
+		return
+	}
+	link := filepath.Join(linksDir, jobID)
+	_ = os.Remove(link)
+	_ = os.Symlink(filepath.Join(workRoot, "workspace"), link)
 }
 
 // tryStartWarm borrows a pre-warmed single-use container for an eligible
