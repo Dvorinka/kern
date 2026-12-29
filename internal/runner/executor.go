@@ -21,6 +21,7 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
+	"os/user"
 	"path/filepath"
 	"regexp"
 	"runtime"
@@ -70,7 +71,25 @@ exit 1
 const (
 	privilegedCapabilityLabel = "kern-privileged"
 	sandboxedCapabilityLabel  = "kern-sandboxed"
+	systemdCapabilityLabel    = "kern-systemd"
 )
+
+// hostSystemdProbe reports whether this process is running directly on a
+// Linux host with systemd as PID 1 plus the systemd-run executable. Docker
+// job containers do not qualify; only a host executor can expose the host's
+// systemd user-scope/bus to trusted steps.
+var hostSystemdProbe = func() bool {
+	if runtime.GOOS != "linux" {
+		return false
+	}
+	if fi, err := os.Stat("/run/systemd/system"); err != nil || !fi.IsDir() {
+		return false
+	}
+	if _, err := exec.LookPath("systemd-run"); err != nil {
+		return false
+	}
+	return true
+}
 
 // cacheDir is the runner-level persistent cache root on the host: it lives
 // beside the per-job dirs under WorkRoot but is never removed by cleanup().
@@ -1277,6 +1296,7 @@ func (e *executor) jobEnv() map[string]string {
 		// instead of guessing from trust_level or probing sudo.
 		"KERN_TRUST_LEVEL":        e.trustLevel(),
 		"KERN_JOB_PRIVILEGED":     strconv.FormatBool(e.privileged()),
+		"KERN_JOB_SYSTEMD":        strconv.FormatBool(e.hasSystemd()),
 		"KERN_JOB_CAPABILITIES":   strings.Join(e.jobCapabilities(), ","),
 		"GITHUB_REPOSITORY":       defaultStr(e.claim.Run.RepoFullName, e.claim.Run.Project),
 		"GITHUB_REPOSITORY_OWNER": repoOwner(e.claim.Run.RepoFullName),
@@ -1320,12 +1340,20 @@ func (e *executor) jobEnv() map[string]string {
 	}
 	// Standard POSIX login vars GitHub-hosted runners provide; images often
 	// leave them unset, which breaks `set -u` scripts that read $USER. Host
-	// steps inherit the runner process's own identity from os.Environ, so
-	// only container jobs need synthetic values.
+	// steps inherit the runner process's own identity from os.Environ, with
+	// a user.Current fallback for bare systemd units that omit USER/LOGNAME.
 	if !e.host {
 		user := e.jobUser()
 		env["USER"] = user
 		env["LOGNAME"] = user
+	} else {
+		envUser, envLog := hostLoginVars()
+		if envUser != "" {
+			env["USER"] = envUser
+		}
+		if envLog != "" {
+			env["LOGNAME"] = envLog
+		}
 	}
 	if shell := e.jobShell(); shell != "" {
 		env["SHELL"] = shell
@@ -1643,6 +1671,33 @@ func (e *executor) jobUser() string {
 	return "runner"
 }
 
+// hostLoginVars returns the runner process's USER/LOGNAME, falling back to
+// user.Current for bare systemd units that do not populate login env.
+func hostLoginVars() (string, string) {
+	var userName, logName string
+	for _, kv := range os.Environ() {
+		if k, v, ok := strings.Cut(kv, "="); ok {
+			switch k {
+			case "USER":
+				userName = strings.TrimSpace(v)
+			case "LOGNAME":
+				logName = strings.TrimSpace(v)
+			}
+		}
+	}
+	if userName == "" || logName == "" {
+		if cur, err := user.Current(); err == nil && cur != nil {
+			if userName == "" {
+				userName = cur.Username
+			}
+			if logName == "" {
+				logName = cur.Username
+			}
+		}
+	}
+	return userName, logName
+}
+
 // jobPath composes the container PATH: sandbox shim dir (sandboxed only),
 // provisioned node bin dir, then the image's own PATH.
 func (e *executor) jobPath() string {
@@ -1689,6 +1744,9 @@ func (e *executor) jobCapabilities() []string {
 		// Host steps run as the runner's own user; do not claim container
 		// root/sudo/docker-socket capabilities here.
 		caps = append(caps, "host-executor", "host-user")
+		if e.hasSystemd() {
+			caps = append(caps, "systemd")
+		}
 	} else {
 		caps = append(caps, "container")
 		if e.privileged() {
@@ -1712,10 +1770,62 @@ func (e *executor) jobCapabilities() []string {
 // profile whenever a workflow sets KERN_JOB_PRIVILEGED as its request).
 func isReservedCapabilityKey(k string) bool {
 	switch k {
-	case "KERN_TRUST_LEVEL", "KERN_JOB_PRIVILEGED", "KERN_JOB_CAPABILITIES", "RUNNER_ENVIRONMENT":
+	case "KERN_TRUST_LEVEL", "KERN_JOB_PRIVILEGED", "KERN_JOB_SYSTEMD", "KERN_JOB_CAPABILITIES", "RUNNER_ENVIRONMENT":
 		return true
 	}
 	return false
+}
+
+// hasSystemd reports whether this executor can expose host systemd user
+// scopes and the system bus. Only a host executor directly on a systemd Linux
+// host qualifies; a Docker job container is never systemd-capable.
+func (e *executor) hasSystemd() bool {
+	return e.host && hostSystemdProbe()
+}
+
+// jobRequiresSystemd scans shell steps for unambiguous systemd user-scope
+// commands so a non-systemd runner can fail with an actionable preflight
+// instead of installing packages for a minute and then failing at runtime.
+func jobRequiresSystemd(steps []StepSpec) bool {
+	for _, st := range steps {
+		if st.Uses != "" || st.Run == "" {
+			continue
+		}
+		for _, raw := range strings.Split(st.Run, "\n") {
+			line := strings.TrimSpace(raw)
+			if line == "" || strings.HasPrefix(line, "#") {
+				continue
+			}
+			low := strings.ToLower(line)
+			if strings.Contains(low, "systemd-run") ||
+				strings.Contains(low, "loginctl enable-linger") ||
+				strings.Contains(low, "systemctl start user@") ||
+				strings.Contains(low, `systemctl start "user@`) ||
+				strings.Contains(low, "systemctl --user") {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// systemdPreflight refuses systemd-requiring workflows on executors that
+// cannot provide host systemd, with the workable profile in the suggestion.
+func (e *executor) systemdPreflight() *diagnosis {
+	if e.hasSystemd() || !jobRequiresSystemd(e.claim.Steps) {
+		return nil
+	}
+	d := &diagnosis{
+		Kind:    "systemd_unavailable",
+		Summary: "Step requires host systemd (systemd-run/systemctl user scope/loginctl) but this executor is not systemd-capable",
+		Suggestion: "run this job on a systemd-capable privileged host runner: request runs-on: [self-hosted, kern-systemd] " +
+			"and configure a Linux host-executor runner with KERN_RUNNER_EXECUTOR=host, KERN_RUNNER_LABELS_ONLY=1, " +
+			"KERN_RUNNER_LABELS=kern-systemd, passwordless sudo, linger and a user D-Bus session; Docker job containers never have systemd PID 1",
+		AgentPrompt: "A KERN CI job requires host systemd user scopes but ran on an executor without systemd. " +
+			"Do not weaken isolation or rerun in a Docker job container. Route the job to a systemd-capable privileged host " +
+			"runner (runs-on: [self-hosted, kern-systemd]) or replace the systemd-dependent probe with a container-safe check.",
+	}
+	return d
 }
 
 // requestsPrivilegedRuntime reports whether the workflow explicitly asked

@@ -46,6 +46,9 @@ Flags (each has an environment fallback, listed with it):
   --env level           development | production (KERN_ENV)
 
 Environment only:
+  KERN_RUNNER_LABELS_ONLY=1  suppress automatic OS/arch/docker labels; keep only
+                            self-hosted/kern, capability labels and KERN_RUNNER_LABELS
+                            (dedicated pools, e.g. a kern-systemd host runner)
   KERN_RUNNER_LOAD_GATE     pause claims while loadavg1 > n * cpu count (0=off)
   KERN_RUNNER_MAX_CONCURRENCY  elastic burst slot ceiling above --concurrency
                             while CPU, PSI, memory, and disk have headroom (0=off)
@@ -336,6 +339,7 @@ func agentConfig(o options) runner.Config {
 		JoinToken:      o.joinToken,
 		Name:           o.name,
 		Labels:         o.labels,
+		LabelsOnly:     os.Getenv("KERN_RUNNER_LABELS_ONLY") == "1" || strings.EqualFold(os.Getenv("KERN_RUNNER_LABELS_ONLY"), "true"),
 		WorkRoot:       o.workRoot,
 		Concurrency:    workers,
 		JobCPUs:        cpus,

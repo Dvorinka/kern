@@ -201,7 +201,13 @@ func compile(content string, c Compiler, depth int, calls *int, deps map[string]
 			validateStep(d, fmt.Sprintf("jobs.%s.steps[%d]", id, i), job.Steps[i], seenSteps)
 		}
 		for _, label := range job.RunsOn {
-			if strings.Contains(label, "${{") && !strings.Contains(label, "matrix.") {
+			// matrix.* expands at compile/seed time; inputs.* and vars.*
+			// resolve at run seed time from the trigger/project values; only
+			// other contexts stay literal and need a real runner label.
+			if strings.Contains(label, "${{") &&
+				!strings.Contains(label, "matrix.") &&
+				!strings.Contains(label, "inputs.") &&
+				!strings.Contains(label, "vars.") {
 				d.warnf("runs-on", "jobs."+id+".runs-on",
 					fmt.Sprintf("runs-on label %q uses a context KERN cannot resolve at compile time; the literal label must exist on a runner", label))
 			}
@@ -434,7 +440,7 @@ func compileJob(wf Workflow, id string, job *Job, matrix map[string]any, c Compi
 	// other contexts). Only matrix is knowable at compile time; the seed pass
 	// retries with dispatch inputs. A label that still cannot be resolved
 	// stays literal and must exist on a runner.
-	runsOn := ResolveRunsOn(job.RunsOn, ctx)
+	runsOn := resolveRunsOnCompile(job.RunsOn, ctx)
 
 	// Step defaults come from workflow defaults, overridden per job.
 	image := c.resolveImage(runsOn)

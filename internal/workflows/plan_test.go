@@ -230,7 +230,7 @@ func TestCompileRunsOnUnresolvedContextWarns(t *testing.T) {
 	src := `on: push
 jobs:
   j:
-    runs-on: ${{ inputs.runner }}
+    runs-on: ${{ secrets.runner }}
     steps:
       - run: echo hi
 `
@@ -246,6 +246,41 @@ jobs:
 	}
 	if !found {
 		t.Fatalf("want runs-on warning, got %+v", res.Diagnostics)
+	}
+	// inputs.* and vars.* resolve at run seed time, so they must not warn;
+	// compile must leave the expression intact for the seed pass.
+	for _, expr := range []string{"inputs.runner", "vars.runner || 'ubuntu-latest'"} {
+		src := `on: push
+jobs:
+  j:
+    runs-on: ${{ ` + expr + ` }}
+    steps:
+      - run: echo hi
+`
+		res, err := Compile(src, testCompiler)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, dg := range res.Diagnostics {
+			if dg.Code == "runs-on" {
+				t.Fatalf("runs-on %s should not warn: %+v", expr, dg)
+			}
+		}
+		if got := res.Plan.Jobs[0].RunsOn; len(got) != 1 || !strings.Contains(got[0], "${{") {
+			t.Fatalf("runs-on %s collapsed at compile time: %v", expr, got)
+		}
+	}
+	// Seed resolution picks the project var when present and the fallback
+	// label otherwise.
+	res, err = Compile("on: push\njobs:\n  j:\n    runs-on: ${{ vars.runner || 'ubuntu-latest' }}\n    steps:\n      - run: echo hi\n", testCompiler)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := ResolveRunsOn(res.Plan.Jobs[0].RunsOn, map[string]any{"vars": map[string]any{"runner": "kern-systemd"}}); len(got) != 1 || got[0] != "kern-systemd" {
+		t.Fatalf("vars runs-on = %v, want [kern-systemd]", got)
+	}
+	if got := ResolveRunsOn(res.Plan.Jobs[0].RunsOn, map[string]any{"vars": map[string]any{}}); len(got) != 1 || got[0] != "ubuntu-latest" {
+		t.Fatalf("fallback runs-on = %v, want [ubuntu-latest]", got)
 	}
 }
 

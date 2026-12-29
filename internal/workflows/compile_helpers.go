@@ -52,6 +52,22 @@ func evalWholeExpr(label string, ctx map[string]any) ([]string, bool) {
 	return out, true
 }
 
+// resolveRunsOnCompile resolves only matrix-only runs-on expressions at
+// compile time. Expressions referencing inputs/vars are left intact for the
+// seed pass, which has the real dispatch inputs and project vars (a fallback
+// like `${{ vars.X || 'ubuntu-latest' }}` must not collapse early).
+func resolveRunsOnCompile(runsOn []string, ctx map[string]any) []string {
+	out := make([]string, 0, len(runsOn))
+	for _, label := range runsOn {
+		if strings.Contains(label, "vars.") || strings.Contains(label, "inputs.") {
+			out = append(out, label)
+			continue
+		}
+		out = append(out, ResolveRunsOn([]string{label}, ctx)...)
+	}
+	return out
+}
+
 // ResolveRunsOn expands ${{ }} labels in a runs-on list against ctx. A
 // whole-value expression evaluating to a list expands into labels (GitHub
 // treats `runs-on: ${{ matrix.ro }}` with ro: [a, b] as labels a+b;

@@ -62,17 +62,23 @@ inferred from an opaque failure:
 
 - Runner labels: docker-executor runners advertise `kern-privileged` (can run
   the trusted/protected profile: root, writable rootfs, docker socket) and
-  `kern-sandboxed` (can run the hardened untrusted profile). Host executors
-  advertise neither; they never claim `pull_request` or `fork` work.
-  `kern doctor` warns when an online docker runner still lacks either label
-  so a fleet upgrade lands before workflows request the capability.
+  `kern-sandboxed` (can run the hardened untrusted profile). A Linux host
+  executor directly on a systemd host advertises `kern-systemd` (capability
+  env `systemd`); it can run trusted jobs requiring `systemd-run --user` or a
+  user D-Bus session. Host executors still never claim `pull_request` or
+  `fork` work. `kern doctor` warns when an online docker runner still lacks
+  the container capability labels so a fleet upgrade lands before workflows
+  request them.
 - Job environment: every job receives `KERN_TRUST_LEVEL`,
-  `KERN_JOB_PRIVILEGED` (`true`/`false`) and `KERN_JOB_CAPABILITIES`
-  (comma-separated: `privileged` or `sandboxed`, plus `root`/`sudo`,
-  `uid-1000`/`no-new-privileges`/`read-only-rootfs`, `container` or
-  `host-executor`, `docker-socket`, `writable-rootfs`, `host-network`,
-  `egress-restricted` as applicable). Standard login variables (`USER`,
-  `LOGNAME`, `HOME`, `SHELL`, `RUNNER_ENVIRONMENT`) are set in job containers.
+  `KERN_JOB_PRIVILEGED` (`true`/`false`), `KERN_JOB_SYSTEMD` (`true` on a
+  systemd host executor, `false` everywhere else) and
+  `KERN_JOB_CAPABILITIES` (comma-separated: `privileged` or `sandboxed`, plus
+  `root`/`sudo`, `uid-1000`/`no-new-privileges`/`read-only-rootfs`, `container`
+  or `host-executor`/`host-user`, `systemd`, `docker-socket`,
+  `writable-rootfs`, `host-network`, `egress-restricted` as applicable).
+  Standard login variables (`USER`, `LOGNAME`, `HOME`, `SHELL`,
+  `RUNNER_ENVIRONMENT`) are set in job containers; host steps inherit the
+  runner user with a `user.Current` fallback.
 - Explicit request: a workflow can request the privileged profile with
   `runs-on: [self-hosted, kern-privileged]` or job env
   `KERN_JOB_PRIVILEGED=1`. On `trusted`/`protected` runs the request is
@@ -91,6 +97,17 @@ inferred from an opaque failure:
   tmpfs are unchanged. The runner also classifies a stock `no new privileges`
   failure (for example a direct `/usr/bin/sudo` call) as `privilege_required`.
   The shim and capability env vars never grant privileges.
+- Systemd profile: Docker job containers never have systemd PID 1. A job
+  whose shell steps invoke `systemd-run`, `loginctl enable-linger` or
+  user-scope `systemctl` fails preflight with `systemd_unavailable` on
+  non-systemd executors, before package installs or container start. Run such
+  jobs on a Linux host executor on a systemd host (`kern-systemd` label,
+  dedicated non-root user with passwordless sudo/linger/Docker group, and
+  `KERN_RUNNER_LABELS_ONLY=1` so the dedicated pool does not claim generic
+  `ubuntu-latest` work); see
+  [docs/runner-contract.md](runner-contract.md#systemd-capable-privileged-host-runner-profile).
+  Host executors remain trusted-tier only and never claim `pull_request` or
+  `fork` jobs.
 
 Operator-managed runner environment overrides are withheld from
 egress-restricted `fork` jobs. Those jobs execute hostile code, and runner

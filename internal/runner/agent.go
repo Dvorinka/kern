@@ -26,10 +26,14 @@ import (
 )
 
 type Config struct {
-	ControlURL     string
-	JoinToken      string
-	Name           string
-	Labels         []string
+	ControlURL string
+	JoinToken  string
+	Name       string
+	Labels     []string
+	// LabelsOnly suppresses automatic OS/arch/docker labels so a dedicated
+	// pool (for example a systemd-capable host runner) only matches explicit
+	// runs-on labels plus self-hosted/kern and the runner name.
+	LabelsOnly     bool
 	WorkRoot       string
 	Concurrency    int
 	MaxConcurrency int
@@ -513,6 +517,23 @@ func (a *Agent) labelsFor(goos, arch string) []string {
 	// docker label already means container execution, not CLI access.
 	if a.executor() == "host" && a.dockerOK() {
 		base = append(base, "kern-docker")
+	}
+	// Dedicated-pool runners keep only the implicit identity labels and any
+	// capability labels below, so a systemd/privileged pool never claims
+	// generic ubuntu-latest work meant for the main docker fleet.
+	if a.cfg.LabelsOnly {
+		filtered := make([]string, 0, 2)
+		for _, l := range base {
+			if l == "self-hosted" || l == "kern" {
+				filtered = append(filtered, l)
+			}
+		}
+		base = filtered
+	}
+	// A Linux host executor on a systemd host can run trusted jobs that need
+	// systemd user scopes and the system bus.
+	if goos == "linux" && a.executor() == "host" && hostSystemdProbe() {
+		base = append(base, systemdCapabilityLabel)
 	}
 	// The runner's own name rides as a label so runs can pin a job to a
 	// specific host — prime/cache-warming fan-outs and operator drills.
@@ -1362,6 +1383,10 @@ func (a *Agent) runSteps(ctx context.Context, log *zap.Logger, claim *Claim) (st
 	// tier before pulling an image or starting a container: a clear
 	// privilege_required diagnosis, never a silent downgrade.
 	if d := exec.privilegePreflight(); d != nil {
+		exec.failPreflight(ctx, d)
+		return "", nil, nil, fmt.Errorf("%s: %s", d.Kind, d.Summary)
+	}
+	if d := exec.systemdPreflight(); d != nil {
 		exec.failPreflight(ctx, d)
 		return "", nil, nil, fmt.Errorf("%s: %s", d.Kind, d.Summary)
 	}
