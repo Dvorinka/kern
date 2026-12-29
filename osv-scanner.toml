@@ -1,0 +1,8 @@
+# OSV-Scanner overrides reviewed by KERN maintainers.
+# Remove an entry once the upstream advisory is corrected or the dependency is
+# upgraded past the fixed version.
+
+[[IgnoredVulns]]
+id = "GHSA-fjhj-hvgg-j937"
+effectiveUntil = 2027-03-31
+reason = "CVE-2026-162186: advisory marks the retired base module go.opentelemetry.io/otel/exporters/otlp/otlptrace as affected with no fixed version, while its details limit that module to v1.2.0; KERN uses otlptracehttp v1.48.0, the fixed release."
