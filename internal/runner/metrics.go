@@ -324,10 +324,23 @@ func (e *executor) startMetricsSampler(ctx context.Context) {
 	if e.egressRestricted() {
 		proxy = e.egressProxyName()
 	}
+	// Cancel in-flight docker stats as soon as the job stops. Otherwise
+	// cleanup's stopped.Wait blocks up to the 8s sample deadline and delays
+	// job completion and slot release even though the container is done.
+	sampleCtx, sampleCancel := context.WithCancel(ctx)
+	if e.stop != nil {
+		go func() {
+			select {
+			case <-e.stop:
+				sampleCancel()
+			case <-sampleCtx.Done():
+			}
+		}()
+	}
 	sample := func() {
-		// Own deadline: the job context stays open for hours, and a docker
-		// stats that blocks in disk wait must not pin this sampler to it.
-		sctx, cancel := context.WithTimeout(ctx, 8*time.Second)
+		// Own deadline: a docker stats that blocks in disk wait must not
+		// pin the job context, while stop still cancels it immediately.
+		sctx, cancel := context.WithTimeout(sampleCtx, 8*time.Second)
 		defer cancel()
 		out, err := exec.CommandContext(sctx, "docker", "stats", "--no-stream",
 			"--format", "{{.CPUPerc}} {{.MemUsage}}", e.container).Output()
@@ -346,6 +359,7 @@ func (e *executor) startMetricsSampler(ctx context.Context) {
 	e.stopped.Add(1)
 	go func() {
 		defer e.stopped.Done()
+		defer sampleCancel()
 		sample()
 		t := time.NewTicker(15 * time.Second)
 		defer t.Stop()

@@ -1,8 +1,12 @@
 package runner
 
 import (
+	"context"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestParseNetIO(t *testing.T) {
@@ -35,5 +39,44 @@ func TestJobMetricsEgress(t *testing.T) {
 	e.observeEgress(0, 42)
 	if e.json() == nil {
 		t.Fatal("egress-only metrics should serialize")
+	}
+}
+
+func TestMetricsSamplerStopCancelsInFlightProbe(t *testing.T) {
+	dir := t.TempDir()
+	marker := filepath.Join(dir, "started")
+	bin := filepath.Join(dir, "docker")
+	script := "#!/bin/sh\ntouch '" + marker + "'\nexec sleep 30\n"
+	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	e := &executor{
+		cfg:       Config{WorkRoot: t.TempDir()},
+		claim:     &Claim{},
+		container: "kern-job-test",
+		stop:      make(chan struct{}),
+	}
+	e.startMetricsSampler(context.Background())
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		if _, err := os.Stat(marker); err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("fake docker stats never started")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	close(e.stop)
+	done := make(chan struct{})
+	go func() {
+		e.stopped.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(1500 * time.Millisecond):
+		t.Fatal("cleanup waited on an in-flight docker stats probe after stop")
 	}
 }

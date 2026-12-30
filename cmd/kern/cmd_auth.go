@@ -236,6 +236,10 @@ func probeServerMeta(ctx context.Context, server string) (string, error) {
 	return meta.Name, nil
 }
 
+// loginPollFloor is the default browser-login poll delay when the server
+// omits or zeroes interval; tests lower it to avoid real-time sleeps.
+var loginPollFloor = 2 * time.Second
+
 // loginWithBrowser runs the device-style browser authorization flow:
 // POST /auth/cli/start -> open web approval page -> poll /auth/cli/poll.
 func (c *cli) loginWithBrowser(ctx context.Context, ctxName string, opts map[string]string) error {
@@ -293,7 +297,7 @@ func (c *cli) loginWithBrowser(ctx context.Context, ctxName string, opts map[str
 
 	interval := time.Duration(started.Interval) * time.Second
 	if interval < time.Second {
-		interval = 2 * time.Second
+		interval = loginPollFloor
 	}
 	deadline := time.Now().Add(time.Duration(started.ExpiresIn) * time.Second)
 	if started.ExpiresIn <= 0 {

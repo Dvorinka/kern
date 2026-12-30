@@ -155,6 +155,10 @@ func parseInviteURL(raw string) (server, id, secret string, err error) {
 	return u.Scheme + "://" + u.Host + prefix, rest, u.Fragment, nil
 }
 
+// invitePollFloor keeps device-flow polling polite in production; tests lower
+// it to exercise pending/claim transitions without waiting seconds.
+var invitePollFloor = 5 * time.Second
+
 // invitePending is a started-but-unclaimed device flow, persisted next to
 // the CLI config (0600 — it carries the invite secret and device code) so an
 // interrupted accept can resume polling with the same device code instead of
@@ -277,7 +281,7 @@ func (c *cli) acceptInviteMode(ctx context.Context, raw, ctxName string, noWait,
 	if !c.json && !resumed {
 		_ = openBrowser(pending.VerificationURI)
 	}
-	interval := time.Duration(max(pending.Interval, 5)) * time.Second
+	interval := max(time.Duration(pending.Interval)*time.Second, invitePollFloor)
 	for {
 		select {
 		case <-ctx.Done():

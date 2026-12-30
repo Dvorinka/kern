@@ -11,6 +11,13 @@ import (
 	"time"
 )
 
+func fastInvitePolling(t *testing.T) {
+	t.Helper()
+	old := invitePollFloor
+	invitePollFloor = 5 * time.Millisecond
+	t.Cleanup(func() { invitePollFloor = old })
+}
+
 func TestParseInviteURL(t *testing.T) {
 	server, id, secret, err := parseInviteURL("https://kern.example/invite/0b6d#kinv_abc")
 	if err != nil || server != "https://kern.example" || id != "0b6d" || secret != "kinv_abc" {
@@ -30,6 +37,7 @@ func TestParseInviteURL(t *testing.T) {
 // acceptInvite drives start -> pending -> token against a fake KERN and
 // saves the issued token as a context named after the project and PR.
 func TestAcceptInviteSavesContext(t *testing.T) {
+	fastInvitePolling(t)
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	polls := 0
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -73,6 +81,7 @@ func TestAcceptInviteSavesContext(t *testing.T) {
 // polling; a later claim resumes with the same device code instead of
 // starting a new one (the approved code stays valid).
 func TestAcceptInviteNoWaitThenClaimResumes(t *testing.T) {
+	fastInvitePolling(t)
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	starts, polls := 0, 0
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -127,6 +136,7 @@ func TestAcceptInviteNoWaitThenClaimResumes(t *testing.T) {
 
 // An expired pending state is discarded and accept starts a fresh flow.
 func TestAcceptInviteDiscardsExpiredPending(t *testing.T) {
+	fastInvitePolling(t)
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	starts := 0
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
