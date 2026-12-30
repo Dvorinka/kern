@@ -424,7 +424,8 @@ func (s *Store) DeleteProject(ctx context.Context, orgID uuid.UUID, ref string) 
 	// reclaim bodies whose last referencing version just went away.
 	if _, err := tx.Exec(ctx, `
 		DELETE FROM workflow_version_bodies b
-		WHERE NOT EXISTS (SELECT 1 FROM workflow_versions v WHERE v.content_sha256 = b.content_sha256)`); err != nil {
+		WHERE NOT EXISTS (SELECT 1 FROM workflow_versions v
+			WHERE v.content_sha256 <> '' AND v.content_sha256 = b.content_sha256)`); err != nil {
 		return ProjectDeleteResult{}, err
 	}
 	refs, prefixes := b.lists()

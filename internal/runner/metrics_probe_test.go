@@ -19,8 +19,8 @@ func TestHostProbesReportSomething(t *testing.T) {
 			t.Fatalf("memInfo available = %d out of total %d", avail, total)
 		}
 	}
-	if used, ok := memUsed(); ok && used < 0 {
-		t.Fatalf("memUsed = %d", used)
+	if total, _, ok := memInfo(); ok && totalMemory() != total {
+		t.Fatalf("registration and heartbeat totals differ: %d vs %d", totalMemory(), total)
 	}
 	if n := cpusVisible(); n < 1 {
 		t.Fatalf("cpusVisible = %d", n)

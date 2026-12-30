@@ -18,6 +18,8 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -26,6 +28,8 @@ import (
 
 	"go.uber.org/zap"
 	"golang.org/x/sync/errgroup"
+
+	"github.com/dvorinka/kern/internal/workflows"
 )
 
 // privilegedBridgeJob reports whether a privileged docker job rides its own
@@ -333,10 +337,28 @@ func (e *executor) serviceContainerName(svc ClaimService) string {
 	return fmt.Sprintf("kern-svc-%s-%s", sanitizeID(e.claim.Job.ID), svc.Name)
 }
 
+// PostgreSQL 18 changed the official image's data layout. Never infer
+// a data directory for unversioned tags or third-party images.
+var postgresDataImage = regexp.MustCompile(`^(?:docker\.io/library/)?postgres:1[3-7](?:[.-][a-zA-Z0-9_.-]+)?(?:@sha256:[a-f0-9]{64})?$`)
+
 // serviceArgs assembles the docker run invocation for one service; split
 // from startService so the executor-specific placement rules stay testable
 // without a daemon.
-func (e *executor) serviceArgs(net string, svc ClaimService) []string {
+func (e *executor) serviceArgs(net string, svc ClaimService) ([]string, error) {
+	if svc.Image == "" || strings.HasPrefix(svc.Image, "-") {
+		return nil, errors.New("invalid service image")
+	}
+	options, ignored, err := workflows.ServiceOptions(svc.Options)
+	if err != nil {
+		return nil, err
+	}
+	if len(ignored) > 0 {
+		return nil, errors.New("unsupported service options")
+	}
+	if (e.runnerEnv["KERN_POSTGRES_TMPFS"] == "1" || os.Getenv("KERN_POSTGRES_TMPFS") == "1") &&
+		postgresDataImage.MatchString(svc.Image) && svc.Env["PGDATA"] == "" && !slices.Contains(options, "--tmpfs") {
+		options = append(options, "--tmpfs", "/var/lib/postgresql/data:rw,nosuid,nodev,noexec,size=1g")
+	}
 	// No --rm: a failed startup exits into a retained state so readiness
 	// failures can capture State.Health.Log/OOMKilled/ExitCode and the last
 	// 30 log lines. stopServices and removeServiceContainers remove it.
@@ -372,7 +394,7 @@ func (e *executor) serviceArgs(net string, svc ClaimService) []string {
 	default:
 		args = append(args, "--network", net, "--network-alias", svc.Name)
 	}
-	args = append(args, svc.Options...) // compile keeps only --health-* flags
+	args = append(args, options...)
 	svcEnv := map[string]string{}
 	for k, v := range svc.Env {
 		svcEnv[k] = v
@@ -381,11 +403,15 @@ func (e *executor) serviceArgs(net string, svc ClaimService) []string {
 	for k, v := range svcEnv {
 		args = append(args, "-e", k+"="+v)
 	}
-	return append(args, svc.Image)
+	return append(args, svc.Image), nil
 }
 
 func (e *executor) startService(ctx context.Context, net string, svc ClaimService) error {
-	out, err := exec.CommandContext(ctx, "docker", e.serviceArgs(net, svc)...).CombinedOutput()
+	args, err := e.serviceArgs(net, svc)
+	if err != nil {
+		return err
+	}
+	out, err := exec.CommandContext(ctx, "docker", args...).CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("start: %s", tailStr(string(out), 300))
 	}
@@ -416,14 +442,15 @@ func isPortBindErr(err error) bool {
 // startService attempt may have left behind.
 func (e *executor) removeServiceContainers(ctx context.Context, svc ClaimService) {
 	prefix := e.serviceContainerName(svc)
-	// -q alone: bare IDs are all we need; --format would be ignored anyway.
+	// A service name can be a prefix of a sibling. Match only this
+	// service and its numeric port forwarders before removing volumes.
 	out, err := exec.CommandContext(ctx, "docker", "ps", "-aq",
-		"--filter", "name="+prefix).Output()
+		"--filter", "name=^/"+regexp.QuoteMeta(prefix)+"(-fwd-[0-9]+)?$").Output()
 	if err != nil {
 		return
 	}
 	for _, id := range strings.Fields(string(out)) {
-		_ = exec.CommandContext(ctx, "docker", "rm", "-f", id).Run()
+		_ = exec.CommandContext(ctx, "docker", "rm", "-f", "-v", id).Run()
 	}
 }
 
@@ -1081,14 +1108,14 @@ func (e *executor) stopServices(ctx context.Context) {
 		wg.Add(1)
 		go func(name string) {
 			defer wg.Done()
-			_ = exec.CommandContext(ctx, "docker", "rm", "-f", name).Run()
+			_ = exec.CommandContext(ctx, "docker", "rm", "-f", "-v", name).Run()
 		}(name)
 	}
 	for _, name := range forwarders {
 		wg.Add(1)
 		go func(name string) {
 			defer wg.Done()
-			_ = exec.CommandContext(ctx, "docker", "rm", "-f", name).Run()
+			_ = exec.CommandContext(ctx, "docker", "rm", "-f", "-v", name).Run()
 		}(name)
 	}
 	wg.Wait()

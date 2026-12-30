@@ -69,6 +69,7 @@ var (
 	pkgNameRe      = regexp.MustCompile(`^[a-zA-Z0-9._+-]{1,64}$`)
 	urlHostRe      = regexp.MustCompile(`(?i)https?://([a-z0-9.\-]+(?::[0-9]+)?)`)
 	forbiddenRe    = regexp.MustCompile(`(?i)\b403\b|forbidden|statuscode=403`)
+	probeRefusalRe = regexp.MustCompile(`(?i)(?:\blocalhost|127\.0\.0\.1|\[::1\])(?::| port )1\b`)
 	refusedRe      = regexp.MustCompile(`(?i)err_connection_refused|econnrefused|connection refused|connectionrefusederror`)
 	loopbackHostRe = regexp.MustCompile(`(?i)\blocalhost\b|127\.0\.0\.1|\[::1\]|(?:^|[^0-9a-f])::1(?:[^0-9a-f]|$)`)
 )
@@ -105,10 +106,20 @@ func applyAuthoritativeOOM(d *diagnosis, authoritative bool, jobMemory string) *
 // network outage.
 func localAppConnectionRefused(text string) bool {
 	for _, line := range strings.Split(text, "\n") {
-		if !loopbackHostRe.MatchString(line) {
+		if !loopbackHostRe.MatchString(line) || probeRefusalRe.MatchString(line) {
 			continue
 		}
 		if refusedRe.MatchString(line) || strings.Contains(strings.ToLower(line), "failed to connect to") {
+			return true
+		}
+	}
+	return false
+}
+
+// Ignore port 1 negative probes in the retryable network fallback too.
+func externalConnectionRefused(text string) bool {
+	for line := range strings.SplitSeq(text, "\n") {
+		if refusedRe.MatchString(line) && !probeRefusalRe.MatchString(line) {
 			return true
 		}
 	}
@@ -162,9 +173,12 @@ func diagnose(step StepSpec, exitCode int, logTail, stepErr, jobMemory, trustLev
 	// stepErr is scanned alongside the log tail: runner-side failures
 	// (container create, workspace write, image pull) produce no log, so an
 	// ENOSPC or daemon error would otherwise fall through to script_failure.
-	lower := strings.ToLower(logTail + "\n" + stepErr)
+	text := logTail + "\n" + stepErr
+	lower := strings.ToLower(text)
 	untrusted := trustLevel == "fork" || trustLevel == "pull_request"
 	switch {
+	case strings.Contains(lower, "panic: test timed out after"):
+		return fail("test_timeout", "Go test exceeded its timeout", "inspect the running tests and goroutine dump for blocked calls or slow dependencies before changing go test -timeout")
 	case strings.Contains(stepErr, "timed out"):
 		return fail("step_timeout", "Step exceeded timeout-minutes and was killed",
 			"raise timeout-minutes or split the work in the step")
@@ -392,7 +406,9 @@ func diagnose(step StepSpec, exitCode int, logTail, stepErr, jobMemory, trustLev
 		return fail("compile_error",
 			"Compilation failed in the step",
 			"fix the compiler diagnostics or missing test dependencies; retry alone will not resolve this")
-	case localAppConnectionRefused(logTail + "\n" + stepErr):
+	case strings.Contains(lower, "panic:"):
+		return fail("panic", "The step panicked", "inspect the panic and the first application frame in the stack trace")
+	case localAppConnectionRefused(text):
 		// Playwright/Chrome E2E and dev-server tests that fail with
 		// ERR_CONNECTION_REFUSED to localhost mean the app server never
 		// started (or crashed) — an app boot bug, not a transient external
@@ -401,9 +417,7 @@ func diagnose(step StepSpec, exitCode int, logTail, stepErr, jobMemory, trustLev
 			"The step's local app server refused connections on loopback (localhost/127.0.0.1)",
 			"start the app server before the test/browser step (or wait for its readiness probe); this is an app boot failure, not an external network outage")
 	case strings.Contains(lower, "could not resolve host") ||
-		strings.Contains(lower, "connection refused") ||
-		strings.Contains(lower, "err_connection_refused") ||
-		strings.Contains(lower, "econnrefused") ||
+		externalConnectionRefused(text) ||
 		strings.Contains(lower, "err_connection_reset") ||
 		strings.Contains(lower, "err_name_not_resolved") ||
 		strings.Contains(lower, "err_connection_timed_out") ||

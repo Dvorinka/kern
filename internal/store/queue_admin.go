@@ -662,14 +662,14 @@ func (s *Store) SystemDiagnostics(ctx context.Context, orgID uuid.UUID) (SystemD
 		"webhook_deliveries": webhooks, "notify_deliveries": notifications,
 		"previews": previews, "runners": runners,
 	}
+	out.Storage.ArtifactCount, out.Storage.CacheCount = artifacts, cacheEntries
+	out.Storage.RunCount, out.Storage.JobCount = runs, jobs
+	out.Storage.WorkflowVersionCount, out.Storage.WebhookDeliveryCount = versions, webhooks
 	if err := s.pool.QueryRow(ctx, `
 		SELECT
-			(SELECT count(*) FROM artifacts a JOIN workflow_runs r ON r.id = a.run_id
-			  JOIN projects p ON p.id = r.project_id WHERE p.org_id = $1),
 			COALESCE((SELECT sum(a.size_bytes) FROM artifacts a
 			  JOIN workflow_runs r ON r.id = a.run_id
 			  JOIN projects p ON p.id = r.project_id WHERE p.org_id = $1), 0),
-			(SELECT count(*) FROM cache_entries c JOIN projects p ON p.id = c.project_id WHERE p.org_id = $1),
 			COALESCE((SELECT sum(c.size_bytes) FROM cache_entries c
 			  JOIN projects p ON p.id = c.project_id WHERE p.org_id = $1), 0),
 			(SELECT count(*) FROM steps st JOIN jobs j ON j.id = st.job_id
@@ -678,18 +678,9 @@ func (s *Store) SystemDiagnostics(ctx context.Context, orgID uuid.UUID) (SystemD
 			COALESCE((SELECT sum(st.log_bytes) FROM steps st
 			  JOIN jobs j ON j.id = st.job_id
 			  JOIN workflow_runs r ON r.id = j.run_id
-			  JOIN projects p ON p.id = r.project_id WHERE p.org_id = $1), 0),
-			(SELECT count(*) FROM workflow_runs r JOIN projects p ON p.id = r.project_id WHERE p.org_id = $1),
-			(SELECT count(*) FROM jobs j JOIN workflow_runs r ON r.id = j.run_id
-			  JOIN projects p ON p.id = r.project_id WHERE p.org_id = $1),
-			(SELECT count(*) FROM workflow_versions v JOIN workflows w ON w.id = v.workflow_id
-			  JOIN projects p ON p.id = w.project_id WHERE p.org_id = $1),
-			(SELECT count(*) FROM webhook_deliveries WHERE org_id = $1)`, orgID).Scan(
-		&out.Storage.ArtifactCount, &out.Storage.ArtifactBytes,
-		&out.Storage.CacheCount, &out.Storage.CacheBytes,
-		&out.Storage.StepLogCount, &out.Storage.StepLogBytes,
-		&out.Storage.RunCount, &out.Storage.JobCount,
-		&out.Storage.WorkflowVersionCount, &out.Storage.WebhookDeliveryCount); err != nil {
+			  JOIN projects p ON p.id = r.project_id WHERE p.org_id = $1), 0)`, orgID).Scan(
+		&out.Storage.ArtifactBytes, &out.Storage.CacheBytes,
+		&out.Storage.StepLogCount, &out.Storage.StepLogBytes); err != nil {
 		return SystemDiagnostics{}, fmt.Errorf("storage stats: %w", err)
 	}
 	return out, nil

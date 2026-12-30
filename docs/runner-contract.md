@@ -81,11 +81,45 @@ Two access models, same as GitHub's:
     serialized per runner via an in-process lock - a second job wanting the
     same port waits, it does not fail.
 
+### Ephemeral service storage
+
+For a disposable PostgreSQL database on a Linux Docker runner, set the
+service options in the workflow.
+
+```yaml
+services:
+  db:
+    image: postgres:17
+    env:
+      POSTGRES_PASSWORD: ${{ secrets.TEST_DATABASE_PASSWORD }}
+    options: >-
+      --tmpfs /var/lib/postgresql/data:size=512m
+      --shm-size 128m
+      --health-cmd "pg_isready -U postgres"
+```
+
+Each service can request one absolute, clean, non-root container path.
+The runner enforces `rw,nosuid,nodev,noexec` and defaults to 256 MiB.
+The tmpfs limit is 1 GiB and the shared memory limit is 256 MiB. Use a
+positive integer in bytes or a k, m or g suffix. Invalid storage options
+fail compilation. Host mounts and arbitrary Docker arguments are excluded.
+Both limits apply per service. Budget RAM for concurrent databases
+separately from the job container. Container removal discards the data and
+removes anonymous service volumes, including on startup retry.
+
+To opt in across existing workflows, set `KERN_POSTGRES_TMPFS=1` on the
+runner process or use `kern runners env NAME set KERN_POSTGRES_TMPFS=1`.
+This mounts a 1 GiB tmpfs at `/var/lib/postgresql/data` for official
+`postgres:13` through `postgres:17` images, including versioned variants.
+An explicit tmpfs or custom `PGDATA` takes precedence. Other repositories,
+unversioned tags and newer layouts require an explicit path. Remove the
+override with `kern runners env NAME unset KERN_POSTGRES_TMPFS`.
+
 ### Health
 
-`options:` accepts only docker `--health-*` flags
-(`--health-cmd/--health-interval/--health-timeout/--health-retries/--health-start-period`);
-anything else warns and is dropped. Steps wait for every service to
+`options:` accepts Docker health flags
+(`--health-cmd/--health-interval/--health-timeout/--health-retries/--health-start-period`).
+Other unsupported options warn and are dropped. Steps wait for every service to
 report `healthy`, bounded at 2 minutes — so `pg_isready`-style options are
 honoured and manual probe loops are unnecessary. When no Docker
 `HEALTHCHECK` exists and the service declares `ports:`, the runner also
@@ -279,6 +313,11 @@ KERN_RUNNER_CONCURRENCY=1 \
 KERN_WORK_ROOT=/opt/kern/work-systemd \
   kern-runner
 ```
+
+For Linux toolset self-healing, create a directory owned by the runner
+user, add it to the unit's `PATH` and set `KERN_TOOL_BIN` to that absolute
+directory. The default destination is `/usr/local/bin`. An unwritable
+destination stops the install before downloading.
 
 Install `kern-runner` (or a systemd unit with `User=kern-systemd` and the same
 Environment= lines). `KERN_RUNNER_LABELS_ONLY=1` suppresses automatic

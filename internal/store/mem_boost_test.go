@@ -10,9 +10,7 @@ import (
 
 func setRunnerMemory(t testing.TB, ctx context.Context, s *Store, r Runner, total, used int64) {
 	t.Helper()
-	if _, err := s.pool.Exec(ctx,
-		`UPDATE runners SET memory_bytes = $2, mem_used_bytes = $3 WHERE id = $1`,
-		r.ID, total, used); err != nil {
+	if err := s.Heartbeat(ctx, r.ID, HostMetrics{MemoryBytes: total, MemUsedBytes: &used}); err != nil {
 		t.Fatalf("set runner memory: %v", err)
 	}
 }
@@ -27,7 +25,7 @@ func TestClaimOOMRetryPrefersHigherFreeMemoryPeer(t *testing.T) {
 	big := labeledRunner(t, ctx, s, "oom-big", []string{"self-hosted", "linux"}, "docker")
 	setRunnerMemory(t, ctx, s, failed, 8<<30, 4<<30)
 	setRunnerMemory(t, ctx, s, small, 4<<30, 2<<30) // 2 GiB free, 50% used
-	setRunnerMemory(t, ctx, s, big, 8<<30, 4<<30)   // 4 GiB free, 50% used
+	setRunnerMemory(t, ctx, s, big, 16<<30, 12<<30) // 4 GiB free, 75% used
 
 	pid, wid, vid := fixture(t, ctx, s)
 	jobs := queueJob(t, ctx, s, pid, wid, vid, "trusted", false)
@@ -52,7 +50,7 @@ func TestClaimOOMRetryPrefersHigherFreeMemoryPeer(t *testing.T) {
 		t.Fatalf("failed runner reclaimed OOM retry: claim=%v err=%v", c, err)
 	}
 	// Among the two fresh peers, the one with less free RAM yields even
-	// though utilization and CPU samples are tied.
+	// though it has a lower percentage used.
 	if c, err := s.ClaimJob(ctx, small.ID, 30*time.Second); err != nil || c != nil {
 		t.Fatalf("small-RAM peer claimed over higher free-RAM peer: claim=%v err=%v", c, err)
 	}

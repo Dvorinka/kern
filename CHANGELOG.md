@@ -5,6 +5,21 @@ versions follow [SemVer](https://semver.org/) — minor bumps for features, patc
 
 ## [Unreleased]
 
+### Fixed
+
+- Runner heartbeats use the claim gate's memory budget and refresh physical
+  capacity on Windows. Scheduler comparisons prioritize free RAM on OOM
+  retries and keep warm caches from overriding memory pressure.
+- Docker services support bounded `--tmpfs` and `--shm-size`. Set
+  `KERN_POSTGRES_TMPFS=1` to opt in to ephemeral PostgreSQL data storage.
+  Cleanup removes anonymous service volumes.
+- Linux tool installs respect `KERN_TOOL_BIN` and clean up failed downloads.
+  Go test timeouts take precedence over negative connection probes.
+- `kern top` resolves the active context. `kern doctor` distinguishes idle
+  wake-on-demand runners and still reports outdated versions.
+- Diagnostics reuse organization counts. Migration 0071 indexes workflow
+  body references for orphan cleanup.
+
 ### Added
 
 - Systemd-capable privileged runner profile: Linux host executors on a

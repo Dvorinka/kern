@@ -528,7 +528,7 @@ type ServicePlan struct {
 	Name    string            `json:"name"`
 	Image   string            `json:"image"`
 	Env     map[string]string `json:"env,omitempty"`
-	Options []string          `json:"options,omitempty"` // health-check docker flags only
+	Options []string          `json:"options,omitempty"` // validated health and memory-backed storage flags
 	// Credentials authenticates the service image pull against a private
 	// registry (services.<name>.credentials). The runner logs docker in with
 	// a throwaway config dir for the pull only — never persisted.

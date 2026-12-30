@@ -730,6 +730,12 @@ func TestPruneCleanupMaintenanceAndDiagnostics(t *testing.T) {
 	if !foundJobs {
 		t.Errorf("diagnostics tables missing jobs: %+v", diag.Tables)
 	}
+	if diag.Storage.WorkflowVersionCount != diag.OrgRowCounts["workflow_versions"] ||
+		diag.Storage.WebhookDeliveryCount != diag.OrgRowCounts["webhook_deliveries"] ||
+		diag.Storage.RunCount != diag.OrgRowCounts["workflow_runs"] || diag.Storage.JobCount != diag.OrgRowCounts["jobs"] ||
+		diag.Storage.ArtifactCount != diag.OrgRowCounts["artifacts"] || diag.Storage.CacheCount != diag.OrgRowCounts["cache_entries"] {
+		t.Errorf("storage counts disagree with scoped totals: %+v", diag.Storage)
+	}
 	if diag.Storage.ArtifactBytes < 500 || diag.Storage.CacheBytes < 600 {
 		t.Errorf("storage stats = %+v", diag.Storage)
 	}

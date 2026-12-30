@@ -17,6 +17,7 @@ import (
 // Nil fields mean "could not measure" — the server stores them as NULL.
 type heartbeatMetrics struct {
 	CPUPercent    *float64 `json:"cpu_percent,omitempty"`
+	MemoryBytes   int64    `json:"memory_bytes,omitempty"`
 	MemUsedBytes  *int64   `json:"mem_used_bytes,omitempty"`
 	DiskFreeBytes *int64   `json:"disk_free_bytes,omitempty"`
 	// DiskBytes is the work-root filesystem total — refresh on heartbeat so
@@ -64,9 +65,10 @@ type hostSampler struct {
 	hasCgroupPrev       bool
 }
 
-func (h *hostSampler) sample(workRoot string, activeJobs int) heartbeatMetrics {
+func (a *Agent) sampleHeartbeat() heartbeatMetrics {
+	h := &a.sampler
 	var m heartbeatMetrics
-	m.ActiveJobs = activeJobs
+	m.ActiveJobs = int(a.active.Load())
 	if usage, quotaCores, ok := cgroupCPUQuotaCountersFn(); ok && quotaCores > 0 {
 		now := time.Now()
 		if h.hasCgroupPrev && usage >= h.prevUsageUsec && now.After(h.prevWall) {
@@ -85,26 +87,28 @@ func (h *hostSampler) sample(workRoot string, activeJobs int) heartbeatMetrics {
 		}
 		h.prevBusy, h.prevTotal, h.hasPrev = busy, total, true
 	}
-	if used, ok := memUsed(); ok {
+	// Token-mode agents skip registration. Refresh capacity and usage together.
+	var total, available int64
+	var ok bool
+	if a.cfg.MemLimitBytes > 0 {
+		total = a.cfg.MemLimitBytes
+		available, ok = a.memAvailable()
+	} else {
+		total, available, ok = memInfo()
+	}
+	if ok && total > 0 {
+		m.MemoryBytes = total
+		used := total - min(total, max(0, available))
 		m.MemUsedBytes = &used
 	}
 	// Report when the stat succeeded (total > 0) — gating on free > 0 meant a
 	// 100%-full disk emitted no metric and suppressed the disk alert (#373).
-	if free, total := diskSpace(workRoot); total > 0 {
+	if free, total := diskSpace(a.cfg.WorkRoot); total > 0 {
 		m.DiskFreeBytes = &free
 		m.DiskBytes = &total
 	}
 	m.Version = version.Version
 	return m
-}
-
-// memUsed reports total minus available memory.
-func memUsed() (int64, bool) {
-	total, available, ok := memInfo()
-	if !ok {
-		return 0, false
-	}
-	return (total - available), true
 }
 
 // dockerMemUsageFn stubs the per-container usage probe in tests.

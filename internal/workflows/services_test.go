@@ -143,3 +143,27 @@ jobs:
 		t.Fatalf("want partial-credentials warning, got %+v", res.Diagnostics)
 	}
 }
+
+func TestCompileServiceMemoryOptions(t *testing.T) {
+	compile := func(options string) Result {
+		t.Helper()
+		res, err := Compile("on: push\njobs:\n  j:\n    runs-on: linux\n    services:\n      db:\n        image: postgres:17\n        options: >-\n          "+options+"\n    steps:\n      - run: true\n", testCompiler)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return res
+	}
+	res := compile("--tmpfs /var/lib/postgresql/data:size=1024m --shm-size=256m")
+	if !res.Valid {
+		t.Fatal(res.Diagnostics)
+	}
+	got := strings.Join(findJob(t, res, "j").Services[0].Options, " ")
+	if got != "--tmpfs /var/lib/postgresql/data:rw,nosuid,nodev,noexec,size=1024m --shm-size 256m" {
+		t.Fatal(got)
+	}
+	for _, bad := range []string{"--tmpfs /a:exec", "--tmpfs /a:dev", "--tmpfs /a:suid", "--tmpfs /a:size=2g", "--tmpfs /a:size=1m,size=2g", "--tmpfs /host:/a", "--tmpfs /a/../b", "--tmpfs relative", "--tmpfs /", "--tmpfs /a --tmpfs /b", "--shm-size 257m", "--shm-size 0", "--shm-size=18446744073709551616g", "--volume /host:/a", "--mount type=bind,src=/a,dst=/b", "--health-cmd --privileged"} {
+		if r := compile(bad); r.Valid || !hasDiagnostic(r, "services") {
+			t.Errorf("accepted %q: %+v", bad, r.Diagnostics)
+		}
+	}
+}
