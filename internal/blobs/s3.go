@@ -150,6 +150,11 @@ func NewS3(cfg S3Config) (*S3, error) {
 	if cfg.Bucket == "" {
 		return nil, fmt.Errorf("s3 blob driver requires a bucket")
 	}
+	if cfg.Prefix != "" {
+		if err := ValidateKey(strings.Trim(cfg.Prefix, "/")); err != nil {
+			return nil, fmt.Errorf("s3 blob prefix: %w", err)
+		}
+	}
 	var creds *credentials.Credentials
 	if cfg.AccessKey != "" {
 		creds = credentials.NewStaticV4(cfg.AccessKey, cfg.SecretKey, "")
@@ -183,10 +188,10 @@ func NewS3(cfg S3Config) (*S3, error) {
 
 // key validates and prefixes a blob key. The guard matches Filesystem.path.
 func (s *S3) key(k string) (string, error) {
-	clean := path.Clean(strings.TrimPrefix(k, "/"))
-	if clean == "." || strings.HasPrefix(clean, "..") || path.IsAbs(clean) {
-		return "", fmt.Errorf("invalid blob key %q", k)
+	if err := ValidateKey(k); err != nil {
+		return "", err
 	}
+	clean := path.Clean(k)
 	if s.prefix != "" {
 		return s.prefix + "/" + clean, nil
 	}

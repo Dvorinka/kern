@@ -39,6 +39,79 @@ func TestFilesystemList(t *testing.T) {
 	}
 }
 
+func TestValidateKey(t *testing.T) {
+	bad := []string{
+		"",
+		"/",
+		"../secret",
+		"a/../b",
+		"sources/orga/proj/../../../artifacts/orgb/secret.tar.gz",
+		`sources\org\secret`,
+		`a/..\b`,
+		"sources/orga\x00/secret",
+		"/etc/passwd",
+		"//etc/passwd",
+		"../",
+		"C:/windows/win.ini",
+	}
+	for _, key := range bad {
+		if err := ValidateKey(key); err == nil {
+			t.Errorf("ValidateKey(%q) = nil, want error", key)
+		}
+	}
+	good := []string{
+		"sources/550e8400-e29b-41d4-a716-446655440000/proj/abc.tar.gz",
+		"artifacts/orga/file..tar.gz",
+		"gh-incoming/",
+		"logs/a/b/1.log",
+		"cache/x/y",
+	}
+	for _, key := range good {
+		if err := ValidateKey(key); err != nil {
+			t.Errorf("ValidateKey(%q) = %v, want nil", key, err)
+		}
+	}
+}
+
+func TestFilesystemRejectsTraversalKeys(t *testing.T) {
+	f, err := NewFilesystem(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := f.Put("artifacts/orgb/secret.tar.gz", strings.NewReader("tenant-b-secret")); err != nil {
+		t.Fatal(err)
+	}
+	badKeys := []string{
+		"sources/orga/proj/../../../artifacts/orgb/secret.tar.gz",
+		"sources/orga/proj/../../../../etc/passwd",
+		"../outside",
+		"a/../../b",
+		`a/..\b`,
+		"sources/orga\x00/secret",
+	}
+	for _, key := range badKeys {
+		if rc, _, err := f.Open(key); err == nil || rc != nil {
+			t.Errorf("Open(%q) = rc=%v err=%v, want error", key, rc != nil, err)
+		}
+		if _, err := f.Size(key); err == nil {
+			t.Errorf("Size(%q) = nil, want error", key)
+		}
+		if _, _, err := f.Put(key, strings.NewReader("x")); err == nil {
+			t.Errorf("Put(%q) = nil, want error", key)
+		}
+		if err := f.Delete(key); err == nil {
+			t.Errorf("Delete(%q) = nil, want error", key)
+		}
+		if _, err := f.List(key); err == nil {
+			t.Errorf("List(%q) = nil, want error", key)
+		}
+	}
+	// A valid key whose filename merely contains dots still works.
+	if _, _, err := f.Put("artifacts/orga/file..tar.gz", strings.NewReader("ok")); err != nil {
+		t.Fatalf("valid dotted key rejected: %v", err)
+	}
+}
+
 func TestFilesystemUsage(t *testing.T) {
 	fs, err := NewFilesystem(t.TempDir())
 	if err != nil {

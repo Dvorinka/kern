@@ -356,6 +356,10 @@ func (s *Server) cacheCommitUpload(c *gin.Context) {
 		fail(c, http.StatusBadRequest, "invalid_request", "blob_ref required")
 		return
 	}
+	if err := blobs.ValidateKey(req.BlobRef); err != nil {
+		fail(c, http.StatusBadRequest, "invalid_ref", "blob_ref is not a valid blob key")
+		return
+	}
 	run, err := s.Store.Run(c.Request.Context(), job.RunID)
 	if err != nil {
 		s.internalError(c, err)

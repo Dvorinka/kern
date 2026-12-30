@@ -13,6 +13,7 @@ import (
 	"github.com/google/uuid"
 	"go.uber.org/zap"
 
+	"github.com/dvorinka/kern/internal/blobs"
 	"github.com/dvorinka/kern/internal/store"
 )
 
@@ -37,6 +38,9 @@ func bundleRef(orgID uuid.UUID, slug, digest string) string {
 // validSourceBundleRef reports whether ref belongs to this project's
 // org-scoped upload prefix and currently has content.
 func (s *Server) validSourceBundleRef(ctx context.Context, p store.Project, ref string) bool {
+	if err := blobs.ValidateKey(ref); err != nil {
+		return false
+	}
 	if !strings.HasPrefix(ref, sourceBundlePrefix(p.OrgID, p.Slug)) {
 		return false
 	}
@@ -150,7 +154,7 @@ func (s *Server) jobSource(c *gin.Context) {
 	var src map[string]any
 	_ = json.Unmarshal(run.Source, &src)
 	ref, _ := src["bundle_ref"].(string)
-	if ref == "" || !strings.HasPrefix(ref, "sources/") {
+	if ref == "" || blobs.ValidateKey(ref) != nil || !strings.HasPrefix(ref, "sources/") {
 		fail(c, http.StatusNotFound, "not_found", "run has no uploaded source bundle")
 		return
 	}

@@ -12,6 +12,7 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -133,13 +134,44 @@ func NewFilesystem(root string) (*Filesystem, error) {
 	return &Filesystem{root: root}, nil
 }
 
+// ValidateKey rejects keys that could escape a storage namespace on any
+// driver: NUL and backslash are never valid key characters, absolute or
+// volume-relative keys are rejected, and no raw path segment may be "..".
+// Callers must validate before comparing a key against an ownership prefix
+// (path.Clean inside a driver would otherwise resolve internal ".." segments
+// into another namespace before the lookup).
+func ValidateKey(key string) error {
+	if key == "" || strings.HasPrefix(key, "/") || strings.ContainsAny(key, "\\\x00") {
+		return fmt.Errorf("invalid blob key %q", key)
+	}
+	for _, seg := range strings.Split(key, "/") {
+		if seg == ".." {
+			return fmt.Errorf("invalid blob key %q", key)
+		}
+	}
+	clean := path.Clean(key)
+	if clean == "." || clean == ".." || strings.HasPrefix(clean, "../") || path.IsAbs(clean) {
+		return fmt.Errorf("invalid blob key %q", key)
+	}
+	if len(clean) >= 2 && clean[1] == ':' &&
+		((clean[0] >= 'a' && clean[0] <= 'z') || (clean[0] >= 'A' && clean[0] <= 'Z')) {
+		return fmt.Errorf("invalid blob key %q", key)
+	}
+	return nil
+}
+
 // path validates keys so callers cannot escape the blob root.
 func (f *Filesystem) path(key string) (string, error) {
-	clean := filepath.Clean(strings.TrimPrefix(key, "/"))
-	if clean == "." || strings.HasPrefix(clean, "..") || filepath.IsAbs(clean) {
+	if err := ValidateKey(key); err != nil {
+		return "", err
+	}
+	clean := filepath.Clean(key)
+	p := filepath.Join(f.root, clean)
+	rel, err := filepath.Rel(f.root, p)
+	if err != nil || rel == "." || rel == ".." || filepath.IsAbs(rel) || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 		return "", fmt.Errorf("invalid blob key %q", key)
 	}
-	return filepath.Join(f.root, clean), nil
+	return p, nil
 }
 
 func (f *Filesystem) Append(key string, data []byte) (int64, error) {

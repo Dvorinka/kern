@@ -7,6 +7,10 @@ versions follow [SemVer](https://semver.org/) — minor bumps for features, patc
 
 ### Fixed
 
+- Blob storage rejects keys with internal `..` segments, backslashes, NUL
+  bytes, or absolute/volume paths in both filesystem and S3 drivers. Source
+  bundle and cache upload references validate keys before ownership-prefix
+  checks, closing a cross-tenant blob traversal and existence-oracle path.
 - Job teardown reaps Docker Compose named volumes and networks labeled for
   that job's project, and `COMPOSE_PROJECT_NAME` now defaults to the job UUID
   so nested-directory compose runs stay isolated and reclaimable.

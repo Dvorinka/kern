@@ -328,6 +328,46 @@ func TestS3DeleteCleansPartsAndList(t *testing.T) {
 	}
 }
 
+func TestS3RejectsTraversalKeys(t *testing.T) {
+	st, mem := newMemS3()
+	if _, _, err := st.Put("artifacts/orgb/secret.tar.gz", strings.NewReader("tenant-b-secret")); err != nil {
+		t.Fatal(err)
+	}
+	badKeys := []string{
+		"sources/orga/proj/../../../artifacts/orgb/secret.tar.gz",
+		"../outside",
+		`a/..\b`,
+		"sources/orga\x00/secret",
+		"C:/windows/win.ini",
+	}
+	for _, key := range badKeys {
+		if _, err := st.key(key); err == nil {
+			t.Errorf("key(%q) = nil, want error", key)
+		}
+		if _, err := st.Size(key); err == nil {
+			t.Errorf("Size(%q) = nil, want error", key)
+		}
+		if _, _, err := st.Open(key); err == nil {
+			t.Errorf("Open(%q) = nil, want error", key)
+		}
+		if err := st.Delete(key); err == nil {
+			t.Errorf("Delete(%q) = nil, want error", key)
+		}
+		if _, err := st.List(key); err == nil {
+			t.Errorf("List(%q) = nil, want error", key)
+		}
+		if _, err := st.Append(key, []byte("x")); err == nil {
+			t.Errorf("Append(%q) = nil, want error", key)
+		}
+	}
+	if got := string(mem.objs["artifacts/orgb/secret.tar.gz"]); got != "tenant-b-secret" {
+		t.Fatalf("traversal altered another object: %q", got)
+	}
+	if _, err := st.key("artifacts/orga/file..tar.gz"); err != nil {
+		t.Fatalf("valid dotted key rejected: %v", err)
+	}
+}
+
 func TestS3StripedLocksBounded(t *testing.T) {
 	typ := reflect.TypeOf(S3{})
 	for i := 0; i < typ.NumField(); i++ {
