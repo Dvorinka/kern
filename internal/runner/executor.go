@@ -807,10 +807,11 @@ func (e *executor) envAuditLine() string {
 		b.WriteString(strings.Join(names, " "))
 	}
 	if len(e.claim.ConfigWarnings) > 0 {
-		// Referenced-but-undefined secrets.*/vars.* expand to "" silently;
-		// name them here so the failure is a 30-second diagnosis (#413).
-		b.WriteString(" | undefined refs: ")
-		b.WriteString(strings.Join(e.claim.ConfigWarnings, " "))
+		// Claim-time findings: undefined secrets.*/vars.* refs (#413) and
+		// id-token/OIDC availability warnings. Name them here so a missing
+		// credential is a 30-second diagnosis instead of a silent skip.
+		b.WriteString(" | warnings: ")
+		b.WriteString(strings.Join(e.claim.ConfigWarnings, "; "))
 	}
 	b.WriteString(" | capabilities: ")
 	b.WriteString(strings.Join(e.jobCapabilities(), ","))

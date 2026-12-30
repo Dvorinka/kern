@@ -53,7 +53,63 @@ func miniOIDCRouter(s *Server) *gin.Engine {
 	r.GET("/.well-known/jwks.json", s.oidcJWKS)
 	g := r.Group("/api/v1", s.requireOIDCClient())
 	g.GET("/runners/jobs/:jobID/oidc-token", s.issueJobOIDCToken)
+	g.POST("/runners/jobs/:jobID/attestations", s.issueJobAttestation)
 	return r
+}
+
+func TestOIDCClaimWarningMatrix(t *testing.T) {
+	write := json.RawMessage(`{"id-token":"write"}`)
+	read := json.RawMessage(`{"contents":"read"}`)
+	if got := oidcClaimWarning(true, "trusted", write); got != "" {
+		t.Fatalf("enabled trusted warning = %q, want empty", got)
+	}
+	if got := oidcClaimWarning(false, "trusted", write); !strings.Contains(got, "KERN_OIDC_ISSUER_KEY_FILE") {
+		t.Fatalf("disabled warning = %q, want KERN_OIDC_ISSUER_KEY_FILE hint", got)
+	}
+	for _, trust := range []string{"fork", "pull_request"} {
+		if got := oidcClaimWarning(true, trust, write); !strings.Contains(got, trust) {
+			t.Fatalf("%s warning = %q, want trust tier named", trust, got)
+		}
+	}
+	if got := oidcClaimWarning(false, "trusted", read); got != "" {
+		t.Fatalf("non-id-token job warning = %q, want empty", got)
+	}
+}
+
+func TestMetaReportsJobOIDC(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	s := &Server{Cfg: &config.Config{}, Log: zap.NewNop()}
+	w := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(w)
+	c.Request = httptest.NewRequest(http.MethodGet, "/api/v1/meta", nil)
+	s.meta(c)
+	var out map[string]any
+	if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil {
+		t.Fatal(err)
+	}
+	if out["job_oidc_enabled"] != false || out["job_oidc_issuer"] != "" {
+		t.Fatalf("disabled meta = %v", out)
+	}
+	ecKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	issuer, err := oidc.New("https://ci.example.com", ecKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.OIDCIssuer = issuer
+	w = httptest.NewRecorder()
+	c, _ = gin.CreateTestContext(w)
+	c.Request = httptest.NewRequest(http.MethodGet, "/api/v1/meta", nil)
+	s.meta(c)
+	out = nil
+	if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil {
+		t.Fatal(err)
+	}
+	if out["job_oidc_enabled"] != true || out["job_oidc_issuer"] != "https://ci.example.com" {
+		t.Fatalf("enabled meta = %v", out)
+	}
 }
 
 func TestOIDCDiscoveryAndJWKSConfigured(t *testing.T) {
@@ -550,6 +606,107 @@ func TestOIDCJobTokenRefusals(t *testing.T) {
 	// Disabled issuer refuses even a well-formed request.
 	env.s.OIDCIssuer = nil
 	w = env.mintRequest(eligibleJob.ID, env.s.oidcRequestToken(eligibleJob.ID, 3600), "aud")
+	if w.Code != http.StatusNotFound {
+		t.Fatalf("disabled issuer = %d %s, want 404", w.Code, w.Body)
+	}
+}
+
+func (e *oidcTestEnv) attest(jobID uuid.UUID, token string, body string) *httptest.ResponseRecorder {
+	req := httptest.NewRequest(http.MethodPost,
+		"/api/v1/runners/jobs/"+jobID.String()+"/attestations", strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	w := httptest.NewRecorder()
+	e.r.ServeHTTP(w, req)
+	return w
+}
+
+func TestJobAttestationSignedDSSE(t *testing.T) {
+	env := setupOIDCTestEnv(t)
+	_, job := env.createRunJob(t, "trusted", map[string]string{"id-token": "write"}, "", "refs/heads/main")
+	reqTok := env.s.oidcRequestToken(job.ID, 3600)
+	body := `{"subjects":[{"name":"dist/app-linux-amd64.tar.gz","digest":{"sha256":"` +
+		strings.Repeat("a", 64) + `"}},{"name":"dist/SHA256SUMS","digest":{"sha256":"` +
+		strings.Repeat("B", 64) + `"}}]}`
+	w := env.attest(job.ID, reqTok, body)
+	if w.Code != http.StatusOK {
+		t.Fatalf("attest = %d %s", w.Code, w.Body)
+	}
+	var out struct {
+		Bundle        oidc.DSSEEnvelope `json:"bundle"`
+		Issuer        string            `json:"issuer"`
+		KeyID         string            `json:"key_id"`
+		JWKSURI       string            `json:"jwks_uri"`
+		PredicateType string            `json:"predicate_type"`
+		Subjects      int               `json:"subjects"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil {
+		t.Fatalf("decode attest response: %v", err)
+	}
+	if out.Issuer != "https://ci.example.com" || out.KeyID != env.s.OIDCIssuer.KeyID() ||
+		out.JWKSURI != "https://ci.example.com/.well-known/jwks.json" ||
+		out.PredicateType != "https://slsa.dev/provenance/v1" || out.Subjects != 2 {
+		t.Fatalf("response metadata = %+v", out)
+	}
+	payload, err := oidc.VerifyDSSE(env.s.OIDCIssuer.JWKS(), out.Bundle)
+	if err != nil {
+		t.Fatalf("VerifyDSSE: %v", err)
+	}
+	var stmt struct {
+		Type          string `json:"_type"`
+		PredicateType string `json:"predicateType"`
+		Subject       []struct {
+			Name   string            `json:"name"`
+			Digest map[string]string `json:"digest"`
+		} `json:"subject"`
+		Predicate map[string]any `json:"predicate"`
+	}
+	if err := json.Unmarshal(payload, &stmt); err != nil {
+		t.Fatalf("decode statement: %v", err)
+	}
+	if stmt.Type != "https://in-toto.io/Statement/v1" || stmt.PredicateType != "https://slsa.dev/provenance/v1" || len(stmt.Subject) != 2 {
+		t.Fatalf("statement = %+v", stmt)
+	}
+	if stmt.Subject[0].Digest["sha256"] != strings.Repeat("a", 64) ||
+		stmt.Subject[1].Digest["sha256"] != strings.Repeat("b", 64) {
+		t.Fatalf("subject digests = %+v", stmt.Subject)
+	}
+	if _, ok := stmt.Predicate["buildDefinition"]; !ok {
+		t.Fatalf("predicate = %+v", stmt.Predicate)
+	}
+
+	// Refusal matrix: untrusted tiers, missing permission, bad bodies, wrong
+	// job token, and disabled issuer.
+	for name, tc := range map[string]struct {
+		trust string
+		perms map[string]string
+		body  string
+		code  int
+	}{
+		"fork":         {"fork", map[string]string{"id-token": "write"}, body, http.StatusForbidden},
+		"pull_req":     {"pull_request", map[string]string{"id-token": "write"}, body, http.StatusForbidden},
+		"no_perm":      {"trusted", map[string]string{"contents": "read"}, body, http.StatusForbidden},
+		"empty_body":   {"trusted", map[string]string{"id-token": "write"}, `{"subjects":[]}`, http.StatusBadRequest},
+		"bad_digest":   {"trusted", map[string]string{"id-token": "write"}, `{"subjects":[{"name":"a","digest":{"sha256":"short"}}]}`, http.StatusBadRequest},
+		"bad_json":     {"trusted", map[string]string{"id-token": "write"}, `not-json`, http.StatusBadRequest},
+		"missing_name": {"trusted", map[string]string{"id-token": "write"}, `{"subjects":[{"digest":{"sha256":"` + strings.Repeat("c", 64) + `"}}]}`, http.StatusBadRequest},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, j := env.createRunJob(t, tc.trust, tc.perms, "", "refs/heads/main")
+			w := env.attest(j.ID, env.s.oidcRequestToken(j.ID, 3600), tc.body)
+			if w.Code != tc.code {
+				t.Fatalf("status = %d %s, want %d", w.Code, w.Body, tc.code)
+			}
+		})
+	}
+	w = env.attest(job.ID, env.s.oidcRequestToken(uuid.New(), 3600), body)
+	if w.Code != http.StatusForbidden {
+		t.Fatalf("wrong job token = %d %s, want 403", w.Code, w.Body)
+	}
+	env.s.OIDCIssuer = nil
+	w = env.attest(job.ID, reqTok, body)
 	if w.Code != http.StatusNotFound {
 		t.Fatalf("disabled issuer = %d %s, want 404", w.Code, w.Body)
 	}

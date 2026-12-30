@@ -199,6 +199,147 @@ func (i *Issuer) Discovery() []byte {
 	return b
 }
 
+// DSSEEnvelope is a DSSE v1 envelope carrying a signed in-toto payload.
+type DSSEEnvelope struct {
+	PayloadType string          `json:"payloadType"`
+	Payload     string          `json:"payload"`
+	Signatures  []DSSESignature `json:"signatures"`
+}
+
+// DSSESignature is one DSSE signature entry.
+type DSSESignature struct {
+	KeyID string `json:"keyid"`
+	Sig   string `json:"sig"`
+}
+
+// SignDSSE signs payloadType/payload with the issuer key and returns a DSSE
+// v1 envelope. The PAE pre-authentication encoding is signed directly (no
+// JWT header/payload wrapping), so verifiers only need the public JWKS.
+func (i *Issuer) SignDSSE(payloadType string, payload []byte) (DSSEEnvelope, error) {
+	if strings.TrimSpace(payloadType) == "" {
+		return DSSEEnvelope{}, errors.New("DSSE payload type is required")
+	}
+	pae := dssePAE(payloadType, payload)
+	sig, err := i.signBytes(pae)
+	if err != nil {
+		return DSSEEnvelope{}, fmt.Errorf("sign DSSE payload: %w", err)
+	}
+	return DSSEEnvelope{
+		PayloadType: payloadType,
+		Payload:     base64.StdEncoding.EncodeToString(payload),
+		Signatures: []DSSESignature{{
+			KeyID: i.kid,
+			Sig:   base64.StdEncoding.EncodeToString(sig),
+		}},
+	}, nil
+}
+
+func dssePAE(payloadType string, payload []byte) []byte {
+	return []byte(fmt.Sprintf("DSSEv1 %d %s %d %s", len(payloadType), payloadType, len(payload), payload))
+}
+
+func (i *Issuer) signBytes(msg []byte) ([]byte, error) {
+	digest := sha256.Sum256(msg)
+	switch key := i.signer.(type) {
+	case *rsa.PrivateKey:
+		return rsa.SignPKCS1v15(rand.Reader, key, crypto.SHA256, digest[:])
+	case *ecdsa.PrivateKey:
+		r, s, err := ecdsa.Sign(rand.Reader, key, digest[:])
+		if err != nil {
+			return nil, err
+		}
+		return append(r.FillBytes(make([]byte, 32)), s.FillBytes(make([]byte, 32))...), nil
+	default:
+		return nil, errors.New("unsupported OIDC signer")
+	}
+}
+
+// VerifyDSSE verifies env against a JWKS document and returns the decoded
+// payload. Only RS256 and ES256 keys are accepted; the signature key must
+// match the envelope keyid (when present) and the JWKS entry.
+func VerifyDSSE(jwks []byte, env DSSEEnvelope) ([]byte, error) {
+	if len(env.Signatures) == 0 {
+		return nil, errors.New("DSSE envelope has no signatures")
+	}
+	payload, err := base64.StdEncoding.DecodeString(env.Payload)
+	if err != nil {
+		return nil, fmt.Errorf("decode DSSE payload: %w", err)
+	}
+	sig, err := base64.StdEncoding.DecodeString(env.Signatures[0].Sig)
+	if err != nil {
+		return nil, fmt.Errorf("decode DSSE signature: %w", err)
+	}
+	var doc struct {
+		Keys []struct {
+			Kty string `json:"kty"`
+			Alg string `json:"alg"`
+			Kid string `json:"kid"`
+			Use string `json:"use"`
+			N   string `json:"n"`
+			E   string `json:"e"`
+			Crv string `json:"crv"`
+			X   string `json:"x"`
+			Y   string `json:"y"`
+		} `json:"keys"`
+	}
+	if err := json.Unmarshal(jwks, &doc); err != nil {
+		return nil, fmt.Errorf("decode JWKS: %w", err)
+	}
+	pae := dssePAE(env.PayloadType, payload)
+	digest := sha256.Sum256(pae)
+	wantKid := env.Signatures[0].KeyID
+	for _, k := range doc.Keys {
+		if wantKid != "" && k.Kid != wantKid {
+			continue
+		}
+		if k.Use != "" && k.Use != "sig" {
+			continue
+		}
+		switch k.Kty {
+		case "RSA":
+			if k.Alg != "" && k.Alg != "RS256" {
+				continue
+			}
+			nb, err := base64.RawURLEncoding.DecodeString(k.N)
+			if err != nil {
+				continue
+			}
+			eb, err := base64.RawURLEncoding.DecodeString(k.E)
+			if err != nil {
+				continue
+			}
+			pub := &rsa.PublicKey{N: new(big.Int).SetBytes(nb), E: int(new(big.Int).SetBytes(eb).Int64())}
+			if err := rsa.VerifyPKCS1v15(pub, crypto.SHA256, digest[:], sig); err == nil {
+				return payload, nil
+			}
+		case "EC":
+			if k.Crv != "P-256" || (k.Alg != "" && k.Alg != "ES256") {
+				continue
+			}
+			xb, err := base64.RawURLEncoding.DecodeString(k.X)
+			if err != nil {
+				continue
+			}
+			yb, err := base64.RawURLEncoding.DecodeString(k.Y)
+			if err != nil {
+				continue
+			}
+			if len(sig) != 64 {
+				continue
+			}
+			pub := &ecdsa.PublicKey{
+				Curve: elliptic.P256(),
+				X:     new(big.Int).SetBytes(xb),
+				Y:     new(big.Int).SetBytes(yb),
+			}
+			if ecdsa.Verify(pub, digest[:], new(big.Int).SetBytes(sig[:32]), new(big.Int).SetBytes(sig[32:])) {
+				return payload, nil
+			}
+		}
+	}
+	return nil, errors.New("DSSE signature does not verify against the JWKS")
+}
+
 // Sign mints a compact JWT for claims. The issuer is always stamped from the
 // configured issuer URL.
 func (i *Issuer) Sign(claims Claims) (string, error) {
@@ -223,20 +364,7 @@ func (i *Issuer) Sign(claims Claims) (string, error) {
 	}
 	signingInput := base64.RawURLEncoding.EncodeToString(header) + "." +
 		base64.RawURLEncoding.EncodeToString(payload)
-	digest := sha256.Sum256([]byte(signingInput))
-	var sig []byte
-	switch key := i.signer.(type) {
-	case *rsa.PrivateKey:
-		sig, err = rsa.SignPKCS1v15(rand.Reader, key, crypto.SHA256, digest[:])
-	case *ecdsa.PrivateKey:
-		var r, s *big.Int
-		r, s, err = ecdsa.Sign(rand.Reader, key, digest[:])
-		if err == nil {
-			sig = append(r.FillBytes(make([]byte, 32)), s.FillBytes(make([]byte, 32))...)
-		}
-	default:
-		return "", errors.New("unsupported OIDC signer")
-	}
+	sig, err := i.signBytes([]byte(signingInput))
 	if err != nil {
 		return "", fmt.Errorf("sign OIDC token: %w", err)
 	}

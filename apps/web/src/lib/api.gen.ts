@@ -5652,6 +5652,70 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/runners/jobs/{jobID}/attestations": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Sign KERN-native in-toto/SLSA provenance (job request token or runner token)
+         * @description Requires the job-scoped ACTIONS_ID_TOKEN_REQUEST_TOKEN (or the runner token for that lease). The job must be in_progress, on a trusted, protected or deployment run, and declare `permissions: {id-token: write}`. Signs an in-toto Statement v1 / SLSA provenance v1 predicate over the supplied subjects with the configured job OIDC issuer key and returns a DSSE v1 envelope verifiable against `/.well-known/jwks.json`.
+         */
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    jobID: string;
+                };
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": {
+                        subjects: {
+                            name: string;
+                            digest: {
+                                sha256: string;
+                            };
+                        }[];
+                    };
+                };
+            };
+            responses: {
+                /** @description DSSE-signed in-toto/SLSA provenance bundle */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            bundle: components["schemas"]["DSSEEnvelope"];
+                            issuer: string;
+                            key_id: string;
+                            jwks_uri: string;
+                            predicate_type: string;
+                            subjects: number;
+                        };
+                    };
+                };
+                400: components["responses"]["Error"];
+                401: components["responses"]["Error"];
+                403: components["responses"]["Error"];
+                404: components["responses"]["Error"];
+                409: components["responses"]["Error"];
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/runners/jobs/{jobID}/previews/{previewID}/tunnel": {
         parameters: {
             query?: never;
@@ -7285,7 +7349,17 @@ export interface components {
             oidc_issuer: string;
             oidc_default_role: string;
             oidc_jit: boolean;
+            job_oidc_enabled: boolean;
+            job_oidc_issuer: string;
             allow_org_create: boolean;
+        };
+        DSSEEnvelope: {
+            payloadType: string;
+            payload: string;
+            signatures: {
+                keyid: string;
+                sig: string;
+            }[];
         };
         UserOrg: {
             /** Format: uuid */

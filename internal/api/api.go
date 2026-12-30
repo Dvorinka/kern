@@ -855,6 +855,7 @@ func (s *Server) buildRouter() *gin.Engine {
 	// as ACTIONS_ID_TOKEN_REQUEST_TOKEN or the leased runner token.
 	oidcAPI := api.Group("", s.requireOIDCClient())
 	oidcAPI.GET("/runners/jobs/:jobID/oidc-token", s.issueJobOIDCToken)
+	oidcAPI.POST("/runners/jobs/:jobID/attestations", s.issueJobAttestation)
 
 	// GitHub cache-service v1 protocol — what @actions/cache (and the
 	// cache: option of setup-node/setup-go) speaks when ACTIONS_CACHE_URL
@@ -1075,6 +1076,11 @@ func (s *Server) meta(c *gin.Context) {
 		oidcDefaultRole = s.Cfg.OIDCSSODefaultRole
 		oidcJIT = s.Cfg.OIDCSSOJIT
 	}
+	jobOIDCEnabled := s.OIDCIssuer != nil
+	jobOIDCIssuer := ""
+	if jobOIDCEnabled {
+		jobOIDCIssuer = s.OIDCIssuer.Issuer()
+	}
 	c.JSON(http.StatusOK, gin.H{
 		"name":             "KERN",
 		"version":          version.Version,
@@ -1086,6 +1092,8 @@ func (s *Server) meta(c *gin.Context) {
 		"oidc_issuer":       oidcIssuer,
 		"oidc_default_role": oidcDefaultRole,
 		"oidc_jit":          oidcJIT,
+		"job_oidc_enabled":  jobOIDCEnabled,
+		"job_oidc_issuer":   jobOIDCIssuer,
 		"allow_org_create":  s.Cfg != nil && s.Cfg.AllowOrgCreate,
 	})
 }

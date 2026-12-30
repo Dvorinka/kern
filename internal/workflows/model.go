@@ -30,8 +30,9 @@ type Workflow struct {
 type Permissions map[string]string
 
 var allPermissionScopes = []string{
-	"actions", "checks", "contents", "deployments", "issues",
-	"packages", "pages", "pull-requests", "security-events", "statuses",
+	"actions", "artifact-metadata", "attestations", "checks", "contents", "deployments",
+	"discussions", "id-token", "issues", "models", "packages", "pages", "pull-requests",
+	"security-events", "statuses",
 }
 
 func (p *Permissions) UnmarshalYAML(node *yaml.Node) error {

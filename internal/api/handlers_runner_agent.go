@@ -533,6 +533,9 @@ func (s *Server) respondWithClaim(c *gin.Context, claimed *store.ClaimedJob, run
 	// Untrusted runs never receive secrets by design — only vars warn.
 	configWarnings := missingConfigRefs(claimed.WorkflowContent, definedSecrets, definedVars,
 		secretsEligibleTrust(claimed.Run.TrustLevel))
+	if w := oidcClaimWarning(s.OIDCIssuer != nil, claimed.Run.TrustLevel, claimed.Job.Permissions); w != "" {
+		configWarnings = append(configWarnings, w)
+	}
 	if len(configWarnings) > 0 {
 		if err := s.Store.SetJobConfigWarnings(c.Request.Context(), claimed.Job.ID, configWarnings); err != nil {
 			s.Log.Warn("record config warnings", zap.String("job", claimed.Job.ID.String()), zap.Error(err))

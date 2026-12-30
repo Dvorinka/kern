@@ -7,6 +7,21 @@ versions follow [SemVer](https://semver.org/) — minor bumps for features, patc
 
 ### Added
 
+- Job OIDC release hardening: Compose deployments now forward
+  `KERN_OIDC_ISSUER_KEY_FILE`/`KERN_OIDC_ISSUER_URL` and mount
+  `KERN_OIDC_ISSUER_KEY_HOST_FILE` read-only; `write-all` permissions include
+  workflow-only scopes (`id-token`, `attestations`, `artifact-metadata`);
+  `id-token` is filtered out of GitHub installation-token mints; claim-time
+  warnings explain disabled/ineligible OIDC and first-step logs surface them;
+  `/api/v1/meta` exposes `job_oidc_enabled`/`job_oidc_issuer` and `kern doctor`
+  reports job OIDC status. Added KERN-native signed provenance:
+  `POST /api/v1/runners/jobs/{jobID}/attestations` returns a DSSE in-toto/SLSA
+  bundle signed with the issuer key, `kern attest create|verify` and
+  `scripts/kern_attest.py` create/verify bundles against JWKS, and the release
+  workflow signs release checksums when job OIDC is available. Workflow
+  compile warns that `actions/attest-build-provenance`/`actions/attest`
+  require GitHub-issued OIDC and Sigstore trust and points to the KERN
+  alternative. Docs: `docs/job-oidc.md`.
 - Systemd-capable privileged runner profile: Linux host executors on a
   systemd host auto-detect systemd, advertise `kern-systemd`, export
   `KERN_JOB_SYSTEMD=true` and `systemd` in `KERN_JOB_CAPABILITIES`, and fall

@@ -126,6 +126,9 @@ Runners:
 
 Artifacts / cache / secrets:
   artifacts list [--run ID] | download|delete <id> [--out FILE] | provenance <id>
+  attest create --subject-path GLOB [--output FILE] | --subject-checksums FILE
+                        sign in-toto/SLSA provenance for a KERN job's files
+  attest verify <bundle> --issuer URL     verify a KERN-signed DSSE bundle
   releases list [--project S] [--limit N]
   cache list|delete <id>
   secrets list|set|delete [--project S] <name>
@@ -331,6 +334,17 @@ Project keys: self_heal (inherit|off|auto|approve), auto_concurrency (inherit|on
   cache list
   cache delete <id>
   cache prune [--project S] [--older-than 30d] [--dry-run] [--yes]
+`
+	case "attest":
+		return `kern attest - KERN-signed in-toto/SLSA provenance (job OIDC)
+
+  attest create [--output FILE] --subject-path GLOB [PATH...]
+                [--subject-checksums FILE]
+                        Inside a KERN job with permissions: {id-token: write};
+                        reads ACTIONS_ID_TOKEN_REQUEST_URL/TOKEN and signs a
+                        DSSE in-toto Statement v1 bundle via the control plane
+  attest verify <bundle> [--issuer URL | --jwks-url URL] [--output FILE]
+                        Verify a DSSE bundle against the KERN issuer JWKS
 `
 	case "releases":
 		return `kern releases — releases recorded from GitHub release webhooks
@@ -784,6 +798,8 @@ func dispatch(c *cli, args []string) int {
 		actx, astop := signal.NotifyContext(context.Background(), os.Interrupt)
 		defer astop()
 		err = c.cmdArtifacts(actx, rest)
+	case "attest":
+		err = c.cmdAttest(ctx, rest)
 	case "cache":
 		err = c.cmdCache(ctx, rest)
 	case "secrets":

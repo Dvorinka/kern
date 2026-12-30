@@ -2247,6 +2247,60 @@ paths:
         "403": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
         "409": { $ref: "#/components/responses/Error" }
+  /runners/jobs/{jobID}/attestations:
+    post:
+      tags: [runner-protocol]
+      summary: Sign KERN-native in-toto/SLSA provenance (job request token or runner token)
+      description: >-
+        Requires the job-scoped ACTIONS_ID_TOKEN_REQUEST_TOKEN (or the runner
+        token for that lease). The job must be in_progress, on a trusted,
+        protected or deployment run, and declare `permissions: {id-token: write}`.
+        Signs an in-toto Statement v1 / SLSA provenance v1 predicate over the
+        supplied subjects with the configured job OIDC issuer key and returns
+        a DSSE v1 envelope verifiable against `/.well-known/jwks.json`.
+      parameters:
+        - { name: jobID, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [subjects]
+              properties:
+                subjects:
+                  type: array
+                  maxItems: 1024
+                  items:
+                    type: object
+                    required: [name, digest]
+                    properties:
+                      name: { type: string }
+                      digest:
+                        type: object
+                        required: [sha256]
+                        properties:
+                          sha256: { type: string, pattern: "^[0-9a-fA-F]{64}$" }
+      responses:
+        "200":
+          description: DSSE-signed in-toto/SLSA provenance bundle
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [bundle, issuer, key_id, jwks_uri, predicate_type, subjects]
+                properties:
+                  bundle: { $ref: "#/components/schemas/DSSEEnvelope" }
+                  issuer: { type: string }
+                  key_id: { type: string }
+                  jwks_uri: { type: string }
+                  predicate_type: { type: string }
+                  subjects: { type: integer }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
   /runners/jobs/{jobID}/previews/{previewID}/tunnel:
     get:
       tags: [runner-protocol]
@@ -2776,7 +2830,7 @@ components:
         created_at: { type: string, format: date-time }
     MetaResponse:
       type: object
-      required: [name, version, env, source_max_bytes, previews, oidc_enabled, oidc_issuer, oidc_default_role, oidc_jit, allow_org_create]
+      required: [name, version, env, source_max_bytes, previews, oidc_enabled, oidc_issuer, oidc_default_role, oidc_jit, job_oidc_enabled, job_oidc_issuer, allow_org_create]
       properties:
         name: { type: string }
         version: { type: string }
@@ -2787,7 +2841,23 @@ components:
         oidc_issuer: { type: string }
         oidc_default_role: { type: string }
         oidc_jit: { type: boolean }
+        job_oidc_enabled: { type: boolean }
+        job_oidc_issuer: { type: string }
         allow_org_create: { type: boolean }
+    DSSEEnvelope:
+      type: object
+      required: [payloadType, payload, signatures]
+      properties:
+        payloadType: { type: string }
+        payload: { type: string }
+        signatures:
+          type: array
+          items:
+            type: object
+            required: [keyid, sig]
+            properties:
+              keyid: { type: string }
+              sig: { type: string }
     UserOrg:
       type: object
       required: [id, slug, name, role, active, created_at]

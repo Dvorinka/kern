@@ -29,9 +29,13 @@ Copy `.env.example` to `/opt/kern/.env` and fill in:
 - Optional job OIDC: `KERN_OIDC_ISSUER_KEY_FILE` - an explicit PEM RSA
   (>=2048-bit) or P-256 EC signing key enabling `id-token: write` job tokens,
   and `KERN_OIDC_ISSUER_URL` to override the issuer (defaults to
-  `KERN_PUBLIC_URL`). Leave the key file empty to disable the feature; the
-  discovery and JWKS documents live at `/.well-known/openid-configuration`
-  and `/.well-known/jwks.json`.
+  `KERN_PUBLIC_URL`). Compose mounts the host PEM from
+  `KERN_OIDC_ISSUER_KEY_HOST_FILE` at `/run/kern-oidc-key.pem` read-only; set
+  `KERN_OIDC_ISSUER_KEY_FILE=/run/kern-oidc-key.pem` and the host path to
+  enable it. Leave the key file empty to disable the feature; the discovery
+  and JWKS documents live at `/.well-known/openid-configuration` and
+  `/.well-known/jwks.json`. See [job-oidc.md](job-oidc.md) for key generation,
+  KERN-native signed provenance, and GitHub attestation action constraints.
 - Optional native TLS: set both `KERN_TLS_CERT` and `KERN_TLS_KEY` to PEM file
   paths to switch `cmd/api` from `ListenAndServe` to `ListenAndServeTLS`.
   Leaving both empty keeps plain HTTP for a TLS-terminating tunnel/proxy;

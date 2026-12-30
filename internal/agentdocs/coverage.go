@@ -197,6 +197,7 @@ var runnerProtocolExcluded = map[string]string{
 	"POST /runners/jobs/{jobID}/heartbeat":                                     "runner/agent protocol: lease heartbeat",
 	"GET /runners/jobs/{jobID}/cancel-check":                                   "runner/agent protocol: cancel check",
 	"GET /runners/jobs/{jobID}/oidc-token":                                     "runner/agent protocol: job OIDC token issuance",
+	"POST /runners/jobs/{jobID}/attestations":                                  "runner/agent protocol: job signed provenance issuance",
 	"GET /runners/jobs/{jobID}/previews/{previewID}/tunnel":                    "runner/agent protocol: preview tunnel",
 	"GET /runners/jobs/{jobID}/secrets":                                        "runner/agent protocol: secret delivery",
 	"GET /runners/jobs/{jobID}/source":                                         "runner/agent protocol: source bundle delivery",
