@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 func TestNormalizeServerURL(t *testing.T) {
@@ -107,6 +108,9 @@ func TestSuggestCommand(t *testing.T) {
 }
 
 func TestBrowserLoginFlowEndToEnd(t *testing.T) {
+	oldPollFloor := loginPollFloor
+	loginPollFloor = 5 * time.Millisecond
+	t.Cleanup(func() { loginPollFloor = oldPollFloor })
 	tmp := t.TempDir()
 	t.Setenv("XDG_CONFIG_HOME", tmp)
 	t.Setenv("KERN_SERVER", "")
@@ -126,7 +130,7 @@ func TestBrowserLoginFlowEndToEnd(t *testing.T) {
 				"user_code":        "ABCD-2345",
 				"verification_url": "http://example.test/auth/cli?code=ABCD-2345",
 				"expires_in":       60,
-				"interval":         1,
+				"interval":         0,
 			})
 		case "/api/v1/auth/cli/poll":
 			if polls.Add(1) == 1 {

@@ -57,8 +57,9 @@ Copy `.env.example` to `/opt/kern/.env` and fill in:
   `KERN_RUNNER_MEM_LIMIT_BYTES` (explicit memory budget for runners inside
   memory-capped containers/VMs), `KERN_RUNNER_CACHE_MAX_BYTES`,
   `KERN_CACHE_CODEC` (`zstd` or `gzip`), `KERN_GIT_MIRRORS` (toggle bare-mirror
-  checkouts), `KERN_JOB_CPUS` (unset shares the host equally across the
-  workers), `KERN_JOB_MEMORY`, `KERN_LOG_RETENTION`, `KERN_SOURCE_RETENTION`,
+  checkouts), `KERN_JOB_CPUS` (unset uses the host CPU ceiling so idle cores
+  are usable; concurrent jobs share fairly via CFS), `KERN_JOB_MEMORY`,
+  `KERN_LOG_RETENTION`, `KERN_SOURCE_RETENTION`,
   `KERN_CACHE_MAX_AGE`, `SENTRY_DSN`/`SENTRY_ENVIRONMENT` (Rustrak/Sentry error
   reporting), and `OTEL_EXPORTER_OTLP_ENDPOINT`/`OTEL_EXPORTER_OTLP_PROTOCOL`/
   `OTEL_EXPORTER_OTLP_HEADERS` (OTLP/HTTP tracing; `kern-api` and

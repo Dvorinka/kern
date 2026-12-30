@@ -43,7 +43,7 @@ approved via `POST /runs/:id/approve`.
 | Privilege escalation | unrestricted | `--security-opt no-new-privileges` |
 | Root filesystem | writable | `--read-only` |
 | `/tmp`, `/run` | image defaults | tmpfs `noexec,nosuid`, 512m/64m |
-| CPU / memory | `KERN_JOB_CPUS`/`KERN_JOB_MEMORY` or host share | same limits, default 1 cpu / 1g |
+| CPU / memory | `KERN_JOB_CPUS`/`KERN_JOB_MEMORY` or host ceiling | same limits, default host CPUs / 1g |
 | `/var/run/docker.sock` | **mounted** — `docker`, `buildx`, `compose` work | **never mounted** |
 | Network | per-job bridge `kern-svc-<job>` with `--add-host=host.docker.internal:host-gateway` by default; `--network host` only with `KERN_RUNNER_HOST_NET=1` | per-job bridge; `fork` additionally confined - see egress |
 | Workspace/actions/cache mounts | rw | actions dir mounted `:ro`; cache shared per scope |

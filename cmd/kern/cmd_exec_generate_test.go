@@ -205,7 +205,7 @@ func TestGeneratedPreviewTTLExpiresCleanly(t *testing.T) {
 		{"command fails first", "exit 3", 3, false},
 	}
 	for _, tc := range cases {
-		yaml := generatedExecWorkflow(tc.command, []string{"self-hosted"}, nil, "", 4173, 0, 2*time.Second)
+		yaml := generatedExecWorkflow(tc.command, []string{"self-hosted"}, nil, "", 4173, 0, time.Second)
 		res, err := workflows.Compile(yaml, workflows.Compiler{})
 		if err != nil || !res.Valid {
 			t.Fatalf("%s: compile: %v %+v", tc.name, err, res.Diagnostics)
@@ -220,7 +220,7 @@ func TestGeneratedPreviewTTLExpiresCleanly(t *testing.T) {
 		} else if err != nil {
 			t.Fatalf("%s: %v", tc.name, err)
 		}
-		expired := strings.Contains(string(out), offload.ExpiredPrefix+"2s")
+		expired := strings.Contains(string(out), offload.ExpiredPrefix+"1s")
 		if code != tc.wantCode || expired != tc.wantExpired || time.Since(start) > 15*time.Second {
 			t.Fatalf("%s: code=%d expired=%v after %s\n%s", tc.name, code, expired, time.Since(start), out)
 		}

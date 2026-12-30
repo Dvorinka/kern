@@ -5,8 +5,12 @@ import "strconv"
 // SizeWorkers picks how many jobs this host runs at once and the --cpus value
 // for each of them. concurrency > 0 is an operator pin. Zero means one worker
 // per CPU, or hostCPUs/jobCPUs when jobCPUs is a positive number.
-// An empty or unparsable jobCPUs becomes an equal share of the host, at least 1.
-// An explicit jobCPUs string is kept as written.
+//
+// Without an explicit jobCPUs pin, --cpus is the host ceiling, not an equal
+// share: Docker's CFS quota caps a container only while it is runnable, so a
+// lone or skewed job uses every idle core while concurrent jobs still share
+// the host fairly through equal cgroup CPU weights. An explicit jobCPUs string
+// is kept as written.
 func SizeWorkers(hostCPUs, concurrency int, jobCPUs string) (workers int, cpus string) {
 	if hostCPUs < 1 {
 		hostCPUs = 1
@@ -26,16 +30,5 @@ func SizeWorkers(hostCPUs, concurrency int, jobCPUs string) (workers int, cpus s
 	if pinnedOK {
 		return workers, jobCPUs
 	}
-	share := hostCPUs / workers
-	// --cpus is a burst limit, not a reservation — a strict equal share
-	// (1 core per job on an 8-worker host) starves parallel compilers
-	// while leaving the kernel idle (#372). Floor each job at 2 cores;
-	// oversubscription is safe because the scheduler arbitrates bursts.
-	if share < 2 {
-		share = 2
-	}
-	if share > hostCPUs {
-		share = hostCPUs
-	}
-	return workers, strconv.Itoa(share)
+	return workers, strconv.Itoa(hostCPUs)
 }

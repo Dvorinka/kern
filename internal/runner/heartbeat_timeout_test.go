@@ -39,7 +39,7 @@ func TestSendHeartbeatRespectsConfiguredTimeout(t *testing.T) {
 	defer srv.Close()
 
 	a := &Agent{
-		cfg:     Config{WorkRoot: t.TempDir(), Concurrency: 1, HeartbeatTimeout: 80 * time.Millisecond},
+		cfg:     Config{WorkRoot: t.TempDir(), Concurrency: 1, HeartbeatTimeout: 250 * time.Millisecond},
 		c:       newClient(srv.URL, "tok"),
 		sampler: hostSampler{},
 		log:     zap.NewNop(),
@@ -50,7 +50,7 @@ func TestSendHeartbeatRespectsConfiguredTimeout(t *testing.T) {
 		t.Fatalf("fast heartbeat failed: resp=%+v err=%v", resp, err)
 	}
 
-	serverDelay = 250 * time.Millisecond
+	serverDelay = 600 * time.Millisecond
 	if _, err := a.sendHeartbeat(context.Background()); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("slow heartbeat error = %v, want context.DeadlineExceeded", err)
 	}

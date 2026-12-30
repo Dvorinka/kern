@@ -7,6 +7,14 @@ versions follow [SemVer](https://semver.org/) — minor bumps for features, patc
 
 ### Fixed
 
+- Runner job containers use the full host CPU ceiling when `KERN_JOB_CPUS` is
+  unset. A lone or skewed job can use idle cores while concurrent jobs share
+  fairly through cgroup CPU weights, instead of every job being capped at an
+  equal share. In-flight `docker stats` probes are cancelled on job stop so
+  cleanup and runner slot release never wait out the 8s sample timeout.
+- CLI invite and browser-login tests use a test-only poll floor instead of
+  real-time 5s/2s sleeps, and the dogfood `KERN CI` Go job trusts Go's test
+  cache across unchanged packages.
 - Runner heartbeats use the claim gate's memory budget and refresh physical
   capacity on Windows. Scheduler comparisons prioritize free RAM on OOM
   retries and keep warm caches from overriding memory pressure.
