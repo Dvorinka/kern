@@ -224,3 +224,20 @@ func TestClaimStillYieldsOnJobCount(t *testing.T) {
 		t.Fatalf("idle peer did not get yielded job: %+v", c)
 	}
 }
+
+func TestClaimMemoryPressureBeatsWarmCache(t *testing.T) {
+	s, ctx := testStore(t)
+	warm := labeledRunner(t, ctx, s, "warm", []string{"linux"}, "docker")
+	cold := labeledRunner(t, ctx, s, "cold", []string{"linux"}, "docker")
+	pid, wid, vid := fixture(t, ctx, s)
+	finishWarmJob(t, ctx, s, pid, wid, vid, warm)
+	setRunnerMemory(t, ctx, s, warm, 12<<30, 10<<30)
+	setRunnerMemory(t, ctx, s, cold, 8<<30, 2<<30)
+	jobs := queueJob(t, ctx, s, pid, wid, vid, "trusted", false)
+	if c, err := s.ClaimJob(ctx, warm.ID, 30*time.Second); err != nil || c != nil {
+		t.Fatalf("busy memory claim=%v err=%v", c, err)
+	}
+	if c, err := s.ClaimJob(ctx, cold.ID, 30*time.Second); err != nil || c == nil || c.Job.ID != jobs[0].ID {
+		t.Fatalf("cool peer blocked by warm cache: claim=%v err=%v", c, err)
+	}
+}

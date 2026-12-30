@@ -104,3 +104,37 @@ func TestFleetNewestVersion(t *testing.T) {
 		t.Fatalf("fleetNewestVersion with no comparable = %q, want empty", got)
 	}
 }
+
+func TestDoctorIdleOffKeepsVersionWarning(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/overview":
+			_, _ = w.Write([]byte(`{"overview":{"runners_online":1,"runners_total":2}}`))
+		case "/api/v1/runners":
+			_, _ = w.Write([]byte(`{"runners":[{"name":"awake","status":"online","version":"v2.0.0"},{"name":"asleep","status":"offline","wake_on_demand":true,"version":"v1.0.0"}]}`))
+		default:
+			_, _ = w.Write([]byte("{}"))
+		}
+	}))
+	defer srv.Close()
+	c := &cli{server: srv.URL, token: "test-token"}
+	var stale, idle bool
+	c.doctorFleet(t.Context(), func(name, status, detail string) {
+		if name == "runners" && status != "ok" {
+			t.Error(detail)
+		}
+		if name == "runner asleep" {
+			switch {
+			case status == "warn" && strings.Contains(detail, "behind fleet"):
+				stale = true
+			case status == "ok" && strings.Contains(detail, "idle-off"):
+				idle = true
+			default:
+				t.Errorf("unexpected %s: %s", status, detail)
+			}
+		}
+	})
+	if !stale || !idle {
+		t.Fatal("missing version warning or idle-off information")
+	}
+}

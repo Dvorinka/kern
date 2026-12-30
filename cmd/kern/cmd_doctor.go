@@ -185,9 +185,7 @@ func (c *cli) doctorFleet(ctx context.Context, add func(string, string, string))
 			add("runners", "warn", "no runners enrolled")
 		case o.RunnersOnline == 0 && o.JobsQueued > 0:
 			add("queue", "fail", fmt.Sprintf("%d job(s) queued, no runners online", o.JobsQueued))
-		case o.RunnersOnline < o.RunnersTotal:
-			add("runners", "warn", fmt.Sprintf("%d/%d runners online", o.RunnersOnline, o.RunnersTotal))
-		default:
+		case o.RunnersOnline == o.RunnersTotal:
 			add("runners", "ok", fmt.Sprintf("%d/%d online, %d queued, %d running",
 				o.RunnersOnline, o.RunnersTotal, o.JobsQueued, o.JobsRunning))
 		}
@@ -218,6 +216,19 @@ func (c *cli) doctorFleet(ctx context.Context, add func(string, string, string))
 		add("fleet", "warn", "runner list unavailable: "+err.Error())
 		return nil
 	}
+	if o := ov.Overview; o.RunnersOnline < o.RunnersTotal && (o.RunnersOnline > 0 || o.JobsQueued == 0) {
+		var sleeping int64
+		for _, r := range runners.Runners {
+			if r.Status == "offline" && r.WakeOnDemand {
+				sleeping++
+			}
+		}
+		status := "ok"
+		if o.RunnersOnline+sleeping < o.RunnersTotal {
+			status = "warn"
+		}
+		add("runners", status, fmt.Sprintf("%d/%d online, %d idle-off (wake-on-demand)", o.RunnersOnline, o.RunnersTotal, sleeping))
+	}
 	// Fleet version skew: a runner behind the fleet's newest comparable
 	// version runs stale claim/lease/toolset code — non-comparable
 	// versions ("dev") neither set the bar nor warn.
@@ -228,6 +239,10 @@ func (c *cli) doctorFleet(ctx context.Context, add func(string, string, string))
 		}
 		if fleetNewest != "" && r.Version != "" && update.Newer(r.Version, fleetNewest) {
 			add("runner "+r.Name, "warn", fmt.Sprintf("version %s behind fleet %s", r.Version, fleetNewest))
+		}
+		if r.Status == "offline" && r.WakeOnDemand {
+			add("runner "+r.Name, "ok", "idle-off (wake-on-demand)")
+			continue
 		}
 		if r.Status != "online" {
 			d := fmt.Sprintf("runner %s is %s", r.Name, r.Status)

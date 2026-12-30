@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -40,6 +41,11 @@ type toolPlan struct {
 	Fix []string
 }
 
+// Fail before downloading on read-only hosts. Failed verification or installation
+// must not accumulate archives on a memory-backed temporary filesystem.
+const linuxToolTemp = ` && dest="${KERN_TOOL_BIN:-/usr/local/bin}" && { [ -d "$dest" ] && [ -w "$dest" ] || { echo "no writable PATH dir for tool install" >&2; exit 1; }; }` +
+	` && tmp=$(mktemp -d) && trap 'rm -rf "$tmp"' EXIT`
+
 // ghInstall downloads a PINNED gh release for the local platform, verifies
 // the archive against a checked-in sha256, then installs to a PATH-visible
 // bin dir. self_heal=auto runs these on host executors — an unverified
@@ -50,9 +56,9 @@ const ghInstall = `os=$(uname -s) && case "$os" in ` +
 	`x86_64) a=amd64; s=98cb101ad87dbbd3f6b2f2bfcbd43197ccd07643140121d8a9cfaa91eadbc24e;; ` +
 	`aarch64|arm64) a=arm64; s=cb34cefc6f4e77b90731374a2b737516bb8f3033c6ca46aa949e5344f68069e3;; ` +
 	`*) echo "unsupported arch $arch" >&2; exit 1;; esac` +
-	` && tmp=$(mktemp -d) && curl -fsSL "https://github.com/cli/cli/releases/download/v2.104.0/gh_2.104.0_linux_$a.tar.gz" -o "$tmp/gh.tgz"` +
+	linuxToolTemp + ` && curl -fsSL "https://github.com/cli/cli/releases/download/v2.104.0/gh_2.104.0_linux_$a.tar.gz" -o "$tmp/gh.tgz"` +
 	` && echo "$s  $tmp/gh.tgz" | sha256sum -c - && tar -xzf "$tmp/gh.tgz" -C "$tmp"` +
-	` && install -m0755 "$tmp"/gh_*/bin/gh /usr/local/bin/gh && rm -rf "$tmp" && gh version;; ` +
+	` && install -m0755 "$tmp"/gh_*/bin/gh "$dest/gh" && "$dest/gh" version;; ` +
 	`MINGW*|MSYS*|CYGWIN*|Windows*) [ -n "${KERN_TOOL_BIN:-}" ] || { echo "no writable PATH dir for tool install" >&2; exit 1; };` +
 	` arch=$(uname -m) && case "$arch" in ` +
 	`x86_64|amd64) a=amd64; s=08c06d10482f12c478018cd259f64acbd5f625712cadf331aad19ba973c879e5;; ` +
@@ -75,9 +81,9 @@ const ghInstall = `os=$(uname -s) && case "$os" in ` +
 
 const minisignInstall = `os=$(uname -s) && case "$os" in ` +
 	`Linux) arch=$(uname -m) && case "$arch" in x86_64|aarch64|arm64) a=$arch;; *) echo "unsupported arch $arch" >&2; exit 1;; esac` +
-	` && tmp=$(mktemp -d) && curl -fsSL "https://github.com/jedisct1/minisign/releases/download/0.12/minisign-0.12-linux.tar.gz" -o "$tmp/m.tgz"` +
+	linuxToolTemp + ` && curl -fsSL "https://github.com/jedisct1/minisign/releases/download/0.12/minisign-0.12-linux.tar.gz" -o "$tmp/m.tgz"` +
 	` && echo "9a599b48ba6eb7b1e80f12f36b94ceca7c00b7a5173c95c3efc88d9822957e73  $tmp/m.tgz" | sha256sum -c -` +
-	` && tar -xzf "$tmp/m.tgz" -C "$tmp" 2>/dev/null && install -m0755 "$tmp/minisign-linux/$a/minisign" /usr/local/bin/minisign && rm -rf "$tmp" && minisign -v;; ` +
+	` && tar -xzf "$tmp/m.tgz" -C "$tmp" 2>/dev/null && install -m0755 "$tmp/minisign-linux/$a/minisign" "$dest/minisign" && "$dest/minisign" -v;; ` +
 	`MINGW*|MSYS*|CYGWIN*|Windows*) [ -n "${KERN_TOOL_BIN:-}" ] || { echo "no writable PATH dir for tool install" >&2; exit 1; };` +
 	` arch=$(uname -m) && case "$arch" in x86_64|amd64) a=x86_64;; aarch64|arm64) a=aarch64;; *) echo "unsupported arch $arch" >&2; exit 1;; esac` +
 	` && dest=$(cygpath -u "$KERN_TOOL_BIN") && tmp=$(mktemp -d)` +
@@ -99,9 +105,9 @@ const trivyInstall = `os=$(uname -s) && case "$os" in ` +
 	`x86_64) f=trivy_0.76.2_Linux-64bit.tar.gz; s=bc0fc726e017b8927a62b2d3531d7a84ee01769daf5c99ed866dced54089fdbf;; ` +
 	`aarch64|arm64) f=trivy_0.76.2_Linux-ARM64.tar.gz; s=ab9d51f86e6a5fb936f605faff6b593ac51bc378fff4d3e8b9d58358b9c367c3;; ` +
 	`*) echo "unsupported arch $arch" >&2; exit 1;; esac` +
-	` && tmp=$(mktemp -d) && curl -fsSL "https://github.com/aquasecurity/trivy/releases/download/v0.76.2/$f" -o "$tmp/$f"` +
+	linuxToolTemp + ` && curl -fsSL "https://github.com/aquasecurity/trivy/releases/download/v0.76.2/$f" -o "$tmp/$f"` +
 	` && echo "$s  $tmp/$f" | sha256sum -c - && tar -xzf "$tmp/$f" -C "$tmp"` +
-	` && install -m0755 "$tmp/trivy" /usr/local/bin/trivy && rm -rf "$tmp" && trivy --version;; ` +
+	` && install -m0755 "$tmp/trivy" "$dest/trivy" && "$dest/trivy" --version;; ` +
 	`MINGW*|MSYS*|CYGWIN*|Windows*) [ -n "${KERN_TOOL_BIN:-}" ] || { echo "no writable PATH dir for tool install" >&2; exit 1; };` +
 	` arch=$(uname -m) && case "$arch" in ` +
 	`x86_64|amd64) f=trivy_0.76.2_windows-64bit.zip; s=691f737a7e5566a673c3a74dab9160552ec32101e953b659e5c77443d16dddb6;; ` +
@@ -126,9 +132,9 @@ const osvScannerInstall = `os=$(uname -s) && case "$os" in ` +
 	`x86_64) f=osv-scanner_linux_amd64; s=fb7dab19a8bd9bbe5c3189f09d4b7ee1820c9553a23bac202648a56efd2f6ee8;; ` +
 	`aarch64|arm64) f=osv-scanner_linux_arm64; s=983d22fbad9724514e3fcc6acc83b5fa64c5ffa6b0d9f510028f22c1b223ff81;; ` +
 	`*) echo "unsupported arch $arch" >&2; exit 1;; esac` +
-	` && tmp=$(mktemp -d) && curl -fsSL "https://github.com/google/osv-scanner/releases/download/v2.7.1/$f" -o "$tmp/osv-scanner"` +
+	linuxToolTemp + ` && curl -fsSL "https://github.com/google/osv-scanner/releases/download/v2.7.1/$f" -o "$tmp/osv-scanner"` +
 	` && echo "$s  $tmp/osv-scanner" | sha256sum -c -` +
-	` && install -m0755 "$tmp/osv-scanner" /usr/local/bin/osv-scanner && rm -rf "$tmp" && osv-scanner --version;; ` +
+	` && install -m0755 "$tmp/osv-scanner" "$dest/osv-scanner" && "$dest/osv-scanner" --version;; ` +
 	`MINGW*|MSYS*|CYGWIN*|Windows*) [ -n "${KERN_TOOL_BIN:-}" ] || { echo "no writable PATH dir for tool install" >&2; exit 1; };` +
 	` arch=$(uname -m) && case "$arch" in ` +
 	`x86_64|amd64) f=osv-scanner_windows_amd64.exe; s=7121dcf420aefbbf89a7f0050c4d3094e079ff93afd334dfc96f16b02ec85800;; ` +
@@ -154,9 +160,9 @@ const gitleaksInstall = `os=$(uname -s) && case "$os" in ` +
 	`x86_64) f=gitleaks_8.30.1_linux_x64.tar.gz; s=551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb;; ` +
 	`aarch64|arm64) f=gitleaks_8.30.1_linux_arm64.tar.gz; s=e4a487ee7ccd7d3a7f7ec08657610aa3606637dab924210b3aee62570fb4b080;; ` +
 	`*) echo "unsupported arch $arch" >&2; exit 1;; esac` +
-	` && tmp=$(mktemp -d) && curl -fsSL "https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/$f" -o "$tmp/$f"` +
+	linuxToolTemp + ` && curl -fsSL "https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/$f" -o "$tmp/$f"` +
 	` && echo "$s  $tmp/$f" | sha256sum -c - && tar -xzf "$tmp/$f" -C "$tmp"` +
-	` && install -m0755 "$tmp/gitleaks" /usr/local/bin/gitleaks && rm -rf "$tmp" && gitleaks version;; ` +
+	` && install -m0755 "$tmp/gitleaks" "$dest/gitleaks" && "$dest/gitleaks" version;; ` +
 	`MINGW*|MSYS*|CYGWIN*|Windows*) [ -n "${KERN_TOOL_BIN:-}" ] || { echo "no writable PATH dir for tool install" >&2; exit 1; };` +
 	` arch=$(uname -m) && case "$arch" in ` +
 	`x86_64|amd64) f=gitleaks_8.30.1_windows_x64.zip; s=d29144deff3a68aa93ced33dddf84b7fdc26070add4aa0f4513094c8332afc4e;; ` +
@@ -222,6 +228,10 @@ func installHostTool(ctx context.Context, name string) error {
 	fix, ok := toolInstalls[name]
 	if !ok {
 		fix = toolPlan{Pkg: name, Fix: installCommands(name)}
+	} else if dir := os.Getenv("KERN_TOOL_BIN"); runtime.GOOS == "linux" && dir != "" {
+		if !filepath.IsAbs(dir) || !slices.Contains(filepath.SplitList(os.Getenv("PATH")), dir) {
+			return fmt.Errorf("KERN_TOOL_BIN must be an absolute directory on PATH")
+		}
 	}
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 	defer cancel()

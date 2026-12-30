@@ -398,53 +398,35 @@ func (s *Store) ClaimJob(ctx context.Context, runnerID uuid.UUID, lease time.Dur
 						  AND j.runs_on <@ h.eff_labels
 					)
 				  )
-				  -- Slot-aware yield (#372): only a peer with a free worker
-				  -- slot can take this job, and only when its utilization
-				  -- ratio (load/concurrency) is lower — a full 1-slot
-				  -- runner must not suppress a 2/4 peer. Equal ratios fall
-				  -- back to CPU margin, then memory headroom so tightly
-				  -- packed hosts avoid OOM while cool peers sit idle.
 				  AND o.load < o.concurrency
-				  AND (
-					-- OOM-retry memory preference (R5.3): a boosted job
-					-- prefers the eligible peer with more free RAM
-					-- (memory_bytes - mem_used_bytes), even when the two
-					-- hosts' load ratios differ within their slots.
-					(j.mem_boost_factor > 1 AND r.trust_level NOT IN ('fork', 'pull_request')
-						AND o.free_mem_bytes IS NOT NULL AND me_f.free_mem_bytes IS NOT NULL
-						AND o.free_mem_bytes > me_f.free_mem_bytes)
-					OR o.load * me_f.concurrency < me_f.load * o.concurrency
-					OR (o.load * me_f.concurrency = me_f.load * o.concurrency
-						AND (
-							COALESCE(o.cpu_percent, 100) < COALESCE(me_f.cpu_percent, 100) - $3
-							OR (ABS(COALESCE(o.cpu_percent, 100) - COALESCE(me_f.cpu_percent, 100)) <= $3
-								AND o.mem_pct IS NOT NULL AND me_f.mem_pct IS NOT NULL
-								AND o.mem_pct < me_f.mem_pct - $3)
-							-- Cache-aware placement: when every utilization
-							-- tiebreak above is a wash, prefer the eligible
-							-- peer whose most recent job was the same project
-							-- (warm local cache, mirrors, BuildKit layers).
-							-- Still only reached for a peer with a free slot,
-							-- unpaused, online and non-draining.
-							OR (
-								COALESCE(o.cpu_percent, 100) >= COALESCE(me_f.cpu_percent, 100) - $3
-								AND NOT (
-									o.mem_pct IS NOT NULL AND me_f.mem_pct IS NOT NULL
-									AND o.mem_pct < me_f.mem_pct - $3
-								)
-								AND EXISTS (
-									SELECT 1 FROM runner_project_affinity wa
-									WHERE wa.runner_id = o.id
-									  AND wa.project_id = r.project_id
-									  AND wa.last_job_at > COALESCE((
-										SELECT ma.last_job_at FROM runner_project_affinity ma
-										WHERE ma.runner_id = me_f.id
-										  AND ma.project_id = r.project_id
-									  ), '-infinity'::timestamptz)
-								)
-							)
-						))
+				  -- The last failed host yields to fresh peers above. It must
+				  -- not also suppress them by winning a placement comparison.
+				  AND o.id IS DISTINCT FROM (
+					SELECT pl.runner_id FROM job_leases pl WHERE pl.job_id = j.id
+					ORDER BY pl.created_at DESC LIMIT 1
 				  )
+				  -- Decide at the first meaningful difference. Independent ORs
+				  -- let peers yield to one another on conflicting signals.
+				  AND CASE
+					WHEN j.mem_boost_factor > 1 AND r.trust_level NOT IN ('fork', 'pull_request')
+						AND o.free_mem_bytes <> me_f.free_mem_bytes
+						THEN o.free_mem_bytes > me_f.free_mem_bytes
+					WHEN o.load * me_f.concurrency <> me_f.load * o.concurrency
+						THEN o.load * me_f.concurrency < me_f.load * o.concurrency
+					WHEN ABS(COALESCE(o.cpu_percent, 100) - COALESCE(me_f.cpu_percent, 100)) > $3
+						THEN COALESCE(o.cpu_percent, 100) < COALESCE(me_f.cpu_percent, 100)
+					WHEN ABS(o.mem_pct - me_f.mem_pct) > $3
+						THEN o.mem_pct < me_f.mem_pct
+					ELSE EXISTS (
+						SELECT 1 FROM runner_project_affinity wa
+						WHERE wa.runner_id = o.id
+						  AND wa.project_id = r.project_id
+						  AND wa.last_job_at > COALESCE((
+							SELECT ma.last_job_at FROM runner_project_affinity ma
+							WHERE ma.runner_id = me_f.id AND ma.project_id = r.project_id
+						  ), '-infinity'::timestamptz)
+					)
+				  END
 			  )
 			-- Longest-pole first within equal priority (#372): jobs whose
 			-- steps historically take longest claim earliest, shrinking the
@@ -670,6 +652,7 @@ func (s *Store) Heartbeat(ctx context.Context, runnerID uuid.UUID, m HostMetrics
 				update_started_at = CASE WHEN incoming.matched THEN NULL ELSE r.update_started_at END,
 				update_error = CASE WHEN incoming.matched THEN '' ELSE r.update_error END,
 				cpu_percent = COALESCE($2, cpu_percent),
+				memory_bytes = CASE WHEN $11::bigint > 0 THEN $11 ELSE memory_bytes END,
 				mem_used_bytes = COALESCE($3, mem_used_bytes),
 				disk_free_bytes = COALESCE($4, disk_free_bytes),
 				metrics_at = CASE WHEN $2 IS NOT NULL OR $3 IS NOT NULL OR $4 IS NOT NULL
@@ -687,7 +670,7 @@ func (s *Store) Heartbeat(ctx context.Context, runnerID uuid.UUID, m HostMetrics
 		       incoming.old_update_state <> '' AND u.update_state = ''
 		FROM updated u
 		JOIN incoming ON true`, runnerID, m.CPUPercent, m.MemUsedBytes, m.DiskFreeBytes,
-		m.Version, m.DiskBytes, m.ClaimsPaused, m.Labels, missingTools, m.Concurrency).
+		m.Version, m.DiskBytes, m.ClaimsPaused, m.Labels, missingTools, m.Concurrency, m.MemoryBytes).
 		Scan(&orgID, &oldPaused, &newPaused, &clearedUpdate)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil

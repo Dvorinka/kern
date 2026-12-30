@@ -55,3 +55,33 @@ func TestSendHeartbeatRespectsConfiguredTimeout(t *testing.T) {
 		t.Fatalf("slow heartbeat error = %v, want context.DeadlineExceeded", err)
 	}
 }
+
+func TestHeartbeatBudget(t *testing.T) {
+	oldCurrent, oldDocker, oldAvailable := cgroupCurrentFn, dockerMemUsageFn, memAvailableFn
+	defer func() { cgroupCurrentFn, dockerMemUsageFn, memAvailableFn = oldCurrent, oldDocker, oldAvailable }()
+	cgroupCurrentFn = func() (int64, bool) { return 1 << 30, true }
+	samples := make(chan heartbeatMetrics, 1)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var m heartbeatMetrics
+		if err := json.NewDecoder(r.Body).Decode(&m); err != nil {
+			t.Error(err)
+		}
+		samples <- m
+		_, _ = w.Write([]byte("{}"))
+	}))
+	defer srv.Close()
+	a := New(Config{WorkRoot: t.TempDir(), MemLimitBytes: 12 << 30}, zap.NewNop())
+	a.c = newClient(srv.URL, "tok")
+	a.jobContainers.Store("job", "test")
+	for _, tt := range []struct{ job, available, want int64 }{{8, 0, 9}, {14, 0, 12}, {-1, 40, 0}, {-1, -1, -1}} {
+		dockerMemUsageFn = func(string) (int64, bool) { return tt.job << 30, tt.job >= 0 }
+		memAvailableFn = func() (int64, bool) { return tt.available << 30, tt.available >= 0 }
+		if _, err := a.sendHeartbeat(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		m := <-samples
+		if (tt.want >= 0 && m.MemoryBytes != 12<<30) || (tt.want < 0) != (m.MemUsedBytes == nil) || (m.MemUsedBytes != nil && *m.MemUsedBytes != tt.want<<30) {
+			t.Fatalf("case %+v: %+v", tt, m)
+		}
+	}
+}

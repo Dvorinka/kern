@@ -236,7 +236,8 @@ func (s *Store) PruneWorkflowVersionsOrg(ctx context.Context, orgID uuid.UUID, p
 	// disappear so the bloat sweep does not leave dead JSON behind.
 	_, _ = s.pool.Exec(ctx, `
 		DELETE FROM workflow_version_bodies b
-		WHERE NOT EXISTS (SELECT 1 FROM workflow_versions v WHERE v.content_sha256 = b.content_sha256)`)
+		WHERE NOT EXISTS (SELECT 1 FROM workflow_versions v
+			WHERE v.content_sha256 <> '' AND v.content_sha256 = b.content_sha256)`)
 	return PruneCountResult{Deleted: total}, nil
 }
 

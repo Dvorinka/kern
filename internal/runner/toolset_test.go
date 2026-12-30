@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -157,6 +158,34 @@ func TestInstallPlansParseAsShell(t *testing.T) {
 			if out, err := exec.Command(sh, "-n", "-c", fix).CombinedOutput(); err != nil {
 				t.Errorf("%s: install plan does not parse: %v: %s", name, err, strings.TrimSpace(string(out)))
 			}
+		}
+	}
+}
+
+func TestLinuxToolFailureCleansTemp(t *testing.T) {
+	sh, err := exec.LookPath("sh")
+	if err != nil {
+		t.Skip("requires sh")
+	}
+	root := t.TempDir()
+	cmd := exec.Command(sh, "-c", "true"+linuxToolTemp+` && touch "$tmp/archive" && exit 42`)
+	cmd.Env = append(os.Environ(), "TMPDIR="+root, "KERN_TOOL_BIN="+root)
+	if err := cmd.Run(); err == nil || cmd.ProcessState.ExitCode() != 42 {
+		t.Fatalf("plan failed before simulated install error: %v", err)
+	}
+	if entries, err := os.ReadDir(root); err != nil || len(entries) != 0 {
+		t.Fatalf("leftovers: %v, %v", entries, err)
+	}
+}
+
+func TestLinuxHostToolRejectsInvisibleDestination(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("Linux install destination")
+	}
+	for _, dir := range []string{"relative", t.TempDir()} {
+		t.Setenv("KERN_TOOL_BIN", dir)
+		if err := installHostTool(t.Context(), "gh"); err == nil || !strings.Contains(err.Error(), "on PATH") {
+			t.Fatalf("destination %q: %v", dir, err)
 		}
 	}
 }

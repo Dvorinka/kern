@@ -1219,3 +1219,10 @@ Operator-facing parity pass on top of `v1.1.1`: safe project lifecycle delete/ar
 - **Spec:** Run Go build/vet/tests with scratch Postgres, migration up/down/up, race on touched packages, web lint/format/test/build, docsync, diff audit/secret scan, commit with attribution, push branch and open PR.
 - **Exit:** all gates green; no deploy/production mutation.
 - **Verified:** `go build ./... && go vet ./...` pass; `go test ./... -count=1` (no-DB CI gate) pass; fresh scratch Postgres per package: `internal/api`, `internal/store`, `internal/orchestrator`, `cmd/kern` (including live E2E) pass; `go test -race ./internal/api ./internal/store ./internal/orchestrator` pass on isolated fresh scratch DBs; `go test ./migrations -run TestMigrationsApply` up/down/up including `0070_projects_archived.sql` passes on a fresh DB; web `pnpm lint --threads=1`, `pnpm format:check`, `pnpm test` (24 files / 108 tests), `pnpm build` pass; headless Playwright checks at 1440/390 Paper/Ink for project archive/delete dialog show zero overflow and zero page errors; `docsync check --baseline .docsync-baseline.txt` 0 findings; diff audit and secret scan clean. Note: running every package against one shared scratch DB in `cmd/kern`-then-`internal/store` order hits the pre-existing shared-database test-order cases already recorded in IN.5; isolated per-package fresh DBs are used for verification.
+
+## Release maintenance
+
+- [x] v1.3.2 - Align runner memory and scheduler placement, bound service
+  storage, repair host tool cleanup and improve CLI and failure diagnostics.
+  Verified: Go build, vet, full unit and race suites, PostgreSQL migration
+  up/down/up, Docker PostgreSQL service smoke and changed-line lint.

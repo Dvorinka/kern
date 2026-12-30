@@ -10,6 +10,9 @@ import (
 // cmdTop is a dependency-free fleet dashboard: alternate screen, polls
 // overview + runners + recent runs every 2s, Ctrl-C exits (#376).
 func (c *cli) cmdTop(ctx context.Context, args []string) error {
+	if err := c.requireAuth(); err != nil {
+		return err
+	}
 	opts, _ := parseFlags(args, "interval")
 	interval := 2 * time.Second
 	if v := opts["interval"]; v != "" {

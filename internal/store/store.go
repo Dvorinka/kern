@@ -345,6 +345,7 @@ type Runner struct {
 // HostMetrics is the live utilization snapshot a runner sends with each
 // heartbeat. Pointer fields let the server distinguish "not reported" from 0.
 type HostMetrics struct {
+	MemoryBytes   int64    `json:"memory_bytes"`
 	CPUPercent    *float64 `json:"cpu_percent"`
 	MemUsedBytes  *int64   `json:"mem_used_bytes"`
 	DiskFreeBytes *int64   `json:"disk_free_bytes"`

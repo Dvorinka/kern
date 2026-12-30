@@ -330,7 +330,7 @@ func TestServiceTransientCrashRecreatesOnce(t *testing.T) {
 		t.Fatalf("service runs = %d, want initial + single recreate (2)", runs)
 	}
 	calls, _ := os.ReadFile(filepath.Join(state, "calls"))
-	if !strings.Contains(string(calls), "rm -f cid-1") {
+	if !strings.Contains(string(calls), "rm -f -v cid-1") {
 		t.Fatalf("recreate did not remove crashed container: %s", calls)
 	}
 	if strings.Contains(string(calls), "--rm ") {

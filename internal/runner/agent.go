@@ -738,7 +738,7 @@ func (a *Agent) heartbeatTimeout() time.Duration {
 func (a *Agent) sendHeartbeat(ctx context.Context) (heartbeatResponse, error) {
 	hctx, cancel := context.WithTimeout(ctx, a.heartbeatTimeout())
 	defer cancel()
-	sample := a.sampler.sample(a.cfg.WorkRoot, int(a.active.Load()))
+	sample := a.sampleHeartbeat()
 	sample.SelfUpdate = a.cfg.SelfUpdate
 	sample.Deregister = a.retire.Load()
 	sample.ClaimsPaused = a.claimsPaused()
@@ -1539,29 +1539,6 @@ func (a *Agent) dockerOK() bool {
 }
 
 func totalMemory() int64 {
-	if runtime.GOOS == "darwin" {
-		out, err := exec.Command("sysctl", "-n", "hw.memsize").Output()
-		if err == nil {
-			var b int64
-			if _, err := fmt.Sscanf(strings.TrimSpace(string(out)), "%d", &b); err == nil {
-				return b
-			}
-		}
-		return 0
-	}
-	data, err := os.ReadFile("/proc/meminfo")
-	if err != nil {
-		return 0
-	}
-	for _, line := range strings.Split(string(data), "\n") {
-		if strings.HasPrefix(line, "MemTotal:") {
-			fields := strings.Fields(line)
-			if len(fields) >= 2 {
-				var kb int64
-				fmt.Sscanf(fields[1], "%d", &kb)
-				return kb * 1024
-			}
-		}
-	}
-	return 0
+	total, _, _ := memInfo()
+	return total
 }

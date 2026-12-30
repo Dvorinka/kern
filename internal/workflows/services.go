@@ -5,10 +5,11 @@ package workflows
 // same access model GitHub gives container jobs (servicename:port).
 // credentials and ports are honoured; volumes are not (host bind mounts from
 // workflow YAML would expose the runner filesystem to untrusted runs), and
-// `options` accepts only the --health-* docker flags, everything else warns.
+// `options` accepts health checks and bounded in-memory storage.
 
 import (
 	"fmt"
+	"path"
 	"regexp"
 	"strconv"
 	"strings"
@@ -26,7 +27,7 @@ func validateService(name string, raw any) error {
 		return fmt.Errorf("service %q must be a mapping with an image", name)
 	}
 	img, _ := m["image"].(string)
-	if strings.TrimSpace(img) == "" {
+	if strings.TrimSpace(img) == "" || strings.HasPrefix(strings.TrimSpace(img), "-") {
 		return fmt.Errorf("service %q requires an image", name)
 	}
 	return nil
@@ -63,21 +64,92 @@ func compileService(d *diagnostics, path, name string, raw any) ServicePlan {
 	}
 	sp.Ports = compileServicePorts(d, path+".ports", m["ports"])
 	sp.Credentials = compileCredentials(d, path+".credentials", m["credentials"])
-	toks := shellWords(asString(m["options"]))
-	for i := 0; i < len(toks); i++ {
-		tok := toks[i]
-		flag, _, eq := strings.Cut(tok, "=")
-		if healthFlags[flag] {
-			sp.Options = append(sp.Options, tok)
-			if !eq && i+1 < len(toks) && !strings.HasPrefix(toks[i+1], "-") {
-				i++ // --health-cmd takes its value as the next word
-				sp.Options = append(sp.Options, toks[i])
+	options, ignored, err := ServiceOptions(shellWords(asString(m["options"])))
+	if err != nil {
+		d.errorf("services", path+".options", err.Error())
+	}
+	for _, flag := range ignored {
+		d.warnf("services", path+".options", fmt.Sprintf("unsupported service option %q ignored", flag))
+	}
+	sp.Options = options
+	return sp
+}
+
+// ServiceOptions normalizes workflow tokens and revalidates persisted plans
+// before Docker sees them. A service may request one mount and one shm size.
+func ServiceOptions(tokens []string) (options, ignored []string, err error) {
+	var tmpfs, shm bool
+	for i := 0; i < len(tokens); i++ {
+		flag, value, inline := strings.Cut(tokens[i], "=")
+		if !healthFlags[flag] && flag != "--tmpfs" && flag != "--shm-size" {
+			switch flag {
+			case "--mount", "--volume", "--volumes-from", "-v":
+				return nil, nil, fmt.Errorf("service host mounts are forbidden")
 			}
+			ignored = append(ignored, flag)
 			continue
 		}
-		d.warnf("services", path+".options", fmt.Sprintf("service option %q is not honoured; only --health-* docker flags are", tok))
+		if !inline && i+1 < len(tokens) && !strings.HasPrefix(tokens[i+1], "-") {
+			i++
+			value = tokens[i]
+		}
+		if value == "" || strings.HasPrefix(value, "-") || strings.ContainsRune(value, 0) {
+			return nil, nil, fmt.Errorf("invalid or missing %s value", flag)
+		}
+		switch flag {
+		case "--shm-size":
+			if shm || !boundedSize(value, 256<<20) {
+				return nil, nil, fmt.Errorf("expected one positive --shm-size up to 256 MiB")
+			}
+			shm = true
+		case "--tmpfs":
+			target, opts, _ := strings.Cut(value, ":")
+			if tmpfs || !tmpfsTarget.MatchString(target) || path.Clean(target) != target {
+				return nil, nil, fmt.Errorf("expected one absolute, non-root --tmpfs container path")
+			}
+			tmpfs = true
+			size := ""
+			if opts != "" {
+				for _, opt := range strings.Split(opts, ",") {
+					switch opt {
+					case "rw", "nosuid", "nodev", "noexec":
+					default:
+						v, ok := strings.CutPrefix(opt, "size=")
+						if !ok || size != "" || !boundedSize(v, 1<<30) {
+							return nil, nil, fmt.Errorf("invalid --tmpfs option: allow rw,nosuid,nodev,noexec and one positive size up to 1 GiB")
+						}
+						size = v
+					}
+				}
+			}
+			if size == "" {
+				size = "256m"
+			}
+			value = target + ":rw,nosuid,nodev,noexec,size=" + size
+		}
+		options = append(options, flag, value)
 	}
-	return sp
+	return options, ignored, nil
+}
+
+var tmpfsTarget = regexp.MustCompile(`^/[a-zA-Z0-9._/-]+$`)
+var serviceSize = regexp.MustCompile(`(?i)^([1-9][0-9]*)([kmg]?)b?$`)
+
+func boundedSize(value string, limit uint64) bool {
+	m := serviceSize.FindStringSubmatch(value)
+	if m == nil {
+		return false
+	}
+	n, err := strconv.ParseUint(m[1], 10, 64)
+	switch strings.ToLower(m[2]) {
+	case "k":
+		limit >>= 10
+	case "m":
+		limit >>= 20
+	case "g":
+		limit >>= 30
+	}
+	return err == nil && n <= limit
 }
 
 // compileServicePorts normalises services.<name>.ports to "host:container"
@@ -190,7 +262,7 @@ func shellWords(s string) []string {
 			}
 		case r == '\'' || r == '"':
 			quote = r
-		case r == ' ' || r == '\t':
+		case r == ' ' || r == '\t' || r == '\n' || r == '\r':
 			if cur.Len() > 0 {
 				out = append(out, cur.String())
 				cur.Reset()

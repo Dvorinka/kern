@@ -131,7 +131,7 @@ func TestPrivilegedBridgeServiceArgs(t *testing.T) {
 	e := &executor{claim: &Claim{}, log: zap.NewNop(), container: "kern-job-1-0"}
 	e.claim.Run.TrustLevel = "trusted"
 	e.claim.Job.ID = "job-1"
-	args := e.serviceArgs("kern-svc-job-1", ClaimService{Name: "pg", Image: "postgres:16", Ports: []string{"5432:5432"}})
+	args := mustServiceArgs(t, e, "kern-svc-job-1", ClaimService{Name: "pg", Image: "postgres:16", Ports: []string{"5432:5432"}})
 	joined := strings.Join(args, " ")
 	if !strings.Contains(joined, "--network container:kern-job-1-0") {
 		t.Fatalf("bridge privileged ported service must share job netns: %s", joined)
@@ -141,7 +141,7 @@ func TestPrivilegedBridgeServiceArgs(t *testing.T) {
 	}
 
 	e.cfg.HostNet = true
-	legacy := strings.Join(e.serviceArgs("kern-svc-job-1", ClaimService{Name: "pg", Image: "postgres:16", Ports: []string{"5432:5432"}}), " ")
+	legacy := strings.Join(mustServiceArgs(t, e, "kern-svc-job-1", ClaimService{Name: "pg", Image: "postgres:16", Ports: []string{"5432:5432"}}), " ")
 	for _, want := range []string{"-p 127.0.0.1:5432:5432"} {
 		if !strings.Contains(legacy, want) {
 			t.Fatalf("legacy host-net service args missing %q: %s", want, legacy)
@@ -196,7 +196,7 @@ func TestServiceArgsHostExecutor(t *testing.T) {
 	e.claim.Run.TrustLevel = "trusted"
 	e.claim.Job.ID = "job-1"
 
-	args := e.serviceArgs("kern-svc-net", ClaimService{Name: "pg", Image: "postgres:16", Ports: []string{"5433:5432"}})
+	args := mustServiceArgs(t, e, "kern-svc-net", ClaimService{Name: "pg", Image: "postgres:16", Ports: []string{"5433:5432"}})
 	joined := strings.Join(args, " ")
 	for _, want := range []string{"--network kern-svc-net", "--network-alias pg", "-p 127.0.0.1:5433:5432"} {
 		if !strings.Contains(joined, want) {
@@ -207,7 +207,7 @@ func TestServiceArgsHostExecutor(t *testing.T) {
 		t.Errorf("host executor must never share a container netns: %s", joined)
 	}
 	// A port-less service joins the bridge for sibling DNS only — no -p.
-	args = e.serviceArgs("kern-svc-net", ClaimService{Name: "redis", Image: "redis:7"})
+	args = mustServiceArgs(t, e, "kern-svc-net", ClaimService{Name: "redis", Image: "redis:7"})
 	joined = strings.Join(args, " ")
 	if strings.Contains(joined, "-p ") {
 		t.Errorf("undeclared service must not publish: %s", joined)
@@ -304,5 +304,50 @@ func TestAcquireServicePortsCancelReleasesPartial(t *testing.T) {
 	}
 	if len(e2.portReleases) != 0 {
 		t.Fatal("cancelled acquire leaked port holds")
+	}
+}
+
+func mustServiceArgs(t *testing.T, e *executor, net string, svc ClaimService) []string {
+	t.Helper()
+	args, err := e.serviceArgs(net, svc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return args
+}
+
+func TestServiceMemoryOptions(t *testing.T) {
+	t.Setenv("KERN_POSTGRES_TMPFS", "")
+	e := &executor{claim: &Claim{}}
+	pg := ClaimService{Name: "db", Image: "postgres:17"}
+	args := func() string { return strings.Join(mustServiceArgs(t, e, "net", pg), " ") }
+	if strings.Contains(args(), "--tmpfs") {
+		t.Fatal("enabled by default")
+	}
+	e.runnerEnv = map[string]string{"KERN_POSTGRES_TMPFS": "1"}
+	if !strings.Contains(args(), "--tmpfs /var/lib/postgresql/data:rw,nosuid,nodev,noexec,size=1g") {
+		t.Fatal(args())
+	}
+	for _, img := range []string{"postgres:18", "postgres:latest", "custom/postgres:17", "redis:7"} {
+		pg.Image = img
+		if strings.Contains(args(), "--tmpfs") {
+			t.Fatal(args())
+		}
+	}
+	pg.Image = "postgres:17"
+	pg.Env = map[string]string{"PGDATA": "/custom"}
+	if strings.Contains(args(), "--tmpfs") {
+		t.Fatal(args())
+	}
+	pg.Env = nil
+	pg.Options = []string{"--tmpfs=/data:size=128m", "--shm-size", "64m"}
+	if got := args(); !strings.Contains(got, "--tmpfs /data:rw,nosuid,nodev,noexec,size=128m --shm-size 64m") || strings.Count(got, "--tmpfs") != 1 {
+		t.Fatal(got)
+	}
+	for _, bad := range []string{"--tmpfs=/a:exec", "--tmpfs=/a:size=2g", "--shm-size=1g", "--tmpfs=/host:/data", "--volume=/host:/data", "--privileged", "--health-cmd"} {
+		pg.Options = []string{bad}
+		if _, err := e.serviceArgs("net", pg); err == nil {
+			t.Errorf("accepted %q", bad)
+		}
 	}
 }
