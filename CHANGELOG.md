@@ -7,6 +7,12 @@ versions follow [SemVer](https://semver.org/) — minor bumps for features, patc
 
 ### Fixed
 
+- Job teardown reaps Docker Compose named volumes and networks labeled for
+  that job's project, and `COMPOSE_PROJECT_NAME` now defaults to the job UUID
+  so nested-directory compose runs stay isolated and reclaimable.
+- Services with a workflow `--health-cmd` are probed directly on the 500ms
+  readiness poll cadence instead of waiting for Docker's health interval
+  (typically 5s).
 - Runner job containers use the full host CPU ceiling when `KERN_JOB_CPUS` is
   unset. A lone or skewed job can use idle cores while concurrent jobs share
   fairly through cgroup CPU weights, instead of every job being capped at an
