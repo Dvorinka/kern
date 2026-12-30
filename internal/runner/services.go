@@ -649,11 +649,35 @@ func (f *serviceFailure) Error() string {
 	return f.Kind + ": " + f.Detail
 }
 
+// serviceHealthCommand extracts the workflow's --health-cmd from normalized
+// service options so readiness does not have to wait for Docker's health
+// interval (often 5s) after the command already succeeds.
+func serviceHealthCommand(svc ClaimService) string {
+	options, ignored, err := workflows.ServiceOptions(svc.Options)
+	if err != nil || len(ignored) > 0 {
+		return ""
+	}
+	for i := 0; i+1 < len(options); i += 2 {
+		if options[i] == "--health-cmd" {
+			return options[i+1]
+		}
+	}
+	return ""
+}
+
+func probeServiceHealthCommand(ctx context.Context, container, command string) error {
+	pctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	return exec.CommandContext(pctx, "docker", "exec", container, "/bin/sh", "-c", command).Run()
+}
+
 // waitServiceHealthy polls until the container reports healthy, or simply
 // running when no healthcheck is defined. A service without a Docker
 // HEALTHCHECK must actively accept TCP connections on every declared tcp port
 // before it is declared ready; the whole wait is bounded at two minutes and
-// honours ctx cancellation.
+// honours ctx cancellation. When the workflow supplies --health-cmd, KERN
+// runs that same command directly on the 500ms poll cadence and declares the
+// service ready on its first success, avoiding Docker's interval delay.
 func (e *executor) waitServiceHealthy(ctx context.Context, svc ClaimService) error {
 	name := e.serviceContainerName(svc)
 	timeout := serviceHealthTimeout
@@ -664,6 +688,7 @@ func (e *executor) waitServiceHealthy(ctx context.Context, svc ClaimService) err
 	if poll <= 0 {
 		poll = 500 * time.Millisecond
 	}
+	healthCmd := serviceHealthCommand(svc)
 	waitCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	var lastProbe error
@@ -680,7 +705,11 @@ func (e *executor) waitServiceHealthy(ctx context.Context, svc ClaimService) err
 			}
 			return fmt.Errorf("inspect: %s", tailStr(string(out), 200))
 		}
-		switch strings.TrimSpace(string(out)) {
+		status := strings.TrimSpace(string(out))
+		if status == "starting" && healthCmd != "" && probeServiceHealthCommand(waitCtx, name, healthCmd) == nil {
+			return nil
+		}
+		switch status {
 		case "healthy":
 			return nil
 		case "running":

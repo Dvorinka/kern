@@ -1332,6 +1332,10 @@ func (e *executor) jobEnv() map[string]string {
 		"RUNNER_NAME":           e.cfg.Name,
 		"KERN":                  "true",
 		"CI":                    "true",
+		// Default Compose project to the job UUID so nested-directory compose
+		// runs still carry a job-scoped label for cleanup and never collide
+		// across concurrent jobs. Workflow/step env can override this.
+		"COMPOSE_PROJECT_NAME": e.jobID,
 		// The workspace is cloned by the runner (uid 0) but steps run as
 		// jobUID — tell git the tree is safe so VCS stamping works.
 		"GIT_CONFIG_COUNT":   "1",
@@ -2441,6 +2445,7 @@ func (e *executor) stopRuntime() {
 		wg.Wait()
 		if !e.cfg.Local {
 			e.reapOrphanContainers(ctx)
+			e.reapComposeResources(ctx)
 		}
 		var imgWG sync.WaitGroup
 		for _, tag := range e.builtActionImages {
@@ -2516,6 +2521,39 @@ func (e *executor) reapOrphanContainers(ctx context.Context) {
 	for _, id := range orphanedContainers(e.preJobContainers, string(out)) {
 		if err := exec.CommandContext(ctx, "docker", "rm", "-f", id).Run(); err == nil {
 			e.log.Info("reaped orphan container", zap.String("id", id))
+		}
+	}
+}
+
+// reapComposeResources removes named Docker Compose volumes and networks
+// created by this job. Compose defaults its project name to the workspace
+// directory basename, which inside a KERN job is the job UUID, so the label
+// identifies this job's resources without touching sibling jobs on the same
+// runner. Resources still attached to a container are left for Docker to
+// remove once that container disappears.
+func (e *executor) reapComposeResources(ctx context.Context) {
+	if e.claim == nil || e.claim.Job.ID == "" {
+		return
+	}
+	project := e.claim.Job.ID
+	for _, resource := range []struct {
+		kind  string
+		ls    []string
+		rm    []string
+		noun  string
+		label string
+	}{
+		{"volume", []string{"volume", "ls", "-q", "--filter", "label=com.docker.compose.project=" + project}, []string{"volume", "rm"}, "volume", "com.docker.compose.project"},
+		{"network", []string{"network", "ls", "-q", "--filter", "label=com.docker.compose.project=" + project}, []string{"network", "rm"}, "network", "com.docker.compose.project"},
+	} {
+		out, err := exec.CommandContext(ctx, "docker", resource.ls...).Output()
+		if err != nil {
+			continue
+		}
+		for _, name := range strings.Fields(string(out)) {
+			if err := exec.CommandContext(ctx, "docker", append(append([]string{}, resource.rm...), name)...).Run(); err == nil && e.log != nil {
+				e.log.Info("reaped compose "+resource.noun, zap.String(resource.label, project), zap.String(resource.kind, name))
+			}
 		}
 	}
 }

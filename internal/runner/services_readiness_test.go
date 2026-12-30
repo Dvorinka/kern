@@ -110,6 +110,41 @@ esac
 	}
 }
 
+func TestServiceHealthCommandProbesWithoutWaitingForDockerInterval(t *testing.T) {
+	installTestDocker(t, `#!/bin/sh
+case "$1" in
+  image) exit 1 ;;
+  pull) exit 0 ;;
+  inspect) echo starting; exit 0 ;;
+  exec)
+    [ "$2" = "kern-svc-svc-ready-job-db" ] || exit 1
+    [ "$3" = "/bin/sh" ] || exit 1
+    [ "$4" = "-c" ] || exit 1
+    [ "$5" = "pg_isready -U postgres" ] || exit 1
+    exit 0
+    ;;
+  *) exit 0 ;;
+esac
+`)
+	setServiceTimings(t, 2*time.Second, 10*time.Millisecond, 100*time.Millisecond)
+	e := readinessExecutor()
+	svc := ClaimService{
+		Name:  "db",
+		Image: "postgres:17",
+		Options: []string{
+			"--health-cmd", "pg_isready -U postgres",
+			"--health-interval", "5s",
+		},
+	}
+	start := time.Now()
+	if err := e.waitServiceHealthy(context.Background(), svc); err != nil {
+		t.Fatalf("waitServiceHealthy: %v", err)
+	}
+	if elapsed := time.Since(start); elapsed > 200*time.Millisecond {
+		t.Fatalf("health command probe took %v, want immediate readiness", elapsed)
+	}
+}
+
 // IPv6-only listeners are reachable through the loopback candidate list.
 func TestServiceTCPProbeIPv6Loopback(t *testing.T) {
 	installTestDocker(t, `#!/bin/sh

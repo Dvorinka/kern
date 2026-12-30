@@ -256,6 +256,53 @@ func TestOrphanedContainers(t *testing.T) {
 	}
 }
 
+func TestJobEnvComposeProjectNameIsJobScoped(t *testing.T) {
+	e := &executor{cfg: Config{Name: "test"}, claim: &Claim{}, c: newClient("http://127.0.0.1:1", "tok"), log: zap.NewNop()}
+	e.claim.Job.ID = "job-uuid-123"
+	e.jobID = e.claim.Job.ID
+	if got := e.jobEnv()["COMPOSE_PROJECT_NAME"]; got != "job-uuid-123" {
+		t.Fatalf("COMPOSE_PROJECT_NAME = %q, want job UUID", got)
+	}
+}
+
+func TestReapComposeResources(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("fake docker script requires a POSIX shell")
+	}
+	bin := t.TempDir()
+	logPath := filepath.Join(bin, "calls.log")
+	script := `#!/bin/sh
+printf '%s\n' "$*" >> "$DOCKER_CALLS"
+if [ "$1 $2" = "volume ls" ]; then printf 'vol1 vol2\n'; fi
+if [ "$1 $2" = "network ls" ]; then printf 'net1\n'; fi
+exit 0
+`
+	if err := os.WriteFile(filepath.Join(bin, "docker"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("DOCKER_CALLS", logPath)
+	e := &executor{cfg: Config{Name: "test"}, claim: &Claim{}, log: zap.NewNop()}
+	e.claim.Job.ID = "job-123"
+	e.reapComposeResources(context.Background())
+	raw, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	calls := string(raw)
+	for _, want := range []string{
+		"volume ls -q --filter label=com.docker.compose.project=job-123",
+		"volume rm vol1",
+		"volume rm vol2",
+		"network ls -q --filter label=com.docker.compose.project=job-123",
+		"network rm net1",
+	} {
+		if !strings.Contains(calls, want) {
+			t.Errorf("missing docker call %q in:\n%s", want, calls)
+		}
+	}
+}
+
 func TestPersistGitPushAuth(t *testing.T) {
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git not in PATH")
