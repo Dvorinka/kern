@@ -19,6 +19,29 @@ import (
 	"github.com/dvorinka/kern/internal/store"
 )
 
+func TestValidSourceBundleRefRejectsTraversal(t *testing.T) {
+	blobStore, err := blobs.NewFilesystem(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := &Server{Blobs: blobStore, Log: zap.NewNop()}
+	p := store.Project{OrgID: uuid.New(), Slug: "proj"}
+	if _, _, err := blobStore.Put("artifacts/orgb/secret.tar.gz", strings.NewReader("secret")); err != nil {
+		t.Fatal(err)
+	}
+	bad := "sources/" + p.OrgID.String() + "/" + p.Slug + "/../../../artifacts/orgb/secret.tar.gz"
+	if s.validSourceBundleRef(context.Background(), p, bad) {
+		t.Fatalf("validSourceBundleRef accepted traversal key %q", bad)
+	}
+	good := bundleRef(p.OrgID, p.Slug, "")
+	if _, _, err := blobStore.Put(good, strings.NewReader("bundle")); err != nil {
+		t.Fatal(err)
+	}
+	if !s.validSourceBundleRef(context.Background(), p, good) {
+		t.Fatalf("validSourceBundleRef rejected valid bundle %q", good)
+	}
+}
+
 func TestUploadSourceRejectsOverLimitAndDeletesBlob(t *testing.T) {
 	dsn := os.Getenv("KERN_TEST_DATABASE_URL")
 	if dsn == "" {
