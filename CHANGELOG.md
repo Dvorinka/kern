@@ -7,6 +7,13 @@ versions follow [SemVer](https://semver.org/) — minor bumps for features, patc
 
 ### Fixed
 
+- Pin the transitive `js-yaml` dependency (via `openapi-typescript`) to
+  4.3.3 via a pnpm override, clearing GHSA-2xrw-5p2q-h55j from the OSV scan.
+- Privileged jobs get a per-job `BUILDX_CONFIG` seeded with the shared
+  `kern` builder, so concurrent builds no longer overwrite each other's
+  `current` builder or corrupt `instances` metadata. `docker/setup-buildx-action`
+  state stays inside the job's home directory and the shared builder cache
+  is still reused. Host executors also ensure the shared builder exists.
 - Blob storage rejects keys with internal `..` segments, backslashes, NUL
   bytes, or absolute/volume paths in both filesystem and S3 drivers. Source
   bundle and cache upload references validate keys before ownership-prefix
