@@ -2448,6 +2448,7 @@ export interface paths {
                     offset?: number;
                     day?: string;
                     include_cleared?: string;
+                    /** @description Matches a run ref exactly (refs/pull/3/head), as refs/heads/<ref>, or as a PR head branch (source.head_ref). */
                     ref?: string;
                     pr?: string;
                     workflow?: string;
