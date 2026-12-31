@@ -276,6 +276,78 @@ func TestLoadRejectsUnsupportedAndMissingKeys(t *testing.T) {
 	}
 }
 
+func TestSignAndVerifyDSSE(t *testing.T) {
+	ecKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rsaKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload := []byte(`{"_type":"https://in-toto.io/Statement/v1","subject":[{"name":"dist/app.tar.gz","digest":{"sha256":"abc"}}]}`)
+	for name, key := range map[string]crypto.Signer{"ES256": ecKey, "RS256": rsaKey} {
+		t.Run(name, func(t *testing.T) {
+			issuer, err := New("https://ci.example.com", key)
+			if err != nil {
+				t.Fatal(err)
+			}
+			env, err := issuer.SignDSSE("application/vnd.in-toto+json", payload)
+			if err != nil {
+				t.Fatalf("SignDSSE: %v", err)
+			}
+			if env.PayloadType != "application/vnd.in-toto+json" || len(env.Signatures) != 1 ||
+				env.Signatures[0].KeyID != issuer.KeyID() {
+				t.Fatalf("envelope = %+v", env)
+			}
+			got, err := VerifyDSSE(issuer.JWKS(), env)
+			if err != nil {
+				t.Fatalf("VerifyDSSE: %v", err)
+			}
+			if string(got) != string(payload) {
+				t.Fatalf("payload = %s, want %s", got, payload)
+			}
+			// Tampered payload and signature must fail.
+			bad := env
+			bad.Payload = base64.StdEncoding.EncodeToString([]byte(`{"tampered":true}`))
+			if _, err := VerifyDSSE(issuer.JWKS(), bad); err == nil {
+				t.Fatal("tampered payload verified")
+			}
+			bad = env
+			bad.Signatures = append([]DSSESignature(nil), env.Signatures...)
+			sig, _ := base64.StdEncoding.DecodeString(bad.Signatures[0].Sig)
+			sig[0] ^= 0xff
+			bad.Signatures[0].Sig = base64.StdEncoding.EncodeToString(sig)
+			if _, err := VerifyDSSE(issuer.JWKS(), bad); err == nil {
+				t.Fatal("tampered signature verified")
+			}
+			// A different issuer key must not verify.
+			otherKey, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+			other, _ := New("https://ci.example.com", otherKey)
+			if _, err := VerifyDSSE(other.JWKS(), env); err == nil {
+				t.Fatal("foreign JWKS verified")
+			}
+		})
+	}
+}
+
+func TestSignDSSEValidation(t *testing.T) {
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	issuer, err := New("https://ci.example.com", key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := issuer.SignDSSE("", []byte("x")); err == nil {
+		t.Fatal("empty payload type accepted")
+	}
+	if _, err := VerifyDSSE(issuer.JWKS(), DSSEEnvelope{}); err == nil {
+		t.Fatal("empty envelope verified")
+	}
+}
+
 func TestSignValidation(t *testing.T) {
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {

@@ -63,14 +63,18 @@ func (c *cli) cmdDoctor(ctx context.Context, args []string) error {
 	}
 
 	var meta struct {
-		Name    string `json:"name"`
-		Version string `json:"version"`
-		Env     string `json:"env"`
+		Name           string `json:"name"`
+		Version        string `json:"version"`
+		Env            string `json:"env"`
+		JobOIDCEnabled *bool  `json:"job_oidc_enabled"`
+		JobOIDCIssuer  string `json:"job_oidc_issuer"`
 	}
 	if err := c.api().get(ctx, "/meta", nil, &meta); err != nil {
 		add("version", "fail", err.Error())
 	} else {
 		add("version", "ok", fmt.Sprintf("%s %s (%s)", meta.Name, meta.Version, meta.Env))
+		ch := jobOIDCCheck(meta.JobOIDCEnabled, meta.JobOIDCIssuer)
+		add(ch.Name, ch.Status, ch.Detail)
 		warnVersionSkew(meta.Version)
 	}
 
@@ -99,6 +103,21 @@ func (c *cli) cmdDoctor(ctx context.Context, args []string) error {
 		return fmt.Errorf("doctor: %d check(s) failed", fails)
 	}
 	return nil
+}
+
+// jobOIDCCheck reports whether the control plane will issue job OIDC tokens
+// and signed provenance for `id-token: write` jobs.
+func jobOIDCCheck(enabled *bool, issuer string) doctorCheck {
+	if enabled == nil {
+		return doctorCheck{Name: "job oidc", Status: "skip", Detail: "server did not report job OIDC status"}
+	}
+	if *enabled {
+		return doctorCheck{Name: "job oidc", Status: "ok", Detail: "issuer " + issuer}
+	}
+	return doctorCheck{
+		Name: "job oidc", Status: "warn",
+		Detail: "disabled: KERN_OIDC_ISSUER_KEY_FILE is empty on the API; id-token: write jobs skip OIDC and provenance steps",
+	}
 }
 
 // storageCheck grades the control plane's blob disk. Below the floor KERN

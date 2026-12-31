@@ -176,6 +176,18 @@ are 5-minute JWTs signed with the configured key, carry the standard claims
 to the job's server-side masker immediately so echoed tokens cannot land in
 stored logs, summaries, or annotations.
 
+`POST /api/v1/runners/jobs/{jobID}/attestations` enforces the same job,
+trust, and `id-token: write` gate and returns a DSSE-signed in-toto/SLSA
+provenance bundle over job-supplied file digests. The signing key never
+leaves the control plane; the response carries only the public issuer URL,
+key id, JWKS URL, and signature. `id-token` is a workflow permission only
+and is never forwarded to GitHub's app installation-token API. When the
+issuer is disabled or the trust tier is ineligible, claim-time warnings
+record the reason on the job and the runner prints it in the first step's
+environment audit. See [job-oidc.md](job-oidc.md) for the compatibility
+constraints of GitHub's `actions/attest-build-provenance` and the KERN
+alternative.
+
 ## Host executor (bare metal / macOS)
 
 Runners carry an `executor` column (`docker` default, `host` opt-in via

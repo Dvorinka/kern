@@ -147,6 +147,64 @@ func TestRunTokenPermissionNormalization(t *testing.T) {
 	}
 }
 
+func TestRunTokenFiltersWorkflowOnlyIDToken(t *testing.T) {
+	_, pemStr := testKey(t)
+	var gotBody map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/repos/o/r/installation":
+			json.NewEncoder(w).Encode(map[string]any{
+				"id": 9005,
+				"permissions": map[string]string{
+					"contents": "read",
+				},
+			})
+		case "/app/installations/9005/access_tokens":
+			_ = json.NewDecoder(r.Body).Decode(&gotBody)
+			json.NewEncoder(w).Encode(map[string]any{
+				"token":      "ghs_tok",
+				"expires_at": time.Now().Add(time.Hour).UTC().Format(time.RFC3339),
+			})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	app, err := NewApp("42", pemStr, srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+
+	// A job that asks only for id-token gets a zero-scope token instead of a
+	// 422 from GitHub's access_tokens API.
+	if _, _, err := app.RunToken(ctx, "o/r", map[string]string{"id-token": "write"}); err != nil {
+		t.Fatalf("RunToken(id-token only): %v", err)
+	}
+	perms, hasPerms := gotBody["permissions"].(map[string]any)
+	if !hasPerms || len(perms) != 0 {
+		t.Fatalf("permissions = %v (present=%v), want empty object", gotBody["permissions"], hasPerms)
+	}
+	if _, leaked := perms["id_token"]; leaked {
+		t.Fatalf("id_token leaked to GitHub: %v", perms)
+	}
+
+	gotBody = nil
+	if _, _, err := app.RunToken(ctx, "o/r", map[string]string{
+		"id-token": "write", "contents": "read",
+	}); err != nil {
+		t.Fatalf("RunToken(mixed): %v", err)
+	}
+	perms, _ = gotBody["permissions"].(map[string]any)
+	if len(perms) != 1 || perms["contents"] != "read" {
+		t.Fatalf("permissions = %v, want {contents: read}", perms)
+	}
+	if _, leaked := perms["id_token"]; leaked {
+		t.Fatalf("id_token leaked with mixed permissions: %v", perms)
+	}
+}
+
 // TestCloneTokenScope verifies the clone credential is pinned to one
 // repository with contents:read — never the installation's full grant set.
 func TestCloneTokenScope(t *testing.T) {

@@ -1,6 +1,7 @@
 package runner
 
 import (
+	"strings"
 	"testing"
 
 	"go.uber.org/zap"
@@ -56,6 +57,22 @@ func TestJobEnvOIDCExportGating(t *testing.T) {
 				t.Fatalf("ACTIONS_ID_TOKEN_REQUEST_TOKEN = %q, want %q", tok, tc.token)
 			}
 		})
+	}
+}
+
+func TestEnvAuditSurfacesClaimWarnings(t *testing.T) {
+	claim := &Claim{}
+	claim.Job.ID = "job-warn"
+	claim.ConfigWarnings = []string{"id-token: write requested but the job OIDC issuer is disabled"}
+	e := &executor{
+		cfg:   Config{WorkRoot: t.TempDir(), Name: "test"},
+		c:     &client{base: "https://ci.example.com/"},
+		jobID: "job-warn",
+		claim: claim,
+	}
+	line := e.envAuditLine()
+	if !strings.Contains(line, " | warnings: ") || !strings.Contains(line, "job OIDC issuer is disabled") {
+		t.Fatalf("env audit = %q, want OIDC warning", line)
 	}
 }
 

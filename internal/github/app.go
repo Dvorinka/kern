@@ -322,11 +322,20 @@ func (a *App) RunToken(ctx context.Context, repo string, requested map[string]st
 	var effective map[string]string
 	if requested != nil {
 		effective = map[string]string{}
+		tokenPermsRequested := false
 		for k, v := range requested {
 			if v == "none" {
 				continue // omitted keys carry no access on this endpoint
 			}
 			nk := githubPermName(k)
+			// id-token is a GitHub Actions workflow permission, not a GitHub
+			// App installation-token permission. Sending it to the
+			// access_tokens endpoint makes GitHub reject the whole mint with
+			// 422, so a job with `id-token: write` would lose GITHUB_TOKEN.
+			if nk == "id_token" {
+				continue
+			}
+			tokenPermsRequested = true
 			if appPerms == nil {
 				effective[nk] = v // grants unknown; let GitHub validate
 				continue
@@ -343,7 +352,7 @@ func (a *App) RunToken(ctx context.Context, repo string, requested map[string]st
 				effective[nk] = v
 			}
 		}
-		if len(requested) > 0 && len(effective) == 0 {
+		if tokenPermsRequested && len(effective) == 0 {
 			return "", false, fmt.Errorf("permissions ceiling grants nothing the installation holds")
 		}
 	}

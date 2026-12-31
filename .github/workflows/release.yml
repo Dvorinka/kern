@@ -54,6 +54,9 @@ jobs:
   release:
     needs: binaries
     runs-on: [self-hosted, linux, x64]
+    permissions:
+      contents: write
+      id-token: write
     steps:
       - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
@@ -62,6 +65,21 @@ jobs:
           merge-multiple: true
           path: dist
       - run: cd dist && sha256sum -- *.tar.gz *.zip > SHA256SUMS
+      - name: Check KERN job OIDC
+        id: oidc
+        run: |
+          if [ -n "${ACTIONS_ID_TOKEN_REQUEST_URL:-}" ] && [ -n "${ACTIONS_ID_TOKEN_REQUEST_TOKEN:-}" ]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            echo "KERN job OIDC unavailable; skipping signed provenance. Enable KERN_OIDC_ISSUER_KEY_FILE on the KERN API, keep this job at trusted/protected/deployment trust, and declare permissions: {id-token: write}."
+          fi
+      - name: Attest release provenance (KERN-signed)
+        if: steps.oidc.outputs.enabled == 'true'
+        run: |
+          python3 scripts/kern_attest.py \
+            --subject-checksums dist/SHA256SUMS \
+            --output dist/provenance.intoto.dsse.json
       - uses: softprops/action-gh-release@v3
         with:
           files: dist/*

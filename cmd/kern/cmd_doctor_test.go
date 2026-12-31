@@ -89,6 +89,20 @@ func TestRunnersListScopedHint(t *testing.T) {
 	}
 }
 
+func TestJobOIDCCheck(t *testing.T) {
+	if ch := jobOIDCCheck(nil, ""); ch.Status != "skip" {
+		t.Fatalf("nil enabled = %+v, want skip", ch)
+	}
+	yes := true
+	if ch := jobOIDCCheck(&yes, "https://ci.example.com"); ch.Status != "ok" || !strings.Contains(ch.Detail, "https://ci.example.com") {
+		t.Fatalf("enabled = %+v", ch)
+	}
+	no := false
+	if ch := jobOIDCCheck(&no, ""); ch.Status != "warn" || !strings.Contains(ch.Detail, "KERN_OIDC_ISSUER_KEY_FILE") {
+		t.Fatalf("disabled = %+v, want warn with key hint", ch)
+	}
+}
+
 func TestFleetNewestVersion(t *testing.T) {
 	rows := []runnerRow{
 		{Version: "v0.16.0"},

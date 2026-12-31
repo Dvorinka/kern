@@ -59,6 +59,9 @@ services:
       KERN_PUBLIC_URL: ${KERN_PUBLIC_URL:-http://localhost:8080}
       KERN_PREVIEW_URL: ${KERN_PREVIEW_URL:-}
       KERN_ALLOWED_ORIGINS: ${KERN_ALLOWED_ORIGINS:-}
+      # Job OIDC issuer (id-token: write). Empty key file disables cleanly.
+      KERN_OIDC_ISSUER_KEY_FILE: ${KERN_OIDC_ISSUER_KEY_FILE:-}
+      KERN_OIDC_ISSUER_URL: ${KERN_OIDC_ISSUER_URL:-}
       # Job image for `runs-on: ubuntu-latest` / no container:. The published
       # base image carries the GitHub-parity toolset; a bare ubuntu:26.04 is
       # the fallback when the image is not reachable. No compose default: a
@@ -93,6 +96,9 @@ services:
       - kern-blobs:/data/blobs
       # The App pem mounts read-only; the env default /dev/null is a no-op.
       - ${KERN_GITHUB_APP_KEY_FILE:-/dev/null}:/run/kern-app.pem:ro
+      # Job OIDC signing key; set KERN_OIDC_ISSUER_KEY_FILE=/run/kern-oidc-key.pem
+      # and KERN_OIDC_ISSUER_KEY_HOST_FILE to the host PEM path to enable id-token.
+      - ${KERN_OIDC_ISSUER_KEY_HOST_FILE:-/dev/null}:/run/kern-oidc-key.pem:ro
 
   # The bundled runner is profile-gated: a bare `up` (and the host updater)
   # starts only the control plane. Enable with COMPOSE_PROFILES=runner or

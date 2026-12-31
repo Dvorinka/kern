@@ -13,7 +13,7 @@ func TestCommandUsageCoversAllRoutedCommands(t *testing.T) {
 		"install", "auth", "context", "ctx", "open", "web", "status",
 		"login", "logout", "whoami", "token", "config", "projects",
 		"runs", "logs", "diagnose", "doctor", "migrate", "runners",
-		"artifacts", "cache", "secrets", "vars", "environments",
+		"artifacts", "attest", "cache", "secrets", "vars", "environments",
 		"deployments", "settings", "exec", "ssh", "testbox",
 		"split", "optimize", "lint", "hooks", "completion",
 		"init", "top", "upgrade", "mcp", "orgs", "members", "sessions",

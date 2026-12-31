@@ -756,6 +756,10 @@ func validateStep(d *diagnostics, path string, s Step, seenIDs map[string]bool) 
 			d.errorf("action-uses", path+".uses", fmt.Sprintf("action reference %q is malformed", s.Uses))
 		}
 		lname := strings.ToLower(strings.SplitN(s.Uses, "@", 2)[0])
+		if lname == "actions/attest-build-provenance" || lname == "actions/attest" || lname == "actions/attest-sbom" {
+			d.warnf("github-attestation", path+".uses",
+				"GitHub's attestation actions request a Sigstore Fulcio certificate and upload to GitHub's attestations API, which trust GitHub-issued OIDC tokens only; KERN job OIDC tokens cannot satisfy them. Use KERN's signed job provenance endpoint (POST /api/v1/runners/jobs/{jobID}/attestations) via `kern attest create` or scripts/kern_attest.py; see docs/job-oidc.md")
+		}
 		if lname == "actions/upload-artifact" {
 			if p, ok := s.With["path"].(string); !ok || strings.TrimSpace(p) == "" {
 				d.errorf("artifact-path", path+".with.path", "actions/upload-artifact requires with.path")

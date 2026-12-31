@@ -82,6 +82,8 @@ services:
       KERN_RUNNER_JOIN_TOKEN: ${KERN_RUNNER_JOIN_TOKEN:?set KERN_RUNNER_JOIN_TOKEN}
       KERN_PUBLIC_URL: ${KERN_PUBLIC_URL:-http://localhost:8080}
       KERN_ALLOWED_ORIGINS: ${KERN_ALLOWED_ORIGINS:-}
+      KERN_OIDC_ISSUER_KEY_FILE: ${KERN_OIDC_ISSUER_KEY_FILE:-}
+      KERN_OIDC_ISSUER_URL: ${KERN_OIDC_ISSUER_URL:-}
       KERN_DEFAULT_IMAGE: ${KERN_DEFAULT_IMAGE:?set KERN_DEFAULT_IMAGE (see .env.example)}
       KERN_ARM64_IMAGE: ${KERN_ARM64_IMAGE:-}
       KERN_ORG_BLOB_QUOTA_MB: ${KERN_ORG_BLOB_QUOTA_MB:-0}
@@ -92,6 +94,8 @@ services:
       minio-init:
         condition: service_completed_successfully
     restart: unless-stopped
+    volumes:
+      - ${KERN_OIDC_ISSUER_KEY_HOST_FILE:-/dev/null}:/run/kern-oidc-key.pem:ro
     healthcheck:
       test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8080/healthz >/dev/null || exit 1"]
       interval: 5s
@@ -109,6 +113,8 @@ services:
       api1:
         condition: service_healthy
     restart: unless-stopped
+    volumes:
+      - ${KERN_OIDC_ISSUER_KEY_HOST_FILE:-/dev/null}:/run/kern-oidc-key.pem:ro
     healthcheck:
       test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8080/healthz >/dev/null || exit 1"]
       interval: 5s

@@ -937,6 +937,10 @@ func TestTenantIsolationExhaustiveREST(t *testing.T) {
 			"/cache/" + A.cache.Key + "/commit", auth: "runner", want: 404, body: map[string]any{"blob_ref": "x"}},
 		{route: "GET /api/v1/runners/jobs/:jobID/oidc-token", path: api + "/runners/jobs/" + A.job.ID.String() +
 			"/oidc-token?audience=aud", auth: "runner", want: 404},
+		{route: "POST /api/v1/runners/jobs/:jobID/attestations", path: api + "/runners/jobs/" + A.job.ID.String() +
+			"/attestations", auth: "runner", want: 404, body: map[string]any{"subjects": []any{
+			map[string]any{"name": "dist/app.tar.gz", "digest": map[string]string{"sha256": strings.Repeat("a", 64)}},
+		}}},
 		{route: "GET /api/v1/runners/jobs/:jobID/ghcache/_apis/artifactcache/cache", path: api + "/runners/jobs/" +
 			A.job.ID.String() + "/ghcache/_apis/artifactcache/cache?keys=" + A.cache.Key, auth: "runner", want: 404},
 		{route: "GET /api/v1/runners/jobs/:jobID/ghcache/_apis/artifactcache/caches", path: api + "/runners/jobs/" +

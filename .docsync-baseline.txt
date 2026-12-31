@@ -185,3 +185,7 @@ path_not_found|store/webhooks.go:15-35
 path_not_found|telemetry/metrics.go:134-156
 path_not_found|validate.go
 path_not_found|workflow_resolver.go
+path_not_found|dist/provenance.intoto.dsse.json
+path_not_found|KERN_OIDC_ISSUER_KEY_FILE=/run/kern-oidc-key.pem
+path_not_found|KERN_OIDC_ISSUER_KEY_HOST_FILE=/opt/kern/keys/oidc.pem
+path_not_found|provenance.intoto.dsse.json
