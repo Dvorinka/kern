@@ -718,6 +718,10 @@ func (e *executor) prepare(ctx context.Context) error {
 // step's log rather than failing silently.
 func (e *executor) prepareHost(ctx context.Context) error {
 	e.shell = hostShell()
+	if e.privileged() {
+		e.ensureBuildxBuilder(ctx)
+		e.prepareJobBuildxConfig()
+	}
 	e.eventPayload = e.eventPayloadMap()
 	if p, err := e.writeEventPayload(); err != nil {
 		e.log.Warn("event payload write failed; GITHUB_EVENT_PATH unset", zap.Error(err))
@@ -1124,6 +1128,7 @@ func (e *executor) finishContainerStart(ctx context.Context, meta imageMetadata,
 		e.shell = "/bin/bash"
 	}
 	if e.privileged() {
+		e.prepareJobBuildxConfig()
 		if !sudoReady {
 			_ = exec.CommandContext(ctx, "docker", "exec", e.container, "sh", "-c",
 				`command -v sudo >/dev/null || { printf '#!/bin/sh\nexec "$@"\n' > /usr/local/bin/sudo && chmod +x /usr/local/bin/sudo; }`).Run()
@@ -1366,11 +1371,13 @@ func (e *executor) jobEnv() map[string]string {
 	if e.privileged() {
 		// Persistent BuildKit: jobs reuse one docker-container builder and
 		// its cache instead of paying for an isolated buildx_* builder per
-		// job (#372). Only privileged tiers carry the docker socket these
-		// variables can reach.
+		// job (#372). BUILDX_CONFIG is per-job (seeded from the shared
+		// builder) so concurrent jobs cannot overwrite each other's current
+		// builder metadata. Only privileged tiers carry the docker socket
+		// these variables can reach.
 		env["DOCKER_BUILDKIT"] = "1"
 		env["BUILDX_BUILDER"] = "kern"
-		env["BUILDX_CONFIG"] = e.cachePath() + "/buildx"
+		env["BUILDX_CONFIG"] = e.jobBuildxConfigPath()
 	}
 	// Host steps inherit os.Environ (hostStepCmd) plus PATH_LINES; a fixed
 	// PATH here would drop toolchain dirs the runner image doesn't control
@@ -2719,6 +2726,48 @@ var (
 	buildxMu      sync.Mutex
 	buildxMissing bool // host has no buildx plugin; stop probing
 )
+
+// jobBuildxConfigPath is the per-job BUILDX_CONFIG path as the job sees it.
+// It lives under the job's HOME so setup-buildx-action and docker buildx
+// create/use/rm mutate only this job's builder list, never a sibling's.
+func (e *executor) jobBuildxConfigPath() string {
+	return e.actionHomePath() + "/.docker/buildx"
+}
+
+// jobBuildxConfigHostPath is the runner-side path of jobBuildxConfigPath.
+func (e *executor) jobBuildxConfigHostPath() string {
+	if e.host {
+		return e.jobBuildxConfigPath()
+	}
+	return filepath.Join(e.workRoot(), "home", ".docker", "buildx")
+}
+
+// prepareJobBuildxConfig seeds the job's isolated buildx config with the
+// runner-managed shared "kern" builder so jobs keep sharing its BuildKit
+// cache while concurrent setup-buildx-action/create/use writes stay private.
+func (e *executor) prepareJobBuildxConfig() {
+	if !e.privileged() {
+		return
+	}
+	data, err := os.ReadFile(filepath.Join(cacheDir(e.cfg.WorkRoot), "buildx", "instances", "kern"))
+	if err != nil {
+		return
+	}
+	cfgDir := e.jobBuildxConfigHostPath()
+	instDir := filepath.Join(cfgDir, "instances")
+	if err := os.MkdirAll(instDir, 0o700); err != nil {
+		e.log.Warn("job buildx config dir failed", zap.String("path", instDir), zap.Error(err))
+		return
+	}
+	if err := os.WriteFile(filepath.Join(instDir, "kern"), data, 0o600); err != nil {
+		e.log.Warn("job buildx builder seed failed", zap.String("path", instDir), zap.Error(err))
+		return
+	}
+	// Global makes the builder current regardless of the docker context key.
+	if err := os.WriteFile(filepath.Join(cfgDir, "current"), []byte(`{"Name":"kern","Global":true}`), 0o600); err != nil {
+		e.log.Warn("job buildx current seed failed", zap.String("path", cfgDir), zap.Error(err))
+	}
+}
 
 // ensureBuildxBuilder creates the runner's persistent docker-container
 // builder once per process — every job then shares it (and its BuildKit
