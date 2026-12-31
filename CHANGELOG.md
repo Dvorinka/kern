@@ -7,6 +7,9 @@ versions follow [SemVer](https://semver.org/) — minor bumps for features, patc
 
 ### Fixed
 
+- `deployments/api.Dockerfile` copies `apps/web/pnpm-workspace.yaml` into the
+  web build stage so the lockfile's `js-yaml` override matches a frozen pnpm
+  install during image builds.
 - Pin the transitive `js-yaml` dependency (via `openapi-typescript`) to
   4.3.3 via a pnpm override, clearing GHSA-2xrw-5p2q-h55j from the OSV scan.
 - Privileged jobs get a per-job `BUILDX_CONFIG` seeded with the shared

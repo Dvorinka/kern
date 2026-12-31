@@ -13,7 +13,7 @@ RUN CGO_ENABLED=0 go build -trimpath \
 
 FROM node:26-alpine AS web
 WORKDIR /web
-COPY apps/web/package.json apps/web/pnpm-lock.yaml ./
+COPY apps/web/package.json apps/web/pnpm-lock.yaml apps/web/pnpm-workspace.yaml ./
 # Node >=25 ships no corepack; install pnpm at the packageManager pin.
 RUN npm i -g "pnpm@$(node -p "require('./package.json').packageManager.split('@')[1]")"
 RUN pnpm install --frozen-lockfile
