@@ -371,6 +371,14 @@ func (c *cli) cmdRuns(ctx context.Context, args []string) error {
 			rows := make([][]string, 0, len(out.Runs))
 			for _, r := range out.Runs {
 				branch := strings.TrimPrefix(strings.TrimPrefix(r.Ref, "refs/heads/"), "refs/tags/")
+				if strings.HasPrefix(r.Ref, "refs/pull/") && len(r.Source) > 0 {
+					var src struct {
+						HeadRef string `json:"head_ref"`
+					}
+					if json.Unmarshal(r.Source, &src) == nil && src.HeadRef != "" {
+						branch = src.HeadRef
+					}
+				}
 				if branch == "" {
 					branch = "-"
 				}
@@ -805,7 +813,24 @@ func (c *cli) waitRun(ctx context.Context, id, intervalStr, timeoutStr string, f
 	for {
 		var out runDetail
 		if err := c.api().get(ctx, "/runs/"+id, nil, &out); err != nil {
-			return err
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			if !isTransientAPIError(err) {
+				return err
+			}
+			if !deadline.IsZero() && time.Now().After(deadline) {
+				return fmt.Errorf("timed out waiting for run %s after transient error: %w", shortID(id), err)
+			}
+			if !c.json {
+				fmt.Fprintf(os.Stderr, "run %s: transient error (%v); retrying in %s\n", shortID(id), err, interval)
+			}
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(interval):
+			}
+			continue
 		}
 		r := out.Run
 		if r.Status == "completed" || r.Status == "failed" || r.Status == "cancelled" {
