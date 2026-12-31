@@ -7,6 +7,12 @@ versions follow [SemVer](https://semver.org/) — minor bumps for features, patc
 
 ### Fixed
 
+- `kern runs wait` retries transient gateway/transport errors (for example a
+  502 from a proxy) until the run concludes or `--timeout` expires instead of
+  aborting the wait with a bare HTTP error.
+- `kern runs list --branch B` matches pull-request runs by head branch
+  (`source.head_ref`) as well as push refs, accepts `refs/heads/` prefixes,
+  and the CLI shows the head branch for PR runs.
 - `deployments/api.Dockerfile` copies `apps/web/pnpm-workspace.yaml` into the
   web build stage so the lockfile's `js-yaml` override matches a frozen pnpm
   install during image builds.

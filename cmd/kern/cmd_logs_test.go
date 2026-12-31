@@ -162,6 +162,73 @@ func TestWaitRunFailedLogsAndSummary(t *testing.T) {
 	}
 }
 
+func TestWaitRunRetriesTransient502(t *testing.T) {
+	var mu sync.Mutex
+	calls := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		calls++
+		n := calls
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		if n <= 2 {
+			http.Error(w, "error code: 502", http.StatusBadGateway)
+			return
+		}
+		status := "in_progress"
+		if n >= 4 {
+			status = "completed"
+		}
+		_ = json.NewEncoder(w).Encode(runDetail{Run: run{ID: "r1", RunNumber: 7, Status: status, Conclusion: ""}})
+	}))
+	defer srv.Close()
+	c := &cli{server: srv.URL, token: "kern_test"}
+	out, err := captureStdout(t, func() error {
+		return c.waitRun(context.Background(), "r1", "1ms", "5s", false)
+	})
+	if err != nil {
+		t.Fatalf("waitRun should retry a 502: %v", err)
+	}
+	if !strings.Contains(out, "run r1 #7") {
+		t.Fatalf("waitRun output missing terminal run summary:\n%s", out)
+	}
+	mu.Lock()
+	got := calls
+	mu.Unlock()
+	if got != 4 {
+		t.Fatalf("server calls = %d, want 4 (2 failures, 1 in_progress, 1 completed)", got)
+	}
+}
+
+func TestWaitRunStopsOnNonTransientError(t *testing.T) {
+	calls := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		http.NotFound(w, r)
+	}))
+	defer srv.Close()
+	c := &cli{server: srv.URL, token: "kern_test"}
+	err := c.waitRun(context.Background(), "r1", "1ms", "5s", false)
+	if err == nil || !strings.Contains(err.Error(), "404") {
+		t.Fatalf("waitRun 404 err = %v, want immediate 404", err)
+	}
+	if calls != 1 {
+		t.Fatalf("server calls = %d, want 1 (no retry on 404)", calls)
+	}
+}
+
+func TestWaitRunReportsPersistentTransientErrorAtTimeout(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "error code: 502", http.StatusBadGateway)
+	}))
+	defer srv.Close()
+	c := &cli{server: srv.URL, token: "kern_test"}
+	err := c.waitRun(context.Background(), "r1", "1ms", "60ms", false)
+	if err == nil || !strings.Contains(err.Error(), "timed out") || !strings.Contains(err.Error(), "502") {
+		t.Fatalf("waitRun persistent 502 err = %v, want clear timeout with transient error", err)
+	}
+}
+
 func TestTriggerTrustLevelAndShowRunFailureHints(t *testing.T) {
 	var mu sync.Mutex
 	var triggerBody map[string]any

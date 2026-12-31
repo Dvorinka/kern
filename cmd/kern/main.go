@@ -214,7 +214,8 @@ Use -c/--context <name> on any command to target a context without switching.
 		return `kern runs — workflow runs
 
   runs list [--status S[,S..]] [--limit N] [--offset N] [--project S]
-            [--branch|--ref REF] [--cause|--classification C] [--pr N] [--workflow W]
+            [--branch B | --ref REF] [--cause|--classification C] [--pr N] [--workflow W]
+            (--branch matches push refs/heads/B and PR head branches; --ref matches the full ref)
   runs show <run-id>                  run + job/step detail (short ids work)
   runs wait <run-id> [--interval 5s] [--timeout 30m]
   runs trigger [<project>] <workflow> [--event E] [--ref R] [--sha S] [--trust-level L]

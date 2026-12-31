@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -31,6 +32,27 @@ type apiError struct {
 }
 
 func (e *apiError) Error() string { return fmt.Sprintf("%s: %s", e.Code, e.Message) }
+
+// isTransientAPIError reports whether err looks like a proxy/gateway blip or a
+// transport failure that is safe to retry while polling. Client errors
+// (4xx except 408/429) are deterministic and stay fatal.
+func isTransientAPIError(err error) bool {
+	if err == nil {
+		return false
+	}
+	var ae *apiError
+	if errors.As(err, &ae) {
+		switch ae.Status {
+		case http.StatusRequestTimeout, http.StatusTooManyRequests,
+			http.StatusInternalServerError, http.StatusBadGateway,
+			http.StatusServiceUnavailable, http.StatusGatewayTimeout:
+			return true
+		}
+		return false
+	}
+	// Network, proxy-connection and body-decode errors have no HTTP status.
+	return true
+}
 
 func (c *client) do(ctx context.Context, method, path string, query url.Values, body any, out any) error {
 	var reader io.Reader

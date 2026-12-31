@@ -51,22 +51,23 @@ type workflow struct {
 }
 
 type run struct {
-	ID             string     `json:"id"`
-	RunNumber      int        `json:"run_number"`
-	Event          string     `json:"event"`
-	Ref            string     `json:"ref"`
-	SHA            string     `json:"sha"`
-	Actor          string     `json:"actor"`
-	Status         string     `json:"status"`
-	Conclusion     string     `json:"conclusion"`
-	TrustLevel     string     `json:"trust_level"`
-	WorkflowName   string     `json:"workflow_name"`
-	WorkflowPath   string     `json:"workflow_path"`
-	ProjectSlug    string     `json:"project_slug"`
-	StartedAt      *time.Time `json:"started_at"`
-	CompletedAt    *time.Time `json:"completed_at"`
-	CreatedAt      time.Time  `json:"created_at"`
-	Classification string     `json:"classification,omitempty"`
+	ID             string          `json:"id"`
+	RunNumber      int             `json:"run_number"`
+	Event          string          `json:"event"`
+	Ref            string          `json:"ref"`
+	SHA            string          `json:"sha"`
+	Actor          string          `json:"actor"`
+	Status         string          `json:"status"`
+	Conclusion     string          `json:"conclusion"`
+	TrustLevel     string          `json:"trust_level"`
+	Source         json.RawMessage `json:"source"`
+	WorkflowName   string          `json:"workflow_name"`
+	WorkflowPath   string          `json:"workflow_path"`
+	ProjectSlug    string          `json:"project_slug"`
+	StartedAt      *time.Time      `json:"started_at"`
+	CompletedAt    *time.Time      `json:"completed_at"`
+	CreatedAt      time.Time       `json:"created_at"`
+	Classification string          `json:"classification,omitempty"`
 }
 
 type step struct {

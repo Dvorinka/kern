@@ -440,8 +440,9 @@ type RunFilter struct {
 	Status         string
 	Conclusion     string
 	IncludeCleared bool
-	// Ref matches the run ref exactly or as refs/heads/<ref> — `--branch main`
-	// and `--ref refs/pull/3/head` both work.
+	// Ref matches the run ref exactly or as refs/heads/<ref>, and matches
+	// source.head_ref for PR runs — `--branch main` matches push runs on main
+	// and PRs with head branch main; `--ref refs/pull/3/head` matches exactly.
 	Ref string
 	// PR matches source.pr_number (webhook and manual PR dispatches).
 	PR string
@@ -458,6 +459,7 @@ type RunFilter struct {
 
 func (s *Store) Runs(ctx context.Context, f RunFilter) ([]Run, int, error) {
 	limit, offset := page(f.Limit, f.Offset)
+	ref := strings.TrimPrefix(f.Ref, "refs/heads/")
 	var statuses []string
 	for _, st := range strings.Split(f.Status, ",") {
 		if st = strings.TrimSpace(st); st != "" {
@@ -469,7 +471,7 @@ func (s *Store) Runs(ctx context.Context, f RunFilter) ([]Run, int, error) {
 		  AND ($2::text[] IS NULL OR r.status = ANY($2) OR r.conclusion = ANY($2))
 		  AND ($3 = '' OR r.conclusion = $3)
 		  AND ($4::bool OR r.cleared_at IS NULL)
-		  AND ($7 = '' OR r.ref = $7 OR r.ref = 'refs/heads/' || $7)
+		  AND ($7 = '' OR r.ref = $7 OR r.ref = 'refs/heads/' || $7 OR r.source->>'head_ref' = $7)
 		  AND ($8 = '' OR r.source->>'pr_number' = $8)
 		  AND ($9 = '' OR w.name = $9 OR w.path = $9 OR w.path LIKE '%/' || $9)
 		  AND ($10::timestamptz IS NULL OR r.created_at >= $10)
@@ -479,7 +481,7 @@ func (s *Store) Runs(ctx context.Context, f RunFilter) ([]Run, int, error) {
 		  AND ($13::uuid IS NULL OR p.org_id = $13)
 		ORDER BY r.created_at DESC
 		LIMIT $5 OFFSET $6`, f.ProjectID, statuses, f.Conclusion, f.IncludeCleared, limit, offset,
-		f.Ref, f.PR, f.Workflow, nilTime(f.Since), nilTime(f.Until), f.Classification,
+		ref, f.PR, f.Workflow, nilTime(f.Since), nilTime(f.Until), f.Classification,
 		nullableUUID(f.OrgID))
 	if err != nil {
 		return nil, 0, err
@@ -501,7 +503,7 @@ func (s *Store) Runs(ctx context.Context, f RunFilter) ([]Run, int, error) {
 		  AND ($2::text[] IS NULL OR r.status = ANY($2) OR r.conclusion = ANY($2))
 		  AND ($3 = '' OR r.conclusion = $3)
 		  AND ($4::bool OR r.cleared_at IS NULL)
-		  AND ($5 = '' OR r.ref = $5 OR r.ref = 'refs/heads/' || $5)
+		  AND ($5 = '' OR r.ref = $5 OR r.ref = 'refs/heads/' || $5 OR r.source->>'head_ref' = $5)
 		  AND ($6 = '' OR r.source->>'pr_number' = $6)
 		  AND ($7 = '' OR w.name = $7 OR w.path = $7 OR w.path LIKE '%/' || $7)
 		  AND ($8::timestamptz IS NULL OR r.created_at >= $8)
@@ -511,7 +513,7 @@ func (s *Store) Runs(ctx context.Context, f RunFilter) ([]Run, int, error) {
 		  AND ($11::uuid IS NULL OR EXISTS (
 		    SELECT 1 FROM projects po WHERE po.id = r.project_id AND po.org_id = $11))`,
 		f.ProjectID, statuses, f.Conclusion, f.IncludeCleared,
-		f.Ref, f.PR, f.Workflow, nilTime(f.Since), nilTime(f.Until), f.Classification, nullableUUID(f.OrgID)).Scan(&total); err != nil {
+		ref, f.PR, f.Workflow, nilTime(f.Since), nilTime(f.Until), f.Classification, nullableUUID(f.OrgID)).Scan(&total); err != nil {
 		return nil, 0, err
 	}
 	return out, total, rows.Err()

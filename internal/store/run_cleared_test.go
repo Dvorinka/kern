@@ -70,6 +70,47 @@ func TestClearedRunsHiddenFromLists(t *testing.T) {
 	}
 }
 
+func TestRunRefFilterMatchesPushBranchAndPRHead(t *testing.T) {
+	s, ctx := testStore(t)
+	pid, wid, vid := fixture(t, ctx, s)
+
+	push, err := s.CreateRun(ctx, CreateRunParams{
+		ProjectID: pid, WorkflowID: wid, WorkflowVersionID: vid,
+		Event: "push", Ref: "refs/heads/agent/push-branch", TrustLevel: "trusted",
+	}, nil)
+	if err != nil {
+		t.Fatalf("create push run: %v", err)
+	}
+	pr, err := s.CreateRun(ctx, CreateRunParams{
+		ProjectID: pid, WorkflowID: wid, WorkflowVersionID: vid,
+		Event: "pull_request", Ref: "refs/pull/110/head", TrustLevel: "pull_request",
+		Source: map[string]any{"pr_number": 110, "head_ref": "agent/p22-03-detonation"},
+	}, nil)
+	if err != nil {
+		t.Fatalf("create PR run: %v", err)
+	}
+
+	cases := []struct {
+		name string
+		ref  string
+		want uuid.UUID
+	}{
+		{"push branch", "agent/push-branch", push.ID},
+		{"push branch with refs prefix", "refs/heads/agent/push-branch", push.ID},
+		{"PR head branch", "agent/p22-03-detonation", pr.ID},
+		{"PR ref", "refs/pull/110/head", pr.ID},
+	}
+	for _, tc := range cases {
+		runs, total, err := s.Runs(ctx, RunFilter{ProjectID: &pid, Ref: tc.ref})
+		if err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		if total != 1 || len(runs) != 1 || runs[0].ID != tc.want {
+			t.Fatalf("%s: n=%d total=%d runs=%v, want run %s", tc.name, len(runs), total, runs, tc.want)
+		}
+	}
+}
+
 func TestRunFiltersAndCounts(t *testing.T) {
 	s, ctx := testStore(t)
 	pid, wid, vid := fixture(t, ctx, s)

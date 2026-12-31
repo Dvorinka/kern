@@ -1079,7 +1079,7 @@ paths:
         - { name: offset, in: query, schema: { type: integer } }
         - { name: day, in: query, schema: { type: string } }
         - { name: include_cleared, in: query, schema: { type: string } }
-        - { name: ref, in: query, schema: { type: string } }
+        - { name: ref, in: query, description: "Matches a run ref exactly (refs/pull/3/head), as refs/heads/<ref>, or as a PR head branch (source.head_ref).", schema: { type: string } }
         - { name: pr, in: query, schema: { type: string } }
         - { name: workflow, in: query, schema: { type: string } }
       responses:
