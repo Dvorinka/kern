@@ -14,12 +14,13 @@ For a four-runner LXC fleet sharing a 20-thread host with the control plane:
   claims, logs, and the `type=gha` cache API off Cloudflare and lets jobs keep
   reporting while the tunnel is down. Job containers must be able to reach
   that address; verify from a job container before rolling it out.
-- Cap per-runner capacity: `KERN_RUNNER_CONCURRENCY=2`,
-  `KERN_RUNNER_MAX_CONCURRENCY=2` (disable elastic burst), `KERN_JOB_CPUS=2`,
+- Cap per-runner capacity: `KERN_RUNNER_CONCURRENCY=1`,
+  `KERN_RUNNER_MAX_CONCURRENCY=1` (disable elastic burst), `KERN_JOB_CPUS=4`,
   `KERN_RUNNER_LOAD_GATE=0`, `KERN_RUNNER_PSI_GATE=25`. That bounds each
-  runner CT to four job CPUs (16 total across four CTs) and pauses claims on
-  IO/CPU pressure. Preserve `KERN_JOB_MEMORY`, labels, work-root mounts, and
-  the join token.
+  runner CT to four job CPUs (16 total across four CTs) while giving each job
+  four CPUs; two concurrent 2-CPU jobs caused Playwright e2e timeouts, so
+  prefer one job at four CPUs over two at two. Preserve `KERN_JOB_MEMORY`,
+  labels, work-root mounts, and the join token.
 - Keep a co-located compose runner conservative: `KERN_RUNNER_CONCURRENCY=1`,
   `KERN_RUNNER_MAX_CONCURRENCY=1`, `KERN_JOB_CPUS=2`,
   `KERN_RUNNER_PSI_GATE=25` (the compose runner already talks to
@@ -35,9 +36,9 @@ External dockerized runner recipe (run inside each runner CT):
 docker run -d --name kern-runner --restart always \
   --env-file /root/kern-runner.env \
   -e KERN_CONTROL_URL=http://<control-plane-LAN-IP>:8080 \
-  -e KERN_RUNNER_CONCURRENCY=2 \
-  -e KERN_RUNNER_MAX_CONCURRENCY=2 \
-  -e KERN_JOB_CPUS=2 \
+  -e KERN_RUNNER_CONCURRENCY=1 \
+  -e KERN_RUNNER_MAX_CONCURRENCY=1 \
+  -e KERN_JOB_CPUS=4 \
   -e KERN_RUNNER_PSI_GATE=25 \
   -v /opt/kern/work:/opt/kern/work \
   -v /github:/github \
