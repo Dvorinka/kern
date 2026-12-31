@@ -187,6 +187,11 @@ one-liners printed by `kern runners enroll` and the web UI include both).
 Verify: `curl -s localhost:8080/healthz` and log in at the web UI with the
 bootstrap admin.
 
+Shared-host sizing is part of the recipe: on a Proxmox LXC fleet, see
+[runner-fleet-shared-hosts.md](runner-fleet-shared-hosts.md) for the tested
+runner caps (`KERN_CONTROL_URL` over LAN, concurrency 2, `KERN_JOB_CPUS=2`,
+PSI gate 25) and the conservative co-located compose-runner settings.
+
 Set `KERN_VERSION` to the release you are deploying (`v0.4.2`, not `dev`)
 before the build. An unstamped binary reports `dev`, and automatic apply
 refuses to compare that.
