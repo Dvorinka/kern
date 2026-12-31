@@ -36,14 +36,15 @@ jobs:
               -ldflags "-s -w -X github.com/dvorinka/kern/internal/version.Version=$TAG" \
               -o dist/$cmd$ext ./cmd/${cmd#kern-}
           done
+          cp LICENSE dist/LICENSE
           # Full bundle: what runner self-update and the signed manifest use.
           name="$TAG-$GOOS-$GOARCH"
           tar czf "kern-$name.tar.gz" -C dist .
           # CLI-only archive for contributors: zip on Windows, tar.gz elsewhere.
           if [ "$GOOS" = windows ]; then
-            (cd dist && python3 -m zipfile -c "../kern-cli-$name.zip" kern.exe)
+            (cd dist && python3 -m zipfile -c "../kern-cli-$name.zip" kern.exe LICENSE)
           else
-            tar czf "kern-cli-$name.tar.gz" -C dist kern
+            tar czf "kern-cli-$name.tar.gz" -C dist kern LICENSE
           fi
           mkdir -p out
           mv kern-*"$name".* out/
