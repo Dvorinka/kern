@@ -110,9 +110,12 @@ type Orchestrator struct {
 
 	// statusMu guards the bounded async status/check dispatcher. Hooks run
 	// outside Tick and AdvanceRun so slow DNS or GitHub calls never consume a
-	// scheduler phase deadline; queue is FIFO so terminal reports are not lost.
+	// scheduler phase deadline. Tasks for one entity (run/job) chain in FIFO
+	// order so a late pending report cannot overwrite a terminal one.
 	statusMu      sync.Mutex
-	statusQueue   []func()
+	statusReady   []string
+	statusQueued  map[string][]func()
+	statusBusy    map[string]bool
 	statusWorkers int
 
 	maintenanceRunning atomic.Bool
@@ -144,7 +147,7 @@ func (o *Orchestrator) reportStatus(ctx context.Context, run store.Run, state st
 		return
 	}
 	base := context.WithoutCancel(ctx)
-	o.enqueueStatus(func() {
+	o.enqueueStatus("run:"+run.ID.String(), func() {
 		callCtx, cancel := context.WithTimeout(base, statusHookTimeout)
 		defer cancel()
 		hook(callCtx, run, state)
@@ -158,7 +161,7 @@ func (o *Orchestrator) reportJobStatus(ctx context.Context, run store.Run, job s
 		return
 	}
 	base := context.WithoutCancel(ctx)
-	o.enqueueStatus(func() {
+	o.enqueueStatus("run:"+run.ID.String(), func() {
 		callCtx, cancel := context.WithTimeout(base, statusHookTimeout)
 		defer cancel()
 		hook(callCtx, run, job, state)
@@ -172,7 +175,7 @@ func (o *Orchestrator) reportDeployment(ctx context.Context, jobID uuid.UUID) {
 		return
 	}
 	base := context.WithoutCancel(ctx)
-	o.enqueueStatus(func() {
+	o.enqueueStatus("job:"+jobID.String(), func() {
 		callCtx, cancel := context.WithTimeout(base, statusHookTimeout)
 		defer cancel()
 		hook(callCtx, jobID)
@@ -185,9 +188,21 @@ func (o *Orchestrator) ReportDeployment(ctx context.Context, jobID uuid.UUID) {
 	o.reportDeployment(ctx, jobID)
 }
 
-func (o *Orchestrator) enqueueStatus(task func()) {
+// enqueueStatus schedules task under key. One worker runs a key's tasks in
+// enqueue order; different keys still run concurrently on other workers.
+func (o *Orchestrator) enqueueStatus(key string, task func()) {
 	o.statusMu.Lock()
-	o.statusQueue = append(o.statusQueue, task)
+	if o.statusQueued == nil {
+		o.statusQueued = map[string][]func(){}
+		o.statusBusy = map[string]bool{}
+	}
+	if o.statusBusy[key] || len(o.statusQueued[key]) > 0 {
+		o.statusQueued[key] = append(o.statusQueued[key], task)
+		o.statusMu.Unlock()
+		return
+	}
+	o.statusQueued[key] = []func(){task}
+	o.statusReady = append(o.statusReady, key)
 	if o.statusWorkers < maxStatusWorkers {
 		o.statusWorkers++
 		go o.statusWorker()
@@ -198,16 +213,29 @@ func (o *Orchestrator) enqueueStatus(task func()) {
 func (o *Orchestrator) statusWorker() {
 	for {
 		o.statusMu.Lock()
-		if len(o.statusQueue) == 0 {
+		if len(o.statusReady) == 0 {
 			o.statusWorkers--
 			o.statusMu.Unlock()
 			return
 		}
-		task := o.statusQueue[0]
-		o.statusQueue[0] = nil
-		o.statusQueue = o.statusQueue[1:]
+		key := o.statusReady[0]
+		o.statusReady = o.statusReady[1:]
+		q := o.statusQueued[key]
+		task := q[0]
+		if len(q) == 1 {
+			delete(o.statusQueued, key)
+		} else {
+			o.statusQueued[key] = q[1:]
+		}
+		o.statusBusy[key] = true
 		o.statusMu.Unlock()
 		task()
+		o.statusMu.Lock()
+		delete(o.statusBusy, key)
+		if len(o.statusQueued[key]) > 0 {
+			o.statusReady = append(o.statusReady, key)
+		}
+		o.statusMu.Unlock()
 	}
 }
 
@@ -216,7 +244,7 @@ func (o *Orchestrator) statusWorker() {
 func (o *Orchestrator) waitStatuses(ctx context.Context) bool {
 	for {
 		o.statusMu.Lock()
-		idle := len(o.statusQueue) == 0 && o.statusWorkers == 0
+		idle := len(o.statusReady) == 0 && o.statusWorkers == 0
 		o.statusMu.Unlock()
 		if idle {
 			return true
