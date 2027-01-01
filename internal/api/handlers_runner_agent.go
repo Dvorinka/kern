@@ -51,6 +51,11 @@ type registerRequest struct {
 // registerRunner accepts either the shared static join token (dev escape
 // hatch) or a one-time enrollment token minted via POST /enroll-tokens.
 func (s *Server) registerRunner(c *gin.Context) {
+	regKey := "register|" + c.ClientIP()
+	if !s.limiter.allow(c.Request.Context(), regKey) {
+		fail(c, http.StatusTooManyRequests, "rate_limited", "too many runner registration attempts; try again later")
+		return
+	}
 	var req registerRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
 		fail(c, http.StatusBadRequest, "invalid_body", "invalid registration body")
@@ -58,7 +63,9 @@ func (s *Server) registerRunner(c *gin.Context) {
 	}
 	var orgID uuid.UUID
 	var enrollCfg store.RunnerEnrollConfig
+	usedStaticJoin := false
 	if s.joinTokenValid(req.JoinToken) {
+		usedStaticJoin = true
 		org, err := s.Store.FirstOrg(c.Request.Context())
 		if err != nil {
 			s.internalError(c, err)
@@ -69,6 +76,7 @@ func (s *Server) registerRunner(c *gin.Context) {
 		var err error
 		orgID, enrollCfg, err = s.Store.ConsumeEnrollToken(c.Request.Context(), auth.HashToken(req.JoinToken))
 		if err != nil {
+			s.limiter.record(c.Request.Context(), regKey)
 			fail(c, http.StatusUnauthorized, "invalid_join_token",
 				"join token is invalid, expired or already used")
 			return
@@ -83,6 +91,16 @@ func (s *Server) registerRunner(c *gin.Context) {
 	default:
 		fail(c, http.StatusBadRequest, "invalid_executor", "executor must be docker or host")
 		return
+	}
+	if usedStaticJoin {
+		if _, err := s.Store.OnlineRunnerByName(c.Request.Context(), orgID, req.Name, 2*time.Minute); err == nil {
+			fail(c, http.StatusConflict, "runner_already_online",
+				"a runner with this name is currently online; use an enrollment token to replace it")
+			return
+		} else if !errors.Is(err, store.ErrNotFound) {
+			s.internalError(c, err)
+			return
+		}
 	}
 	token, hash, err := auth.NewToken(auth.RunnerPrefix)
 	if err != nil {

@@ -263,6 +263,7 @@ func main() {
 func runEgressProxy(args []string) int {
 	listen := ":3128"
 	var allow []string
+	allowPrivate := false
 	for i := 0; i < len(args); i++ {
 		switch {
 		case args[i] == "--listen" && i+1 < len(args):
@@ -275,9 +276,14 @@ func runEgressProxy(args []string) int {
 			allow = append(allow, strings.Split(args[i], ",")...)
 		case strings.HasPrefix(args[i], "--allow="):
 			allow = append(allow, strings.Split(strings.TrimPrefix(args[i], "--allow="), ",")...)
+		case args[i] == "--allow-private":
+			allowPrivate = true
+		case strings.HasPrefix(args[i], "--allow-private="):
+			v := strings.TrimPrefix(args[i], "--allow-private=")
+			allowPrivate = v == "1" || strings.EqualFold(v, "true")
 		}
 	}
-	if err := runner.RunEgressProxy(listen, allow); err != nil {
+	if err := runner.RunEgressProxy(listen, allow, allowPrivate); err != nil {
 		fmt.Fprintln(os.Stderr, "kern-runner egress-proxy:", err)
 		return 1
 	}

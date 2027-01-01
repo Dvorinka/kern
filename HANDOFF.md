@@ -7,8 +7,9 @@
 - Approved scope: All tasks in `ROADMAP.md` Phases 10, 9, 11, 12, and 13 on local branch `feat/platform-overhaul` (branched from `origin/master`). No push, no PR, no live production mutation.
 - Completed:
   - Step 0: Branched `feat/platform-overhaul` from `origin/master` (`c8ae281`), started disposable scratch PostgreSQL 16 (`kern-dev-pg` on `127.0.0.1:55433`), updated `ROADMAP.md` (61 total tasks, 36 done), created `HANDOFF.md`.
-- Current state: Starting Phase 10, Task `R10.1` (Security P0 fixes).
-- Next action: Implement `R10.1` (`events/stream` token strip, `TrustedProxies` + email rate limit, join-token hardening, fork `egress-proxy` SSRF guard, HSTS, `previewHub.closed` TTL, 256-bit preview tokens).
+  - `R10.1`: Stripped `agent_token` from SSE broadcasts (webhook-only mint), added `KERN_TRUSTED_PROXIES` + `SetTrustedProxies` + IP-independent `emailLimiter`, hardened `KERN_RUNNER_JOIN_TOKEN` + `/runners/register` rate limit + online collision `409`, added resolved-IP SSRF guard to fork `egress-proxy` (`--allow-private` / `KERN_EGRESS_ALLOW_PRIVATE=1`), enabled HTTPS prod HSTS, added 24h eviction for `previewHub.closed`, upgraded new preview tokens to 256-bit (52 base32 chars, accepting 32 or 52).
+- Current state: Starting Phase 10, Task `R10.2` (DB HOT updates, bloat elimination, `auto_connect_repos` read parity).
+- Next action: Create `migrations/0072_hot_updates_and_bloat.sql`, add `TrimProcessedWebhookPayloads`, `BackfillWorkflowVersionBodies`, `TrimOldStepSpecs`, config TTL vars, wire into orchestrator hourly maintenance, add `auto_connect_repos` to `getOrgSettings`.
 - Measured evidence:
   - Baseline `origin/master`: `c8ae281`
 - Inferred or unverified claims:

@@ -53,7 +53,8 @@ type Server struct {
 	// OIDCSSO is the generic OIDC SSO client; nil when KERN_OIDC_ISSUER is
 	// empty (SSO off, local password login unaffected).
 	OIDCSSO *oidc.Client
-	limiter *loginLimiter
+	limiter      *loginLimiter
+	emailLimiter *loginLimiter
 	// inviteFlow overrides the GitHub device flow in tests.
 	inviteFlow *github.DeviceFlow
 
@@ -462,6 +463,7 @@ func New(cfg *config.Config, st *store.Store, orch *orchestrator.Orchestrator, b
 	s := &Server{
 		Cfg: cfg, Store: st, Orch: orch, Blobs: blobStore, Cipher: cipher,
 		Log: log, Started: time.Now(), limiter: newLoginLimiterWithStore(st, 8, time.Minute),
+		emailLimiter: newLoginLimiterWithStore(st, 24, 5*time.Minute),
 		GH:     &github.Resolver{App: app, PAT: github.New(cfg.GitHub.APIBaseURL, cfg.GitHub.StatusToken)},
 		Geo:    geoip.New(cfg.GeoIPURL),
 		ghApps: make(map[uuid.UUID]*github.App), ghRepoApp: make(map[string]uuid.UUID),
@@ -644,6 +646,16 @@ func (s *Server) buildRouter() *gin.Engine {
 		gin.SetMode(gin.ReleaseMode)
 	}
 	r := gin.New()
+	var trustedProxies []string
+	if s.Cfg != nil && len(s.Cfg.TrustedProxies) > 0 {
+		trustedProxies = s.Cfg.TrustedProxies
+	}
+	if err := r.SetTrustedProxies(trustedProxies); err != nil {
+		if s.Log != nil {
+			s.Log.Warn("invalid KERN_TRUSTED_PROXIES; trusting none", zap.Error(err))
+		}
+		_ = r.SetTrustedProxies(nil)
+	}
 	r.Use(gin.Recovery(), otelgin.Middleware("kern"), sentrygin.New(sentrygin.Options{Repanic: true}), s.requestLogger(), s.securityHeaders(), s.cors(), s.httpMetrics(), s.previewHostMiddleware())
 	r.MaxMultipartMemory = 8 << 20
 

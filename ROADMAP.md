@@ -1235,10 +1235,11 @@ Operator-facing parity pass on top of `v1.1.1`: safe project lifecycle delete/ar
 
 ## Phase 10 (P0) - Security P0 Fixes, DB HOT Updates, Bloat, Webhook/PSI & Crypto Hygiene
 
-### [ ] R10.1 - Security P0 fixes (`events/stream`, `TrustedProxies`, runner registration, `egress-proxy` SSRF, HSTS/previews)
+### [x] R10.1 - Security P0 fixes (`events/stream`, `TrustedProxies`, runner registration, `egress-proxy` SSRF, HSTS/previews)
 - **Depends on:** None
 - **Files & Symbols:** `internal/api/handlers_events.go`, `internal/api/api.go`, `internal/config/config.go`, `internal/api/handlers_auth.go`, `internal/api/middleware.go`, `internal/api/handlers_runner_agent.go`, `internal/store/runners.go`, `internal/runner/egress.go`, `internal/api/handlers_previews.go`.
 - **Spec:** Strip `agent_token` from `auth`-group SSE broadcasts (deliver only to signed `agent_webhook_url` POST); add `KERN_TRUSTED_PROXIES` + `SetTrustedProxies` + IP-independent email rate limit; reject default static join token in production, rate-limit `/runners/register`, and refuse overwriting online runners via static join token (`409`); enforce resolved-IP SSRF guard inside fork `egress-proxy` (opt-in `KERN_EGRESS_ALLOW_PRIVATE=1`); emit HSTS on HTTPS production; evict `previewHub.closed` after 24h; upgrade new preview tokens to 256-bit (52 base32 chars, accepting 32 or 52).
+- **Verified:** `go build ./... && go vet ./...`; `go test -race ./internal/runner ./internal/config -count=1`; `KERN_TEST_DATABASE_URL=... go test -race ./internal/api -count=1 -run 'TestDispatch|TestEventsStream|TestEgress|TestNewPreview|TestPreviewHub|TestSecurityHeaders|TestLoginEmailRateLimit|TestUntrustedProxy|TestStaticJoinToken|TestDistributedLoginRateLimit'`; `TestOpenAPIRouteParity`.
 
 ### [ ] R10.2 - Database HOT updates, bloat elimination & settings read parity (`migrations/0072_hot_updates_and_bloat.sql`)
 - **Depends on:** None

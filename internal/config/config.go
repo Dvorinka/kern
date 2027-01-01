@@ -100,6 +100,9 @@ type Config struct {
 	// Default false keeps the notify_url-style SSRF guard active.
 	DeployAllowPrivate bool
 	AllowedOrigins     []string
+	// TrustedProxies lists proxy IPs/CIDRs permitted to supply X-Forwarded-For
+	// (KERN_TRUSTED_PROXIES, comma-separated). Empty trusts no proxy headers.
+	TrustedProxies []string
 	DefaultImage       string
 	// Arm64Image substitutes DefaultImage for jobs claimed by arm64 runners
 	// (KERN_ARM64_IMAGE). Empty disables substitution.
@@ -186,7 +189,7 @@ func Load() (*Config, error) {
 			StatusToken:   env("KERN_GITHUB_TOKEN", ""),
 			ClientID:      env("KERN_GITHUB_CLIENT_ID", ""),
 		},
-		RunnerJoinToken:          env("KERN_RUNNER_JOIN_TOKEN", "kern-runner-join"),
+		RunnerJoinToken:          "",
 		RunnerTokenTTL:           duration("KERN_RUNNER_TOKEN_TTL", 24*time.Hour),
 		SessionTTL:               duration("KERN_SESSION_TTL", 14*24*time.Hour),
 		SchedulerTick:            duration("KERN_SCHEDULER_TICK", 2*time.Second),
@@ -207,6 +210,7 @@ func Load() (*Config, error) {
 		TestResultsRetention:     duration("KERN_TEST_RESULTS_RETENTION", 30*24*time.Hour),
 		DeployAllowPrivate:       boolEnv("KERN_DEPLOY_ALLOW_PRIVATE", false),
 		AllowedOrigins:           splitList(env("KERN_ALLOWED_ORIGINS", "http://localhost:5173,http://localhost:8081")),
+		TrustedProxies:           splitList(env("KERN_TRUSTED_PROXIES", "")),
 		DefaultImage:             env("KERN_DEFAULT_IMAGE", "ubuntu:24.04"),
 		Arm64Image:               env("KERN_ARM64_IMAGE", ""),
 		WebDir:                   env("KERN_WEB_DIR", ""),
@@ -239,6 +243,23 @@ func Load() (*Config, error) {
 			return nil, fmt.Errorf("KERN_GITHUB_APP_PRIVATE_KEY_FILE: %w", err)
 		}
 		cfg.GitHub.PrivateKeyPEM = string(data)
+	}
+	if rawJoin, ok := os.LookupEnv("KERN_RUNNER_JOIN_TOKEN"); !ok || strings.TrimSpace(rawJoin) == "" {
+		if cfg.Env == "development" {
+			cfg.RunnerJoinToken = "kern-runner-join"
+		} else {
+			cfg.RunnerJoinToken = ""
+		}
+	} else {
+		trimmed := strings.TrimSpace(rawJoin)
+		if strings.EqualFold(trimmed, "off") || strings.EqualFold(trimmed, "disabled") {
+			cfg.RunnerJoinToken = ""
+		} else {
+			cfg.RunnerJoinToken = trimmed
+		}
+	}
+	if cfg.Env != "development" && cfg.RunnerJoinToken == "kern-runner-join" {
+		return nil, fmt.Errorf("KERN_RUNNER_JOIN_TOKEN must not use the default development token in %s (set a random secret or 'off')", cfg.Env)
 	}
 	if len(cfg.SessionSecret) < 32 {
 		if cfg.Env == "development" {
