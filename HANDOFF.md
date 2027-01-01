@@ -1,0 +1,31 @@
+# HANDOFF.md - KERN Platform Overhaul
+
+- Owner: autonomous-loop (`feat/platform-overhaul`)
+- Updated at: 2027-01-01T23:41:00Z
+- Canonical artifact: `HANDOFF.md` (paired with `ROADMAP.md`)
+- Goal: Complete Phases 10, 9, 11, 12, and 13 (`R10.1`..`R13.5`) with full verification, keeping the repository public-safe (zero private hostnames, IPs, container IDs, tokens, or emojis).
+- Approved scope: All tasks in `ROADMAP.md` Phases 10, 9, 11, 12, and 13 on local branch `feat/platform-overhaul` (branched from `origin/master`). No push, no PR, no live production mutation.
+- Completed:
+  - Step 0: Branched `feat/platform-overhaul` from `origin/master` (`c8ae281`), started disposable scratch PostgreSQL 16 (`kern-dev-pg` on `127.0.0.1:55433`), updated `ROADMAP.md` (61 total tasks, 36 done), created `HANDOFF.md`.
+- Current state: Starting Phase 10, Task `R10.1` (Security P0 fixes).
+- Next action: Implement `R10.1` (`events/stream` token strip, `TrustedProxies` + email rate limit, join-token hardening, fork `egress-proxy` SSRF guard, HSTS, `previewHub.closed` TTL, 256-bit preview tokens).
+- Measured evidence:
+  - Baseline `origin/master`: `c8ae281`
+- Inferred or unverified claims:
+  - None yet for this branch.
+- Open risks:
+  - Public repository: audit every diff before commit for private infra strings or secrets.
+  - Go 1.27.5 `crypto/mldsa` compatibility under local FIPS setting will be verified in `R13.2`.
+- Exact verification commands:
+  - `GOTMPDIR=$PWD/.cache/go-tmp go build ./... && go vet ./...`
+  - `KERN_TEST_MIGRATIONS_URL="postgres://kern:kern@127.0.0.1:55433/kern_test?sslmode=disable" go test ./migrations -count=1`
+  - `KERN_TEST_DATABASE_URL="postgres://kern:kern@127.0.0.1:55433/kern_test?sslmode=disable" go test ./... -count=1`
+  - `go test -race ./internal/api ./internal/blobs ./internal/orchestrator ./internal/runner ./internal/telemetry ./internal/settings ./internal/update ./internal/oidc -count=1`
+  - `go test ./internal/api -run TestOpenAPIRouteParity -count=1 && go test ./internal/agentdocs -count=1`
+  - `cd apps/web && pnpm lint --threads=1 && pnpm format:check && pnpm test && pnpm build`
+  - `docsync check --baseline .docsync-baseline.txt`
+- Branch / worktree / PR: `feat/platform-overhaul` (local only; no PR)
+- Environment / deploy / migration state: Local scratch PG 16 (`kern-dev-pg`, port `55433`); latest committed migration `0071`.
+- Files or lanes owned by other agents: None.
+- Blocked on user:
+  - Live fleet/production remediation (requires explicit user approval after code review/deploy): prune stale large artifacts on blob disk, free runner Docker build cache, cancel unmatched Windows-labeled queued jobs, upgrade lagged runners and local CLI to match control plane release, enable `KERN_RUNNER_WARM_POOL=1`, switch co-located runner load gate or move it off control-plane host, apply fair `max_concurrent_jobs` cap on high-volume repos, and deploy `0072`..`0074` + Phase 13 PQ-mTLS config.
