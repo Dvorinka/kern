@@ -412,6 +412,7 @@ func (s *Server) getOrgSettings(c *gin.Context) {
 		"agent_webhook_url":        settingsValue(raw, "agent_webhook_url", ""),
 		"agent_webhook_secret_set": settingsValue(raw, "agent_webhook_secret", "") != "",
 		"agent_auto_token":         settingsValue(raw, "agent_auto_token", "off"),
+		"auto_connect_repos":       settingsValue(raw, "auto_connect_repos", "off"),
 	})
 }
 

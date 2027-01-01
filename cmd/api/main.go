@@ -119,10 +119,12 @@ func run() int {
 	orch.LogRetention = cfg.LogRetention
 	orch.WebhookRetention = cfg.WebhookRetention
 	orch.WebhookIgnoredRetention = cfg.WebhookIgnoredRetention
+	orch.WebhookProcessedPayloadTTL = cfg.WebhookProcessedPayloadTTL
 	orch.AuditRetention = cfg.AuditRetention
 	orch.NotifyRetention = cfg.NotifyRetention
 	orch.WorkflowVersionRetention = cfg.WorkflowVersionRetention
 	orch.TestResultsRetention = cfg.TestResultsRetention
+	orch.StepSpecRetention = cfg.StepSpecRetention
 	orch.OrgMaxRunsPerHour = cfg.OrgMaxRunsPerHour
 	orch.Blobs = blobStore
 	srv := api.New(cfg, st, orch, blobStore, cipher, log)

@@ -385,6 +385,50 @@ func (s *Store) PruneTestResultsOrg(ctx context.Context, orgID uuid.UUID, projec
 	return PruneCountResult{Deleted: total}, nil
 }
 
+// TrimOldStepSpecs clears compiled steps.spec payloads on terminal runs older
+// than olderThan in bounded batches so historical step rows stay compact while
+// preserving status, timing, exit codes, and log references.
+func (s *Store) TrimOldStepSpecs(ctx context.Context, olderThan time.Duration, batchLimit int) (int64, error) {
+	if olderThan <= 0 {
+		return 0, nil
+	}
+	if batchLimit <= 0 {
+		batchLimit = 500
+	}
+	const maxBatches = 20
+	var total int64
+	secs := int64(olderThan.Seconds())
+	for range maxBatches {
+		tag, err := s.pool.Exec(ctx, `
+			WITH target AS (
+				SELECT s.id FROM steps s
+				JOIN jobs j ON j.id = s.job_id
+				JOIN workflow_runs r ON r.id = j.run_id
+				WHERE s.spec <> '{}'::jsonb
+				  AND r.status IN ('completed', 'cancelled')
+				  AND r.completed_at IS NOT NULL
+				  AND r.completed_at < now() - make_interval(secs => $1)
+				ORDER BY s.id
+				LIMIT $2
+				FOR UPDATE OF s SKIP LOCKED
+			)
+			UPDATE steps s
+			SET spec = '{}'::jsonb
+			FROM target
+			WHERE s.id = target.id`,
+			secs, batchLimit)
+		if err != nil {
+			return total, err
+		}
+		n := tag.RowsAffected()
+		total += n
+		if n < int64(batchLimit) {
+			break
+		}
+	}
+	return total, nil
+}
+
 // PruneStepBlobsOrg clears step log/summary references on runs completed
 // before olderThan in the org/project and returns the blobs to remove.
 func (s *Store) PruneStepBlobsOrg(ctx context.Context, orgID uuid.UUID, projectID *uuid.UUID, olderThan time.Duration, dryRun bool) (CleanupResult, error) {

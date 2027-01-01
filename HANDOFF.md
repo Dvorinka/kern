@@ -7,9 +7,10 @@
 - Approved scope: All tasks in `ROADMAP.md` Phases 10, 9, 11, 12, and 13 on local branch `feat/platform-overhaul` (branched from `origin/master`). No push, no PR, no live production mutation.
 - Completed:
   - Step 0: Branched `feat/platform-overhaul` from `origin/master` (`c8ae281`), started disposable scratch PostgreSQL 16 (`kern-dev-pg` on `127.0.0.1:55433`), updated `ROADMAP.md` (61 total tasks, 36 done), created `HANDOFF.md`.
-  - `R10.1`: Stripped `agent_token` from SSE broadcasts (webhook-only mint), added `KERN_TRUSTED_PROXIES` + `SetTrustedProxies` + IP-independent `emailLimiter`, hardened `KERN_RUNNER_JOIN_TOKEN` + `/runners/register` rate limit + online collision `409`, added resolved-IP SSRF guard to fork `egress-proxy` (`--allow-private` / `KERN_EGRESS_ALLOW_PRIVATE=1`), enabled HTTPS prod HSTS, added 24h eviction for `previewHub.closed`, upgraded new preview tokens to 256-bit (52 base32 chars, accepting 32 or 52).
-- Current state: Starting Phase 10, Task `R10.2` (DB HOT updates, bloat elimination, `auto_connect_repos` read parity).
-- Next action: Create `migrations/0072_hot_updates_and_bloat.sql`, add `TrimProcessedWebhookPayloads`, `BackfillWorkflowVersionBodies`, `TrimOldStepSpecs`, config TTL vars, wire into orchestrator hourly maintenance, add `auto_connect_repos` to `getOrgSettings`.
+  - `R10.1`: Stripped `agent_token` from SSE broadcasts (webhook-only mint), added `KERN_TRUSTED_PROXIES` + `SetTrustedProxies` + IP-independent `emailLimiter`, hardened `KERN_RUNNER_JOIN_TOKEN` + `/runners/register` rate limit + online collision `409`, added resolved-IP SSRF guard to fork `egress-proxy` (`--allow-private` / `KERN_EGRESS_ALLOW_PRIVATE=1`), enabled HTTPS prod HSTS, added 24h eviction for `previewHub.closed`, upgraded new preview tokens to 256-bit (52 base32 chars, accepting 32 or 52). Commit `72f15dc`.
+  - `R10.2`: Added `migrations/0072_hot_updates_and_bloat.sql` (drop `runners_status_idx`, add `runners_online_org_idx`, `webhook_deliveries_processed_trim_idx`, `workflow_versions_legacy_inline_idx`), `TrimProcessedWebhookPayloads`, `BackfillWorkflowVersionBodies`, `TrimOldStepSpecs`, config/orchestrator wiring (`KERN_WEBHOOK_PROCESSED_PAYLOAD_TTL=24h`, `KERN_STEP_SPEC_RETENTION=168h`), `auto_connect_repos` in `GET /api/v1/settings`, updated `.env.example` and `docs/retention.md`.
+- Current state: Starting Phase 10, Task `R10.3` (Webhook burst resilience, I/O PSI gate decoupling, heartbeat jitter, scheduler throttling).
+- Next action: Implement `R10.3` across `api.go`, `handlers_misc.go`, `metrics_linux.go`, `agent.go`, `cmd/runner/main.go`, `orchestrator.go` and verify with `-race`.
 - Measured evidence:
   - Baseline `origin/master`: `c8ae281`
 - Inferred or unverified claims:

@@ -427,6 +427,77 @@ func (s *Store) PruneWorkflowVersions(ctx context.Context, maxAge time.Duration)
 	return total, nil
 }
 
+// BackfillWorkflowVersionBodies migrates legacy inline workflow_versions rows
+// into workflow_version_bodies in one bounded transaction. Safe to call
+// repeatedly from hourly maintenance until no inline rows remain.
+func (s *Store) BackfillWorkflowVersionBodies(ctx context.Context, batchLimit int) (int64, error) {
+	if batchLimit <= 0 {
+		batchLimit = 100
+	}
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback(ctx)
+
+	type legacyRow struct {
+		id      uuid.UUID
+		content string
+		parsed  []byte
+		deps    []byte
+	}
+	rows, err := tx.Query(ctx, `
+		SELECT id, content, parsed, COALESCE(deps, '{}'::jsonb)
+		FROM workflow_versions
+		WHERE content_sha256 = '' AND (content <> '' OR parsed IS NOT NULL)
+		ORDER BY id
+		LIMIT $1
+		FOR UPDATE SKIP LOCKED`, batchLimit)
+	if err != nil {
+		return 0, err
+	}
+	var batch []legacyRow
+	for rows.Next() {
+		var r legacyRow
+		if err := rows.Scan(&r.id, &r.content, &r.parsed, &r.deps); err != nil {
+			rows.Close()
+			return 0, err
+		}
+		batch = append(batch, r)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return 0, err
+	}
+	if len(batch) == 0 {
+		return 0, nil
+	}
+	for _, r := range batch {
+		parsedHash := r.parsed
+		if parsedHash == nil {
+			parsedHash = []byte("null")
+		}
+		sha := workflowContentSHA(r.content, parsedHash, r.deps)
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO workflow_version_bodies (content_sha256, content, parsed, deps)
+			VALUES ($1, $2, $3, $4)
+			ON CONFLICT (content_sha256) DO NOTHING`,
+			sha, r.content, r.parsed, r.deps); err != nil {
+			return 0, err
+		}
+		if _, err := tx.Exec(ctx, `
+			UPDATE workflow_versions
+			SET content = '', parsed = NULL, deps = '{}'::jsonb, content_sha256 = $2
+			WHERE id = $1`, r.id, sha); err != nil {
+			return 0, err
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return 0, err
+	}
+	return int64(len(batch)), nil
+}
+
 const workflowVersionSelect = `
 		SELECT v.id, v.workflow_id, v.commit_sha,
 		       CASE WHEN v.content_sha256 <> '' THEN b.content ELSE v.content END,

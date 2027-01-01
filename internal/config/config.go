@@ -87,14 +87,21 @@ type Config struct {
 	// WebhookIgnoredRetention drops ignored webhook_deliveries rows
 	// (KERN_WEBHOOK_IGNORED_RETENTION). 0 disables it.
 	WebhookIgnoredRetention time.Duration
-	AuditRetention          time.Duration
-	NotifyRetention         time.Duration
+	// WebhookProcessedPayloadTTL trims full JSON payloads on processed
+	// webhook_deliveries rows to a metadata stub after this age
+	// (KERN_WEBHOOK_PROCESSED_PAYLOAD_TTL). Failed rows keep full payloads.
+	WebhookProcessedPayloadTTL time.Duration
+	AuditRetention             time.Duration
+	NotifyRetention            time.Duration
 	// WorkflowVersionRetention prunes unreferenced old workflow_versions rows
 	// (KERN_WORKFLOW_VERSION_RETENTION). 0 disables pruning.
 	WorkflowVersionRetention time.Duration
 	// TestResultsRetention prunes test_results rows older than this
 	// (KERN_TEST_RESULTS_RETENTION). 0 disables pruning.
 	TestResultsRetention time.Duration
+	// StepSpecRetention clears steps.spec on terminal runs older than this
+	// (KERN_STEP_SPEC_RETENTION). 0 disables trimming.
+	StepSpecRetention time.Duration
 	// DeployAllowPrivate allows post-deploy health-check URLs to target
 	// private, loopback or metadata addresses (KERN_DEPLOY_ALLOW_PRIVATE).
 	// Default false keeps the notify_url-style SSRF guard active.
@@ -202,12 +209,14 @@ func Load() (*Config, error) {
 		CacheMaxBytes:            int64Env("KERN_CACHE_MAX_BYTES", 10<<30),
 		BlobMinFreePercent:       integer("KERN_BLOB_MIN_FREE_PERCENT", 15),
 		SourceMaxBytes:           int64Env("KERN_SOURCE_MAX_BYTES", 100_000_000),
-		WebhookRetention:         duration("KERN_WEBHOOK_RETENTION", 30*24*time.Hour),
-		WebhookIgnoredRetention:  duration("KERN_WEBHOOK_IGNORED_RETENTION", 72*time.Hour),
-		AuditRetention:           duration("KERN_AUDIT_RETENTION", 365*24*time.Hour),
-		NotifyRetention:          duration("KERN_NOTIFY_RETENTION", 30*24*time.Hour),
-		WorkflowVersionRetention: duration("KERN_WORKFLOW_VERSION_RETENTION", 90*24*time.Hour),
-		TestResultsRetention:     duration("KERN_TEST_RESULTS_RETENTION", 30*24*time.Hour),
+		WebhookRetention:           duration("KERN_WEBHOOK_RETENTION", 30*24*time.Hour),
+		WebhookIgnoredRetention:    duration("KERN_WEBHOOK_IGNORED_RETENTION", 72*time.Hour),
+		WebhookProcessedPayloadTTL: duration("KERN_WEBHOOK_PROCESSED_PAYLOAD_TTL", 24*time.Hour),
+		AuditRetention:             duration("KERN_AUDIT_RETENTION", 365*24*time.Hour),
+		NotifyRetention:            duration("KERN_NOTIFY_RETENTION", 30*24*time.Hour),
+		WorkflowVersionRetention:   duration("KERN_WORKFLOW_VERSION_RETENTION", 90*24*time.Hour),
+		TestResultsRetention:       duration("KERN_TEST_RESULTS_RETENTION", 30*24*time.Hour),
+		StepSpecRetention:          duration("KERN_STEP_SPEC_RETENTION", 168*time.Hour),
 		DeployAllowPrivate:       boolEnv("KERN_DEPLOY_ALLOW_PRIVATE", false),
 		AllowedOrigins:           splitList(env("KERN_ALLOWED_ORIGINS", "http://localhost:5173,http://localhost:8081")),
 		TrustedProxies:           splitList(env("KERN_TRUSTED_PROXIES", "")),

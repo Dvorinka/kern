@@ -254,6 +254,57 @@ func (s *Store) PruneIgnoredWebhookDeliveries(ctx context.Context, maxAge time.D
 	return total, nil
 }
 
+// TrimProcessedWebhookPayloads replaces full JSON payloads on processed
+// deliveries older than maxAge with a compact metadata stub in bounded
+// batches. Failed and processing deliveries keep their full payloads.
+func (s *Store) TrimProcessedWebhookPayloads(ctx context.Context, maxAge time.Duration, batchLimit int) (int64, error) {
+	if maxAge <= 0 {
+		return 0, nil
+	}
+	if batchLimit <= 0 {
+		batchLimit = 500
+	}
+	const maxBatches = 20
+	var total int64
+	secs := int64(maxAge.Seconds())
+	for range maxBatches {
+		tag, err := s.pool.Exec(ctx, `
+			WITH target AS (
+				SELECT id FROM webhook_deliveries
+				WHERE status = 'processed'
+				  AND processed_at IS NOT NULL
+				  AND processed_at < now() - make_interval(secs => $1)
+				  AND NOT (payload ? 'trimmed')
+				ORDER BY processed_at, id
+				LIMIT $2
+				FOR UPDATE SKIP LOCKED
+			)
+			UPDATE webhook_deliveries d
+			SET payload = jsonb_build_object(
+				'trimmed', true,
+				'event', d.event,
+				'repo', COALESCE(
+					d.payload->'repository'->>'full_name',
+					d.payload->>'repo_full_name',
+					d.payload->>'repo',
+					''
+				)
+			)
+			FROM target
+			WHERE d.id = target.id`,
+			secs, batchLimit)
+		if err != nil {
+			return total, err
+		}
+		n := tag.RowsAffected()
+		total += n
+		if n < int64(batchLimit) {
+			break
+		}
+	}
+	return total, nil
+}
+
 type invalidJSONError struct{}
 
 func (invalidJSONError) Error() string { return "webhook payload is not valid JSON" }
