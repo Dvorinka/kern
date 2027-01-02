@@ -1104,7 +1104,7 @@ adopt the same source/precedence model.
   do not let project settings change instance-wide values.
 - **Verified:** `go run ./cmd/docgen`; `openapi-typescript`; `go build ./... && go vet ./...`; `go test -race ./internal/settings ./internal/config ./internal/agentdocs -count=1`; `KERN_TEST_DATABASE_URL=... go test ./internal/api -count=1 -run 'TestOpenAPIRouteParity|TestTenantIsolationExhaustiveREST'`.
 
-### [ ] R9.2 - Persisted instance settings schema and migration (Priority: P2)
+### [x] R9.2 - Persisted instance settings schema and migration (Priority: P2)
 - **Depends on:** R9.1
 - **Why / Problem:** ENV has no revision, audit, or per-key override history,
   and a settings write must survive restart without editing `/opt/kern/.env`.
@@ -1123,6 +1123,7 @@ adopt the same source/precedence model.
   restart persistence, secret sealing/redaction, concurrent update conflict
   tests; `go test ./migrations ./internal/store ./internal/api -count=1`.
 - **Guardrails / Non-Goals:** no plaintext secrets in DB, audit, API, or logs.
+- **Verified:** `go build ./... && go vet ./...`; `KERN_TEST_MIGRATIONS_URL=... go test ./migrations -count=1`; `KERN_TEST_DATABASE_URL=... go test -race ./internal/store -count=1 -run 'TestInstanceSettings|TestMigrate'`.
 
 ### [ ] R9.3 - Runtime settings API and atomic ENV writeback (Priority: P2)
 - **Depends on:** R9.2
