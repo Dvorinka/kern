@@ -2194,7 +2194,11 @@ func verifyGitWorkspace(ctx context.Context, ws string) error {
 	if _, err := os.Stat(filepath.Join(ws, ".git")); err != nil {
 		return fmt.Errorf(".git missing in workspace %s: %w", ws, err)
 	}
-	out, err := exec.CommandContext(ctx, "git", "-C", ws, "rev-parse", "--is-inside-work-tree").CombinedOutput()
+	// Sandboxed jobs chown the workspace to jobUID after checkout, while this
+	// check runs from the runner process (uid 0 for containerized runners):
+	// git's dubious-ownership guard would reject that otherwise. The step
+	// environment already passes safe.directory=* via GIT_CONFIG_*.
+	out, err := exec.CommandContext(ctx, "git", "-c", "safe.directory=*", "-C", ws, "rev-parse", "--is-inside-work-tree").CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("git worktree invalid at %s: %w (%s)", ws, err, tailStr(string(out), 200))
 	}
@@ -2291,9 +2295,11 @@ func (e *executor) checkoutViaMirror(ctx context.Context, run ClaimRun, ws strin
 	// Same-SHA fast path: when the exact commit is already in the mirror (and
 	// this is not a tag/release checkout that needs fresh tag metadata), skip
 	// the network fetch completely and fall back to fetching only if worktree
-	// creation fails.
+	// creation fails. A shallow mirror still fetches once to heal history so
+	// in-workflow commands such as `git merge-base origin/master HEAD` work.
 	isTag := strings.HasPrefix(run.Ref, "refs/tags/") || (e.claim != nil && e.claim.Run.Event == "release")
-	if run.SHA != "" && !isTag {
+	shallow := mirrorIsShallow(ctx, mirror)
+	if run.SHA != "" && !isTag && !shallow {
 		if exec.CommandContext(ctx, "git", "-C", mirror, "cat-file", "-e", run.SHA+"^{commit}").Run() == nil {
 			if err := finishWorktree(run.SHA); err == nil {
 				return nil
@@ -2302,45 +2308,25 @@ func (e *executor) checkoutViaMirror(ctx context.Context, run ClaimRun, ws strin
 		}
 	}
 
-	// Fetch only the target commit without hundreds of tags on routine pushes
-	// and PRs; release/tag jobs and explicit fetch-depth:0/fetch-tags:true
-	// steps retain full tag visibility.
+	// Fetch the target commit without hundreds of tags on routine pushes and
+	// PRs; release/tag jobs and explicit fetch-depth:0/fetch-tags:true steps
+	// retain full tag visibility. Never shallow the shared mirror: a --depth=1
+	// fetch poisons history for later full-history PR checks (merge-base fails),
+	// so a pre-existing shallow mirror is unshallowed on the next fetch.
 	needTags := jobNeedsTags(e.claim, run)
 	fetch := append([]string{"-C", mirror}, gitAuthArgs(run.CloneToken)...)
-	if needTags {
-		fetch = append(fetch, "fetch", "--filter=blob:none", "--prune", "--tags", "--force", "origin", target)
-	} else {
-		fetch = append(fetch, "fetch", "--filter=blob:none", "--no-tags", "--depth=1", "origin", target)
-	}
+	fetch = append(fetch, mirrorFetchArgs(target, needTags, shallow)...)
 	if out, err := exec.CommandContext(ctx, "git", fetch...).CombinedOutput(); err != nil {
-		var fallbackErr error
-		var fallbackOut []byte
-		// Retry 1 (non-tag): drop --depth=1 if the remote rejects shallow SHA fetches.
-		if !needTags {
-			noDepth := make([]string, 0, len(fetch))
-			for _, a := range fetch {
-				if a != "--depth=1" {
-					noDepth = append(noDepth, a)
-				}
+		// Retry without partial-clone support: hosts that reject --filter still
+		// accept a full fetch (keeping --unshallow when healing a shallow mirror).
+		full := make([]string, 0, len(fetch))
+		for _, a := range fetch {
+			if a != "--filter=blob:none" {
+				full = append(full, a)
 			}
-			fallbackOut, fallbackErr = exec.CommandContext(ctx, "git", noDepth...).CombinedOutput()
-			if fallbackErr == nil {
-				out = nil
-			}
-		} else {
-			fallbackErr = err
 		}
-		if fallbackErr != nil {
-			// Retry 2: hosts without partial-clone support reject --filter; retry full.
-			full := make([]string, 0, len(fetch))
-			for _, a := range fetch {
-				if a != "--filter=blob:none" && a != "--depth=1" {
-					full = append(full, a)
-				}
-			}
-			if out2, err2 := exec.CommandContext(ctx, "git", full...).CombinedOutput(); err2 != nil {
-				return fmt.Errorf("mirror fetch %s: %w (%s)", target, err2, tailStr(string(out)+string(fallbackOut)+string(out2), 400))
-			}
+		if out2, err2 := exec.CommandContext(ctx, "git", full...).CombinedOutput(); err2 != nil {
+			return fmt.Errorf("mirror fetch %s: %w (%s)", target, err2, tailStr(string(out)+string(out2), 400))
 		}
 	}
 	// FETCH_HEAD is not a ref - pin it so the worktree can name it.
@@ -2348,6 +2334,31 @@ func (e *executor) checkoutViaMirror(ctx context.Context, run ClaimRun, ws strin
 		return fmt.Errorf("mirror pin: %w (%s)", err, tailStr(string(out), 300))
 	}
 	return finishWorktree("refs/mirror/head")
+}
+
+// mirrorIsShallow reports whether the shared bare mirror lacks full history.
+// Shallow mirrors break in-workflow `git merge-base origin/<default> HEAD`
+// checks because the merge base lies beyond the truncted boundary.
+func mirrorIsShallow(ctx context.Context, mirror string) bool {
+	out, err := exec.CommandContext(ctx, "git", "-C", mirror, "rev-parse", "--is-shallow-repository").Output()
+	return err == nil && strings.TrimSpace(string(out)) == "true"
+}
+
+// mirrorFetchArgs builds the fetch arguments for one mirror job. The shared
+// mirror is never fetched with --depth=1 (that makes it shallow); a mirror
+// that is already shallow gets --unshallow so subsequent full-history checks
+// work.
+func mirrorFetchArgs(target string, needTags, shallow bool) []string {
+	args := []string{"fetch", "--filter=blob:none", "--prune"}
+	if needTags {
+		args = append(args, "--tags", "--force")
+	} else {
+		args = append(args, "--no-tags")
+	}
+	if shallow {
+		args = append(args, "--unshallow")
+	}
+	return append(args, "origin", target)
 }
 
 // clearMirrorAuth removes every persisted http.*extraheader from a reusable
