@@ -6,7 +6,7 @@
 - Goal: Complete Phases 10, 9, 11, 12, and 13 (`R10.1`..`R13.5`) with full verification, keeping the repository public-safe (zero private hostnames, IPs, container IDs, tokens, or emojis).
 - Approved scope: All tasks in `ROADMAP.md` Phases 10, 9, 11, 12, and 13 on local branch `feat/platform-overhaul` (branched from `origin/master`). No push, no PR, no live production mutation.
 - Completed:
-  - Step 0: Branched `feat/platform-overhaul` from `origin/master` (`c8ae281`), started disposable scratch PostgreSQL 16 (`kern-dev-pg` on `127.0.0.1:55433`), updated `ROADMAP.md` (61 total tasks, 36 done), created `HANDOFF.md`.
+  - Step 0: Branched `feat/platform-overhaul` from `origin/master` (`c8ae281`), started a disposable scratch PostgreSQL 16 container on loopback, updated `ROADMAP.md` (61 total tasks, 36 done), created `HANDOFF.md`.
   - `R10.1`: Stripped `agent_token` from SSE broadcasts (webhook-only mint), added `KERN_TRUSTED_PROXIES` + `SetTrustedProxies` + IP-independent `emailLimiter`, hardened `KERN_RUNNER_JOIN_TOKEN` + `/runners/register` rate limit + online collision `409`, added resolved-IP SSRF guard to fork `egress-proxy` (`--allow-private` / `KERN_EGRESS_ALLOW_PRIVATE=1`), enabled HTTPS prod HSTS, added 24h eviction for `previewHub.closed`, upgraded new preview tokens to 256-bit (52 base32 chars, accepting 32 or 52). Commit `72f15dc`.
   - `R10.2`: Added `migrations/0072_hot_updates_and_bloat.sql` (drop `runners_status_idx`, add `runners_online_org_idx`, `webhook_deliveries_processed_trim_idx`, `workflow_versions_legacy_inline_idx`), `TrimProcessedWebhookPayloads`, `BackfillWorkflowVersionBodies`, `TrimOldStepSpecs`, config/orchestrator wiring (`KERN_WEBHOOK_PROCESSED_PAYLOAD_TTL=24h`, `KERN_STEP_SPEC_RETENTION=168h`), `auto_connect_repos` in `GET /api/v1/settings`, updated `.env.example` and `docs/retention.md`. Commit `e7dbfb7`.
   - `R10.3`: Scaled webhook workers to 16 (buffer 256 + `webhookSweepWake` coalesced overflow wake), decoupled IO PSI `avg60` (`KERN_RUNNER_IO_PSI_GATE`, default `max(PsiGate*2, 50)`) from CPU/Mem `avg10` in claim & burst gates, added `+-15%` heartbeat jitter (`8.5s..11.5s`), throttled `ReleaseDueDeploymentJobs`/`CancelOrphanedJobs`/`ExpireStaleExecs` to 10s. Commit `4697dea`.
@@ -28,16 +28,17 @@
   - Public repository: audit every diff before commit for private infra strings or secrets.
   - Go 1.27.5 `crypto/mldsa` compatibility under local FIPS setting will be verified in `R13.2`.
   - Local toolchain: the harness `pnpm` shim and the corepack `12.24.0` cache entry are broken (`bin/pnpm.mjs` missing). Run web gates with the globally installed pnpm module: `node "$(npm root -g)/pnpm/bin/pnpm.mjs" <script>` from `apps/web` (the repo pins `pnpm@12.24.0` in `package.json`).
+  - Playwright visual QA recipe (used for `R11.1`): build `cmd/api` to a temp path, create a throwaway database on the scratch PG, start `kern-api` with `KERN_WEB_DIR=$PWD/apps/web/dist`, `KERN_BOOTSTRAP_EMAIL=admin@kern.local`, `KERN_BOOTSTRAP_PASSWORD=kern-admin-password` and a free port, wait for `/healthz`, then run `KERN_E2E_URL=http://127.0.0.1:<port> playwright test`. Migrations on a cold database take about a minute before the port starts listening.
 - Exact verification commands:
   - `GOTMPDIR=$PWD/.cache/go-tmp go build ./... && go vet ./...`
-  - `KERN_TEST_MIGRATIONS_URL="postgres://kern:kern@127.0.0.1:55433/kern_test?sslmode=disable" go test ./migrations -count=1`
-  - `KERN_TEST_DATABASE_URL="postgres://kern:kern@127.0.0.1:55433/kern_test?sslmode=disable" go test ./... -count=1`
+  - `KERN_TEST_MIGRATIONS_URL="postgres://kern:kern@127.0.0.1:$SCRATCH_PG_PORT/kern_test?sslmode=disable" go test ./migrations -count=1`
+  - `KERN_TEST_DATABASE_URL="postgres://kern:kern@127.0.0.1:$SCRATCH_PG_PORT/kern_test?sslmode=disable" go test ./... -count=1`
   - `go test -race ./internal/api ./internal/blobs ./internal/orchestrator ./internal/runner ./internal/telemetry ./internal/settings ./internal/update ./internal/oidc -count=1`
   - `go test ./internal/api -run TestOpenAPIRouteParity -count=1 && go test ./internal/agentdocs -count=1`
   - `cd apps/web && pnpm lint --threads=1 && pnpm format:check && pnpm test && pnpm build`
   - `docsync check --baseline .docsync-baseline.txt`
 - Branch / worktree / PR: `feat/platform-overhaul` (local only; no PR)
-- Environment / deploy / migration state: Local scratch PG 16 (`kern-dev-pg`, port `55433`); latest committed migration `0071`.
+- Environment / deploy / migration state: disposable scratch PostgreSQL 16 on loopback (see the verification commands); latest committed migration `0073`.
 - Files or lanes owned by other agents: None.
 - Blocked on user:
   - Live fleet/production remediation (requires explicit user approval after code review/deploy): prune stale large artifacts on blob disk, free runner Docker build cache, cancel unmatched Windows-labeled queued jobs, upgrade lagged runners and local CLI to match control plane release, enable `KERN_RUNNER_WARM_POOL=1`, switch co-located runner load gate or move it off control-plane host, apply fair `max_concurrent_jobs` cap on high-volume repos, and deploy `0072`..`0074` + Phase 13 PQ-mTLS config.
