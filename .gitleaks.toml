@@ -1,0 +1,38 @@
+# gitleaks configuration for KERN.
+#
+# Extends the default rule set. The generic-api-key heuristic reads four
+# known-safe strings in this repository as credentials; none of them is one:
+#
+#   - the empty S3 placeholder names in .env.example (no value follows them)
+#   - the `blob_s3_prefix` setting key in the settings registry, which the
+#     rule reads as a value because of the surrounding `Key:` label
+#   - the fixed throwaway AES-256 key and the test password used by tests
+#
+# The `git` scan also runs over history, so allowlisting these values (rather
+# than only editing the working tree) is what makes the check meaningful: the
+# values were introduced by commits that are already published.
+#
+# Keep the list minimal and pinned to a path per entry. A new finding that is
+# not one of these is a real leak and must be fixed, not allowlisted.
+title = "KERN gitleaks config"
+
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Empty S3 placeholder names in .env.example - no credential value is present"
+targetRules = ["generic-api-key"]
+paths = ['''\.env\.example$''']
+regexes = ['''KERN_BLOB_S3_SECRET_KEY=''']
+
+[[allowlists]]
+description = "Settings registry key name that the generic rule reads as a value"
+targetRules = ["generic-api-key"]
+paths = ['''internal/settings/registry\.go$''']
+regexes = ['''blob_s3_prefix''']
+
+[[allowlists]]
+description = "Fixed test fixtures: a throwaway AES-256 key and a test password"
+targetRules = ["generic-api-key"]
+paths = ['''internal/config/config_test\.go$''', '''internal/api/rekey_r10_test\.go$''']
+regexes = ['''0123456789abcdef0123456789abcdef''', '''rekey-pass-123456''']
