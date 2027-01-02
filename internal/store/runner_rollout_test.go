@@ -211,7 +211,7 @@ func TestRunnerRolloutTimeoutRollback(t *testing.T) {
 		t.Fatalf("acquire: res=%+v err=%v", res, err)
 	}
 	if _, err := s.pool.Exec(ctx, `
-		UPDATE runners SET update_started_at = now() - interval '2 minutes' WHERE id = $1`, a.ID); err != nil {
+		UPDATE runners SET update_started_at = now() - interval '6 minutes' WHERE id = $1`, a.ID); err != nil {
 		t.Fatal(err)
 	}
 	events, err := s.ExpireRunnerUpdateTimeouts(ctx, RunnerUpdateTimeout)

@@ -13,6 +13,20 @@ import (
 	"github.com/dvorinka/kern/internal/store"
 )
 
+func TestStaticJoinReplacementAllowed(t *testing.T) {
+	if staticJoinReplacementAllowed(store.Runner{}) {
+		t.Fatal("normal online runner must reject static-join replacement")
+	}
+	if !staticJoinReplacementAllowed(store.Runner{Draining: true}) {
+		t.Fatal("draining runner should allow replacement registration")
+	}
+	for _, st := range []string{"pending", "draining", "swapping", "verifying", "rollback", "failed"} {
+		if !staticJoinReplacementAllowed(store.Runner{UpdateState: st}) {
+			t.Errorf("update state %q should allow replacement registration", st)
+		}
+	}
+}
+
 func TestIsClientCanceledHeartbeat(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 

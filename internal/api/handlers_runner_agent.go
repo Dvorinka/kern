@@ -33,8 +33,8 @@ import (
 )
 
 type registerRequest struct {
-	JoinToken   string   `json:"join_token"`
-	Name        string   `json:"name"`
+	JoinToken          string          `json:"join_token"`
+	Name               string          `json:"name"`
 	Hostname           string          `json:"hostname"`
 	OS                 string          `json:"os"`
 	Arch               string          `json:"arch"`
@@ -97,10 +97,16 @@ func (s *Server) registerRunner(c *gin.Context) {
 		return
 	}
 	if usedStaticJoin {
-		if _, err := s.Store.OnlineRunnerByName(c.Request.Context(), orgID, req.Name, 2*time.Minute); err == nil {
-			fail(c, http.StatusConflict, "runner_already_online",
-				"a runner with this name is currently online; use an enrollment token to replace it")
-			return
+		if existing, err := s.Store.OnlineRunnerByName(c.Request.Context(), orgID, req.Name, 2*time.Minute); err == nil {
+			// A rolling self-update replaces the container of a runner that may
+			// still look online (for example after a premature rollback
+			// timeout). Let the replacement re-register instead of returning
+			// 409 and leaving the new container restart-looping.
+			if !staticJoinReplacementAllowed(existing) {
+				fail(c, http.StatusConflict, "runner_already_online",
+					"a runner with this name is currently online; use an enrollment token to replace it")
+				return
+			}
 		} else if !errors.Is(err, store.ErrNotFound) {
 			s.internalError(c, err)
 			return
@@ -138,6 +144,14 @@ func (s *Server) registerRunner(c *gin.Context) {
 	}
 	go s.primeNewRunner(runner)
 	c.JSON(http.StatusCreated, gin.H{"runner_id": runner.ID, "name": runner.Name, "token": token})
+}
+
+// staticJoinReplacementAllowed permits a static-join runner registration to
+// take over an existing online row while that runner is draining or has an
+// active rollout state. Normal online runners still reject silent credential
+// replacement.
+func staticJoinReplacementAllowed(existing store.Runner) bool {
+	return existing.Draining || strings.TrimSpace(existing.UpdateState) != ""
 }
 
 // primeNewRunner fires each opted-in project's prime workflow pinned at the

@@ -56,6 +56,13 @@ versions follow [SemVer](https://semver.org/) — minor bumps for features, patc
 
 ### Fixed
 
+- Rolling self-update no longer races the replacement container's
+  registration: the swapping timeout now allows 5 minutes for image pulls,
+  and a static-join replacement may re-register a runner that is draining or
+  in an update state (`pending`/`draining`/`swapping`/`verifying`/`rollback`/
+  `failed`) instead of getting 409 `runner_already_online` and restart-looping.
+  `kern runners self-update <runner> on` also retries nodes whose previous
+  update failed without manual container recreation.
 - Shared git mirrors never fetch with `--depth=1` and automatically
   `--unshallow` when already shallow. A shallow mirror broke in-workflow
   `git merge-base origin/master HEAD` checks (the `changes` job failed
