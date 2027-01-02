@@ -44,6 +44,10 @@ versions follow [SemVer](https://semver.org/) — minor bumps for features, patc
 
 ### Fixed
 
+- `RegisterRunner`, `InsertRunner`, and `Heartbeat` now cast
+  `host_mem_budget_bytes` as `bigint` in `GREATEST(...)` so runners reporting
+  `KERN_HOST_MEM_BUDGET` >= 2 GiB no longer fail registration with a Postgres
+  `int4` encoding error.
 - `kern runs wait` retries transient gateway/transport errors (for example a
   502 from a proxy) until the run concludes or `--timeout` expires instead of
   aborting the wait with a bare HTTP error.

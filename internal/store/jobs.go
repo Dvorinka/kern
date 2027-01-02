@@ -743,7 +743,7 @@ func (s *Store) Heartbeat(ctx context.Context, runnerID uuid.UUID, m HostMetrics
 				concurrency = GREATEST(COALESCE($10, concurrency), 1),
 				host_group = COALESCE($12, host_group),
 				host_cpu_budget = CASE WHEN $13::int IS NULL THEN host_cpu_budget ELSE GREATEST($13, 0) END,
-				host_mem_budget_bytes = CASE WHEN $14::bigint IS NULL THEN host_mem_budget_bytes ELSE GREATEST($14, 0) END,
+				host_mem_budget_bytes = CASE WHEN $14::bigint IS NULL THEN host_mem_budget_bytes ELSE GREATEST($14::bigint, 0::bigint) END,
 				capabilities = COALESCE($15::jsonb, capabilities)
 			FROM incoming
 			WHERE r.id = incoming.id

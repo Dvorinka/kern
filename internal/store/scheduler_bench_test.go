@@ -349,3 +349,51 @@ func TestSmartSchedulerThroughputComparison(t *testing.T) {
 			legP50, legP95, smtP50, smtP95)
 	}
 }
+
+func TestRunnerHostMemBudgetBigint(t *testing.T) {
+	s, ctx := testStore(t)
+	org, err := s.FirstOrg(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const wantMem int64 = int64(48) << 30 // exceeds math.MaxInt32 (51539607552)
+	if wantMem <= math.MaxInt32 {
+		t.Fatalf("test constant %d must exceed int4 max", wantMem)
+	}
+
+	reg, err := s.RegisterRunner(ctx, RegisterRunnerParams{
+		OrgID: org.ID, Name: "bigint-reg-runner", Hostname: "bigint-reg", OS: "linux", Arch: "amd64",
+		Labels: []string{"ubuntu-latest"}, Executor: "docker", Concurrency: 1,
+		HostGroup: "big-host", HostCPUBudget: 16, HostMemBudgetBytes: wantMem, TokenHash: "h-bigint-reg",
+	})
+	if err != nil {
+		t.Fatalf("RegisterRunner 48GiB: %v", err)
+	}
+	if reg.HostMemBudgetBytes != wantMem {
+		t.Fatalf("RegisterRunner HostMemBudgetBytes = %d, want %d", reg.HostMemBudgetBytes, wantMem)
+	}
+
+	ins, err := s.InsertRunner(ctx, RegisterRunnerParams{
+		OrgID: org.ID, Name: "bigint-ins-runner", Hostname: "bigint-ins", OS: "linux", Arch: "amd64",
+		Labels: []string{"ubuntu-latest"}, Executor: "docker", Concurrency: 1,
+		HostGroup: "big-host", HostCPUBudget: 16, HostMemBudgetBytes: wantMem, TokenHash: "h-bigint-ins",
+	})
+	if err != nil {
+		t.Fatalf("InsertRunner 48GiB: %v", err)
+	}
+	if ins.HostMemBudgetBytes != wantMem {
+		t.Fatalf("InsertRunner HostMemBudgetBytes = %d, want %d", ins.HostMemBudgetBytes, wantMem)
+	}
+
+	hbMem := wantMem + (int64(16) << 30)
+	if err := s.Heartbeat(ctx, reg.ID, HostMetrics{HostMemBudgetBytes: &hbMem}); err != nil {
+		t.Fatalf("Heartbeat 64GiB: %v", err)
+	}
+	got, err := s.Runner(ctx, reg.ID)
+	if err != nil {
+		t.Fatalf("Runner: %v", err)
+	}
+	if got.HostMemBudgetBytes != hbMem {
+		t.Fatalf("Heartbeat HostMemBudgetBytes = %d, want %d", got.HostMemBudgetBytes, hbMem)
+	}
+}
