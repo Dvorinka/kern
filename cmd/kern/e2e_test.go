@@ -124,9 +124,45 @@ func (s *safeBuffer) String() string {
 	return s.b.String()
 }
 
+// lockE2EDB acquires the shared kern_test advisory lock so parallel go test
+// packages (internal/store, internal/orchestrator, internal/api) cannot wipe
+// rows out from under a running kern-api E2E subprocess.
+func lockE2EDB(t *testing.T, dsn string) {
+	t.Helper()
+	ctx := context.Background()
+	st, err := store.Open(ctx, dsn)
+	if err != nil {
+		t.Fatalf("open lock store: %v", err)
+	}
+	conn, err := st.Pool().Acquire(ctx)
+	if err != nil {
+		st.Close()
+		t.Fatalf("acquire e2e db lock: %v", err)
+	}
+	const sharedTestDBLock int64 = 8424242
+	for {
+		var got bool
+		if err := conn.QueryRow(ctx, `SELECT pg_try_advisory_lock($1)`, sharedTestDBLock).Scan(&got); err != nil {
+			conn.Release()
+			st.Close()
+			t.Fatalf("try lock e2e db: %v", err)
+		}
+		if got {
+			break
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	t.Cleanup(func() {
+		_, _ = conn.Exec(context.Background(), `SELECT pg_advisory_unlock($1)`, sharedTestDBLock)
+		conn.Release()
+		st.Close()
+	})
+}
+
 func startE2EServer(t *testing.T) *e2eServer {
 	t.Helper()
 	dsn := e2eDSN(t)
+	lockE2EDB(t, dsn)
 	apiBin, kernBin := e2eBinaries(t)
 	port := freePort(t)
 	base := fmt.Sprintf("http://127.0.0.1:%d", port)
@@ -363,13 +399,22 @@ jobs:
 func (s *e2eServer) triggerAndSimulateFailure(t *testing.T, slug, workflowID, suffix string) string {
 	t.Helper()
 	runnerName := "e2e-sim-" + suffix
+	var enroll struct {
+		Token string `json:"token"`
+	}
+	status := s.mustJSON("POST", "/api/v1/enroll-tokens", s.adminToken, map[string]any{
+		"name": runnerName,
+	}, &enroll)
+	if status != http.StatusCreated || enroll.Token == "" {
+		t.Fatalf("create enroll token status=%d", status)
+	}
 	var reg struct {
 		RunnerID string `json:"runner_id"`
 		Name     string `json:"name"`
 		Token    string `json:"token"`
 	}
-	status := s.mustJSON("POST", "/api/v1/runners/register", "", map[string]any{
-		"join_token": "kern-e2e-join", "name": runnerName, "hostname": runnerName + ".local",
+	status = s.mustJSON("POST", "/api/v1/runners/register", "", map[string]any{
+		"join_token": enroll.Token, "name": runnerName, "hostname": runnerName + ".local",
 		"os": "linux", "arch": "amd64", "cpus": 4, "memory_bytes": 8 << 30, "disk_bytes": 100 << 30,
 		"labels": []string{"linux"}, "version": "0.30.0", "executor": "host", "concurrency": 2,
 	}, &reg)

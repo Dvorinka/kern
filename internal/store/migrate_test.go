@@ -3,8 +3,10 @@ package store
 import (
 	"context"
 	"database/sql"
+	"io/fs"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -46,6 +48,28 @@ func scratchMigrationDSN(t *testing.T, ctx context.Context, tag string) (string,
 	})
 	u.Path = "/" + dbName
 	return u.String(), admin
+}
+
+func latestMigrationVersion(t *testing.T) int64 {
+	t.Helper()
+	files, err := fs.Glob(migrations.FS, "*.sql")
+	if err != nil {
+		t.Fatalf("glob migrations: %v", err)
+	}
+	var maxV int64
+	for _, f := range files {
+		prefix, _, ok := strings.Cut(f, "_")
+		if !ok {
+			continue
+		}
+		if v, err := strconv.ParseInt(prefix, 10, 64); err == nil && v > maxV {
+			maxV = v
+		}
+	}
+	if maxV == 0 {
+		t.Fatal("no migrations found")
+	}
+	return maxV
 }
 
 func applyMigrationsUpTo(t *testing.T, ctx context.Context, dsn string, version int64) {
@@ -151,8 +175,9 @@ func TestMigrateConcurrentFresh(t *testing.T) {
 			t.Fatalf("concurrent fresh migration failed: %v", err)
 		}
 	}
-	if got := migrationVersion(t, ctx, dsn); got != 71 {
-		t.Fatalf("version after concurrent fresh migrate = %d, want 71", got)
+	wantVersion := latestMigrationVersion(t)
+	if got := migrationVersion(t, ctx, dsn); got != wantVersion {
+		t.Fatalf("version after concurrent fresh migrate = %d, want %d", got, wantVersion)
 	}
 	checkMigration0069Indexes(t, ctx, dsn, true)
 }
@@ -188,20 +213,15 @@ func TestMigrateUpgradeFrom0068DownUp(t *testing.T) {
 	if err := st.Migrate(ctx, dsn); err != nil {
 		t.Fatalf("upgrade 68->69: %v", err)
 	}
-	if got := migrationVersion(t, ctx, dsn); got != 71 {
-		t.Fatalf("version after upgrade = %d, want 71", got)
+	wantVersion := latestMigrationVersion(t)
+	if got := migrationVersion(t, ctx, dsn); got != wantVersion {
+		t.Fatalf("version after upgrade = %d, want %d", got, wantVersion)
 	}
 	checkMigration0069Indexes(t, ctx, dsn, true)
 
-	rollbackLatestMigration(t, ctx, dsn)
-	if got := migrationVersion(t, ctx, dsn); got != 70 {
-		t.Fatalf("version after 0071 down = %d, want 70", got)
-	}
-	// Normal down/up of 0069 (after rolling back 0070): the down drops both
-	// indexes concurrently and a subsequent Migrate rebuilds them healthy.
-	rollbackLatestMigration(t, ctx, dsn)
-	if got := migrationVersion(t, ctx, dsn); got != 69 {
-		t.Fatalf("version after 0070 down = %d, want 69", got)
+	// Roll back any migrations newer than 0069 before exercising 0069 down/up.
+	for migrationVersion(t, ctx, dsn) > 69 {
+		rollbackLatestMigration(t, ctx, dsn)
 	}
 	checkMigration0069Indexes(t, ctx, dsn, true)
 	rollbackLatestMigration(t, ctx, dsn)
@@ -211,8 +231,8 @@ func TestMigrateUpgradeFrom0068DownUp(t *testing.T) {
 	if err := st.Migrate(ctx, dsn); err != nil {
 		t.Fatalf("re-upgrade 68->69: %v", err)
 	}
-	if got := migrationVersion(t, ctx, dsn); got != 71 {
-		t.Fatalf("version after re-upgrade = %d, want 71", got)
+	if got := migrationVersion(t, ctx, dsn); got != wantVersion {
+		t.Fatalf("version after re-upgrade = %d, want %d", got, wantVersion)
 	}
 	checkMigration0069Indexes(t, ctx, dsn, true)
 }
@@ -245,8 +265,9 @@ func TestMigrateRecoversInterruptedIndex(t *testing.T) {
 	if err := st.Migrate(ctx, dsn); err != nil {
 		t.Fatalf("recover interrupted index: %v", err)
 	}
-	if got := migrationVersion(t, ctx, dsn); got != 71 {
-		t.Fatalf("version after recovery = %d, want 71", got)
+	wantVersion := latestMigrationVersion(t)
+	if got := migrationVersion(t, ctx, dsn); got != wantVersion {
+		t.Fatalf("version after recovery = %d, want %d", got, wantVersion)
 	}
 	checkMigration0069Indexes(t, ctx, dsn, true)
 	db, err = sql.Open("pgx", dsn)

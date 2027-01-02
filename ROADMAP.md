@@ -1259,10 +1259,11 @@ Operator-facing parity pass on top of `v1.1.1`: safe project lifecycle delete/ar
 - **Spec:** Derive per-purpose HMAC keys via stdlib `crypto/hkdf` (with legacy verification fallback); support `KERN_SECRET_KEY_PREVIOUS` and `KERN_SESSION_SECRET_PREVIOUS`; add `POST /api/v1/system/rekey` and `kern system rekey [--dry-run] [--yes]` to re-seal secrets, encrypted settings, and app private keys under the primary key with strict AAD.
 - **Verified:** `go run ./cmd/docgen`; `openapi-typescript`; `go build ./... && go vet ./...`; `go test -race ./internal/secrets ./internal/config ./internal/agentdocs -count=1`; `go test ./cmd/kern -count=1`; `KERN_TEST_DATABASE_URL=... go test -race ./internal/api -count=1 -run 'TestHMACDomain|TestSystemRekey|TestOpenAPIRouteParity|TestMCP|TestTenantIsolationExhaustive'`.
 
-### [ ] R10.5 - Fix shared-DB test-order flakes
+### [x] R10.5 - Fix shared-DB test-order flakes
 - **Depends on:** None
-- **Files & Symbols:** `internal/store/members_test.go`, `internal/store/oidc_test.go`, `internal/store/environments_test.go` (exact paths resolved by grep).
+- **Files & Symbols:** `internal/store/integration_test.go`, `internal/store/migrate_test.go`, `cmd/kern/e2e_test.go`.
 - **Spec:** Isolate test fixtures/cleanup so `TestMembersLifecycle`, `TestOIDCIdentityLinkJITAndLastOwnerGuard`, and `TestDeploymentApprovalOrgScope` pass deterministically against one shared scratch PostgreSQL database.
+- **Verified:** `KERN_TEST_MIGRATIONS_URL=... go test ./migrations -count=1`; `KERN_TEST_DATABASE_URL=... go test -p 2 -timeout 10m ./... -count=1` (all 23 packages pass on one shared `kern_test` DB).
 
 ---
 
