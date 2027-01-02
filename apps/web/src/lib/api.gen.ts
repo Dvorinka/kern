@@ -5739,7 +5739,11 @@ export interface paths {
         /** Claim the next queued job (runner token) */
         post: {
             parameters: {
-                query?: never;
+                query?: {
+                    wait?: number;
+                    /** @description Optional lane filter ("light" restricts claims to light fast-lane jobs) */
+                    class?: "light";
+                };
                 header?: never;
                 path?: never;
                 cookie?: never;
@@ -7416,6 +7420,123 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/runners/jobs/{jobID}/cas/{namespace}/{digest}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Download a project-scoped CAS object (job cas1 token or runner token) */
+        get: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    jobID: string;
+                    namespace: string;
+                    digest: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description CAS object stream */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description CAS miss */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+            };
+        };
+        /** Upload a project-scoped CAS object (trusted tiers only; SHA-256 verified) */
+        put: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    jobID: string;
+                    namespace: string;
+                    digest: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Stored */
+                201: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Invalid namespace */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Untrusted fork or pull_request jobs have read-only CAS access */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description CAS object exceeds size limit */
+                413: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+            };
+        };
+        post?: never;
+        delete?: never;
+        options?: never;
+        /** Check whether a project-scoped CAS object exists (job cas1 token or runner token) */
+        head: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    jobID: string;
+                    namespace: string;
+                    digest: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description CAS object exists */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description CAS miss */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+            };
+        };
+        patch?: never;
+        trace?: never;
+    };
     "/runners/jobs/{jobID}/tests": {
         parameters: {
             query?: never;
@@ -7944,6 +8065,11 @@ export interface components {
             flaky_quarantine?: "off" | "on";
             /** @enum {string} */
             auto_concurrency?: "inherit" | "on" | "off";
+            /**
+             * @description Opt-in automatic command sharding for slow test jobs (off by default)
+             * @enum {string}
+             */
+            auto_split?: "off" | "on";
             icon_path?: string | null;
             /** @description http(s) URL, 'off' to disable, '' to inherit org */
             notify_url?: string;
@@ -8150,6 +8276,11 @@ export interface components {
             environment_url: string;
             metrics: components["schemas"]["Metrics"] | null;
             classification: string;
+            est_cpu_milli?: number;
+            /** Format: int64 */
+            est_mem_bytes?: number;
+            resource_class?: string;
+            critical_path_seconds?: number;
             queue_reason?: string;
             steps?: components["schemas"]["Step"][];
         };
@@ -8241,6 +8372,13 @@ export interface components {
             /** Format: date-time */
             update_started_at: string | null;
             update_error: string;
+            host_group?: string;
+            host_cpu_budget?: number;
+            /** Format: int64 */
+            host_mem_budget_bytes?: number;
+            capabilities?: {
+                [key: string]: unknown;
+            };
         };
         FleetMapLiveJob: {
             /** Format: uuid */
@@ -8984,6 +9122,8 @@ export interface components {
             /** @enum {string} */
             flaky_quarantine: "off" | "on";
             auto_concurrency: string;
+            /** @enum {string} */
+            auto_split: "off" | "on";
             icon_path: string;
             notify_url: string;
             artifact_quota_mb: string;

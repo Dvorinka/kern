@@ -80,9 +80,23 @@ type ClaimedJob struct {
 	Traceparent string `json:"traceparent,omitempty"`
 }
 
+// ClaimJobOptions controls optional lane filters during claim.
+type ClaimJobOptions struct {
+	// LightOnly restricts claims to resource_class='light' jobs for fast-lane
+	// worker slots without suppressing against busy heavy peers.
+	LightOnly bool
+}
+
 // ClaimJob atomically takes one queued job that the runner is compatible with.
 // Returns (nil, nil) when the queue is empty.
 func (s *Store) ClaimJob(ctx context.Context, runnerID uuid.UUID, lease time.Duration) (*ClaimedJob, error) {
+	return s.ClaimJobWithOptions(ctx, runnerID, lease, ClaimJobOptions{})
+}
+
+// ClaimJobWithOptions atomically claims one queued job honoring tenant,
+// trust, quota, host-group shared budget, fair-share, DAG critical-path,
+// warm affinity, and starvation-guard invariants.
+func (s *Store) ClaimJobWithOptions(ctx context.Context, runnerID uuid.UUID, lease time.Duration, opts ClaimJobOptions) (*ClaimedJob, error) {
 	leaseSeconds := int(lease.Seconds())
 	var jobID uuid.UUID
 	tx, err := s.pool.Begin(ctx)
@@ -201,6 +215,38 @@ func (s *Store) ClaimJob(ctx context.Context, runnerID uuid.UUID, lease time.Dur
 				  AND q.status IN ('queued', 'in_progress')
 			  )
 			FOR UPDATE OF t
+		), proj_active AS MATERIALIZED (
+			-- Work-conserving fair-share: count in-progress jobs per project so
+			-- idle projects claim ahead of repos already holding multiple slots.
+			SELECT r.project_id, count(*) AS running
+			FROM jobs j
+			JOIN workflow_runs r ON r.id = j.run_id
+			JOIN projects p ON p.id = r.project_id
+			CROSS JOIN me
+			WHERE p.org_id = me.org_id
+			  AND j.status = 'in_progress'
+			GROUP BY r.project_id
+		), host_usage AS MATERIALIZED (
+			-- Shared host-group budget for co-located runners (e.g. multiple
+			-- LXC runners on one physical host). Zero budget disables gating.
+			SELECT
+				COALESCE(SUM(CASE
+					WHEN j.resource_class = 'light' THEN 1
+					WHEN j.est_cpu_milli > 0 THEN GREATEST(1, CEIL(j.est_cpu_milli / 1000.0))::int
+					ELSE 4
+				END), 0)::int AS used_cpus,
+				COALESCE(SUM(CASE
+					WHEN j.est_mem_bytes > 0 THEN j.est_mem_bytes
+					WHEN j.resource_class = 'light' THEN 1073741824::bigint
+					ELSE 2147483648::bigint
+				END), 0)::bigint AS used_mem
+			FROM jobs j
+			JOIN runners hr ON hr.id = j.runner_id
+			CROSS JOIN me
+			WHERE me.host_group <> ''
+			  AND hr.org_id = me.org_id
+			  AND hr.host_group = me.host_group
+			  AND j.status = 'in_progress'
 		), unblocking AS MATERIALIZED (
 			-- Precompute once per claim which (run_id, job_key) pairs have a
 			-- waiting dependent instead of scanning jobs per candidate in
@@ -268,7 +314,26 @@ func (s *Store) ClaimJob(ctx context.Context, runnerID uuid.UUID, lease time.Dur
 			JOIN fleet me_f ON me_f.id = me.id
 			LEFT JOIN proj_caps cap ON cap.project_id = r.project_id
 			LEFT JOIN token_caps tcap ON tcap.token_id = r.dispatch_token_id
+			LEFT JOIN proj_active pa ON pa.project_id = r.project_id
+			CROSS JOIN host_usage hu
 			WHERE j.status = 'queued'
+			  AND (NOT $5::boolean OR j.resource_class = 'light')
+			  AND (
+				$5::boolean
+				OR me.host_group = ''
+				OR (
+					(me.host_cpu_budget <= 0 OR hu.used_cpus = 0 OR hu.used_cpus + CASE
+						WHEN j.resource_class = 'light' THEN 1
+						WHEN j.est_cpu_milli > 0 THEN GREATEST(1, CEIL(j.est_cpu_milli / 1000.0))::int
+						ELSE 4
+					END <= me.host_cpu_budget)
+					AND (me.host_mem_budget_bytes <= 0 OR hu.used_mem = 0 OR hu.used_mem + CASE
+						WHEN j.est_mem_bytes > 0 THEN j.est_mem_bytes
+						WHEN j.resource_class = 'light' THEN 1073741824::bigint
+						ELSE 2147483648::bigint
+					END <= me.host_mem_budget_bytes)
+				)
+			  )
 			  AND NOT EXISTS (SELECT 1 FROM cancelled c WHERE c.id = j.id)
 			  -- strategy.max-parallel: sibling matrix jobs share
 			  -- (run_id, matrix_group); only max_parallel may be in progress.
@@ -381,7 +446,9 @@ func (s *Store) ClaimJob(ctx context.Context, runnerID uuid.UUID, lease time.Dur
 			  -- (#310). Peers that cannot take this job must not suppress
 			  -- the claim: paused runners, host executors on fork/pr
 			  -- trust, and non-docker runners while a capable peer exists.
-			  AND NOT EXISTS (
+			  -- Fast-lane light claims bypass heavy-slot load suppression so
+			  -- short checks keep flowing even while peers run long builds.
+			  AND ($5::boolean OR NOT EXISTS (
 				SELECT 1 FROM fleet o
 				WHERE o.id <> me_f.id
 				  AND o.claims_paused = ''
@@ -427,16 +494,18 @@ func (s *Store) ClaimJob(ctx context.Context, runnerID uuid.UUID, lease time.Dur
 						  ), '-infinity'::timestamptz)
 					)
 				  END
-			  )
-			-- Longest-pole first within equal priority (#372): jobs whose
-			-- steps historically take longest claim earliest, shrinking the
-			-- run's makespan tail; zero-estimate jobs keep FIFO order.
-			-- Starvation guard: a job queued longer than $4 seconds drops
-			-- out of DAG/longest-first ordering and claims FIFO ahead of
-			-- fresher work. Among fresh jobs of equal priority, jobs that
-			-- unblock waiting downstream dependents run ahead of leaf jobs.
+			  ))
+			-- Starvation guard: past $4 seconds a job stops yielding to
+			-- fair-share/DAG/longest-first/affinity ordering and claims FIFO.
+			-- Among fresh jobs of equal priority:
+			--   1) work-conserving per-project fair-share (fewest running jobs first)
+			--   2) jobs unblocking waiting downstream dependents
+			--   3) longest DAG critical path (or est_seconds)
+			--   4) warm local cache affinity (last 24h)
+			--   5) FIFO queued_at
 			ORDER BY j.priority DESC,
 				(j.queued_at < now() - make_interval(secs => $4)) DESC,
+				CASE WHEN j.queued_at < now() - make_interval(secs => $4) THEN 0 ELSE COALESCE(pa.running, 0) END ASC,
 				CASE WHEN j.queued_at < now() - make_interval(secs => $4) THEN false
 				     ELSE EXISTS (
 					SELECT 1 FROM unblocking u
@@ -444,7 +513,15 @@ func (s *Store) ClaimJob(ctx context.Context, runnerID uuid.UUID, lease time.Dur
 					  AND u.job_key = j.job_key
 				     )
 				END DESC,
-				CASE WHEN j.queued_at < now() - make_interval(secs => $4) THEN 0 ELSE j.est_seconds END DESC,
+				CASE WHEN j.queued_at < now() - make_interval(secs => $4) THEN 0 ELSE GREATEST(j.critical_path_seconds, j.est_seconds) END DESC,
+				CASE WHEN j.queued_at < now() - make_interval(secs => $4) THEN 0
+				     WHEN EXISTS (
+					SELECT 1 FROM runner_project_affinity ma
+					WHERE ma.runner_id = me.id
+					  AND ma.project_id = r.project_id
+					  AND ma.last_job_at > now() - interval '24 hours'
+				     ) THEN 1 ELSE 0
+				END DESC,
 				j.queued_at
 			-- Lock the job row (existing claim race guard); the transaction
 			-- advisory lock taken before this statement serializes claims per
@@ -469,7 +546,7 @@ func (s *Store) ClaimJob(ctx context.Context, runnerID uuid.UUID, lease time.Dur
 		)
 		INSERT INTO job_leases (job_id, runner_id, expires_at)
 		SELECT id, $1, now() + make_interval(secs => $2) FROM claimed
-		RETURNING job_id`, runnerID, leaseSeconds, claimCPUMarginPct, claimStarveAfterSeconds).Scan(&jobID)
+		RETURNING job_id`, runnerID, leaseSeconds, claimCPUMarginPct, claimStarveAfterSeconds, opts.LightOnly).Scan(&jobID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
@@ -497,6 +574,7 @@ func (s *Store) ClaimJob(ctx context.Context, runnerID uuid.UUID, lease time.Dur
 		       j.runner_name, j.runner_version, j.config_warnings,
 		       j.max_parallel, j.matrix_group, j.concurrency_group, j.cancel_in_progress,
 		       j.concurrency_group_expr, j.concurrency_cancel_expr, j.boundary, j.mem_boost_factor,
+		       j.est_cpu_milli, j.est_mem_bytes, j.resource_class, j.critical_path_seconds,
 		       r.id, r.project_id, r.workflow_id, r.workflow_version_id, r.run_number, r.event,
 		       r.ref, r.sha, r.commit_message, r.actor, r.status, r.conclusion, r.trust_level,
 		       r.source, r.concurrency_group, r.started_at, r.completed_at, r.created_at,
@@ -520,6 +598,7 @@ func (s *Store) ClaimJob(ctx context.Context, runnerID uuid.UUID, lease time.Dur
 			&out.Job.MaxParallel, &out.Job.MatrixGroup, &out.Job.ConcurrencyGroup,
 			&out.Job.CancelInProgress, &out.Job.ConcurrencyGroupExpr, &out.Job.ConcurrencyCancelExpr,
 			&out.Job.Boundary, &out.Job.MemBoostFactor,
+			&out.Job.EstCPUMilli, &out.Job.EstMemBytes, &out.Job.ResourceClass, &out.Job.CriticalPathSeconds,
 			&out.Run.ID, &out.Run.ProjectID, &runID, &versionID, &out.Run.RunNumber, &out.Run.Event,
 			&out.Run.Ref, &out.Run.SHA, &out.Run.CommitMessage, &out.Run.Actor, &out.Run.Status,
 			&out.Run.Conclusion, &out.Run.TrustLevel, &out.Run.Source, &out.Run.ConcurrencyGroup,
@@ -661,7 +740,11 @@ func (s *Store) Heartbeat(ctx context.Context, runnerID uuid.UUID, m HostMetrics
 				claims_paused = $7,
 				labels = COALESCE(NULLIF($8, '{}'::text[]), labels),
 				missing_tools = COALESCE($9, missing_tools),
-				concurrency = GREATEST(COALESCE($10, concurrency), 1)
+				concurrency = GREATEST(COALESCE($10, concurrency), 1),
+				host_group = COALESCE($12, host_group),
+				host_cpu_budget = CASE WHEN $13::int IS NULL THEN host_cpu_budget ELSE GREATEST($13, 0) END,
+				host_mem_budget_bytes = CASE WHEN $14::bigint IS NULL THEN host_mem_budget_bytes ELSE GREATEST($14, 0) END,
+				capabilities = COALESCE($15::jsonb, capabilities)
 			FROM incoming
 			WHERE r.id = incoming.id
 			RETURNING r.id, r.org_id, r.claims_paused, incoming.old_update_state, r.update_state
@@ -670,7 +753,8 @@ func (s *Store) Heartbeat(ctx context.Context, runnerID uuid.UUID, m HostMetrics
 		       incoming.old_update_state <> '' AND u.update_state = ''
 		FROM updated u
 		JOIN incoming ON true`, runnerID, m.CPUPercent, m.MemUsedBytes, m.DiskFreeBytes,
-		m.Version, m.DiskBytes, m.ClaimsPaused, m.Labels, missingTools, m.Concurrency, m.MemoryBytes).
+		m.Version, m.DiskBytes, m.ClaimsPaused, m.Labels, missingTools, m.Concurrency, m.MemoryBytes,
+		m.HostGroup, m.HostCPUBudget, m.HostMemBudgetBytes, nullableJSON(m.Capabilities)).
 		Scan(&orgID, &oldPaused, &newPaused, &clearedUpdate)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
@@ -706,6 +790,75 @@ func (s *Store) FinishStep(ctx context.Context, jobID uuid.UUID, number int, con
 			conclusion = $3, exit_code = $4, completed_at = now(), diagnosis = $5, annotations = $6
 		WHERE job_id = $1 AND number = $2`, jobID, number, conclusion, exitCode, diagnosis, annotations)
 	return err
+}
+
+// nullableJSON turns empty/invalid JSON into SQL NULL so COALESCE leaves the
+// existing column untouched when older runners omit capabilities.
+func nullableJSON(raw json.RawMessage) any {
+	if len(raw) == 0 || !json.Valid(raw) {
+		return nil
+	}
+	return []byte(raw)
+}
+
+// ExpireUnmatchedJobs fails queued jobs older than ttl that match zero online
+// non-draining eligible runners (honoring both labels and host-executor trust
+// boundaries). Returns affected run IDs so the orchestrator advances them.
+func (s *Store) ExpireUnmatchedJobs(ctx context.Context, ttl time.Duration) ([]uuid.UUID, error) {
+	if ttl <= 0 {
+		return nil, nil
+	}
+	secs := int64(ttl.Seconds())
+	if secs < 1 {
+		secs = 1
+	}
+	rows, err := s.pool.Query(ctx, `
+		WITH expired AS (
+			UPDATE jobs j SET
+				status = 'completed',
+				conclusion = 'failure',
+				completed_at = now(),
+				classification = 'unmatched_runner',
+				error = CASE
+					WHEN EXISTS (
+						SELECT 1 FROM runners rn
+						WHERE rn.org_id = p.org_id
+						  AND rn.status = 'online' AND NOT rn.draining
+						  AND j.runs_on <@ (rn.labels || ARRAY['self-hosted', 'kern', rn.name])
+						  AND rn.executor = 'host'
+						  AND r.trust_level IN ('fork', 'pull_request')
+					) THEN 'expired unmatched after ' || $1::bigint || 's: matching runners use host executor which cannot run untrusted pull_request/fork jobs'
+					ELSE 'expired unmatched after ' || $1::bigint || 's: no online eligible runner matches runs-on labels'
+				END
+			FROM workflow_runs r
+			JOIN projects p ON p.id = r.project_id
+			WHERE j.run_id = r.id
+			  AND j.status = 'queued'
+			  AND r.status IN ('queued', 'in_progress')
+			  AND j.queued_at < now() - make_interval(secs => $1)
+			  AND NOT EXISTS (
+				SELECT 1 FROM runners rn
+				WHERE rn.org_id = p.org_id
+				  AND rn.status = 'online' AND NOT rn.draining
+				  AND j.runs_on <@ (rn.labels || ARRAY['self-hosted', 'kern', rn.name])
+				  AND (rn.executor <> 'host' OR r.trust_level NOT IN ('fork', 'pull_request'))
+			  )
+			RETURNING j.run_id
+		)
+		SELECT DISTINCT run_id FROM expired`, secs)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var ids []uuid.UUID
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
 }
 
 // SetStepSummary records the blob reference of a step's markdown summary.

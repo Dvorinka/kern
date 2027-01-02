@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/dvorinka/kern/internal/store"
+	"github.com/dvorinka/kern/internal/workflows"
 )
 
 func TestSplitWidth(t *testing.T) {
@@ -111,5 +112,102 @@ func TestExpandSeedsForRunnersPinsEvenWithoutNameLabel(t *testing.T) {
 	}
 	if runsOnCovered(got[0].RunsOn, append(runners[1].Labels, runners[1].Name)) {
 		t.Fatalf("runner 1 should not claim job pinned to runner 0: %v", got[0].RunsOn)
+	}
+}
+
+func TestPartitionByTimingAndAutoSplit(t *testing.T) {
+	if got := splitWidthForEstimate(0, 8, 1, 90); got != 2 {
+		t.Fatalf("splitWidthForEstimate(90s, avail=8) = %d, want 2", got)
+	}
+	if got := splitWidthForEstimate(0, 8, 1, 600); got != 8 {
+		t.Fatalf("splitWidthForEstimate(600s, avail=8) = %d, want 8", got)
+	}
+	if got := splitWidthForEstimate(4, 2, 1, 30); got != 4 {
+		t.Fatalf("explicit split width must win over duration estimate, got %d", got)
+	}
+
+	items := []string{"pkg/a", "pkg/b", "pkg/c", "pkg/d"}
+	timings := map[string]float64{"pkg/a": 100, "pkg/b": 90, "pkg/c": 20, "pkg/d": 10}
+	buckets := PartitionByTiming(items, timings, 2)
+	if len(buckets) != 2 {
+		t.Fatalf("buckets = %v", buckets)
+	}
+	sum := func(xs []string) float64 {
+		var s float64
+		for _, x := range xs {
+			s += timings[x]
+		}
+		return s
+	}
+	if sum(buckets[0]) != 110 || sum(buckets[1]) != 110 {
+		t.Fatalf("LPT imbalance: %v (sums %.0f / %.0f)", buckets, sum(buckets[0]), sum(buckets[1]))
+	}
+	// Hash fallback with zero timings must still cover all items deterministically.
+	fb := PartitionByTiming(items, nil, 2)
+	if len(fb[0])+len(fb[1]) != len(items) {
+		t.Fatalf("hash fallback dropped items: %v", fb)
+	}
+
+	// isAutoSplittableSeed handles workflows.StepPlan structs and rejects unsafe/multi-line commands.
+	pos := store.JobSeed{
+		Key: "test", JobKey: "test", Name: "Test",
+		Steps: []store.StepSeed{{Key: "s1", Name: "run", Spec: workflows.StepPlan{Run: "go test -count=1 ./..."}}},
+	}
+	if !isAutoSplittableSeed(pos) {
+		t.Fatalf("expected simple go test StepPlan to be auto-splittable")
+	}
+	posVitest := store.JobSeed{
+		Key: "web", JobKey: "web", Name: "Web",
+		Steps: []store.StepSeed{{Key: "s1", Name: "run", Spec: &workflows.StepPlan{Run: "pnpm exec vitest run"}}},
+	}
+	if !isAutoSplittableSeed(posVitest) {
+		t.Fatalf("expected vitest *StepPlan to be auto-splittable")
+	}
+	negs := []store.JobSeed{
+		{Key: "multi", Steps: []store.StepSeed{{Spec: workflows.StepPlan{Run: "go test ./...\necho done"}}}},
+		{Key: "compound", Steps: []store.StepSeed{{Spec: workflows.StepPlan{Run: "vitest run && echo ok"}}}},
+		{Key: "sharded", Steps: []store.StepSeed{{Spec: workflows.StepPlan{Run: "playwright test --shard=1/2"}}}},
+		{Key: "docker", NeedsDocker: true, Steps: []store.StepSeed{{Spec: workflows.StepPlan{Run: "go test ./..."}}}},
+		{Key: "explicit", SplitN: 2, Steps: []store.StepSeed{{Spec: workflows.StepPlan{Run: "go test ./..."}}}},
+	}
+	for _, n := range negs {
+		if isAutoSplittableSeed(n) {
+			t.Errorf("seed %q must not be auto-splittable", n.Key)
+		}
+	}
+
+	// applySmartProfiles computes class + reverse-DP DAG critical path safely even with a cycle.
+	seeds := []store.JobSeed{
+		{Key: "lint", JobKey: "lint", Steps: []store.StepSeed{{Name: "lint"}}},
+		{Key: "build", JobKey: "build", Steps: []store.StepSeed{{Name: "build"}}},
+		{Key: "e2e", JobKey: "e2e", Needs: []string{"build"}, Steps: []store.StepSeed{{Name: "e2e"}}},
+	}
+	medians := map[string]map[string]float64{
+		"lint":  {"lint": 20},
+		"build": {"build": 100},
+		"e2e":   {"e2e": 240},
+	}
+	profiles := map[string]store.JobResourceProfile{
+		"lint":  {CPUMilli: 500, MemBytes: 256 << 20, MedianDuration: 20},
+		"build": {CPUMilli: 2000, MemBytes: 1536 << 20, MedianDuration: 100},
+		"e2e":   {CPUMilli: 3000, MemBytes: 3 << 30, MedianDuration: 240},
+	}
+	applySmartProfiles(seeds, medians, profiles)
+	if seeds[0].ResourceClass != "light" || seeds[1].ResourceClass != "medium" || seeds[2].ResourceClass != "heavy" {
+		t.Fatalf("classes = (%s, %s, %s)", seeds[0].ResourceClass, seeds[1].ResourceClass, seeds[2].ResourceClass)
+	}
+	if seeds[1].CriticalPathSeconds != 340 || seeds[2].CriticalPathSeconds != 240 || seeds[0].CriticalPathSeconds != 20 {
+		t.Fatalf("critical paths = (%.0f, %.0f, %.0f), want (20, 340, 240)",
+			seeds[0].CriticalPathSeconds, seeds[1].CriticalPathSeconds, seeds[2].CriticalPathSeconds)
+	}
+
+	// seedUnmatchedWarning distinguishes host-executor trust mismatch from missing labels.
+	hostRunner := []store.Runner{{Name: "win", Status: "online", Executor: "host", Labels: []string{"windows", "x64"}}}
+	w1 := seedUnmatchedWarning(store.JobSeed{RunsOn: []string{"self-hosted", "windows", "x64"}}, "pull_request", hostRunner)
+	if w1 == "" || w1[:16] != "unmatched_runner" {
+		t.Fatalf("expected unmatched host trust warning, got %q", w1)
+	}
+	if w2 := seedUnmatchedWarning(store.JobSeed{RunsOn: []string{"self-hosted", "windows", "x64"}}, "trusted", hostRunner); w2 != "" {
+		t.Fatalf("trusted job should match host runner, got %q", w2)
 	}
 }

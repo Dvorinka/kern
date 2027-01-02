@@ -443,6 +443,7 @@ type settingsRequest struct {
 	PrTrust             string  `json:"pr_trust"`
 	FlakyQuarantine     string  `json:"flaky_quarantine"`
 	AutoConcurrency     string  `json:"auto_concurrency"`
+	AutoSplit           string  `json:"auto_split"`
 	IconPath            *string `json:"icon_path"`
 	NotifyURL           *string `json:"notify_url"`
 	ArtifactQuotaMB     *int64  `json:"artifact_quota_mb"`
@@ -716,6 +717,7 @@ func (s *Server) getProjectSettings(c *gin.Context) {
 		"pr_trust":                 settingsValue(raw, "pr_trust", "off"),
 		"flaky_quarantine":         settingsValue(raw, "flaky_quarantine", "off"),
 		"auto_concurrency":         settingsValue(raw, "auto_concurrency", "inherit"),
+		"auto_split":               settingsValue(raw, "auto_split", "off"),
 		"icon_path":                settingsValue(raw, "icon_path", ""),
 		"notify_url":               settingsValue(raw, "notify_url", ""),
 		"artifact_quota_mb":        settingsValue(raw, "artifact_quota_mb", "0"),
@@ -793,8 +795,8 @@ func (s *Server) putProjectSettings(c *gin.Context) {
 		fail(c, http.StatusBadRequest, "invalid_body", "invalid JSON body")
 		return
 	}
-	if req.SelfHeal == "" && req.ForkGate == "" && req.PrTrust == "" && req.FlakyQuarantine == "" && req.AutoConcurrency == "" && req.IconPath == nil && req.NotifyURL == nil && req.ArtifactQuotaMB == nil && req.MaxConcurrentJobs == nil && req.MaxTransientRetries == nil && req.PrimeWorkflow == nil && req.PrimeAuto == "" && req.OnPRClose == nil && req.AgentWebhookURL == nil && req.AgentWebhookSecret == nil {
-		fail(c, http.StatusBadRequest, "invalid_body", "self_heal, fork_gate, pr_trust, flaky_quarantine, auto_concurrency, icon_path, notify_url, artifact_quota_mb, max_concurrent_jobs, max_transient_retries, prime_workflow, prime_auto or on_pr_close is required")
+	if req.SelfHeal == "" && req.ForkGate == "" && req.PrTrust == "" && req.FlakyQuarantine == "" && req.AutoConcurrency == "" && req.AutoSplit == "" && req.IconPath == nil && req.NotifyURL == nil && req.ArtifactQuotaMB == nil && req.MaxConcurrentJobs == nil && req.MaxTransientRetries == nil && req.PrimeWorkflow == nil && req.PrimeAuto == "" && req.OnPRClose == nil && req.AgentWebhookURL == nil && req.AgentWebhookSecret == nil {
+		fail(c, http.StatusBadRequest, "invalid_body", "self_heal, fork_gate, pr_trust, flaky_quarantine, auto_concurrency, auto_split, icon_path, notify_url, artifact_quota_mb, max_concurrent_jobs, max_transient_retries, prime_workflow, prime_auto or on_pr_close is required")
 		return
 	}
 	writes := map[string]string{}
@@ -836,6 +838,17 @@ func (s *Server) putProjectSettings(c *gin.Context) {
 			writes["flaky_quarantine"] = "" // opt-in default is off; clear the key
 		} else {
 			writes["flaky_quarantine"] = "on"
+		}
+	}
+	if req.AutoSplit != "" {
+		if req.AutoSplit != "off" && req.AutoSplit != "on" {
+			fail(c, http.StatusBadRequest, "invalid_body", "auto_split must be off or on")
+			return
+		}
+		if req.AutoSplit == "off" {
+			writes["auto_split"] = ""
+		} else {
+			writes["auto_split"] = "on"
 		}
 	}
 	if req.AutoConcurrency != "" {
@@ -991,6 +1004,9 @@ func (s *Server) putProjectSettings(c *gin.Context) {
 	}
 	if _, ok := writes["auto_concurrency"]; ok {
 		resp["auto_concurrency"] = req.AutoConcurrency
+	}
+	if _, ok := writes["auto_split"]; ok {
+		resp["auto_split"] = req.AutoSplit
 	}
 	if _, ok := writes["max_concurrent_jobs"]; ok {
 		resp["max_concurrent_jobs"] = strconv.FormatInt(*req.MaxConcurrentJobs, 10)

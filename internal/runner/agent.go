@@ -61,6 +61,10 @@ type Config struct {
 	// ImageMaxAge is how long a pulled job image may sit unused before the
 	// GC removes it (KERN_RUNNER_IMAGE_MAX_AGE). Zero disables collection.
 	ImageMaxAge time.Duration
+	// JobImageMaxAge is how long an untagged or in-job-built image not in
+	// the runner image ledger may sit unused before idle GC removes it
+	// (KERN_RUNNER_JOB_IMAGE_MAX_AGE, default 72h). Zero disables collection.
+	JobImageMaxAge time.Duration
 	// ActionsGitBase overrides the git host remote actions are fetched from
 	// (KERN_ACTIONS_GIT_BASE) — for GHES installs or action mirrors. Empty
 	// derives the host from the run's repo URL, else github.com.
@@ -153,10 +157,26 @@ type Config struct {
 	// at job start (#333).
 	JobDiskBytes int64
 	// BuildxKeepBytes bounds BuildKit cache retained when disk pressure
-	// prunes the builder (KERN_BUILDX_KEEP, e.g. "20g"; default 20 GiB).
+	// prunes the builder or during periodic BuildKit GC
+	// (KERN_BUILDX_KEEP, e.g. "8g"; default 8 GiB).
 	// Pruning to a budget keeps recent build layers warm instead of the
 	// old wipe-everything -af (#333).
 	BuildxKeepBytes int64
+	// HostGroup identifies sibling runners sharing one physical host (for
+	// example co-located LXC containers on one hypervisor) so the control
+	// plane can enforce a combined HostCPUBudget/HostMemBudgetBytes cap
+	// (KERN_HOST_GROUP, KERN_HOST_CPU_BUDGET, KERN_HOST_MEM_BUDGET).
+	HostGroup          string
+	HostCPUBudget      int
+	HostMemBudgetBytes int64
+	// LightSlots spawns extra fast-lane worker goroutines that only claim
+	// resource_class='light' jobs while pressure gates are green
+	// (KERN_RUNNER_LIGHT_SLOTS, default 0).
+	LightSlots int
+	// JobCPUsMax optionally raises a solo heavy/medium job's --cpus ceiling
+	// above JobCPUs when no other job is active on this runner
+	// (KERN_JOB_CPUS_MAX, e.g. "8"). Empty keeps JobCPUs.
+	JobCPUsMax string
 	// StepSilenceSeconds is the no-output watchdog interval
 	// (KERN_STEP_SILENCE_TIMEOUT, default 600). After this many seconds
 	// without step output the runner dumps process state into the log; at
@@ -254,6 +274,8 @@ type Agent struct {
 	// warmPool is non-nil when KERN_RUNNER_WARM_POOL > 0; started and closed
 	// by Run on docker-executor agents.
 	warmPool *warmPool
+	capsOnce sync.Once
+	capsPtr  atomic.Pointer[Capabilities]
 	// cpuUtilMu guards the last host/cgroup CPU counters and cached sample
 	// used by the PSI gate exemption and burst concurrency admission.
 	cpuUtilMu        sync.Mutex
@@ -328,19 +350,23 @@ func (a *Agent) Register(ctx context.Context) error {
 		name = hostname
 	}
 	req := map[string]any{
-		"join_token":   a.cfg.JoinToken,
-		"name":         name,
-		"hostname":     hostname,
-		"os":           runtime.GOOS,
-		"arch":         runtime.GOARCH,
-		"cpus":         runtime.NumCPU(),
-		"memory_bytes": a.reportedMemoryBytes(),
-		"disk_bytes":   totalDisk(a.cfg.WorkRoot),
-		"labels":       a.labels(),
-		"version":      version.Version,
-		"ephemeral":    a.cfg.Ephemeral,
-		"executor":     a.executor(),
-		"concurrency":  a.cfg.Concurrency,
+		"join_token":            a.cfg.JoinToken,
+		"name":                  name,
+		"hostname":              hostname,
+		"os":                    runtime.GOOS,
+		"arch":                  runtime.GOARCH,
+		"cpus":                  runtime.NumCPU(),
+		"memory_bytes":          a.reportedMemoryBytes(),
+		"disk_bytes":            totalDisk(a.cfg.WorkRoot),
+		"labels":                a.labels(),
+		"version":               version.Version,
+		"ephemeral":             a.cfg.Ephemeral,
+		"executor":              a.executor(),
+		"concurrency":           a.cfg.Concurrency,
+		"host_group":            a.cfg.HostGroup,
+		"host_cpu_budget":       a.cfg.HostCPUBudget,
+		"host_mem_budget_bytes": a.cfg.HostMemBudgetBytes,
+		"capabilities":          a.capabilities(),
 	}
 	runnerID, token, err := a.c.register(ctx, req)
 	if err != nil {
@@ -368,6 +394,17 @@ func (a *Agent) executor() string {
 		return "host"
 	}
 	return "docker"
+}
+
+func (a *Agent) capabilities() Capabilities {
+	a.capsOnce.Do(func() {
+		caps := probeCapabilities(a.cfg, a.dockerOK())
+		a.capsPtr.Store(&caps)
+	})
+	if p := a.capsPtr.Load(); p != nil {
+		return *p
+	}
+	return Capabilities{}
 }
 
 func (a *Agent) labels() []string {
@@ -556,6 +593,14 @@ func (a *Agent) labelsFor(goos, arch string) []string {
 		seen[l] = true
 		out = append(out, l)
 	}
+	for _, l := range fastCapabilityLabels(a.cfg, goos) {
+		l = strings.TrimSpace(l)
+		if l == "" || seen[l] {
+			continue
+		}
+		seen[l] = true
+		out = append(out, l)
+	}
 	for _, l := range a.cfg.Labels {
 		l = strings.TrimSpace(l)
 		if l == "" || seen[l] {
@@ -627,6 +672,10 @@ func (a *Agent) Run(ctx context.Context) error {
 		a.trashLoop(ctx)
 	}()
 
+	// Probe capabilities asynchronously on startup so heartbeats stay
+	// sub-millisecond and never block on tool version subprocesses.
+	go a.capabilities()
+
 	// Seed the first CPU delta baseline so the initial PSI check already has a
 	// previous sample window once jobs begin.
 	_, _ = a.hostCPUUtil()
@@ -641,6 +690,13 @@ func (a *Agent) Run(ctx context.Context) error {
 		go func(n int) {
 			defer wg.Done()
 			a.workerLoop(ctx, n)
+		}(i)
+	}
+	for i := 0; i < a.cfg.LightSlots; i++ {
+		wg.Add(1)
+		go func(n int) {
+			defer wg.Done()
+			a.lightWorkerLoop(ctx, n)
 		}(i)
 	}
 	wg.Wait()
@@ -768,6 +824,14 @@ func (a *Agent) sendHeartbeat(ctx context.Context) (heartbeatResponse, error) {
 	sample.ClaimsPaused = a.claimsPaused()
 	sample.Labels = a.labels()
 	sample.Concurrency = a.effectiveConcurrency()
+	sample.HostGroup = a.cfg.HostGroup
+	sample.HostCPUBudget = a.cfg.HostCPUBudget
+	sample.HostMemBudgetBytes = a.cfg.HostMemBudgetBytes
+	// Never block heartbeats on subprocess capability probes; send only the
+	// cached snapshot populated during Register/Run startup.
+	if caps := a.capsPtr.Load(); caps != nil {
+		sample.Capabilities = caps
+	}
 	a.toolsetTicks++
 	if a.toolsetTicks >= 30 {
 		a.toolsetTicks = 0
@@ -890,6 +954,51 @@ func (a *Agent) workerLoop(ctx context.Context, n int) {
 		}
 		// Promote to active before releasing the claiming mark so busy()
 		// never reads both counters at zero with a job in hand.
+		a.active.Add(1)
+		a.claiming.Add(-1)
+		a.executeJob(ctx, claim)
+		a.active.Add(-1)
+		a.lastActivity.Store(time.Now().UnixNano())
+	}
+}
+
+// lightWorkerLoop drives fast-lane workers that only claim light jobs when
+// pressure gates are green, keeping short checks moving behind heavy builds.
+func (a *Agent) lightWorkerLoop(ctx context.Context, n int) {
+	backoff := time.Second
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		default:
+		}
+		if a.updating.Load() || a.retire.Load() {
+			sleepCtx(ctx, 2*time.Second)
+			continue
+		}
+		if a.overLoaded() || a.diskClaimPaused() || a.memClaimPaused() {
+			sleepOrWake(ctx, 5*time.Second, a.gateWakeCh)
+			continue
+		}
+		a.claiming.Add(1)
+		claim, err := a.c.claimWithClass(ctx, 25, "light")
+		if err != nil {
+			a.claiming.Add(-1)
+			if ctx.Err() != nil {
+				return
+			}
+			a.log.Warn("light claim failed", zap.Int("light_worker", n), zap.Error(err), zap.Duration("retry_in", backoff))
+			sleepCtx(ctx, backoff)
+			if backoff < 30*time.Second {
+				backoff *= 2
+			}
+			continue
+		}
+		backoff = time.Second
+		if claim == nil {
+			a.claiming.Add(-1)
+			continue
+		}
 		a.active.Add(1)
 		a.claiming.Add(-1)
 		a.executeJob(ctx, claim)
@@ -1418,6 +1527,8 @@ func (a *Agent) runSteps(ctx context.Context, log *zap.Logger, claim *Claim) (st
 	exec.onMetrics = func(m *jobMetrics) { a.jobMetrics.Store(claim.Job.ID, m) }
 	defer a.jobMetrics.Delete(claim.Job.ID)
 	exec.trashFn = a.trashWorkDir
+	exec.soloRunnerActive = func() bool { return a.active.Load() <= 1 }
+	exec.overloadActive = func() bool { return a.overLoaded() }
 	a.envMu.RLock()
 	exec.runnerEnv = a.envOverrides
 	a.envMu.RUnlock()

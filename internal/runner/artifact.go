@@ -45,14 +45,14 @@ func (e *executor) artifactUpload(step StepSpec) (string, int) {
 			return "success", 0
 		}
 	}
-	tmpFile, err := os.CreateTemp(e.workRoot(), "artifact-upload-*.tar.gz")
+	tmpFile, err := os.CreateTemp(e.workRoot(), "artifact-upload-*.tar.zst")
 	if err != nil {
 		e.logStep(step, "KERN: pack artifact: "+err.Error())
 		return "failure", 1
 	}
 	tmp := tmpFile.Name()
 	_ = tmpFile.Close()
-	if err := tarGz(files, tmp); err != nil {
+	if err := tarCompressed(files, tmp, "zstd"); err != nil {
 		os.Remove(tmp)
 		e.logStep(step, "KERN: pack artifact: "+err.Error())
 		return "failure", 1

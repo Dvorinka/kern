@@ -299,9 +299,9 @@ func (e *executor) runStepBody(ctx context.Context, step StepSpec) (string, int,
 	go func() {
 		var wg sync.WaitGroup
 		wg.Add(1)
-		go func() { defer wg.Done(); streamInto(stdout, pump) }()
+		go func() { defer wg.Done(); streamIntoCap(stdout, pump, &e.testOutBuf) }()
 		wg.Add(1)
-		go func() { defer wg.Done(); streamInto(stderr, pump) }()
+		go func() { defer wg.Done(); streamIntoCap(stderr, pump, &e.testOutBuf) }()
 		wg.Wait()
 		close(doneCh)
 	}()
@@ -505,6 +505,37 @@ func (e *executor) renderScript(step StepSpec) (string, string, error) {
 	bodyText, err := expressions.Interpolate(step.Run, ctx)
 	if err != nil {
 		return "", "", fmt.Errorf("interpolate run script: %w", err)
+	}
+	if e.claim != nil && e.claim.Job.Env["KERN_AUTO_SPLIT"] == "1" {
+		shard, _ := strconv.Atoi(e.claim.Job.Env["KERN_SHARD"])
+		total, _ := strconv.Atoi(e.claim.Job.Env["KERN_SHARDS"])
+		if shard >= 1 && total >= 2 {
+			listPkgs := func() ([]string, error) {
+				lctx, lcancel := context.WithTimeout(context.Background(), 20*time.Second)
+				defer lcancel()
+				ws := e.wsPath()
+				if !e.host {
+					ws = filepath.Join(e.workRoot(), "workspace")
+				}
+				cmd := exec.CommandContext(lctx, "go", "list", "./...")
+				cmd.Dir = ws
+				out, err := cmd.Output()
+				if err != nil {
+					return nil, err
+				}
+				var pkgs []string
+				for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
+					if p := strings.TrimSpace(line); p != "" {
+						pkgs = append(pkgs, p)
+					}
+				}
+				return pkgs, nil
+			}
+			if rewritten, note, changed := rewriteAutoSplitCommand(bodyText, shard, total, listPkgs, nil); changed {
+				bodyText = rewritten
+				e.logStep(step, note)
+			}
+		}
 	}
 	wd := ""
 	if raw := strings.TrimSpace(step.WorkingDirectory); raw != "" {
@@ -1105,6 +1136,10 @@ func (p *logPump) close() {
 // streamInto copies a reader into the pump using bounded 64 KiB slices so a
 // single giant line without '\n' cannot allocate unbounded memory.
 func streamInto(r io.Reader, p *logPump) {
+	streamIntoCap(r, p, nil)
+}
+
+func streamIntoCap(r io.Reader, p *logPump, capBuf *cappedBuffer) {
 	br := bufio.NewReaderSize(r, 64<<10)
 	for {
 		chunk, err := br.ReadSlice('\n')
@@ -1112,6 +1147,9 @@ func streamInto(r io.Reader, p *logPump) {
 			cp := make([]byte, len(chunk))
 			copy(cp, chunk)
 			p.write(cp)
+			if capBuf != nil {
+				_, _ = capBuf.Write(cp)
+			}
 		}
 		if err == bufio.ErrBufferFull {
 			continue

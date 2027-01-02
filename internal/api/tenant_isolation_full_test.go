@@ -954,6 +954,12 @@ func TestTenantIsolationExhaustiveREST(t *testing.T) {
 			"/attestations", auth: "runner", want: 404, body: map[string]any{"subjects": []any{
 			map[string]any{"name": "dist/app.tar.gz", "digest": map[string]string{"sha256": strings.Repeat("a", 64)}},
 		}}},
+		{route: "HEAD /api/v1/runners/jobs/:jobID/cas/:namespace/:digest", path: api + "/runners/jobs/" +
+			A.job.ID.String() + "/cas/build/" + strings.Repeat("a", 64), auth: "runner", want: 404},
+		{route: "GET /api/v1/runners/jobs/:jobID/cas/:namespace/:digest", path: api + "/runners/jobs/" +
+			A.job.ID.String() + "/cas/build/" + strings.Repeat("a", 64), auth: "runner", want: 404},
+		{route: "PUT /api/v1/runners/jobs/:jobID/cas/:namespace/:digest", path: api + "/runners/jobs/" +
+			A.job.ID.String() + "/cas/build/" + strings.Repeat("a", 64), auth: "runner", want: 404, body: []byte("leak")},
 		{route: "GET /api/v1/runners/jobs/:jobID/ghcache/_apis/artifactcache/cache", path: api + "/runners/jobs/" +
 			A.job.ID.String() + "/ghcache/_apis/artifactcache/cache?keys=" + A.cache.Key, auth: "runner", want: 404},
 		{route: "GET /api/v1/runners/jobs/:jobID/ghcache/_apis/artifactcache/caches", path: api + "/runners/jobs/" +

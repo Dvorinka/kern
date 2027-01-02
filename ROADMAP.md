@@ -29,7 +29,7 @@ below in order, verifying each task before marking it `[x]`.
 | Phase 9 | P2 | Unified runtime settings, ENV writeback and CLI/MCP/UI parity | 5 (`R9.1`..`R9.5`) | 0/5 | Planned |
 | Phase 10 | P0 | Security P0 fixes, DB HOT updates/bloat, webhook/PSI resilience, HKDF/rekey & test isolation | 5 (`R10.1`..`R10.5`) | 0/5 | Planned |
 | Phase 11 | P1 | Console UI consolidation, missing operator surfaces, Settings clarity & Playwright QA | 5 (`R11.1`..`R11.5`) | 0/5 | Planned |
-| Phase 12 | P1 | Fair-share scheduler, built-in CAS cache, delta-sync exec, CLI & MCP v2 | 5 (`R12.1`..`R12.5`) | 0/5 | Planned |
+| Phase 12 | P1 | Fair-share scheduler, built-in CAS cache, delta-sync exec, CLI & MCP v2 | 5 (`R12.1`..`R12.5`) | 2/5 | In progress |
 | Phase 13 | P2 | Post-quantum transport & supply chain, gVisor, Forgejo provider & decomposition | 5 (`R13.1`..`R13.5`) | 0/5 | Planned |
 | **Total** | - | - | **61 tasks** | **36/61** | **59%** |
 
@@ -1294,11 +1294,13 @@ Operator-facing parity pass on top of `v1.1.1`: safe project lifecycle delete/ar
 
 ## Phase 12 (P1) - Scheduler, Built-in CAS Cache, Delta-Sync Exec, CLI & MCP v2
 
-### [ ] R12.1 - Fair-share + critical-path + affinity `ClaimJob` & unmatched-job TTL
+### [x] R12.1 - Fair-share + critical-path + affinity `ClaimJob` & unmatched-job TTL
 - **Spec:** Add work-conserving per-project fair-share ordering, DAG critical-path tie-breaking, and `runner_project_affinity` preference in `ClaimJob` (keeping priority and 180s starvation guard); add opt-in `KERN_UNMATCHED_JOB_TTL` expiry and trigger-time unmatched-label warning.
+- **Verified:** `go test ./migrations` (`0075`), `TestSmartSchedulerInvariants`, `TestSmartSchedulerThroughputComparison`, `TestExpireUnmatchedJobsHostTrustBoundary`, `TestJobResourceProfilesAndTestDurationMedians`, `TestPartitionByTimingAndAutoSplit`, targeted `internal/store -race`, `internal/orchestrator -race`, `internal/runner -race`.
 
-### [ ] R12.2 - Built-in Content-Addressable Remote Build Cache (CAS) (`migrations/0074_cas_and_failure_memory.sql`)
+### [x] R12.2 - Built-in Content-Addressable Remote Build Cache (CAS) (`migrations/0074_cas_and_failure_memory.sql`)
 - **Spec:** Add `cas_entries` and `failure_signatures` tables; add `HEAD/GET/PUT /api/v1/runners/jobs/:jobID/cas/:namespace/:digest` with SHA-256 verification, fork read-only guard, tenant/project scoping, and LRU eviction; inject `KERN_CAS_URL` (and opt-in `SCCACHE_WEBDAV`) into trusted jobs.
+- **Verified:** `go test ./migrations` (`0074`), `TestCASCRUDLRUEvictionAndSharedBlobRefs`, `TestPutContentAddressedDedup`, `TestCASRoutesAuthTrustEvictionAndArtifacts`, `TestOpenAPIRouteParity`, `TestTenantIsolationExhaustiveREST`, `TestTenantIsolationExhaustiveMCP`, `internal/api -race`, `internal/blobs -race`.
 
 ### [ ] R12.3 - `kern exec` delta sync, `--watch` & `--keep-on-fail` hold
 - **Spec:** Add content-addressed delta source endpoints (`POST /source/delta`, `PUT /source/blobs/:sha256`, `POST /source/assemble`) with automatic CLI fallback; add `kern exec --watch` and `--keep-on-fail <duration>` (max 30m, trusted Docker jobs).

@@ -2309,6 +2309,14 @@ paths:
     post:
       tags: [runner-protocol]
       summary: Claim the next queued job (runner token)
+      parameters:
+        - name: wait
+          in: query
+          schema: { type: integer, minimum: 0, maximum: 30, default: 25 }
+        - name: class
+          in: query
+          description: Optional lane filter ("light" restricts claims to light fast-lane jobs)
+          schema: { type: string, enum: [light] }
       responses:
         "200": { description: Job payload or empty }
         "204": { description: No work }
@@ -2823,6 +2831,39 @@ paths:
       parameters: [{ name: token, in: path, required: true, schema: { type: string } }]
       responses:
         "200": { description: Archive }
+  /runners/jobs/{jobID}/cas/{namespace}/{digest}:
+    head:
+      tags: [runner-protocol]
+      summary: Check whether a project-scoped CAS object exists (job cas1 token or runner token)
+      parameters:
+        - { name: jobID, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: namespace, in: path, required: true, schema: { type: string } }
+        - { name: digest, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: CAS object exists }
+        "404": { description: CAS miss }
+    get:
+      tags: [runner-protocol]
+      summary: Download a project-scoped CAS object (job cas1 token or runner token)
+      parameters:
+        - { name: jobID, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: namespace, in: path, required: true, schema: { type: string } }
+        - { name: digest, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: CAS object stream }
+        "404": { description: CAS miss }
+    put:
+      tags: [runner-protocol]
+      summary: Upload a project-scoped CAS object (trusted tiers only; SHA-256 verified)
+      parameters:
+        - { name: jobID, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: namespace, in: path, required: true, schema: { type: string } }
+        - { name: digest, in: path, required: true, schema: { type: string } }
+      responses:
+        "201": { description: Stored }
+        "400": { description: Invalid namespace, digest, or SHA-256 mismatch }
+        "403": { description: Untrusted fork or pull_request jobs have read-only CAS access }
+        "413": { description: CAS object exceeds size limit }
   /runners/jobs/{jobID}/tests:
     post:
       tags: [runner-protocol]
@@ -3319,6 +3360,7 @@ components:
         pr_trust: { type: string, enum: [off, trusted] }
         flaky_quarantine: { type: string, enum: [off, on], description: "Opt-in export of KERN_QUARANTINED_TESTS for trusted/CI jobs" }
         auto_concurrency: { type: string, enum: [inherit, on, off] }
+        auto_split: { type: string, enum: [off, on], description: "Opt-in automatic command sharding for slow test jobs (off by default)" }
         icon_path: { type: string, nullable: true }
         notify_url: { type: string, description: "http(s) URL, 'off' to disable, '' to inherit org" }
         artifact_quota_mb: { type: integer, minimum: 0, description: "0 disables the quota" }
@@ -3490,6 +3532,10 @@ components:
         environment_url: { type: string }
         metrics: { allOf: [{ $ref: "#/components/schemas/Metrics" }], nullable: true }
         classification: { type: string }
+        est_cpu_milli: { type: integer }
+        est_mem_bytes: { type: integer, format: int64 }
+        resource_class: { type: string }
+        critical_path_seconds: { type: number }
         queue_reason: { type: string }
         steps: { type: array, items: { $ref: "#/components/schemas/Step" } }
     ProjectSummary:
@@ -3568,6 +3614,10 @@ components:
         update_target_version: { type: string }
         update_started_at: { type: string, format: date-time, nullable: true }
         update_error: { type: string }
+        host_group: { type: string }
+        host_cpu_budget: { type: integer }
+        host_mem_budget_bytes: { type: integer, format: int64 }
+        capabilities: { type: object, additionalProperties: true }
     FleetMapLiveJob:
       type: object
       required: [runner_id, key, name]
@@ -4333,7 +4383,7 @@ components:
         auto_connect_repos: { type: string, enum: [on, off] }
     ProjectSettingsResponse:
       type: object
-      required: [settings, self_heal, fork_gate, pr_trust, flaky_quarantine, auto_concurrency, icon_path, notify_url, artifact_quota_mb, artifact_bytes, max_concurrent_jobs, max_transient_retries, prime_workflow, prime_auto, on_pr_close]
+      required: [settings, self_heal, fork_gate, pr_trust, flaky_quarantine, auto_concurrency, auto_split, icon_path, notify_url, artifact_quota_mb, artifact_bytes, max_concurrent_jobs, max_transient_retries, prime_workflow, prime_auto, on_pr_close]
       properties:
         settings: { type: object, additionalProperties: { type: string } }
         self_heal: { type: string }
@@ -4341,6 +4391,7 @@ components:
         pr_trust: { type: string }
         flaky_quarantine: { type: string, enum: [off, on] }
         auto_concurrency: { type: string }
+        auto_split: { type: string, enum: [off, on] }
         icon_path: { type: string }
         notify_url: { type: string }
         artifact_quota_mb: { type: string }

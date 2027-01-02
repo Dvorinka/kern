@@ -47,7 +47,11 @@ type heartbeatMetrics struct {
 	Deregister bool `json:"deregister,omitempty"`
 	// Concurrency reports configured worker slots every heartbeat so the
 	// claim query can schedule on free slots (#372).
-	Concurrency int `json:"concurrency,omitempty"`
+	Concurrency        int           `json:"concurrency,omitempty"`
+	HostGroup          string        `json:"host_group,omitempty"`
+	HostCPUBudget      int           `json:"host_cpu_budget,omitempty"`
+	HostMemBudgetBytes int64         `json:"host_mem_budget_bytes,omitempty"`
+	Capabilities       *Capabilities `json:"capabilities,omitempty"`
 }
 
 // hostSampler derives utilization from OS counters. CPU is a delta

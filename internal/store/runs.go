@@ -63,6 +63,10 @@ type JobSeed struct {
 	ConcurrencyGroupExpr string
 	CancelInProgressExpr string
 	Boundary             bool
+	EstCPUMilli          int
+	EstMemBytes          int64
+	ResourceClass        string
+	CriticalPathSeconds  float64
 	Steps                []StepSeed
 }
 
@@ -298,15 +302,17 @@ func insertJobSeedTx(ctx context.Context, tx pgx.Tx, runID uuid.UUID, j JobSeed,
 			 environment, environment_url, inputs, services, permissions, needs_docker, secrets_map,
 			 est_seconds, dynamic_matrix_expr, dynamic_matrix_spec,
 			 max_parallel, matrix_group, concurrency_group, cancel_in_progress,
-			 concurrency_group_expr, concurrency_cancel_expr, boundary)
-		VALUES ($1, $2, $3, $4, 'waiting', $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, $31, $32)
+			 concurrency_group_expr, concurrency_cancel_expr, boundary,
+			 est_cpu_milli, est_mem_bytes, resource_class, critical_path_seconds)
+		VALUES ($1, $2, $3, $4, 'waiting', $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, $31, $32, $33, $34, $35, $36)
 		RETURNING id`,
 		runID, j.JobKey, j.Key, j.Name, j.Needs, j.RunsOn, j.Image, matrix, env,
 		j.IfCondition, j.TimeoutSeconds, j.ContinueOnError, j.FailFast, j.Priority, outputsSpec,
 		j.Environment, j.EnvironmentURL, inputs, services, permissions, j.NeedsDocker, secretsMap,
 		est, j.DynamicMatrixExpr, dynSpec,
 		j.MaxParallel, j.MatrixGroup, j.ConcurrencyGroup, j.CancelInProgress,
-		j.ConcurrencyGroupExpr, j.CancelInProgressExpr, j.Boundary).Scan(&jobID)
+		j.ConcurrencyGroupExpr, j.CancelInProgressExpr, j.Boundary,
+		j.EstCPUMilli, j.EstMemBytes, j.ResourceClass, j.CriticalPathSeconds).Scan(&jobID)
 	if err != nil {
 		return uuid.Nil, fmt.Errorf("insert job %s: %w", j.Key, err)
 	}
@@ -841,6 +847,46 @@ func (s *Store) StepMedians(ctx context.Context, workflowID uuid.UUID) (map[stri
 			out[jk] = map[string]float64{}
 		}
 		out[jk][name] = med
+	}
+	return out, rows.Err()
+}
+
+// JobResourceProfile captures historical 30-day peak CPU/memory and median
+// wall-clock duration for one job_key inside a workflow.
+type JobResourceProfile struct {
+	CPUMilli       int
+	MemBytes       int64
+	MedianDuration float64
+}
+
+// JobResourceProfiles returns P90 peak CPU (millicores), P90 peak memory
+// (bytes), and median duration per job_key over the last 30 days.
+func (s *Store) JobResourceProfiles(ctx context.Context, workflowID uuid.UUID) (map[string]JobResourceProfile, error) {
+	rows, err := s.pool.Query(ctx, `
+		SELECT j.job_key,
+		       COALESCE(round((percentile_cont(0.9) WITHIN GROUP (ORDER BY (j.metrics->>'cpu_pct_peak')::double precision)) * 10)::int, 0),
+		       COALESCE(round(percentile_cont(0.9) WITHIN GROUP (ORDER BY (j.metrics->>'mem_bytes_peak')::double precision))::bigint, 0),
+		       COALESCE(percentile_cont(0.5) WITHIN GROUP (ORDER BY extract(epoch FROM j.completed_at - j.started_at)), 0)
+		FROM jobs j
+		JOIN workflow_runs r ON r.id = j.run_id
+		WHERE r.workflow_id = $1
+		  AND j.status = 'completed'
+		  AND j.started_at IS NOT NULL AND j.completed_at > j.started_at
+		  AND j.completed_at > now() - interval '30 days'
+		  AND j.metrics ? 'cpu_pct_peak' AND j.metrics ? 'mem_bytes_peak'
+		GROUP BY j.job_key`, workflowID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]JobResourceProfile{}
+	for rows.Next() {
+		var jk string
+		var p JobResourceProfile
+		if err := rows.Scan(&jk, &p.CPUMilli, &p.MemBytes, &p.MedianDuration); err != nil {
+			return nil, err
+		}
+		out[jk] = p
 	}
 	return out, rows.Err()
 }

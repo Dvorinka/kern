@@ -218,7 +218,11 @@ type Job struct {
 	// MemBoostFactor is the OOM-retry memory multiplier (1 = none, 1.5x
 	// capped at 2x); internal scheduling state, sent only to the claiming
 	// runner payload where the host ceiling and trust gate still apply.
-	MemBoostFactor float64 `json:"-"`
+	MemBoostFactor      float64 `json:"-"`
+	EstCPUMilli         int     `json:"est_cpu_milli,omitempty"`
+	EstMemBytes         int64   `json:"est_mem_bytes,omitempty"`
+	ResourceClass       string  `json:"resource_class,omitempty"`
+	CriticalPathSeconds float64 `json:"critical_path_seconds,omitempty"`
 	// QueueReason is advisory, computed at read time (never stored): why a
 	// queued job cannot be claimed, e.g. no online runner matches runs-on.
 	QueueReason string `json:"queue_reason,omitempty"`
@@ -336,10 +340,14 @@ type Runner struct {
 	// Rollout state for DB-backed rolling self-updates (R5.1): '' idle,
 	// pending/draining/swapping/verifying in flight, rollback/failed terminal
 	// until the runner reports the target version or an operator resets it.
-	UpdateState         string     `json:"update_state"`
-	UpdateTargetVersion string     `json:"update_target_version"`
-	UpdateStartedAt     *time.Time `json:"update_started_at"`
-	UpdateError         string     `json:"update_error"`
+	UpdateState         string          `json:"update_state"`
+	UpdateTargetVersion string          `json:"update_target_version"`
+	UpdateStartedAt     *time.Time      `json:"update_started_at"`
+	UpdateError         string          `json:"update_error"`
+	HostGroup           string          `json:"host_group,omitempty"`
+	HostCPUBudget       int             `json:"host_cpu_budget,omitempty"`
+	HostMemBudgetBytes  int64           `json:"host_mem_budget_bytes,omitempty"`
+	Capabilities        json.RawMessage `json:"capabilities,omitempty"`
 }
 
 // HostMetrics is the live utilization snapshot a runner sends with each
@@ -365,7 +373,11 @@ type HostMetrics struct {
 	// Concurrency reports the runner's configured worker slots so the
 	// claim query can compare free slots rather than raw job counts. Nil
 	// leaves the column untouched (pre-#372 runner).
-	Concurrency *int `json:"concurrency,omitempty"`
+	Concurrency        *int            `json:"concurrency,omitempty"`
+	HostGroup          *string         `json:"host_group,omitempty"`
+	HostCPUBudget      *int            `json:"host_cpu_budget,omitempty"`
+	HostMemBudgetBytes *int64          `json:"host_mem_budget_bytes,omitempty"`
+	Capabilities       json.RawMessage `json:"capabilities,omitempty"`
 }
 
 type Secret struct {

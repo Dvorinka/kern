@@ -15,6 +15,7 @@ import (
 	"github.com/google/uuid"
 	"go.uber.org/zap"
 
+	"github.com/dvorinka/kern/internal/blobs"
 	"github.com/dvorinka/kern/internal/github"
 	"github.com/dvorinka/kern/internal/store"
 )
@@ -103,6 +104,11 @@ func (s *Server) cleanupBlobObjects(refs, prefixes []string) (int, int) {
 	}
 	deleted := 0
 	for key := range keys {
+		if blobs.IsCASKey(key) {
+			if inUse, err := s.Store.BlobRefInUse(ctx, key); err != nil || inUse {
+				continue
+			}
+		}
 		if err := st.Delete(key); err != nil {
 			errCount++
 			if s.Log != nil {

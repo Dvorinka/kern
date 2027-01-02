@@ -420,7 +420,12 @@ func (s *Store) QueueSummary(ctx context.Context, orgID uuid.UUID, projectID *uu
 		 WHERE rn.org_id = p.org_id AND rn.status = 'online' AND NOT rn.draining
 		   AND j.runs_on <@ (rn.labels || ARRAY['self-hosted', 'kern', rn.name])
 		   AND (rn.executor <> 'host' OR r.trust_level NOT IN ('fork', 'pull_request'))
-		   AND rn.claims_paused <> '')`+queueJobFrom+`
+		   AND rn.claims_paused <> ''),
+		       (SELECT count(*) FROM runners rn
+		         WHERE rn.org_id = p.org_id AND rn.status = 'online' AND NOT rn.draining
+		           AND j.runs_on <@ (rn.labels || ARRAY['self-hosted', 'kern', rn.name])
+		           AND rn.executor = 'host'
+		           AND r.trust_level IN ('fork', 'pull_request'))`+queueJobFrom+`
 		WHERE p.org_id = $1 AND ($2::uuid IS NULL OR p.id = $2)
 		  AND j.status = 'queued'
 		  AND r.status IN ('queued', 'in_progress')
@@ -440,10 +445,11 @@ func (s *Store) QueueSummary(ctx context.Context, orgID uuid.UUID, projectID *uu
 	for unmatchedRows.Next() {
 		var q QueueJobSummary
 		var reason string
+		var hostBlocked int
 		if err := unmatchedRows.Scan(&q.ID, &q.RunID, &q.RunNumber, &q.RunStatus,
 			&q.ProjectSlug, &q.WorkflowName, &q.WorkflowPath, &q.JobKey, &q.Name,
 			&q.Status, &q.Needs, &q.RunsOn, &q.Priority, &q.QueuedAt, &q.AgeSeconds,
-			&q.LeaseExpiresAt, &reason, &q.PausedMatches); err != nil {
+			&q.LeaseExpiresAt, &reason, &q.PausedMatches, &hostBlocked); err != nil {
 			unmatchedRows.Close()
 			return QueueSummary{}, err
 		}
@@ -451,6 +457,8 @@ func (s *Store) QueueSummary(ctx context.Context, orgID uuid.UUID, projectID *uu
 			q.QueueReason = r
 		} else if reason == "paused_claim_gate" {
 			q.QueueReason = "matching runner(s) paused by claim gate (disk/memory/overload)"
+		} else if hostBlocked > 0 {
+			q.QueueReason = "matching runners use host executor which cannot run untrusted pull_request/fork jobs (enable pr_trust or add a docker runner)"
 		} else {
 			q.QueueReason = "no online runner matches runs-on labels"
 		}

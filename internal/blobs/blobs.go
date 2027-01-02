@@ -16,6 +16,8 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+
+	"github.com/klauspost/compress/zstd"
 )
 
 type Store interface {
@@ -67,6 +69,38 @@ func Compact(ctx context.Context, st Store, key string) error {
 	}
 	return nil
 }
+
+// LogCompactor compresses finished step logs in place while keeping reads
+// transparent. Only keys under "logs/" are eligible; artifacts and caches are
+// never altered or auto-decompressed.
+type LogCompactor interface {
+	CompactLogContext(ctx context.Context, key string) (bool, error)
+}
+
+// CompactLog transparently zstd-compresses a finished step log when supported.
+func CompactLog(ctx context.Context, st Store, key string) (bool, error) {
+	if st == nil || !isLogKey(key) {
+		return false, nil
+	}
+	if lc, ok := st.(LogCompactor); ok {
+		return lc.CompactLogContext(ctx, key)
+	}
+	if cb, ok := st.(*ctxBoundStore); ok {
+		if lc, ok := cb.st.(LogCompactor); ok {
+			return lc.CompactLogContext(ctx, key)
+		}
+	}
+	return false, nil
+}
+
+func isLogKey(key string) bool {
+	return strings.HasPrefix(key, "logs/")
+}
+
+const (
+	logCompactMinBytes = 512
+	logZstdSuffix      = ".zst"
+)
 
 // WithContext binds ctx to the store's context-aware methods. Stores that do
 // not implement ContextStore are returned unchanged (zero overhead).
@@ -184,6 +218,16 @@ func (f *Filesystem) Append(key string, data []byte) (int64, error) {
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if isLogKey(key) {
+		if _, serr := os.Stat(p); os.IsNotExist(serr) {
+			zp := p + logZstdSuffix
+			if _, zerr := os.Stat(zp); zerr == nil {
+				if err := decompressFileAtomic(zp, p); err != nil {
+					return 0, err
+				}
+			}
+		}
+	}
 	fh, err := os.OpenFile(p, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o640)
 	if err != nil {
 		return 0, err
@@ -244,6 +288,9 @@ func (f *Filesystem) ReadFrom(key string, offset int64, max int) ([]byte, int64,
 	}
 	info, err := os.Stat(p)
 	if err != nil {
+		if os.IsNotExist(err) && isLogKey(key) {
+			return readFromZstdLog(p+logZstdSuffix, offset, max)
+		}
 		if os.IsNotExist(err) {
 			return nil, 0, nil
 		}
@@ -279,6 +326,9 @@ func (f *Filesystem) Open(key string) (io.ReadCloser, int64, error) {
 	}
 	fh, err := os.Open(p)
 	if err != nil {
+		if os.IsNotExist(err) && isLogKey(key) {
+			return openZstdLog(p + logZstdSuffix)
+		}
 		if os.IsNotExist(err) {
 			return nil, 0, nil
 		}
@@ -298,6 +348,9 @@ func (f *Filesystem) Size(key string) (int64, error) {
 		return 0, err
 	}
 	info, err := os.Stat(p)
+	if os.IsNotExist(err) && isLogKey(key) {
+		return zstdLogUncompressedSize(p + logZstdSuffix)
+	}
 	if os.IsNotExist(err) {
 		return 0, nil
 	}
@@ -315,6 +368,11 @@ func (f *Filesystem) Delete(key string) error {
 	if err := os.Remove(p); err != nil && !os.IsNotExist(err) {
 		return err
 	}
+	if isLogKey(key) {
+		if err := os.Remove(p + logZstdSuffix); err != nil && !os.IsNotExist(err) {
+			return err
+		}
+	}
 	return nil
 }
 
@@ -324,18 +382,27 @@ func (f *Filesystem) List(prefix string) ([]string, error) {
 		return nil, err
 	}
 	var keys []string
+	seen := map[string]struct{}{}
 	err = filepath.WalkDir(p, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
-		if d.IsDir() || strings.HasPrefix(d.Name(), ".put-") {
+		if d.IsDir() || strings.HasPrefix(d.Name(), ".put-") || strings.HasSuffix(d.Name(), ".zst.tmp") {
 			return nil
 		}
 		rel, rerr := filepath.Rel(f.root, path)
 		if rerr != nil {
 			return rerr
 		}
-		keys = append(keys, filepath.ToSlash(rel))
+		norm := filepath.ToSlash(rel)
+		if isLogKey(norm) {
+			norm = strings.TrimSuffix(norm, logZstdSuffix)
+		}
+		if _, dup := seen[norm]; dup {
+			return nil
+		}
+		seen[norm] = struct{}{}
+		keys = append(keys, norm)
 		return nil
 	})
 	if err != nil {
@@ -345,6 +412,227 @@ func (f *Filesystem) List(prefix string) ([]string, error) {
 		return nil, err
 	}
 	return keys, nil
+}
+
+// CompactLogContext zstd-compresses a finished step log if it is at least
+// logCompactMinBytes and shrinks by more than 10%. Compression runs without
+// holding f.mu; the mutex is held only for the final re-stat and atomic swap
+// so concurrent live log appends are never stalled.
+func (f *Filesystem) CompactLogContext(ctx context.Context, key string) (bool, error) {
+	if !isLogKey(key) {
+		return false, nil
+	}
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	p, err := f.path(key)
+	if err != nil {
+		return false, err
+	}
+	info, err := os.Stat(p)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return false, nil
+		}
+		return false, err
+	}
+	origSize, origMod := info.Size(), info.ModTime()
+	if origSize < logCompactMinBytes {
+		return false, nil
+	}
+	zp := p + logZstdSuffix
+	tmpFile, err := os.CreateTemp(filepath.Dir(zp), ".compact-*.zst.tmp")
+	if err != nil {
+		return false, err
+	}
+	tmp := tmpFile.Name()
+	src, err := os.Open(p)
+	if err != nil {
+		tmpFile.Close()
+		_ = os.Remove(tmp)
+		if os.IsNotExist(err) {
+			return false, nil
+		}
+		return false, err
+	}
+	zw, err := zstd.NewWriter(tmpFile, zstd.WithEncoderLevel(zstd.SpeedDefault), zstd.WithEncoderConcurrency(1))
+	if err != nil {
+		src.Close()
+		tmpFile.Close()
+		_ = os.Remove(tmp)
+		return false, err
+	}
+	_, copyErr := io.Copy(zw, src)
+	src.Close()
+	closeZErr := zw.Close()
+	closeDErr := tmpFile.Close()
+	if copyErr != nil || closeZErr != nil || closeDErr != nil {
+		_ = os.Remove(tmp)
+		if copyErr != nil {
+			return false, copyErr
+		}
+		if closeZErr != nil {
+			return false, closeZErr
+		}
+		return false, closeDErr
+	}
+	zinfo, err := os.Stat(tmp)
+	if err != nil {
+		_ = os.Remove(tmp)
+		return false, err
+	}
+	// Require at least 10% savings before replacing the plain file.
+	if zinfo.Size()*10 >= origSize*9 {
+		_ = os.Remove(tmp)
+		return false, nil
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	cur, err := os.Stat(p)
+	if err != nil || cur.Size() != origSize || !cur.ModTime().Equal(origMod) {
+		_ = os.Remove(tmp)
+		return false, nil
+	}
+	if err := os.Rename(tmp, zp); err != nil {
+		_ = os.Remove(tmp)
+		return false, err
+	}
+	_ = os.Remove(p)
+	return true, nil
+}
+
+type zstdReadCloser struct {
+	zr *zstd.Decoder
+	fh *os.File
+}
+
+func (z *zstdReadCloser) Read(p []byte) (int, error) { return z.zr.Read(p) }
+func (z *zstdReadCloser) Close() error {
+	z.zr.Close()
+	return z.fh.Close()
+}
+
+func openZstdLog(zp string) (io.ReadCloser, int64, error) {
+	fh, err := os.Open(zp)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, 0, nil
+		}
+		return nil, 0, err
+	}
+	size, err := zstdLogUncompressedSize(zp)
+	if err != nil {
+		fh.Close()
+		return nil, 0, err
+	}
+	zr, err := zstd.NewReader(fh, zstd.WithDecoderConcurrency(1))
+	if err != nil {
+		fh.Close()
+		return nil, 0, err
+	}
+	return &zstdReadCloser{zr: zr, fh: fh}, size, nil
+}
+
+func zstdLogUncompressedSize(zp string) (int64, error) {
+	fh, err := os.Open(zp)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return 0, nil
+		}
+		return 0, err
+	}
+	defer fh.Close()
+	zr, err := zstd.NewReader(fh, zstd.WithDecoderConcurrency(1))
+	if err != nil {
+		return 0, err
+	}
+	defer zr.Close()
+	return io.Copy(io.Discard, zr)
+}
+
+func readFromZstdLog(zp string, offset int64, max int) ([]byte, int64, error) {
+	fh, err := os.Open(zp)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, 0, nil
+		}
+		return nil, 0, err
+	}
+	defer fh.Close()
+	zr, err := zstd.NewReader(fh, zstd.WithDecoderConcurrency(1))
+	if err != nil {
+		return nil, 0, err
+	}
+	defer zr.Close()
+	if offset < 0 {
+		offset = 0
+	}
+	if max <= 0 || max > 1<<20 {
+		max = 256 << 10
+	}
+	var total int64
+	if offset > 0 {
+		n, err := io.CopyN(io.Discard, zr, offset)
+		total += n
+		if err == io.EOF {
+			return nil, total, nil
+		}
+		if err != nil {
+			return nil, total, err
+		}
+	}
+	buf := make([]byte, max)
+	got := 0
+	for got < max {
+		n, rerr := zr.Read(buf[got:])
+		got += n
+		total += int64(n)
+		if rerr == io.EOF {
+			return buf[:got], total, nil
+		}
+		if rerr != nil {
+			return nil, total, rerr
+		}
+	}
+	rest, err := io.Copy(io.Discard, zr)
+	total += rest
+	if err != nil {
+		return nil, total, err
+	}
+	return buf[:got], total, nil
+}
+
+func decompressFileAtomic(zp, plain string) error {
+	src, err := os.Open(zp)
+	if err != nil {
+		return err
+	}
+	defer src.Close()
+	zr, err := zstd.NewReader(src, zstd.WithDecoderConcurrency(1))
+	if err != nil {
+		return err
+	}
+	defer zr.Close()
+	tmp := plain + ".tmp"
+	dst, err := os.OpenFile(tmp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o640)
+	if err != nil {
+		return err
+	}
+	_, copyErr := io.Copy(dst, zr)
+	closeErr := dst.Close()
+	if copyErr != nil || closeErr != nil {
+		_ = os.Remove(tmp)
+		if copyErr != nil {
+			return copyErr
+		}
+		return closeErr
+	}
+	if err := os.Rename(tmp, plain); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	_ = os.Remove(zp)
+	return nil
 }
 
 // Context-aware methods keep the filesystem driver compatible with

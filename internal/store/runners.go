@@ -58,7 +58,18 @@ type RegisterRunnerParams struct {
 	// Executor is "docker" or "host"; empty stores as 'docker'.
 	Executor string
 	// Concurrency is the runner's worker-slot count; values < 1 store 1.
-	Concurrency int
+	Concurrency        int
+	HostGroup          string
+	HostCPUBudget      int
+	HostMemBudgetBytes int64
+	Capabilities       json.RawMessage
+}
+
+func runnerCapabilitiesJSON(raw json.RawMessage) json.RawMessage {
+	if len(raw) == 0 || !json.Valid(raw) {
+		return json.RawMessage("{}")
+	}
+	return raw
 }
 
 func (s *Store) RegisterRunner(ctx context.Context, p RegisterRunnerParams) (Runner, error) {
@@ -66,9 +77,9 @@ func (s *Store) RegisterRunner(ctx context.Context, p RegisterRunnerParams) (Run
 	return scanRunner(s.pool.QueryRow(ctx, `
 		INSERT INTO runners (org_id, name, hostname, os, arch, cpus, memory_bytes, disk_bytes,
 		                     labels, version, status, ephemeral, token_hash, last_heartbeat_at,
-		                     executor, concurrency)
+		                     executor, concurrency, host_group, host_cpu_budget, host_mem_budget_bytes, capabilities)
 		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 'online', $11, $12, now(),
-		        COALESCE(NULLIF($13, ''), 'docker'), GREATEST($14, 1))
+		        COALESCE(NULLIF($13, ''), 'docker'), GREATEST($14, 1), $15, GREATEST($16, 0), GREATEST($17, 0), $18)
 		ON CONFLICT (org_id, name) DO UPDATE SET
 			hostname = EXCLUDED.hostname, os = EXCLUDED.os, arch = EXCLUDED.arch,
 			cpus = EXCLUDED.cpus, memory_bytes = EXCLUDED.memory_bytes,
@@ -76,10 +87,13 @@ func (s *Store) RegisterRunner(ctx context.Context, p RegisterRunnerParams) (Run
 			version = EXCLUDED.version, status = 'online',
 			ephemeral = EXCLUDED.ephemeral,
 			token_hash = EXCLUDED.token_hash, last_heartbeat_at = now(),
-			executor = EXCLUDED.executor, concurrency = EXCLUDED.concurrency
+			executor = EXCLUDED.executor, concurrency = EXCLUDED.concurrency,
+			host_group = EXCLUDED.host_group, host_cpu_budget = EXCLUDED.host_cpu_budget,
+			host_mem_budget_bytes = EXCLUDED.host_mem_budget_bytes, capabilities = EXCLUDED.capabilities
 		RETURNING `+runnerCols,
 		p.OrgID, p.Name, p.Hostname, p.OS, p.Arch, p.CPUs, p.MemoryBytes, p.DiskBytes,
-		labels, p.Version, p.Ephemeral, p.TokenHash, p.Executor, p.Concurrency))
+		labels, p.Version, p.Ephemeral, p.TokenHash, p.Executor, p.Concurrency,
+		p.HostGroup, p.HostCPUBudget, p.HostMemBudgetBytes, runnerCapabilitiesJSON(p.Capabilities)))
 }
 
 // InsertRunner creates a runner row without the (org, name) upsert used by
@@ -90,15 +104,16 @@ func (s *Store) InsertRunner(ctx context.Context, p RegisterRunnerParams) (Runne
 	return scanRunner(s.pool.QueryRow(ctx, `
 		INSERT INTO runners (org_id, name, hostname, os, arch, cpus, memory_bytes, disk_bytes,
 		                     labels, version, status, ephemeral, token_hash, last_heartbeat_at,
-		                     executor, concurrency)
+		                     executor, concurrency, host_group, host_cpu_budget, host_mem_budget_bytes, capabilities)
 		-- 'offline': an unbooted JIT runner cannot claim (fleet requires
 		-- status='online') and must not absorb yield either. The first
 		-- heartbeat flips it online (#372).
 		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 'offline', $11, $12, now(),
-		        COALESCE(NULLIF($13, ''), 'docker'), GREATEST($14, 1))
+		        COALESCE(NULLIF($13, ''), 'docker'), GREATEST($14, 1), $15, GREATEST($16, 0), GREATEST($17, 0), $18)
 		RETURNING `+runnerCols,
 		p.OrgID, p.Name, p.Hostname, p.OS, p.Arch, p.CPUs, p.MemoryBytes, p.DiskBytes,
-		labels, p.Version, p.Ephemeral, p.TokenHash, p.Executor, p.Concurrency))
+		labels, p.Version, p.Ephemeral, p.TokenHash, p.Executor, p.Concurrency,
+		p.HostGroup, p.HostCPUBudget, p.HostMemBudgetBytes, runnerCapabilitiesJSON(p.Capabilities)))
 }
 
 // runnerCols is the full runners column list; keep scan order in lockstep.
@@ -107,7 +122,8 @@ const runnerCols = `id, org_id, name, hostname, os, arch, cpus, memory_bytes, di
 	mem_used_bytes, disk_free_bytes, metrics_at, geo_lat, geo_lng, geo_city,
 	geo_country, geo_source, geo_ip, geo_updated_at, executor, created_at, icon, auto_update,
 	wake_on_demand, env, disk_alerted, claims_paused, missing_tools, concurrency,
-	update_state, update_target_version, update_started_at, update_error`
+	update_state, update_target_version, update_started_at, update_error,
+	host_group, host_cpu_budget, host_mem_budget_bytes, capabilities`
 
 func scanRunner(row pgx.Row) (Runner, error) {
 	var r Runner
@@ -118,7 +134,8 @@ func scanRunner(row pgx.Row) (Runner, error) {
 		&r.GeoCountry, &r.GeoSource, &r.GeoIP, &r.GeoUpdatedAt, &r.Executor, &r.CreatedAt,
 		&r.Icon, &r.AutoUpdate, &r.WakeOnDemand, &r.Env, &r.DiskAlerted, &r.ClaimsPaused,
 		&r.MissingTools, &r.Concurrency, &r.UpdateState, &r.UpdateTargetVersion,
-		&r.UpdateStartedAt, &r.UpdateError)
+		&r.UpdateStartedAt, &r.UpdateError,
+		&r.HostGroup, &r.HostCPUBudget, &r.HostMemBudgetBytes, &r.Capabilities)
 	return r, err
 }
 
@@ -756,9 +773,18 @@ func (s *Store) AdvanceRunnerUpdate(ctx context.Context, runnerID uuid.UUID,
 			return result, err
 		}
 		result.State = "draining"
-	case "swapping", "verifying", "rollback", "failed":
-		// Active swap waits for the next heartbeat (or timeout sweep);
-		// rollback/failed clears only when the matching version arrives.
+	case "rollback", "failed":
+		// Clear sticky failure/rollback automatically once a newer release
+		// supersedes the failed target version so runners never wedge forever.
+		if allowStart && !r.Draining && targetVersion != "" && r.UpdateTargetVersion != "" &&
+			update.Newer(r.UpdateTargetVersion, targetVersion) && update.Newer(r.Version, targetVersion) {
+			if err := clearRunnerUpdateTx(ctx, tx, runnerID); err != nil {
+				return result, err
+			}
+			result.State = ""
+		}
+	case "swapping", "verifying":
+		// Active swap waits for the next heartbeat (or timeout sweep).
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return result, err

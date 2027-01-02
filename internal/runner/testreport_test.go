@@ -129,3 +129,81 @@ func TestJobEnvQuarantinedTestsGating(t *testing.T) {
 		t.Fatal("opt-out project must not receive quarantine env")
 	}
 }
+
+func TestParseTestOutput(t *testing.T) {
+	raw := strings.Join([]string{
+		"\x1b[32m--- PASS: TestAlpha (0.25s)\x1b[0m",
+		"--- FAIL: TestBeta (1.50s)",
+		"--- SKIP: TestGamma (0.00s)",
+		"ok  \texample.com/pkg/a\t0.420s",
+		"FAIL\texample.com/pkg/b\t1.100s",
+		"?   \texample.com/pkg/empty\t0.000s",
+		"\x1b[32m✓\x1b[0m src/foo.test.ts (3 tests) 145ms",
+		"× src/bar.test.ts (2 tests, 1 failed) 2.5s",
+		"PASS src/baz.spec.ts (320 ms)",
+		"FAIL src/qux.spec.ts (1.2 s)",
+		"  [1/2] [chromium] › tests/login.spec.ts:12:5 › signs in (450ms)",
+		"test crate::mod::it_works ... ok",
+		"test crate::mod::it_fails ... FAILED",
+		"test crate::mod::it_ignored ... ignored",
+		"tests/test_api.py::test_ok PASSED",
+		"tests/test_api.py::test_bad FAILED",
+		"tests/test_api.py::test_skip SKIPPED",
+	}, "\n")
+
+	got := ParseTestOutput([]byte(raw))
+	byName := make(map[string]TestResult, len(got))
+	for _, r := range got {
+		byName[r.Name] = r
+	}
+	checks := []struct {
+		name   string
+		status string
+		durMS  int64
+	}{
+		{"TestAlpha", "pass", 250},
+		{"TestBeta", "fail", 1500},
+		{"TestGamma", "skip", 0},
+		{"example.com/pkg/a", "pass", 420},
+		{"example.com/pkg/b", "fail", 1100},
+		{"src/foo.test.ts", "pass", 145},
+		{"src/bar.test.ts", "fail", 2500},
+		{"src/baz.spec.ts", "pass", 320},
+		{"src/qux.spec.ts", "fail", 1200},
+		{"tests/login.spec.ts:12:5 › signs in", "pass", 450},
+		{"crate::mod::it_works", "pass", 0},
+		{"crate::mod::it_fails", "fail", 0},
+		{"crate::mod::it_ignored", "skip", 0},
+		{"tests/test_api.py::test_ok", "pass", 0},
+		{"tests/test_api.py::test_bad", "fail", 0},
+		{"tests/test_api.py::test_skip", "skip", 0},
+	}
+	if len(got) != len(checks) {
+		t.Fatalf("parsed %d results, want %d: %+v", len(got), len(checks), got)
+	}
+	for _, c := range checks {
+		r, ok := byName[c.name]
+		if !ok {
+			t.Errorf("missing %q in %+v", c.name, got)
+			continue
+		}
+		if r.Status != c.status || r.DurationMS != c.durMS {
+			t.Errorf("%q = (%s, %dms), want (%s, %dms)", c.name, r.Status, r.DurationMS, c.status, c.durMS)
+		}
+	}
+	if _, ok := byName["example.com/pkg/empty"]; ok {
+		t.Fatalf("no-test package line must be ignored")
+	}
+
+	// Primary structured report wins on duplicate names.
+	merged := mergeTestResults(
+		[]TestResult{{Name: "TestAlpha", Status: "fail", DurationMS: 999}},
+		[]TestResult{
+			{Name: "TestAlpha", Status: "pass", DurationMS: 250},
+			{Name: "TestBeta", Status: "pass", DurationMS: 100},
+		},
+	)
+	if len(merged) != 2 || merged[0].Status != "fail" || merged[0].DurationMS != 999 || merged[1].Name != "TestBeta" {
+		t.Fatalf("mergeTestResults = %+v", merged)
+	}
+}

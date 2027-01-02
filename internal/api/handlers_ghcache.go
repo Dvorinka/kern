@@ -34,6 +34,8 @@ import (
 	"github.com/google/uuid"
 	"go.uber.org/zap"
 
+	"github.com/dvorinka/kern/internal/blobs"
+
 	"github.com/dvorinka/kern/internal/secrets"
 	"github.com/dvorinka/kern/internal/store"
 )
@@ -529,7 +531,7 @@ func (s *Server) ghCacheCommit(c *gin.Context) {
 		readers = append(readers, rc)
 		closers = append(closers, rc)
 	}
-	written, _, err := s.blobStore(reqCtx).Put(up.BlobRef, io.MultiReader(readers...))
+	blobRef, written, _, deduped, err := blobs.PutContentAddressed(reqCtx, s.Blobs, "cache", io.MultiReader(readers...))
 	for _, cl := range closers {
 		cl.Close()
 	}
@@ -539,8 +541,10 @@ func (s *Server) ghCacheCommit(c *gin.Context) {
 		return
 	}
 	if _, err := s.Store.SaveCacheEntry(c.Request.Context(), run.ProjectID,
-		up.Key, up.Version, up.Scope, up.BlobRef, written); err != nil {
-		_ = s.blobStore(reqCtx).Delete(up.BlobRef)
+		up.Key, up.Version, up.Scope, blobRef, written); err != nil {
+		if !deduped {
+			s.deleteBlobIfUnused(reqCtx, blobRef)
+		}
 		if errors.Is(err, store.ErrExists) {
 			// A sibling won the key race — our blob is redundant.
 			c.Status(http.StatusOK)

@@ -230,10 +230,16 @@ var registryEntries = []SettingSpec{
 		Apply: func(c *config.Config, v string) error { n, err := strconv.ParseInt(v, 10, 64); c.CacheProjectMaxBytes = n; return err }},
 	{Key: "cache_max_bytes", EnvVar: "KERN_CACHE_MAX_BYTES", Group: "storage_blob", Label: "Single cache archive cap (bytes)", Description: "Maximum single actions/cache upload size (0 disables).", Type: TypeInt, Default: strconv.FormatInt(10<<30, 10), HotReload: true, Min: int64Ptr(0),
 		Apply: func(c *config.Config, v string) error { n, err := strconv.ParseInt(v, 10, 64); c.CacheMaxBytes = n; return err }},
+	{Key: "cas_project_max_bytes", EnvVar: "KERN_CAS_PROJECT_MAX_BYTES", Group: "storage_blob", Label: "Per-project CAS cache cap (bytes)", Description: "Total built-in CAS remote build cache cap per project (0 disables).", Type: TypeInt, Default: strconv.FormatInt(10<<30, 10), HotReload: true, Min: int64Ptr(0),
+		Apply: func(c *config.Config, v string) error { n, err := strconv.ParseInt(v, 10, 64); c.CASProjectMaxBytes = n; return err }},
 	{Key: "source_max_bytes", EnvVar: "KERN_SOURCE_MAX_BYTES", Group: "storage_blob", Label: "Source upload cap (bytes)", Description: "Maximum kern exec workspace upload size (0 disables).", Type: TypeInt, Default: "100000000", HotReload: true, Min: int64Ptr(0),
 		Apply: func(c *config.Config, v string) error { n, err := strconv.ParseInt(v, 10, 64); c.SourceMaxBytes = n; return err }},
 
 	// Retention.
+	{Key: "artifact_retention_days", EnvVar: "KERN_ARTIFACT_RETENTION_DAYS", Group: "retention", Label: "Default artifact retention (days)", Description: "Default expiry for uploaded artifacts when retention-days is omitted.", Type: TypeInt, Default: "30", HotReload: true, Min: int64Ptr(1), Max: int64Ptr(365),
+		Apply: func(c *config.Config, v string) error { n, err := strconv.Atoi(v); c.ArtifactRetentionDays = n; return err }},
+	{Key: "cas_retention", EnvVar: "KERN_CAS_RETENTION", Group: "retention", Label: "CAS cache retention", Description: "TTL for built-in CAS remote build cache entries.", Type: TypeDuration, Default: "168h", HotReload: true,
+		Apply: func(c *config.Config, v string) error { d, err := time.ParseDuration(v); c.CASRetention = d; return err }},
 	{Key: "log_retention", EnvVar: "KERN_LOG_RETENTION", Group: "retention", Label: "Step log retention", Description: "Age after which step log/summary blobs are pruned.", Type: TypeDuration, Default: "720h", HotReload: true,
 		Apply: func(c *config.Config, v string) error { d, err := time.ParseDuration(v); c.LogRetention = d; return err }},
 	{Key: "source_retention", EnvVar: "KERN_SOURCE_RETENTION", Group: "retention", Label: "Source bundle retention", Description: "Age after which unreferenced exec source bundles are pruned.", Type: TypeDuration, Default: "720h", HotReload: true,
@@ -272,6 +278,8 @@ var registryEntries = []SettingSpec{
 		Apply: func(c *config.Config, v string) error { d, err := time.ParseDuration(v); c.JobLease = d; return err }},
 	{Key: "max_job_attempts", EnvVar: "KERN_MAX_JOB_ATTEMPTS", Group: "runners_scheduling", Label: "Max job attempts", Description: "Maximum retries after expired leases.", Type: TypeInt, Default: "3", HotReload: true, Min: int64Ptr(1), Max: int64Ptr(20),
 		Apply: func(c *config.Config, v string) error { n, err := strconv.Atoi(v); c.MaxJobAttempts = n; return err }},
+	{Key: "unmatched_job_ttl", EnvVar: "KERN_UNMATCHED_JOB_TTL", Group: "runners_scheduling", Label: "Unmatched job expiry TTL", Description: "Fail queued jobs matching zero eligible online runners after this duration (0 disables).", Type: TypeDuration, Default: "0s", HotReload: true,
+		Apply: func(c *config.Config, v string) error { d, err := time.ParseDuration(v); c.UnmatchedJobTTL = d; return err }},
 
 	// Security & Network.
 	{Key: "allowed_origins", EnvVar: "KERN_ALLOWED_ORIGINS", Group: "security_network", Label: "CORS allowed origins", Description: "Comma-separated browser origins allowed for CSRF/CORS.", Type: TypeCSV, Default: "http://localhost:5173,http://localhost:8081", HotReload: true,

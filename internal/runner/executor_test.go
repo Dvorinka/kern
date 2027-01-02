@@ -1120,3 +1120,95 @@ func TestJobEnvRunnerEnvTrustBoundary(t *testing.T) {
 		t.Fatalf("trusted job lost runner env, GOPROXY=%q", got)
 	}
 }
+
+func TestJobNeedsTagsAndSmartSizing(t *testing.T) {
+	if jobNeedsTags(nil, ClaimRun{Ref: "refs/heads/main", Event: "push"}) {
+		t.Fatal("branch push must not fetch tags")
+	}
+	if !jobNeedsTags(nil, ClaimRun{Ref: "refs/tags/v1.0.0", Event: "push"}) {
+		t.Fatal("tag ref must fetch tags")
+	}
+	if !jobNeedsTags(nil, ClaimRun{Ref: "refs/heads/main", Event: "release"}) {
+		t.Fatal("release event must fetch tags")
+	}
+	if !jobNeedsTags(&Claim{Steps: []StepSpec{{Uses: "actions/checkout@v4", With: map[string]any{"fetch-depth": 0}}}}, ClaimRun{Ref: "refs/heads/main"}) {
+		t.Fatal("fetch-depth: 0 must fetch tags")
+	}
+	if !jobNeedsTags(&Claim{Steps: []StepSpec{{Uses: "actions/checkout@v4", With: map[string]any{"fetch-tags": "true"}}}}, ClaimRun{Ref: "refs/heads/main"}) {
+		t.Fatal("fetch-tags: true must fetch tags")
+	}
+
+	makeExec := func(trust, class, jobCPUs, jobCPUsMax, jobMem, casTok string, solo, overloaded bool) *executor {
+		claim := &Claim{}
+		claim.Job.ID = "job-size-1"
+		claim.Job.ResourceClass = class
+		claim.Job.CASToken = casTok
+		claim.Run.TrustLevel = trust
+		return &executor{
+			cfg: Config{
+				WorkRoot:   t.TempDir(),
+				Name:       "test",
+				JobCPUs:    jobCPUs,
+				JobCPUsMax: jobCPUsMax,
+				JobMemory:  jobMem,
+			},
+			c:                &client{base: "https://ci.example.com/"},
+			jobID:            "job-size-1",
+			claim:            claim,
+			soloRunnerActive: func() bool { return solo },
+			overloadActive:   func() bool { return overloaded },
+		}
+	}
+
+	light := makeExec("trusted", "light", "4", "8", "6g", "cas1.tok", true, false)
+	if got := light.jobCPUShares(); got != 256 {
+		t.Fatalf("light shares = %d, want 256", got)
+	}
+	if got := light.jobCPUsLimit(); got != "2" {
+		t.Fatalf("light cpus = %q, want 2", got)
+	}
+	if got := light.jobMemoryLimit(); got != "1536m" {
+		t.Fatalf("light mem = %q, want 1536m", got)
+	}
+
+	heavySolo := makeExec("trusted", "heavy", "4", "8", "6g", "cas1.tok", true, false)
+	if got := heavySolo.jobCPUShares(); got != 2048 {
+		t.Fatalf("heavy shares = %d, want 2048", got)
+	}
+	if got := heavySolo.jobCPUsLimit(); got != "8" {
+		t.Fatalf("solo heavy cpus = %q, want 8", got)
+	}
+
+	heavyBusy := makeExec("trusted", "heavy", "4", "8", "6g", "cas1.tok", false, false)
+	if got := heavyBusy.jobCPUsLimit(); got != "4" {
+		t.Fatalf("non-solo heavy cpus = %q, want 4", got)
+	}
+
+	heavyHot := makeExec("trusted", "heavy", "4", "8", "6g", "cas1.tok", true, true)
+	if got := heavyHot.jobCPUsLimit(); got != "4" {
+		t.Fatalf("overloaded heavy cpus = %q, want 4", got)
+	}
+
+	// Medium defaults to 1024 shares and receives KERN_CAS_URL/KERN_CAS_TOKEN when non-egress-restricted.
+	med := makeExec("trusted", "medium", "4", "", "4g", "cas1.abc", false, false)
+	if got := med.jobCPUShares(); got != 1024 {
+		t.Fatalf("medium shares = %d, want 1024", got)
+	}
+	env := med.jobEnv()
+	if env["KERN_CAS_URL"] != "https://ci.example.com/api/v1/runners/jobs/job-size-1/cas" || env["KERN_CAS_TOKEN"] != "cas1.abc" {
+		t.Fatalf("trusted CAS env missing: %v", env)
+	}
+
+	// Fork jobs are egress-restricted and must not receive CAS env.
+	fork := makeExec("fork", "medium", "4", "8", "2g", "cas1.abc", true, false)
+	fenv := fork.jobEnv()
+	if _, ok := fenv["KERN_CAS_URL"]; ok {
+		t.Fatalf("fork job must not receive KERN_CAS_URL")
+	}
+	if _, ok := fenv["KERN_CAS_TOKEN"]; ok {
+		t.Fatalf("fork job must not receive KERN_CAS_TOKEN")
+	}
+	if got := fork.jobCPUsLimit(); got != "4" {
+		t.Fatalf("fork job must not expand to JobCPUsMax, got %q", got)
+	}
+}

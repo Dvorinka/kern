@@ -8,10 +8,14 @@ that class.
 
 | Var | Default | Governs |
 |---|---|---|
-| `KERN_LOG_RETENTION` | `720h` | Step-log and summary blobs in the blob store |
+| `KERN_LOG_RETENTION` | `720h` | Step-log and summary blobs in the blob store (finished step logs are compacted transparently to zstd sidecars on filesystem storage) |
 | `KERN_SOURCE_RETENTION` | `720h` | Uploaded `kern exec` source bundle blobs |
+| `KERN_ARTIFACT_RETENTION_DAYS` | `30` | Default expiry in days for uploaded artifacts when `retention-days` is omitted (`1` to `365`) |
 | `KERN_CACHE_MAX_AGE` | `168h` | `actions/cache` entries not accessed within the window |
 | `KERN_CACHE_PROJECT_MAX_BYTES` | `10737418240` | Total `actions/cache` bytes per project (10 GiB); least-recently-used entries are evicted after saves and in the hourly retention sweep (including startup) |
+| `KERN_CAS_PROJECT_MAX_BYTES` | `10737418240` | Total built-in CAS remote build cache bytes per project (10 GiB); least-recently-used entries are evicted after uploads and in the hourly retention sweep |
+| `KERN_CAS_RETENTION` | `168h` | TTL for built-in CAS remote build cache entries |
+| `KERN_UNMATCHED_JOB_TTL` | `0s` | Optional expiry duration after which queued jobs matching zero eligible online runners fail as `unmatched_runner` (`0` disables) |
 | `KERN_BLOB_MIN_FREE_PERCENT` | `15` | Free-space floor of the blob filesystem. Checked every minute; below it, least-recently-used `actions/cache` entries are evicted across all projects until the floor holds. Artifacts and logs are never evicted for space. `kern doctor` reports the disk as `storage` |
 | `KERN_WEBHOOK_RETENTION` | `720h` | `webhook_deliveries` rows |
 | `KERN_WEBHOOK_IGNORED_RETENTION` | `72h` | `ignored` `webhook_deliveries` rows (payloads are trimmed to a metadata stub once processing finishes) |
@@ -31,8 +35,21 @@ with the hourly retention sweep after 24h; no operator knob is required.
 | Var | Default | Governs |
 |---|---|---|
 | `KERN_RUNNER_IMAGE_MAX_AGE` | `168h` | Pulled job images unused past this age are GC'd |
-| `KERN_RUNNER_CACHE_MAX_BYTES` | — | `_cache` dir budget; oldest entries evicted first |
-| `KERN_RUNNER_TOKEN_TTL` | — | Enroll-token lifetime at mint, not data |
+| `KERN_RUNNER_JOB_IMAGE_MAX_AGE` | `72h` | Stale in-job Docker images unused past this age are GC'd during image sweeps |
+| `KERN_BUILDX_KEEP` | `8g` | BuildKit cache budget enforced via generated BuildKit TOML config and `docker buildx prune --builder kern` |
+| `KERN_RUNNER_CACHE_MAX_BYTES` | - | `_cache` dir budget; oldest entries evicted first |
+| `KERN_RUNNER_TOKEN_TTL` | - | Enroll-token lifetime at mint, not data |
+
+## Compression and deduplication
+
+- **Step-log compaction:** Finished step-log blobs on filesystem storage are
+  compressed transparently to zstd sidecars; `Open`, `ReadFrom`, `Size`,
+  `Append`, `Delete`, and `List` handle both forms without changing API paths.
+- **Content-addressed blobs:** Artifact, cache, and built-in CAS uploads are
+  stored under the content-addressed CAS key prefix keyed by SHA-256. Identical
+  payloads share one stored object, and deletion verifies `BlobRefInUse` across
+  `artifacts`, `cache_entries`, and `cas_entries` before removing any CAS
+  object.
 
 ## Not retained — by design
 
@@ -43,7 +60,10 @@ with the hourly retention sweep after 24h; no operator knob is required.
 - **Exec session blobs** (`exec/<job>/<exec>.{out,stdin}`) follow
   `KERN_LOG_RETENTION` — they are log-class data.
 - **Artifacts** are quota-bound per project (`artifact_quota_mb`) and per
-  organization (`KERN_ORG_BLOB_QUOTA_MB`, optional) and expire 90 days after
-  upload by default; `actions/upload-artifact`'s `retention-days`
-  (1–365) overrides that per artifact. The expiry sweep drops the row
-  and the blob.
+  organization (`KERN_ORG_BLOB_QUOTA_MB`, optional) and expire
+  `KERN_ARTIFACT_RETENTION_DAYS` (default `30`) days after upload;
+  `actions/upload-artifact`'s `retention-days` (1 to 365) overrides that per
+  artifact. Uploads stream zstd when sent by modern runners, while clients
+  omitting `Accept: application/zstd` receive on-the-fly gzip transcoding.
+  The expiry sweep drops the row and deletes the blob only when no other row
+  references it.
