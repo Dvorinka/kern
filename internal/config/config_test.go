@@ -204,3 +204,52 @@ func TestLoadOrgQuotaConfig(t *testing.T) {
 		t.Fatal("negative run quota accepted")
 	}
 }
+
+func TestLoadTrustedProxiesAndJoinTokenHardening(t *testing.T) {
+	t.Setenv("KERN_ENV", "development")
+	t.Setenv("KERN_RUNNER_JOIN_TOKEN", "")
+	t.Setenv("KERN_TRUSTED_PROXIES", "")
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("dev Load: %v", err)
+	}
+	if cfg.RunnerJoinToken != "kern-runner-join" {
+		t.Fatalf("dev join token = %q, want dev default", cfg.RunnerJoinToken)
+	}
+	if len(cfg.TrustedProxies) != 0 {
+		t.Fatalf("default TrustedProxies = %v, want empty", cfg.TrustedProxies)
+	}
+
+	t.Setenv("KERN_ENV", "production")
+	t.Setenv("KERN_SESSION_SECRET", "0123456789abcdef0123456789abcdef")
+	t.Setenv("KERN_SECRET_KEY", "0123456789abcdef0123456789abcdef")
+	t.Setenv("KERN_RUNNER_JOIN_TOKEN", "")
+	t.Setenv("KERN_TRUSTED_PROXIES", "127.0.0.1, 10.0.0.0/8")
+	cfg, err = Load()
+	if err != nil {
+		t.Fatalf("prod empty join token Load: %v", err)
+	}
+	if cfg.RunnerJoinToken != "" {
+		t.Fatalf("prod unset join token = %q, want empty", cfg.RunnerJoinToken)
+	}
+	if len(cfg.TrustedProxies) != 2 || cfg.TrustedProxies[1] != "10.0.0.0/8" {
+		t.Fatalf("TrustedProxies = %v", cfg.TrustedProxies)
+	}
+
+	t.Setenv("KERN_RUNNER_JOIN_TOKEN", "off")
+	cfg, err = Load()
+	if err != nil || cfg.RunnerJoinToken != "" {
+		t.Fatalf("off join token: cfg=%v err=%v", cfg, err)
+	}
+
+	t.Setenv("KERN_RUNNER_JOIN_TOKEN", "kern-runner-join")
+	if _, err := Load(); err == nil {
+		t.Fatal("default dev join token must be rejected in production")
+	}
+
+	t.Setenv("KERN_RUNNER_JOIN_TOKEN", "strong-random-join-token-value")
+	cfg, err = Load()
+	if err != nil || cfg.RunnerJoinToken != "strong-random-join-token-value" {
+		t.Fatalf("custom prod join token: cfg=%v err=%v", cfg, err)
+	}
+}

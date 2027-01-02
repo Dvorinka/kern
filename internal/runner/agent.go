@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math/rand/v2"
 	"net/http"
 	"os"
 	"os/exec"
@@ -51,6 +52,12 @@ type Config struct {
 	// longer pauses healthy runners. Unreadable PSI falls back to the
 	// loadavg gate. Zero keeps the loadavg gate.
 	PsiGate float64
+	// IOPsiGate decouples IO PSI gating from CPU/memory avg10 by comparing
+	// io.pressure "some avg60" against this threshold (KERN_RUNNER_IO_PSI_GATE).
+	// Unset with PsiGate > 0 defaults to max(PsiGate*2, 50). Set
+	// IOPsiGateDisabled (KERN_RUNNER_IO_PSI_GATE=0) to disable IO PSI gating.
+	IOPsiGate         float64
+	IOPsiGateDisabled bool
 	// ImageMaxAge is how long a pulled job image may sit unused before the
 	// GC removes it (KERN_RUNNER_IMAGE_MAX_AGE). Zero disables collection.
 	ImageMaxAge time.Duration
@@ -261,11 +268,13 @@ type Agent struct {
 	cpuHasLast       bool
 }
 
-// cgroupPressureSample is the per-controller worst "some avg10" PSI reading.
+// cgroupPressureSample holds per-controller "some avg10" PSI readings plus
+// io.pressure "some avg60" so transient IO bursts do not stall job claims.
 type cgroupPressureSample struct {
-	CPU    float64
-	Memory float64
-	IO     float64
+	CPU     float64
+	Memory  float64
+	IO      float64
+	IOAvg60 float64
 }
 
 func (p cgroupPressureSample) worst() float64 {
@@ -676,17 +685,32 @@ func (a *Agent) trashLoop(ctx context.Context) {
 	}
 }
 
+// heartbeatInterval returns 10s jittered by +-15% (8.5s..11.5s) so fleet
+// heartbeats do not synchronize into periodic thundering herds.
+func heartbeatInterval() time.Duration {
+	const base = 10 * time.Second
+	const spread = int64(3 * time.Second) // -1.5s .. +1.5s
+	return base - time.Duration(spread/2) + time.Duration(rand.Int64N(spread+1))
+}
+
 func (a *Agent) heartbeatLoop(ctx context.Context) {
-	ticker := time.NewTicker(10 * time.Second)
-	defer ticker.Stop()
+	timer := time.NewTimer(heartbeatInterval())
+	defer timer.Stop()
 	failures := 0
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case <-ticker.C:
+		case <-timer.C:
 		case <-a.hbWakeCh:
+			if !timer.Stop() {
+				select {
+				case <-timer.C:
+				default:
+				}
+			}
 		}
+		timer.Reset(heartbeatInterval())
 		resp, err := a.sendHeartbeat(ctx)
 		if err != nil {
 			failures++
@@ -1133,7 +1157,8 @@ func (a *Agent) burstSlotAllowed() bool {
 	}
 	if a.cfg.PsiGate > 0 {
 		if p, ok := cgroupPressuresFn(); ok {
-			if p.Memory >= a.cfg.PsiGate/2 || p.IO >= a.cfg.PsiGate/2 {
+			ioGate := a.ioPsiGate()
+			if p.Memory >= a.cfg.PsiGate/2 || (ioGate > 0 && p.IOAvg60 >= ioGate/2) {
 				return false
 			}
 		}
@@ -1202,19 +1227,34 @@ func (a *Agent) reserveBurstSlot() bool {
 // their own --cpus quota. When a slot is free and the host still has CPU
 // headroom, that self-inflicted pressure must not block the free slot;
 // memory/IO pressure and CPU pressure on a busy host still gate claims.
+func (a *Agent) ioPsiGate() float64 {
+	if a.cfg.IOPsiGateDisabled {
+		return 0
+	}
+	if a.cfg.IOPsiGate > 0 {
+		return a.cfg.IOPsiGate
+	}
+	if a.cfg.PsiGate > 0 {
+		return max(a.cfg.PsiGate*2, 50)
+	}
+	return 0
+}
+
 func (a *Agent) overLoaded() bool {
 	if a.cfg.PsiGate > 0 {
 		if p, ok := cgroupPressuresFn(); ok {
-			worst := p.worst()
+			cpuOrMem := max(p.CPU, p.Memory)
 			util, utilOK := hostCPUUtilFn(a)
-			if p.CPU > a.cfg.PsiGate && p.CPU >= p.Memory && p.CPU >= p.IO {
+			if p.CPU > a.cfg.PsiGate && p.CPU >= p.Memory {
 				active := int(a.active.Load())
 				if a.cfg.Concurrency > 0 && active > 0 && active < a.cfg.Concurrency &&
 					utilOK && util < psiCPUHostUtilGatePct {
-					worst = max(p.Memory, p.IO)
+					cpuOrMem = p.Memory
 				}
 			}
-			if worst <= a.cfg.PsiGate {
+			ioGate := a.ioPsiGate()
+			ioOver := ioGate > 0 && p.IOAvg60 > ioGate
+			if cpuOrMem <= a.cfg.PsiGate && !ioOver {
 				if a.loadPaused.CompareAndSwap(true, false) {
 					a.log.Info("psi pressure cleared: resuming claims")
 					a.wakeGates()
@@ -1223,10 +1263,12 @@ func (a *Agent) overLoaded() bool {
 			}
 			if a.loadPaused.CompareAndSwap(false, true) {
 				a.log.Warn("psi pressure: pausing claims",
-					zap.Float64("pressure_avg10", worst),
+					zap.Float64("pressure_avg10", cpuOrMem),
 					zap.Float64("cpu_pressure", p.CPU),
 					zap.Float64("memory_pressure", p.Memory),
 					zap.Float64("io_pressure", p.IO),
+					zap.Float64("io_pressure_avg60", p.IOAvg60),
+					zap.Float64("io_gate", ioGate),
 					zap.Float64("host_cpu_pct", util),
 					zap.Bool("host_cpu_known", utilOK),
 					zap.Float64("gate", a.cfg.PsiGate))

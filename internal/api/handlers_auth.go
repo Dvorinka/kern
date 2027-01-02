@@ -26,17 +26,20 @@ func (s *Server) login(c *gin.Context) {
 		fail(c, http.StatusBadRequest, "invalid_body", "email and password are required")
 		return
 	}
-	key := c.ClientIP() + "|" + strings.ToLower(req.Email)
-	if !s.limiter.allow(c.Request.Context(), key) {
+	email := strings.ToLower(strings.TrimSpace(req.Email))
+	key := c.ClientIP() + "|" + email
+	emailKey := "email|" + email
+	if !s.limiter.allow(c.Request.Context(), key) || !s.emailLimiter.allow(c.Request.Context(), emailKey) {
 		fail(c, http.StatusTooManyRequests, "rate_limited", "too many login attempts; try again later")
 		return
 	}
-	user, err := s.Store.UserByEmail(c.Request.Context(), strings.ToLower(strings.TrimSpace(req.Email)))
+	user, err := s.Store.UserByEmail(c.Request.Context(), email)
 	if err != nil || !auth.VerifyPassword(user.PasswordHash, req.Password) {
-		s.invalidCredentials(c, err, key)
+		s.invalidCredentials(c, err, key, emailKey)
 		return
 	}
 	s.limiter.reset(c.Request.Context(), key)
+	s.emailLimiter.reset(c.Request.Context(), emailKey)
 
 	token, hash, err := auth.NewToken("")
 	if err != nil {
@@ -70,17 +73,20 @@ func (s *Server) cliToken(c *gin.Context) {
 		fail(c, http.StatusBadRequest, "invalid_body", "email and password are required")
 		return
 	}
-	key := c.ClientIP() + "|" + strings.ToLower(req.Email)
-	if !s.limiter.allow(c.Request.Context(), key) {
+	email := strings.ToLower(strings.TrimSpace(req.Email))
+	key := c.ClientIP() + "|" + email
+	emailKey := "email|" + email
+	if !s.limiter.allow(c.Request.Context(), key) || !s.emailLimiter.allow(c.Request.Context(), emailKey) {
 		fail(c, http.StatusTooManyRequests, "rate_limited", "too many login attempts; try again later")
 		return
 	}
-	user, err := s.Store.UserByEmail(c.Request.Context(), strings.ToLower(strings.TrimSpace(req.Email)))
+	user, err := s.Store.UserByEmail(c.Request.Context(), email)
 	if err != nil || !auth.VerifyPassword(user.PasswordHash, req.Password) {
-		s.invalidCredentials(c, err, key)
+		s.invalidCredentials(c, err, key, emailKey)
 		return
 	}
 	s.limiter.reset(c.Request.Context(), key)
+	s.emailLimiter.reset(c.Request.Context(), emailKey)
 	if req.Name == "" {
 		req.Name = "kern-cli"
 	}
@@ -114,12 +120,13 @@ func (s *Server) cliToken(c *gin.Context) {
 // invalidCredentials answers a failed password login: a wrong email or
 // password is a rate-limited 401, but a store failure is a server error —
 // not a credential mismatch.
-func (s *Server) invalidCredentials(c *gin.Context, err error, key string) {
+func (s *Server) invalidCredentials(c *gin.Context, err error, key, emailKey string) {
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
 		s.internalError(c, err)
 		return
 	}
 	s.limiter.record(c.Request.Context(), key)
+	s.emailLimiter.record(c.Request.Context(), emailKey)
 	fail(c, http.StatusUnauthorized, "invalid_credentials", "email or password is incorrect")
 }
 

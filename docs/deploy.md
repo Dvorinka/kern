@@ -14,7 +14,20 @@ your environment; the order matters.
 
 ## 1. Secrets file
 
-Copy `.env.example` to `/opt/kern/.env` and fill in:
+Copy `.env.example` to `/opt/kern/.env` and fill in at least the bootstrap values.
+
+Only bootstrap values must live in this file: the session and secret keys, the
+database URL, the listen address, the bootstrap admin, the runner join token,
+and the release repo. Every other `KERN_*` setting is described by the typed
+runtime registry and can be set after boot from Settings → Runtime,
+`kern settings set --scope runtime <key> <value>`, or the `manage_settings`
+MCP tool. A runtime write is persisted, applied live when the setting is hot,
+and projected back into this file atomically for the next start, so the two
+stay in step. Point `KERN_ENV_FILE` at this file when it is not
+`/opt/kern/.env`. See [connect.md](connect.md#instance-runtime-settings).
+
+The values below can be set either here (first boot, or anything a runtime
+write cannot express) or from the runtime surface above:
 
 - `KERN_SESSION_SECRET` — 32+ random characters.
 - `KERN_SECRET_KEY` — exactly 32 bytes (AES-256 for stored secrets).

@@ -150,22 +150,23 @@ func loadAvg1() (float64, bool) {
 	return v, err == nil
 }
 
-// psiSomeAvg10 reads the "some" avg10 percentage from a cgroup v2 PSI file
-// (cpu.pressure, memory.pressure, io.pressure). PSI is hierarchical — a
-// cgroup's file covers its whole subtree — so inside an LXC the runner
-// measures its own container's stalls, not the hypervisor host's loadavg.
-func psiSomeAvg10(path string) (float64, bool) {
+// psiSomeField reads one "some" window field (avg10, avg60, avg300) from a
+// cgroup v2 PSI file (cpu.pressure, memory.pressure, io.pressure). PSI is
+// hierarchical — a cgroup's file covers its whole subtree — so inside an LXC
+// the runner measures its own container's stalls, not the hypervisor host's.
+func psiSomeField(path, field string) (float64, bool) {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return 0, false
 	}
+	prefix := field + "="
 	for _, line := range strings.Split(string(data), "\n") {
 		if !strings.HasPrefix(line, "some ") {
 			continue
 		}
 		for _, f := range strings.Fields(line) {
-			if strings.HasPrefix(f, "avg10=") {
-				if v, err := strconv.ParseFloat(f[len("avg10="):], 64); err == nil {
+			if strings.HasPrefix(f, prefix) {
+				if v, err := strconv.ParseFloat(f[len(prefix):], 64); err == nil {
 					return v, true
 				}
 			}
@@ -174,8 +175,13 @@ func psiSomeAvg10(path string) (float64, bool) {
 	return 0, false
 }
 
+func psiSomeAvg10(path string) (float64, bool) {
+	return psiSomeField(path, "avg10")
+}
+
 // cgroupPressuresAt returns the per-controller "some avg10" PSI values
-// present in dir. ok=true when at least one file was readable.
+// (plus io avg60 for the decoupled IO gate) present in dir. ok=true when at
+// least one file was readable.
 func cgroupPressuresAt(dir string) (p cgroupPressureSample, ok bool) {
 	for _, ctl := range []struct {
 		name string
@@ -189,6 +195,10 @@ func cgroupPressuresAt(dir string) (p cgroupPressureSample, ok bool) {
 			*ctl.dst = v
 			ok = true
 		}
+	}
+	if v, readable := psiSomeField(filepath.Join(dir, "io.pressure"), "avg60"); readable {
+		p.IOAvg60 = v
+		ok = true
 	}
 	return p, ok
 }

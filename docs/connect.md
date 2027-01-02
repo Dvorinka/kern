@@ -149,6 +149,25 @@ projects are reused, never duplicated. `removed`/`deleted` deliveries are
 audited (`github.installation_removed`) without deleting projects or run
 history. The App manifest subscribes to both installation events.
 
+## Instance runtime settings
+
+Every non-bootstrap `KERN_*` control-plane variable lives in a typed registry and can be read or changed at runtime instead of hand-editing `/opt/kern/.env`. A write persists the value, applies it live when the setting is hot, and projects it back into the managed env file (`KERN_ENV_FILE`) atomically, so a restart keeps it. Bootstrap secrets (`KERN_DATABASE_URL`, `KERN_SESSION_SECRET`, `KERN_SECRET_KEY`, listen address, release repo) stay read-only and must be set in the environment.
+
+```sh
+kern settings schema                       # typed registry: key, env var, type, reload behavior
+kern settings list --scope runtime         # effective source (override > env > default) and drift
+kern settings get --scope runtime oidc_issuer
+kern settings set --scope runtime oidc_issuer https://idp.example.com
+kern settings set --scope runtime oidc_client_secret   # prompts; pass `-` to read stdin
+kern settings diff                         # keys whose env-file value drifted
+kern settings sync --yes                   # rewrite the managed env file from persisted values
+kern settings unset --scope runtime oidc_issuer --yes
+```
+
+`set --dry-run` previews without persisting. `unset` and `sync` rewrite the env file and require `--yes`. Values that are not hot-reloadable are persisted and reported under `restart_required`; everything else is live. Secrets are sealed with AES-256-GCM, masked in responses and audit rows, and never returned.
+
+Agents reach the same surface through the `manage_settings` MCP tool: `action=schema` (read), `list_runtime`, `set_runtime` (with `key`, `value`, optional `dry_run`), and the confirm-gated `unset_runtime` and `sync_env`. The legacy `kern_get_settings`, `kern_set_settings`, `kern_unset_setting` and `kern_sync_settings_env` names alias the same actions, and the read-only `kern://settings/schema` resource serves the registry to MCP clients. Every runtime action needs the `admin` scope and the admin org role; restricted tokens cannot reach them.
+
 ## Shared runner pools and tenant tokens
 
 A runner pool is a label. Enroll the machines that should take that work with it (`kern-runner join --labels pool-a,linux,docker`) and do not put `pool-a` on anyone else's runners. Claim matches `runs-on` as a subset of the runner's labels, and every runner already counts as `self-hosted` and `kern`. A job that asks only for `self-hosted,linux,docker` can still land on a private runner that also carries those labels. Isolation holds when the workflow's `runs-on` includes the pool label and other tenants' runners do not.

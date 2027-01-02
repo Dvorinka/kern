@@ -172,11 +172,34 @@ func TestNewPreviewTokenIsDNSLabelSafe(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if len(token) != 52 {
+		t.Fatalf("token length = %d, want 52 (256-bit base32)", len(token))
+	}
 	if !validPreviewToken(token) {
 		t.Fatalf("invalid token shape %q", token)
 	}
+	if !validPreviewToken("abcvwxyz234567abcdefghijklmnopqr") {
+		t.Fatal("legacy 32-char preview token should stay accepted")
+	}
+	if validPreviewToken("short") {
+		t.Fatal("short token accepted")
+	}
 	if len(hash) != 64 || hash == token {
 		t.Fatalf("bad hash shape %q", hash)
+	}
+}
+
+func TestPreviewHubEvictsClosedAfterTTL(t *testing.T) {
+	hub := newPreviewHub()
+	stale := uuid.New()
+	fresh := uuid.New()
+	hub.closed[stale] = time.Now().Add(-(previewTTL + time.Minute))
+	hub.close(fresh)
+	if _, ok := hub.closed[stale]; ok {
+		t.Fatal("expired closed preview entry was not evicted")
+	}
+	if _, ok := hub.closed[fresh]; !ok {
+		t.Fatal("fresh closed preview entry missing")
 	}
 }
 

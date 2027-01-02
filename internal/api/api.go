@@ -34,7 +34,7 @@ import (
 	"github.com/dvorinka/kern/internal/workflows"
 )
 
-const webhookWorkerCount = 4
+const webhookWorkerCount = 16
 
 type Server struct {
 	Cfg     *config.Config
@@ -53,7 +53,8 @@ type Server struct {
 	// OIDCSSO is the generic OIDC SSO client; nil when KERN_OIDC_ISSUER is
 	// empty (SSO off, local password login unaffected).
 	OIDCSSO *oidc.Client
-	limiter *loginLimiter
+	limiter      *loginLimiter
+	emailLimiter *loginLimiter
 	// inviteFlow overrides the GitHub device flow in tests.
 	inviteFlow *github.DeviceFlow
 
@@ -82,8 +83,9 @@ type Server struct {
 	// deliveries for one repo stay FIFO while distinct repos run concurrently.
 	// Persisted rows are processed off-request (#374); the sweeper reclaims
 	// anything dropped.
-	webhookQueues  [webhookWorkerCount]chan webhookTask
-	webhookShardMu [webhookWorkerCount]sync.Mutex
+	webhookQueues    [webhookWorkerCount]chan webhookTask
+	webhookShardMu   [webhookWorkerCount]sync.Mutex
+	webhookSweepWake chan struct{}
 
 	// stepLogBus fans kern_step_log notifications out to SSE followers (#374).
 	stepLogBus *logBus
@@ -462,6 +464,7 @@ func New(cfg *config.Config, st *store.Store, orch *orchestrator.Orchestrator, b
 	s := &Server{
 		Cfg: cfg, Store: st, Orch: orch, Blobs: blobStore, Cipher: cipher,
 		Log: log, Started: time.Now(), limiter: newLoginLimiterWithStore(st, 8, time.Minute),
+		emailLimiter: newLoginLimiterWithStore(st, 24, 5*time.Minute),
 		GH:     &github.Resolver{App: app, PAT: github.New(cfg.GitHub.APIBaseURL, cfg.GitHub.StatusToken)},
 		Geo:    geoip.New(cfg.GeoIPURL),
 		ghApps: make(map[uuid.UUID]*github.App), ghRepoApp: make(map[string]uuid.UUID),
@@ -484,8 +487,9 @@ func New(cfg *config.Config, st *store.Store, orch *orchestrator.Orchestrator, b
 		}
 	}
 	for i := range webhookWorkerCount {
-		s.webhookQueues[i] = make(chan webhookTask, 32)
+		s.webhookQueues[i] = make(chan webhookTask, 256)
 	}
+	s.webhookSweepWake = make(chan struct{}, 1)
 	s.Engine = s.buildRouter()
 	s.sweepGHCacheUploads()
 	for i := range webhookWorkerCount {
@@ -644,6 +648,16 @@ func (s *Server) buildRouter() *gin.Engine {
 		gin.SetMode(gin.ReleaseMode)
 	}
 	r := gin.New()
+	var trustedProxies []string
+	if s.Cfg != nil && len(s.Cfg.TrustedProxies) > 0 {
+		trustedProxies = s.Cfg.TrustedProxies
+	}
+	if err := r.SetTrustedProxies(trustedProxies); err != nil {
+		if s.Log != nil {
+			s.Log.Warn("invalid KERN_TRUSTED_PROXIES; trusting none", zap.Error(err))
+		}
+		_ = r.SetTrustedProxies(nil)
+	}
 	r.Use(gin.Recovery(), otelgin.Middleware("kern"), sentrygin.New(sentrygin.Options{Repanic: true}), s.requestLogger(), s.securityHeaders(), s.cors(), s.httpMetrics(), s.previewHostMiddleware())
 	r.MaxMultipartMemory = 8 << 20
 
@@ -756,6 +770,7 @@ func (s *Server) buildRouter() *gin.Engine {
 
 		admin.GET("/system/diagnostics", s.systemDiagnostics)
 		admin.POST("/system/maintenance", s.systemMaintenance)
+		admin.POST("/system/rekey", s.systemRekey)
 
 		auth.GET("/webhooks/deliveries", s.listWebhookDeliveries)
 		auth.GET("/webhooks/deliveries/:id", s.getWebhookDelivery)
@@ -775,6 +790,11 @@ func (s *Server) buildRouter() *gin.Engine {
 		admin.DELETE("/members/:id", s.deleteMember)
 
 		auth.GET("/settings", s.getOrgSettings)
+		auth.GET("/settings/schema", s.getSettingsSchema)
+		admin.GET("/settings/runtime", s.getRuntimeSettings)
+		admin.PATCH("/settings/runtime", s.patchRuntimeSettings)
+		admin.DELETE("/settings/runtime/:key", s.deleteRuntimeSetting)
+		admin.POST("/settings/runtime/sync", s.syncRuntimeSettings)
 		admin.PUT("/settings", s.putOrgSettings)
 		auth.GET("/usage", s.usage)
 		auth.GET("/notifications", s.notifications)

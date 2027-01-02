@@ -47,7 +47,7 @@ func TestEgressProxyForwardAllowDeny(t *testing.T) {
 	defer delete(egressPorts, port)
 
 	al := newEgressAllowlist([]string{"127.0.0.1", "allowed.example"})
-	proxy := httptest.NewServer(egressHandler(al))
+	proxy := httptest.NewServer(egressHandler(al, true))
 	defer proxy.Close()
 
 	proxyURL, _ := url.Parse(proxy.URL)
@@ -91,7 +91,7 @@ func TestEgressProxyForwardAllowDeny(t *testing.T) {
 
 func TestEgressProxyConnectPolicy(t *testing.T) {
 	al := newEgressAllowlist([]string{"github.com"})
-	proxy := httptest.NewServer(egressHandler(al))
+	proxy := httptest.NewServer(egressHandler(al, false))
 	defer proxy.Close()
 
 	for _, target := range []string{"evil.com:443", "github.com:22", "github.com:80"} {
@@ -122,4 +122,50 @@ func connectStatus(t *testing.T, proxyURL, target string) string {
 		t.Fatalf("read status: %v", err)
 	}
 	return status
+}
+
+func TestEgressProxyBlocksPrivateAndMetadataIPs(t *testing.T) {
+	for _, raw := range []string{
+		"127.0.0.1", "10.0.0.1", "172.16.0.1", "192.168.1.1",
+		"169.254.169.254", "100.64.0.1", "0.0.0.0",
+		"::1", "fc00::1", "fe80::1", "::ffff:127.0.0.1", "::ffff:169.254.169.254",
+	} {
+		if publicEgressIP(net.ParseIP(raw)) {
+			t.Errorf("publicEgressIP(%s) = true, want false", raw)
+		}
+	}
+	for _, raw := range []string{"1.1.1.1", "8.8.8.8", "140.82.121.4", "2606:4700:4700::1111"} {
+		if !publicEgressIP(net.ParseIP(raw)) {
+			t.Errorf("publicEgressIP(%s) = false, want true", raw)
+		}
+	}
+
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer upstream.Close()
+	_, port, _ := net.SplitHostPort(strings.TrimPrefix(upstream.URL, "http://"))
+	egressPorts[port] = true
+	defer delete(egressPorts, port)
+
+	al := newEgressAllowlist([]string{"127.0.0.1", "169.254.169.254"})
+	proxy := httptest.NewServer(egressHandler(al, false))
+	defer proxy.Close()
+
+	proxyURL, _ := url.Parse(proxy.URL)
+	client := &http.Client{
+		Transport: &http.Transport{Proxy: http.ProxyURL(proxyURL)},
+		Timeout:   5 * time.Second,
+	}
+	resp, err := client.Get(upstream.URL + "/secret")
+	if err != nil {
+		t.Fatalf("forward request failed: %v", err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("private forward status = %d, want 403", resp.StatusCode)
+	}
+	if status := connectStatus(t, proxy.URL, "169.254.169.254:443"); !strings.Contains(status, "403") {
+		t.Fatalf("metadata CONNECT status = %q, want 403", status)
+	}
 }

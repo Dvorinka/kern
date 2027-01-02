@@ -137,4 +137,27 @@ func TestSecurityHeaders(t *testing.T) {
 	if got := w2.Header().Get("Content-Security-Policy"); !strings.Contains(got, "script-src 'self' https://static.cloudflareinsights.com;") {
 		t.Fatalf("configured CSP should allow Cloudflare Insights: %s", got)
 	}
+	if w.Header().Get("Strict-Transport-Security") != "" {
+		t.Fatal("dev response must not emit HSTS")
+	}
+
+	prodHTTP := &Server{Cfg: &config.Config{Env: "production", PublicBaseURL: "http://ci.example.test"}}
+	r3 := gin.New()
+	r3.Use(prodHTTP.securityHeaders())
+	r3.GET("/x", func(c *gin.Context) { c.Status(http.StatusOK) })
+	w3 := httptest.NewRecorder()
+	r3.ServeHTTP(w3, httptest.NewRequest(http.MethodGet, "/x", nil))
+	if w3.Header().Get("Strict-Transport-Security") != "" {
+		t.Fatal("HTTP production response must not emit HSTS")
+	}
+
+	prodHTTPS := &Server{Cfg: &config.Config{Env: "production", PublicBaseURL: "https://ci.example.test"}}
+	r4 := gin.New()
+	r4.Use(prodHTTPS.securityHeaders())
+	r4.GET("/x", func(c *gin.Context) { c.Status(http.StatusOK) })
+	w4 := httptest.NewRecorder()
+	r4.ServeHTTP(w4, httptest.NewRequest(http.MethodGet, "/x", nil))
+	if got := w4.Header().Get("Strict-Transport-Security"); got != "max-age=31536000; includeSubDomains" {
+		t.Fatalf("HTTPS production HSTS = %q", got)
+	}
 }

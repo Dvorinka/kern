@@ -196,6 +196,9 @@ func (e *executor) ensureEgress(ctx context.Context) error {
 		"--listen", fmt.Sprintf(":%d", egressProxyPort),
 		"--allow", strings.Join(e.egressAllowlist(), ","),
 	}
+	if v := os.Getenv("KERN_EGRESS_ALLOW_PRIVATE"); v == "1" || strings.EqualFold(v, "true") {
+		args = append(args, "--allow-private")
+	}
 	out, err := exec.CommandContext(ctx, "docker", args...).CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("start egress proxy: %s", tailStr(string(out), 300))
@@ -363,17 +366,88 @@ func (e *executor) stopEgress(ctx context.Context) {
 	_ = exec.CommandContext(ctx, "docker", "rm", "-f", e.egressProxyName()).Run()
 }
 
+var cgnatCIDR = func() *net.IPNet {
+	_, n, err := net.ParseCIDR("100.64.0.0/10")
+	if err != nil {
+		panic(err)
+	}
+	return n
+}()
+
+// publicEgressIP rejects loopback, RFC1918/ULA private, link-local (including
+// cloud metadata), multicast, unspecified, and CGNAT destinations so an
+// allowlisted domain pointing at an internal address cannot pivot through the
+// fork egress proxy.
+func publicEgressIP(ip net.IP) bool {
+	if ip == nil {
+		return false
+	}
+	if ip4 := ip.To4(); ip4 != nil {
+		ip = ip4
+	}
+	if ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() ||
+		ip.IsLinkLocalMulticast() || ip.IsMulticast() || ip.IsUnspecified() {
+		return false
+	}
+	if ip.To4() != nil && cgnatCIDR.Contains(ip) {
+		return false
+	}
+	return true
+}
+
+func safeEgressDial(allowPrivate bool) func(ctx context.Context, network, addr string) (net.Conn, error) {
+	dialer := &net.Dialer{Timeout: 15 * time.Second}
+	var resolver net.Resolver
+	return func(ctx context.Context, network, addr string) (net.Conn, error) {
+		host, port, err := net.SplitHostPort(addr)
+		if err != nil {
+			return nil, fmt.Errorf("kern egress: malformed address %q", addr)
+		}
+		var ips []net.IP
+		if literal := net.ParseIP(host); literal != nil {
+			ips = []net.IP{literal}
+		} else {
+			resolved, err := resolver.LookupIPAddr(ctx, host)
+			if err != nil {
+				return nil, err
+			}
+			for _, ipAddr := range resolved {
+				ips = append(ips, ipAddr.IP)
+			}
+		}
+		if len(ips) == 0 {
+			return nil, fmt.Errorf("kern egress: no addresses resolved for %s", host)
+		}
+		if !allowPrivate {
+			for _, ip := range ips {
+				if !publicEgressIP(ip) {
+					return nil, fmt.Errorf("kern egress: destination IP %s is blocked", ip)
+				}
+			}
+		}
+		var lastErr error
+		for _, ip := range ips {
+			conn, err := dialer.DialContext(ctx, network, net.JoinHostPort(ip.String(), port))
+			if err == nil {
+				return conn, nil
+			}
+			lastErr = err
+		}
+		return nil, lastErr
+	}
+}
+
 // RunEgressProxy is the `kern-runner egress-proxy` entrypoint: a minimal
 // forward proxy that allows only the configured domain suffixes over
 // ports 80/443. CONNECT tunnels are restricted to :443 so the proxy cannot
 // be turned into a generic TCP relay (e.g. SSH on :22).
-func RunEgressProxy(listen string, allow []string) error {
+func RunEgressProxy(listen string, allow []string, allowPrivate bool) error {
 	if len(allow) == 0 {
 		allow = defaultEgressAllowlist()
 	}
 	srv := &http.Server{
 		Addr:              listen,
-		Handler:           egressHandler(newEgressAllowlist(allow)),
+		Handler:           egressHandler(newEgressAllowlist(allow), allowPrivate),
 		ReadHeaderTimeout: 30 * time.Second,
 		IdleTimeout:       120 * time.Second,
 	}
@@ -382,10 +456,11 @@ func RunEgressProxy(listen string, allow []string) error {
 
 // egressHandler builds the proxy handler; split out so tests can mount it
 // on httptest servers.
-func egressHandler(al *egressAllowlist) http.Handler {
+func egressHandler(al *egressAllowlist, allowPrivate bool) http.Handler {
+	dial := safeEgressDial(allowPrivate)
 	transport := &http.Transport{
 		Proxy:                 nil,
-		DialContext:           (&net.Dialer{Timeout: 15 * time.Second}).DialContext,
+		DialContext:           dial,
 		TLSHandshakeTimeout:   15 * time.Second,
 		TLSClientConfig:       &tls.Config{MinVersion: tls.VersionTLS12},
 		MaxIdleConns:          32,
@@ -394,7 +469,7 @@ func egressHandler(al *egressAllowlist) http.Handler {
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodConnect {
-			serveConnect(w, r, al)
+			serveConnect(w, r, al, dial)
 			return
 		}
 		serveForward(w, r, al, transport)
@@ -407,7 +482,7 @@ func proxyDenied(w http.ResponseWriter) {
 
 // serveConnect handles HTTPS tunnelling. Only port 443 is permitted —
 // CONNECT to arbitrary ports would make this an open TCP relay.
-func serveConnect(w http.ResponseWriter, r *http.Request, al *egressAllowlist) {
+func serveConnect(w http.ResponseWriter, r *http.Request, al *egressAllowlist, dial func(context.Context, string, string) (net.Conn, error)) {
 	host, port, err := net.SplitHostPort(r.Host)
 	if err != nil {
 		http.Error(w, "kern egress: malformed CONNECT target", http.StatusBadRequest)
@@ -422,8 +497,14 @@ func serveConnect(w http.ResponseWriter, r *http.Request, al *egressAllowlist) {
 		http.Error(w, "kern egress: hijack unsupported", http.StatusInternalServerError)
 		return
 	}
-	upstream, err := net.DialTimeout("tcp", net.JoinHostPort(host, port), 15*time.Second)
+	dialCtx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
+	upstream, err := dial(dialCtx, "tcp", net.JoinHostPort(host, port))
+	cancel()
 	if err != nil {
+		if strings.Contains(err.Error(), "destination IP") {
+			proxyDenied(w)
+			return
+		}
 		http.Error(w, "kern egress: dial failed", http.StatusBadGateway)
 		return
 	}
@@ -470,6 +551,10 @@ func serveForward(w http.ResponseWriter, r *http.Request, al *egressAllowlist, t
 	stripHopHeaders(outreq.Header)
 	resp, err := tr.RoundTrip(outreq)
 	if err != nil {
+		if strings.Contains(err.Error(), "destination IP") {
+			proxyDenied(w)
+			return
+		}
 		http.Error(w, "kern egress: upstream error", http.StatusBadGateway)
 		return
 	}

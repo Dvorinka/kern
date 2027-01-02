@@ -108,12 +108,25 @@ func secretSettingValue(pos []string) (string, error) {
 
 func (c *cli) cmdSettings(ctx context.Context, args []string) error {
 	if len(args) == 0 {
-		return fmt.Errorf("usage: kern settings get|list|set|unset|keys [key] [value] [--project S]")
+		return fmt.Errorf("usage: kern settings get|list|keys|set|unset|sync|diff|schema [key] [value] [--scope runtime] [--project S]")
 	}
 	if err := c.requireAuth(); err != nil {
 		return err
 	}
-	opts, pos := parseFlags(args[1:], "project")
+	opts, pos := parseFlagsEx(args[1:], []string{"yes", "dry-run"}, "project", "scope")
+	switch scope := strings.TrimSpace(opts["scope"]); scope {
+	case "runtime", "instance":
+		return c.cmdRuntimeSettings(ctx, args[0], opts, pos)
+	case "":
+		switch args[0] {
+		case "sync", "diff", "schema":
+			return c.cmdRuntimeSettings(ctx, args[0], opts, pos)
+		}
+	case "org", "project":
+		// Explicit org/project scope uses the policy flow below.
+	default:
+		return fmt.Errorf("unknown --scope %q (want org, project or runtime)", scope)
+	}
 	projectSlug := first(opts["project"], c.project)
 	isProject := projectSlug != ""
 	path := "/settings"
@@ -240,7 +253,7 @@ func (c *cli) cmdSettings(ctx context.Context, args []string) error {
 			fmt.Printf("%s reset to default (%s) [%s]\n", key, spec.def, map[bool]string{true: "project", false: "org"}[isProject])
 		})
 	default:
-		return fmt.Errorf("unknown settings subcommand %q - try get|list|set|unset|keys", args[0])
+		return fmt.Errorf("unknown settings subcommand %q - try get|list|keys|set|unset|sync|diff|schema", args[0])
 	}
 	return nil
 }

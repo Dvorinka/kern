@@ -52,6 +52,7 @@ func TestMCPConfirmPolicyCoversRiskyWrites(t *testing.T) {
 		{"manage_artifacts", "cache_prune"},
 		{"manage_system", "queue_cleanup"},
 		{"manage_system", "maintenance"},
+		{"manage_system", "rekey"},
 		{"manage_runners", "drain"},
 		{"manage_runners", "delete"},
 		{"manage_preview", "revoke"},
@@ -70,6 +71,8 @@ func TestMCPConfirmPolicyCoversRiskyWrites(t *testing.T) {
 		{"manage_deployments", "reject"},
 		{"manage_deployments", "promote"},
 		{"manage_deployments", "rollback"},
+		{"manage_settings", "unset_runtime"},
+		{"manage_settings", "sync_env"},
 		{"exec_job", "cancel"},
 	}
 	for _, tc := range mustConfirm {
@@ -112,8 +115,10 @@ func TestMCPConfirmPolicyCoversRiskyWrites(t *testing.T) {
 	// Admin-only tools mirror the REST admin role gate.
 	for _, tc := range []struct{ tool, action string }{
 		{"manage_org", "list_members"}, {"list_audit", "list"}, {"exec_job", "run"},
-		{"manage_runners", "drain"}, {"manage_settings", "set"}, {"manage_deployments", "env_set"},
-		{"manage_system", "diagnostics"}, {"manage_system", "maintenance"},
+		{"manage_runners", "drain"}, {"manage_settings", "set"}, {"manage_settings", "list_runtime"},
+		{"manage_settings", "set_runtime"}, {"manage_settings", "unset_runtime"}, {"manage_settings", "sync_env"},
+		{"manage_deployments", "env_set"},
+		{"manage_system", "diagnostics"}, {"manage_system", "maintenance"}, {"manage_system", "rekey"},
 		{"manage_project", "delete"},
 	} {
 		p := mcpPolicyFor(tc.tool, tc.action)

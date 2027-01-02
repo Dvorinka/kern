@@ -38,7 +38,7 @@ Each installer previews only the intended KERN entry (never the raw previous con
 | `find_projects` | projects | true | false | `kern_list_projects` |
 | `get_project` | projects | true | false | `kern_get_project` |
 | `manage_project` | projects | false | false | `kern_sync_project` |
-| `manage_settings` | settings | false | false | - |
+| `manage_settings` | settings | false | false | `kern_get_settings`, `kern_set_settings`, `kern_unset_setting`, `kern_sync_settings_env` |
 | `find_runs` | runs | true | false | `kern_list_runs` |
 | `get_run` | runs | true | false | `kern_get_run` |
 | `diagnose_run` | runs | true | false | `kern_diagnose_run` |
@@ -296,11 +296,13 @@ Input schema:
 
 ### `manage_settings`
 
-**Read or update automation settings**
+**Read or update policy or runtime settings**
 
-Read or update org-level automation policy (self_heal, public_ci, auto_update, notify_*, toolset, agent_*), or project-level policy with action=get_project/set_project. Updates need admin scope and role; secret fields are write-only and never returned.
+Read or update org policy (action=get/set), project policy (get_project/set_project), or instance-wide runtime settings from the typed registry (list_runtime, set_runtime, unset_runtime, sync_env, schema). Runtime settings are admin-only: they are persisted, sealed when secret, applied live when hot, and projected into the managed env file. set_runtime is a plain write; unset_runtime and sync_env return a preview until confirm=true. Secret values are write-only and never returned.
 
 Annotations: `{"destructiveHint":false,"idempotentHint":true,"openWorldHint":false,"readOnlyHint":false}`
+
+Aliases: `kern_get_settings`, `kern_set_settings`, `kern_unset_setting`, `kern_sync_settings_env`
 
 Input schema:
 
@@ -313,8 +315,26 @@ Input schema:
         "get",
         "set",
         "get_project",
-        "set_project"
+        "set_project",
+        "list_runtime",
+        "set_runtime",
+        "unset_runtime",
+        "sync_env",
+        "schema"
       ],
+      "type": "string"
+    },
+    "confirm": {
+      "default": false,
+      "description": "explicit confirmation for a risky write; without true the call returns a preview and changes nothing",
+      "type": "boolean"
+    },
+    "dry_run": {
+      "description": "preview the resolved change without persisting (action=set_runtime)",
+      "type": "boolean"
+    },
+    "key": {
+      "description": "runtime setting key (action=set_runtime, unset_runtime); see action=schema for keys",
       "type": "string"
     },
     "project": {
@@ -322,8 +342,12 @@ Input schema:
       "type": "string"
     },
     "settings": {
-      "description": "setting keys and values to write (action=set or set_project); see docs/mcp.md",
+      "description": "setting keys and values to write (action=set, set_project, set_runtime); see docs/mcp.md",
       "type": "object"
+    },
+    "value": {
+      "description": "runtime setting value (action=set_runtime); secrets are write-only",
+      "type": "string"
     }
   },
   "required": [
@@ -1780,7 +1804,8 @@ Input schema:
         "storage",
         "queue_summary",
         "queue_cleanup",
-        "maintenance"
+        "maintenance",
+        "rekey"
       ],
       "type": "string"
     },

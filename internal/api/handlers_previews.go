@@ -38,7 +38,7 @@ const (
 type previewHub struct {
 	mu     sync.Mutex
 	pools  map[uuid.UUID]*previewTunnelPool
-	closed map[uuid.UUID]bool
+	closed map[uuid.UUID]time.Time
 }
 
 type previewTunnelPool struct {
@@ -66,13 +66,13 @@ func (c *trackedPreviewConn) Close() error {
 }
 
 func newPreviewHub() *previewHub {
-	return &previewHub{pools: map[uuid.UUID]*previewTunnelPool{}, closed: map[uuid.UUID]bool{}}
+	return &previewHub{pools: map[uuid.UUID]*previewTunnelPool{}, closed: map[uuid.UUID]time.Time{}}
 }
 
 func (h *previewHub) add(id uuid.UUID, conn *trackedPreviewConn) bool {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if h.closed[id] {
+	if _, closed := h.closed[id]; closed {
 		return false
 	}
 	pool := h.pools[id]
@@ -105,12 +105,18 @@ func (h *previewHub) remove(id uuid.UUID, conn *trackedPreviewConn) {
 }
 
 func (h *previewHub) close(id uuid.UUID) {
+	now := time.Now()
 	h.mu.Lock()
-	if h.closed[id] {
+	for cid, closedAt := range h.closed {
+		if now.Sub(closedAt) > previewTTL {
+			delete(h.closed, cid)
+		}
+	}
+	if _, closed := h.closed[id]; closed {
 		h.mu.Unlock()
 		return
 	}
-	h.closed[id] = true
+	h.closed[id] = now
 	pool := h.pools[id]
 	conns := make([]*trackedPreviewConn, 0)
 	if pool != nil {
@@ -156,7 +162,7 @@ func (h *previewHub) take(ctx context.Context, id uuid.UUID) net.Conn {
 	defer deadline.Stop()
 	for {
 		h.mu.Lock()
-		if h.closed[id] {
+		if _, closed := h.closed[id]; closed {
 			h.mu.Unlock()
 			return nil
 		}
@@ -295,7 +301,7 @@ func requestHostMatches(host string, base *url.URL) bool {
 }
 
 func validPreviewToken(token string) bool {
-	if len(token) != 32 {
+	if len(token) != 32 && len(token) != 52 {
 		return false
 	}
 	for _, r := range token {
@@ -383,10 +389,10 @@ func (s *Server) previewURLBase() (previewURLConfig, error) {
 	return preview, nil
 }
 
-// newPreviewToken uses 160 bits in lowercase base32: strong enough for a
-// capability credential and safe as one DNS label in wildcard preview mode.
+// newPreviewToken uses 256 bits in lowercase base32 (52 chars): strong enough
+// for a capability credential and safe as one DNS label in wildcard preview mode.
 func newPreviewToken() (token, hash string, err error) {
-	raw := make([]byte, 20)
+	raw := make([]byte, 32)
 	if _, err = rand.Read(raw); err != nil {
 		return "", "", err
 	}

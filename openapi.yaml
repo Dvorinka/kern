@@ -511,6 +511,23 @@ paths:
               schema:
                 $ref: "#/components/schemas/SystemMaintenanceResponse"
         "400": { $ref: "#/components/responses/Error" }
+  /system/rekey:
+    post:
+      tags: [instance]
+      summary: Re-encrypt org secrets, encrypted settings, and GitHub App credentials under the primary key (admin)
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SystemRekeyRequest"
+      responses:
+        "200":
+          description: Rekey inspection or update counts
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SystemRekeyResponse"
+        "400": { $ref: "#/components/responses/Error" }
   /overview:
     get:
       tags: [meta]
@@ -2071,6 +2088,96 @@ paths:
               schema:
                 $ref: "#/components/schemas/WriteMapResponse"
         "400": { $ref: "#/components/responses/Error" }
+  /settings/schema:
+    get:
+      tags: [settings]
+      summary: Typed runtime settings schema and redacted effective values
+      responses:
+        "200":
+          description: Grouped settings metadata with effective source and redacted secrets
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [groups, settings]
+                properties:
+                  groups:
+                    type: array
+                    items:
+                      type: object
+                      additionalProperties: true
+                  settings:
+                    type: array
+                    items:
+                      type: object
+                      additionalProperties: true
+  /settings/runtime:
+    get:
+      tags: [settings]
+      summary: Resolved runtime settings with ENV sync status (admin)
+      responses:
+        "200":
+          description: Runtime settings, groups, and env_sync status
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+    patch:
+      tags: [settings]
+      summary: Validate and persist runtime setting overrides with atomic ENV writeback (admin)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [values]
+              properties:
+                values:
+                  type: object
+                  additionalProperties: { type: string }
+                expected_revisions:
+                  type: object
+                  additionalProperties: { type: integer }
+                dry_run: { type: boolean, default: false }
+      responses:
+        "200":
+          description: Updated settings or dry-run preview with env_sync status
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        "400": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+  /settings/runtime/{key}:
+    delete:
+      tags: [settings]
+      summary: Unset a runtime setting override and remove its managed ENV entry (admin)
+      parameters:
+        - { name: key, in: path, required: true, schema: { type: string } }
+      responses:
+        "200":
+          description: Unset result with env_sync status
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        "404": { $ref: "#/components/responses/Error" }
+  /settings/runtime/sync:
+    post:
+      tags: [settings]
+      summary: Reconcile persisted runtime overrides into the managed ENV file (admin)
+      responses:
+        "200":
+          description: ENV sync result
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
 
   /audit:
     get:
@@ -3165,6 +3272,34 @@ components:
     SystemMaintenanceResponse:
       type: object
       additionalProperties: true
+    SystemRekeyRequest:
+      type: object
+      properties:
+        dry_run: { type: boolean, default: false }
+    SystemRekeyResponse:
+      type: object
+      required:
+        - dry_run
+        - secrets_checked
+        - secrets_rekeyed
+        - org_settings_checked
+        - org_settings_rekeyed
+        - project_settings_checked
+        - project_settings_rekeyed
+        - github_apps_checked
+        - github_apps_rekeyed
+        - total_rekeyed
+      properties:
+        dry_run: { type: boolean }
+        secrets_checked: { type: integer }
+        secrets_rekeyed: { type: integer }
+        org_settings_checked: { type: integer }
+        org_settings_rekeyed: { type: integer }
+        project_settings_checked: { type: integer }
+        project_settings_rekeyed: { type: integer }
+        github_apps_checked: { type: integer }
+        github_apps_rekeyed: { type: integer }
+        total_rekeyed: { type: integer }
     ProjectCreate:
       type: object
       required: [slug, name]

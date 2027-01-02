@@ -56,7 +56,7 @@ var subCommands = map[string][]string{
 	"deployments":   {"list", "history", "approve", "reject", "promote", "rollback"},
 	"releases":      {"list"},
 	"tests":         {"flakes"},
-	"settings":      {"get", "list", "keys", "set", "unset"},
+	"settings":      {"get", "list", "keys", "set", "unset", "sync", "diff", "schema"},
 	"runners":       {"list", "map", "geo", "control-geo", "drain", "undrain", "self-update", "wake", "rollout", "delete", "install", "enroll", "env", "jit"},
 	"hooks":         {"install"},
 	"completion":    {"bash", "zsh", "fish"},

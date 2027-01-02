@@ -4,7 +4,9 @@ package secrets
 import (
 	"crypto/aes"
 	"crypto/cipher"
+	"crypto/hkdf"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/base64"
 	"fmt"
 	"sort"
@@ -12,12 +14,24 @@ import (
 	"sync"
 )
 
-// Cipher encrypts secrets with AES-256-GCM.
-type Cipher struct {
-	aead cipher.AEAD
+// DeriveSubkey derives a 32-byte domain-separated key from master using
+// HKDF-SHA256 so distinct HMAC purposes never share raw key material.
+func DeriveSubkey(master []byte, info string) []byte {
+	key, err := hkdf.Key(sha256.New, master, nil, info, 32)
+	if err != nil {
+		panic("secrets: derive subkey: " + err.Error())
+	}
+	return key
 }
 
-func New(key []byte) (*Cipher, error) {
+// Cipher encrypts secrets with AES-256-GCM and optionally falls back to a
+// previous master key during rotation.
+type Cipher struct {
+	aead     cipher.AEAD
+	previous cipher.AEAD
+}
+
+func newGCM(key []byte) (cipher.AEAD, error) {
 	if len(key) != 32 {
 		return nil, fmt.Errorf("secret key must be 32 bytes, got %d", len(key))
 	}
@@ -25,11 +39,29 @@ func New(key []byte) (*Cipher, error) {
 	if err != nil {
 		return nil, err
 	}
-	aead, err := cipher.NewGCM(block)
+	return cipher.NewGCM(block)
+}
+
+func New(key []byte) (*Cipher, error) {
+	return NewWithFallback(key, nil)
+}
+
+// NewWithFallback builds a cipher that always encrypts under primary and
+// accepts previous (when non-empty) during decryption for zero-downtime
+// master key rotation.
+func NewWithFallback(primary, previous []byte) (*Cipher, error) {
+	aead, err := newGCM(primary)
 	if err != nil {
 		return nil, err
 	}
-	return &Cipher{aead: aead}, nil
+	var prevAEAD cipher.AEAD
+	if len(previous) > 0 {
+		prevAEAD, err = newGCM(previous)
+		if err != nil {
+			return nil, fmt.Errorf("previous %w", err)
+		}
+	}
+	return &Cipher{aead: aead, previous: prevAEAD}, nil
 }
 
 // Encrypt seals plaintext without additional authenticated data.
@@ -52,8 +84,19 @@ func (c *Cipher) Decrypt(ciphertext, nonce []byte) (string, error) {
 	return c.DecryptAAD(ciphertext, nonce, "")
 }
 
+// NeedsRekey reports whether ciphertext fails to decrypt with the primary key
+// under the strict aad binding (for example legacy nil-AAD rows or rows sealed
+// with a previous master key).
+func (c *Cipher) NeedsRekey(ciphertext, nonce []byte, aad string) bool {
+	if len(nonce) != c.aead.NonceSize() {
+		return true
+	}
+	_, err := c.aead.Open(nil, nonce, ciphertext, []byte(aad))
+	return err != nil
+}
+
 // DecryptAAD opens ciphertext sealed with aad, falling back to the legacy
-// unauthenticated form so pre-AAD rows keep working.
+// unauthenticated form and then the previous rotation key (if configured).
 func (c *Cipher) DecryptAAD(ciphertext, nonce []byte, aad string) (string, error) {
 	if len(nonce) != c.aead.NonceSize() {
 		return "", fmt.Errorf("decrypt secret: invalid nonce length %d", len(nonce))
@@ -61,6 +104,12 @@ func (c *Cipher) DecryptAAD(ciphertext, nonce []byte, aad string) (string, error
 	out, err := c.aead.Open(nil, nonce, ciphertext, []byte(aad))
 	if err != nil && aad != "" {
 		out, err = c.aead.Open(nil, nonce, ciphertext, nil)
+	}
+	if err != nil && c.previous != nil {
+		out, err = c.previous.Open(nil, nonce, ciphertext, []byte(aad))
+		if err != nil && aad != "" {
+			out, err = c.previous.Open(nil, nonce, ciphertext, nil)
+		}
 	}
 	if err != nil {
 		return "", fmt.Errorf("decrypt secret: %w", err)

@@ -67,8 +67,19 @@ func auditHas(t *testing.T, ctx context.Context, st *store.Store, orgID uuid.UUI
 
 func TestAutoConnectReposOffByDefault(t *testing.T) {
 	st, ctx, _ := openHATestStore(t)
-	user, _ := bootstrapHAUser(t, ctx, st, "autoconn-off", "auto-pass-123456")
-	srv, _ := newHATestServer(t, st, nil, nil, nil, nil)
+	user, token := bootstrapHAUser(t, ctx, st, "autoconn-off", "auto-pass-123456")
+	srv, router := newHATestServer(t, st, nil, nil, nil, nil)
+	w := haRequest(router, "GET", "/api/v1/settings", token, nil)
+	if w.Code != 200 {
+		t.Fatalf("GET /settings status=%d body=%s", w.Code, w.Body.String())
+	}
+	var gotSettings map[string]any
+	if err := json.Unmarshal(w.Body.Bytes(), &gotSettings); err != nil {
+		t.Fatalf("settings json: %v", err)
+	}
+	if gotSettings["auto_connect_repos"] != "off" {
+		t.Fatalf("GET /settings auto_connect_repos = %v, want off", gotSettings["auto_connect_repos"])
+	}
 	orgSlug := orgSlugByID(t, ctx, st, user.OrgID)
 	body := installationBody("created", 999001, orgSlug, map[string]any{
 		"full_name": "acme/off-repo", "name": "off-repo", "default_branch": "main",

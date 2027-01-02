@@ -12,13 +12,18 @@ import (
 // Config is the full control-plane configuration.
 type Config struct {
 	Env            string
+	// EnvFile is the optional managed ENV file path for runtime settings
+	// writeback (KERN_ENV_FILE). Empty disables writeback and reports unconfigured.
+	EnvFile        string
 	HTTPAddr       string
 	TLSCert        string
 	TLSKey         string
 	DatabaseURL    string
 	BlobDir        string
-	SessionSecret  string
-	SecretKey      []byte
+	SessionSecret         string
+	SessionSecretPrevious string
+	SecretKey             []byte
+	SecretKeyPrevious     []byte
 	BootstrapEmail string
 	BootstrapPass  string
 	BootstrapOrg   string
@@ -87,19 +92,29 @@ type Config struct {
 	// WebhookIgnoredRetention drops ignored webhook_deliveries rows
 	// (KERN_WEBHOOK_IGNORED_RETENTION). 0 disables it.
 	WebhookIgnoredRetention time.Duration
-	AuditRetention          time.Duration
-	NotifyRetention         time.Duration
+	// WebhookProcessedPayloadTTL trims full JSON payloads on processed
+	// webhook_deliveries rows to a metadata stub after this age
+	// (KERN_WEBHOOK_PROCESSED_PAYLOAD_TTL). Failed rows keep full payloads.
+	WebhookProcessedPayloadTTL time.Duration
+	AuditRetention             time.Duration
+	NotifyRetention            time.Duration
 	// WorkflowVersionRetention prunes unreferenced old workflow_versions rows
 	// (KERN_WORKFLOW_VERSION_RETENTION). 0 disables pruning.
 	WorkflowVersionRetention time.Duration
 	// TestResultsRetention prunes test_results rows older than this
 	// (KERN_TEST_RESULTS_RETENTION). 0 disables pruning.
 	TestResultsRetention time.Duration
+	// StepSpecRetention clears steps.spec on terminal runs older than this
+	// (KERN_STEP_SPEC_RETENTION). 0 disables trimming.
+	StepSpecRetention time.Duration
 	// DeployAllowPrivate allows post-deploy health-check URLs to target
 	// private, loopback or metadata addresses (KERN_DEPLOY_ALLOW_PRIVATE).
 	// Default false keeps the notify_url-style SSRF guard active.
 	DeployAllowPrivate bool
 	AllowedOrigins     []string
+	// TrustedProxies lists proxy IPs/CIDRs permitted to supply X-Forwarded-For
+	// (KERN_TRUSTED_PROXIES, comma-separated). Empty trusts no proxy headers.
+	TrustedProxies []string
 	DefaultImage       string
 	// Arm64Image substitutes DefaultImage for jobs claimed by arm64 runners
 	// (KERN_ARM64_IMAGE). Empty disables substitution.
@@ -152,14 +167,17 @@ type GitHubConfig struct {
 // Load reads configuration and validates the required values.
 func Load() (*Config, error) {
 	cfg := &Config{
-		Env:                 env("KERN_ENV", "development"),
-		HTTPAddr:            env("KERN_HTTP_ADDR", ":8080"),
+		Env:                        env("KERN_ENV", "development"),
+		EnvFile:                    env("KERN_ENV_FILE", ""),
+		HTTPAddr:                   env("KERN_HTTP_ADDR", ":8080"),
 		TLSCert:             env("KERN_TLS_CERT", ""),
 		TLSKey:              env("KERN_TLS_KEY", ""),
 		DatabaseURL:         env("KERN_DATABASE_URL", "postgres://kern:kern@localhost:5432/kern?sslmode=disable"),
 		BlobDir:             env("KERN_BLOB_DIR", "/var/lib/kern/blobs"),
-		SessionSecret:       env("KERN_SESSION_SECRET", ""),
-		SecretKey:           []byte(env("KERN_SECRET_KEY", "")),
+		SessionSecret:              env("KERN_SESSION_SECRET", ""),
+		SessionSecretPrevious:      env("KERN_SESSION_SECRET_PREVIOUS", ""),
+		SecretKey:                  []byte(env("KERN_SECRET_KEY", "")),
+		SecretKeyPrevious:          []byte(env("KERN_SECRET_KEY_PREVIOUS", "")),
 		BootstrapEmail:      env("KERN_BOOTSTRAP_EMAIL", ""),
 		BootstrapPass:       env("KERN_BOOTSTRAP_PASSWORD", ""),
 		BootstrapOrg:        env("KERN_BOOTSTRAP_ORG", "kern"),
@@ -186,7 +204,7 @@ func Load() (*Config, error) {
 			StatusToken:   env("KERN_GITHUB_TOKEN", ""),
 			ClientID:      env("KERN_GITHUB_CLIENT_ID", ""),
 		},
-		RunnerJoinToken:          env("KERN_RUNNER_JOIN_TOKEN", "kern-runner-join"),
+		RunnerJoinToken:          "",
 		RunnerTokenTTL:           duration("KERN_RUNNER_TOKEN_TTL", 24*time.Hour),
 		SessionTTL:               duration("KERN_SESSION_TTL", 14*24*time.Hour),
 		SchedulerTick:            duration("KERN_SCHEDULER_TICK", 2*time.Second),
@@ -199,14 +217,17 @@ func Load() (*Config, error) {
 		CacheMaxBytes:            int64Env("KERN_CACHE_MAX_BYTES", 10<<30),
 		BlobMinFreePercent:       integer("KERN_BLOB_MIN_FREE_PERCENT", 15),
 		SourceMaxBytes:           int64Env("KERN_SOURCE_MAX_BYTES", 100_000_000),
-		WebhookRetention:         duration("KERN_WEBHOOK_RETENTION", 30*24*time.Hour),
-		WebhookIgnoredRetention:  duration("KERN_WEBHOOK_IGNORED_RETENTION", 72*time.Hour),
-		AuditRetention:           duration("KERN_AUDIT_RETENTION", 365*24*time.Hour),
-		NotifyRetention:          duration("KERN_NOTIFY_RETENTION", 30*24*time.Hour),
-		WorkflowVersionRetention: duration("KERN_WORKFLOW_VERSION_RETENTION", 90*24*time.Hour),
-		TestResultsRetention:     duration("KERN_TEST_RESULTS_RETENTION", 30*24*time.Hour),
+		WebhookRetention:           duration("KERN_WEBHOOK_RETENTION", 30*24*time.Hour),
+		WebhookIgnoredRetention:    duration("KERN_WEBHOOK_IGNORED_RETENTION", 72*time.Hour),
+		WebhookProcessedPayloadTTL: duration("KERN_WEBHOOK_PROCESSED_PAYLOAD_TTL", 24*time.Hour),
+		AuditRetention:             duration("KERN_AUDIT_RETENTION", 365*24*time.Hour),
+		NotifyRetention:            duration("KERN_NOTIFY_RETENTION", 30*24*time.Hour),
+		WorkflowVersionRetention:   duration("KERN_WORKFLOW_VERSION_RETENTION", 90*24*time.Hour),
+		TestResultsRetention:       duration("KERN_TEST_RESULTS_RETENTION", 30*24*time.Hour),
+		StepSpecRetention:          duration("KERN_STEP_SPEC_RETENTION", 168*time.Hour),
 		DeployAllowPrivate:       boolEnv("KERN_DEPLOY_ALLOW_PRIVATE", false),
 		AllowedOrigins:           splitList(env("KERN_ALLOWED_ORIGINS", "http://localhost:5173,http://localhost:8081")),
+		TrustedProxies:           splitList(env("KERN_TRUSTED_PROXIES", "")),
 		DefaultImage:             env("KERN_DEFAULT_IMAGE", "ubuntu:24.04"),
 		Arm64Image:               env("KERN_ARM64_IMAGE", ""),
 		WebDir:                   env("KERN_WEB_DIR", ""),
@@ -240,6 +261,23 @@ func Load() (*Config, error) {
 		}
 		cfg.GitHub.PrivateKeyPEM = string(data)
 	}
+	if rawJoin, ok := os.LookupEnv("KERN_RUNNER_JOIN_TOKEN"); !ok || strings.TrimSpace(rawJoin) == "" {
+		if cfg.Env == "development" {
+			cfg.RunnerJoinToken = "kern-runner-join"
+		} else {
+			cfg.RunnerJoinToken = ""
+		}
+	} else {
+		trimmed := strings.TrimSpace(rawJoin)
+		if strings.EqualFold(trimmed, "off") || strings.EqualFold(trimmed, "disabled") {
+			cfg.RunnerJoinToken = ""
+		} else {
+			cfg.RunnerJoinToken = trimmed
+		}
+	}
+	if cfg.Env != "development" && cfg.RunnerJoinToken == "kern-runner-join" {
+		return nil, fmt.Errorf("KERN_RUNNER_JOIN_TOKEN must not use the default development token in %s (set a random secret or 'off')", cfg.Env)
+	}
 	if len(cfg.SessionSecret) < 32 {
 		if cfg.Env == "development" {
 			cfg.SessionSecret = "dev-only-session-secret-please-change-0123456789"
@@ -254,6 +292,9 @@ func Load() (*Config, error) {
 		} else {
 			return nil, fmt.Errorf("KERN_SECRET_KEY must be exactly 32 bytes (AES-256)")
 		}
+	}
+	if len(cfg.SecretKeyPrevious) > 0 && len(cfg.SecretKeyPrevious) != 32 {
+		return nil, fmt.Errorf("KERN_SECRET_KEY_PREVIOUS must be empty or exactly 32 bytes (AES-256)")
 	}
 	if (cfg.TLSCert == "") != (cfg.TLSKey == "") {
 		return nil, fmt.Errorf("KERN_TLS_CERT and KERN_TLS_KEY must be set together")

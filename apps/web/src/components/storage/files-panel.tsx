@@ -1,17 +1,17 @@
 import { useQuery } from "@tanstack/react-query";
 import { useMemo, useState } from "react";
-import { Link, useSearchParams } from "react-router-dom";
-import { client, unwrap } from "../lib/client";
-import { bytes, relTime, shortSha } from "../lib/format";
-import type { Artifact, ArtifactProvenance, Release } from "../lib/types";
-import { ProjectTile } from "../components/fan/marks";
-import { Branch, Leaf, Tree, Weight } from "../components/fan/tree";
-import { EmptyState, KV, Spinner } from "../components/ui";
+import { Link } from "react-router-dom";
+import { client, unwrap } from "../../lib/client";
+import { relTime, shortSha } from "../../lib/format";
+import type { Artifact, ArtifactProvenance, Release } from "../../lib/types";
+import { ProjectTile } from "../fan/marks";
+import { Branch, Leaf, Tree, Weight } from "../fan/tree";
+import { EmptyState, KV, Spinner } from "../ui";
 
-export function ArtifactsPage() {
-	const [params, setParams] = useSearchParams();
-	const releases = params.get("tab") === "releases";
-	const search = params.get("q") ?? "";
+// FilesPanel lists stored artifacts (the "files from runs" view), newest run
+// first, with provenance on demand. It shares the search and project filters
+// owned by the Storage page.
+export function FilesPanel({ project, search }: { project: string; search: string }) {
 	const [expanded, setExpanded] = useState<string | null>(null);
 	const { data, isLoading, error } = useQuery({
 		queryKey: ["artifacts"],
@@ -32,143 +32,87 @@ export function ArtifactsPage() {
 		const needle = search.trim().toLowerCase();
 		const m = new Map<string, Artifact[]>();
 		for (const a of artifacts) {
+			if (project && a.project_slug !== project) continue;
 			if (!`${a.name} ${a.project_slug} #${a.run_number}`.toLowerCase().includes(needle)) continue;
 			m.set(a.run_id, [...(m.get(a.run_id) ?? []), a]);
 		}
 		return [...m.values()];
-	}, [artifacts, search]);
+	}, [artifacts, search, project]);
 
-	const setParam = (k: string, v: string) =>
-		setParams(
-			(prev) => {
-				const n = new URLSearchParams(prev);
-				if (v) n.set(k, v);
-				else n.delete(k);
-				return n;
-			},
-			{ replace: true },
+	if (isLoading) return <Spinner />;
+	if (error)
+		return (
+			<p className="form-err" role="alert">
+				{error.message}
+			</p>
 		);
-
+	if (groups.length === 0)
+		return (
+			<EmptyState
+				title={search || project ? "No file matches" : "No files yet"}
+				hint={
+					search || project
+						? undefined
+						: "Builds and reports that a run saves with actions/upload-artifact wait here for download."
+				}
+			/>
+		);
 	return (
-		<div className="pg">
-			<header className="ph">
-				<div>
-					<h1>Artifacts</h1>
-					{data && data.stats.count > 0 && (
-						<p>
-							{bytes(data.stats.bytes)} in {data.stats.count} files from {data.stats.runs} runs.
-						</p>
-					)}
-				</div>
-			</header>
-			<div className="filters">
-				<div className="chips" role="tablist" aria-label="Artifacts and releases">
-					{(
-						[
-							["", "Files from runs"],
-							["releases", "Releases"],
-						] as const
-					).map(([id, label]) => (
-						<button
-							key={id}
-							type="button"
-							role="tab"
-							className="chip"
-							aria-selected={releases === (id === "releases")}
-							onClick={() => setParam("tab", id)}
-						>
-							{label}
-						</button>
-					))}
-				</div>
-				{!releases && artifacts.length > 0 && (
-					<input
-						className="fld up"
-						type="search"
-						placeholder="File, project or #run"
-						aria-label="Search artifacts"
-						value={search}
-						onChange={(e) => setParam("q", e.target.value)}
-					/>
-				)}
-			</div>
-			<div role="tabpanel" aria-label={releases ? "Releases" : "Files from runs"}>
-				{releases ? (
-					<ReleasesPanel nameOf={nameOf} />
-				) : isLoading ? (
-					<Spinner />
-				) : error ? (
-					<p className="form-err" role="alert">
-						{error.message}
-					</p>
-				) : groups.length === 0 ? (
-					<EmptyState
-						title={search ? "No file matches" : "No files yet"}
-						hint={
-							search
-								? undefined
-								: "Builds and reports that a run saves with actions/upload-artifact wait here for download."
+		<Tree cols="minmax(0,1fr) 230px 150px auto">
+			{groups.map((items) => {
+				const first = items[0]!;
+				return (
+					<Branch
+						key={first.run_id}
+						node={<ProjectTile slug={first.project_slug} size={40} />}
+						title={
+							<Link to={`/runs/${first.run_id}`}>
+								{nameOf(first.project_slug)} run #{first.run_number}
+							</Link>
 						}
-					/>
-				) : (
-					<Tree cols="minmax(0,1fr) 230px 150px auto">
-						{groups.map((items) => {
-							const first = items[0]!;
+						note={relTime(first.created_at)}
+					>
+						{items.map((a) => {
+							const open = expanded === a.id;
 							return (
-								<Branch
-									key={first.run_id}
-									node={<ProjectTile slug={first.project_slug} size={40} />}
-									title={
-										<Link to={`/runs/${first.run_id}`}>
-											{nameOf(first.project_slug)} run #{first.run_number}
-										</Link>
-									}
-									note={relTime(first.created_at)}
+								<Leaf
+									key={a.id}
+									more={open && <ProvenancePanel artifact={a} id={`provenance-${a.id}`} />}
 								>
-									{items.map((a) => {
-										const open = expanded === a.id;
-										return (
-											<Leaf
-												key={a.id}
-												more={open && <ProvenancePanel artifact={a} id={`provenance-${a.id}`} />}
-											>
-												<b title={a.name}>{a.name}</b>
-												<Weight bytes={a.size_bytes} of={largest} />
-												<span title={a.expires_at ?? undefined}>
-													{a.expires_at
-														? `Deleted ${relTime(a.expires_at).replace(/^(.*) from now$/, "in $1")}`
-														: "Kept"}
-												</span>
-												<div className="acts">
-													<button
-														type="button"
-														className="btn"
-														aria-expanded={open}
-														aria-controls={`provenance-${a.id}`}
-														aria-label={`Provenance for ${a.name}`}
-														onClick={() => setExpanded(open ? null : a.id)}
-													>
-														Provenance
-													</button>
-													<a
-														className="btn"
-														href={`/api/v1/artifacts/${a.id}/download`}
-														download
-														aria-label={`Download ${a.name}.tar.gz`}
-													>
-														Download
-													</a>
-												</div>
-											</Leaf>
-										);
-									})}
-								</Branch>
+									<b title={a.name}>{a.name}</b>
+									<Weight bytes={a.size_bytes} of={largest} />
+									<span title={a.expires_at ?? undefined}>
+										{a.expires_at
+											? `Deleted ${relTime(a.expires_at).replace(/^(.*) from now$/, "in $1")}`
+											: "Kept"}
+									</span>
+									<div className="acts">
+										<button
+											type="button"
+											className="btn"
+											aria-expanded={open}
+											aria-controls={`provenance-${a.id}`}
+											aria-label={`Provenance for ${a.name}`}
+											onClick={() => setExpanded(open ? null : a.id)}
+										>
+											Provenance
+										</button>
+										<a
+											className="btn"
+											href={`/api/v1/artifacts/${a.id}/download`}
+											download
+											aria-label={`Download ${a.name}.tar.gz`}
+										>
+											Download
+										</a>
+									</div>
+								</Leaf>
 							);
 						})}
-					</Tree>
-				)}
-			</div>
-		</div>
+					</Branch>
+				);
+			})}
+		</Tree>
 	);
 }
 
@@ -243,10 +187,14 @@ function ProvenanceDetail({ doc }: { doc: ArtifactProvenance }) {
 	);
 }
 
-function ReleasesPanel({ nameOf }: { nameOf: (slug: string) => string }) {
+export function ReleasesPanel({ project }: { project: string }) {
 	const { data, isLoading, error } = useQuery({
 		queryKey: ["releases"],
 		queryFn: async () => unwrap(await client.GET("/releases")),
+	});
+	const { data: projects } = useQuery({
+		queryKey: ["projects"],
+		queryFn: async () => unwrap(await client.GET("/projects")),
 	});
 	if (isLoading) return <Spinner />;
 	if (error)
@@ -255,14 +203,21 @@ function ReleasesPanel({ nameOf }: { nameOf: (slug: string) => string }) {
 				Could not load releases: {error.message}
 			</p>
 		);
+	const nameOf = (slug: string) => projects?.projects.find((p) => p.slug === slug)?.name ?? slug;
 	const byProject = new Map<string, Release[]>();
-	for (const r of data?.releases ?? [])
+	for (const r of data?.releases ?? []) {
+		if (project && r.project_slug !== project) continue;
 		byProject.set(r.project_slug, [...(byProject.get(r.project_slug) ?? []), r]);
+	}
 	if (byProject.size === 0)
 		return (
 			<EmptyState
-				title="No releases yet"
-				hint="A release published on GitHub shows up here with the run that built it."
+				title={project ? "No release matches" : "No releases yet"}
+				hint={
+					project
+						? undefined
+						: "A release published on GitHub shows up here with the run that built it."
+				}
 			/>
 		);
 	return (

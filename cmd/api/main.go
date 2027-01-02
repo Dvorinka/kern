@@ -21,6 +21,7 @@ import (
 	"github.com/dvorinka/kern/internal/config"
 	"github.com/dvorinka/kern/internal/orchestrator"
 	"github.com/dvorinka/kern/internal/secrets"
+	"github.com/dvorinka/kern/internal/settings"
 	"github.com/dvorinka/kern/internal/store"
 	"github.com/dvorinka/kern/internal/telemetry"
 	"github.com/dvorinka/kern/internal/version"
@@ -85,6 +86,39 @@ func run() int {
 		return 1
 	}
 
+	cipher, err := secrets.NewWithFallback(cfg.SecretKey, cfg.SecretKeyPrevious)
+	if err != nil {
+		log.Error("secret cipher", zap.Error(err))
+		return 1
+	}
+
+	// Apply persisted runtime setting overrides on top of ENV before building
+	// blob store, compiler, orchestrator, and HTTP server.
+	if persisted, err := st.ListInstanceSettings(ctx); err != nil {
+		log.Error("load instance settings", zap.Error(err))
+		return 1
+	} else if len(persisted) > 0 {
+		overrides := make(map[string]string, len(persisted))
+		for _, row := range persisted {
+			if row.IsSecret {
+				plain, derr := cipher.DecryptAAD(row.Ciphertext, row.Nonce, "instance_setting|"+row.Key)
+				if derr != nil {
+					log.Warn("instance setting decrypt failed; skipping override",
+						zap.String("key", row.Key), zap.Error(derr))
+					continue
+				}
+				overrides[row.Key] = plain
+			} else {
+				overrides[row.Key] = row.Value
+			}
+		}
+		if err := settings.ApplyToConfig(cfg, overrides); err != nil {
+			log.Error("apply instance settings", zap.Error(err))
+			return 1
+		}
+		log.Info("applied persisted instance settings", zap.Int("count", len(overrides)))
+	}
+
 	var blobStore blobs.Store
 	if cfg.BlobS3.Bucket != "" {
 		blobStore, err = blobs.NewS3(blobs.S3Config{
@@ -98,11 +132,6 @@ func run() int {
 	}
 	if err != nil {
 		log.Error("blob store", zap.String("dir", cfg.BlobDir), zap.Error(err))
-		return 1
-	}
-	cipher, err := secrets.New(cfg.SecretKey)
-	if err != nil {
-		log.Error("secret cipher", zap.Error(err))
 		return 1
 	}
 
@@ -119,10 +148,12 @@ func run() int {
 	orch.LogRetention = cfg.LogRetention
 	orch.WebhookRetention = cfg.WebhookRetention
 	orch.WebhookIgnoredRetention = cfg.WebhookIgnoredRetention
+	orch.WebhookProcessedPayloadTTL = cfg.WebhookProcessedPayloadTTL
 	orch.AuditRetention = cfg.AuditRetention
 	orch.NotifyRetention = cfg.NotifyRetention
 	orch.WorkflowVersionRetention = cfg.WorkflowVersionRetention
 	orch.TestResultsRetention = cfg.TestResultsRetention
+	orch.StepSpecRetention = cfg.StepSpecRetention
 	orch.OrgMaxRunsPerHour = cfg.OrgMaxRunsPerHour
 	orch.Blobs = blobStore
 	srv := api.New(cfg, st, orch, blobStore, cipher, log)

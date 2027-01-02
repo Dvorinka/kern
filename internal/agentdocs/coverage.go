@@ -147,6 +147,7 @@ var coverage = map[string]Coverage{
 	"GET /releases":                  both("kern releases list", "find_projects"),
 	"GET /system/diagnostics":        both("kern system diagnostics", "manage_system"),
 	"POST /system/maintenance":       both("kern system maintenance", "manage_system"),
+	"POST /system/rekey":             both("kern system rekey", "manage_system"),
 
 	// Webhooks, deployments, environments, settings, audit, members
 	"GET /webhooks/deliveries":        both("kern deliveries webhooks", "list_webhooks"),
@@ -161,6 +162,11 @@ var coverage = map[string]Coverage{
 	"PATCH /members/{id}":             both("kern members update", "manage_org"),
 	"DELETE /members/{id}":            both("kern members delete", "manage_org"),
 	"GET /settings":                   both("kern settings get", "manage_settings"),
+	"GET /settings/schema":            both("kern settings schema", "manage_settings"),
+	"GET /settings/runtime":           both("kern settings list --scope runtime", "manage_settings"),
+	"PATCH /settings/runtime":         both("kern settings set --scope runtime", "manage_settings"),
+	"DELETE /settings/runtime/{key}":  both("kern settings unset --scope runtime", "manage_settings"),
+	"POST /settings/runtime/sync":     both("kern settings sync", "manage_settings"),
 	"PUT /settings":                   both("kern settings set", "manage_settings"),
 	"GET /audit":                      both("kern audit list", "list_audit"),
 	"GET /audit/export":               both("kern audit export", "list_audit"),

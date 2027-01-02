@@ -171,6 +171,9 @@ func (s *Server) securityHeaders() gin.HandlerFunc {
 		c.Header("X-Frame-Options", "DENY")
 		c.Header("Referrer-Policy", "no-referrer")
 		c.Header("Content-Security-Policy", csp)
+		if s.Cfg != nil && s.Cfg.Env == "production" && strings.HasPrefix(s.Cfg.PublicBaseURL, "https://") {
+			c.Header("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
+		}
 		c.Next()
 	}
 }

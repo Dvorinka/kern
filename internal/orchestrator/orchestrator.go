@@ -48,6 +48,9 @@ type Orchestrator struct {
 	// WebhookIgnoredRetention drops ignored webhook_deliveries rows older
 	// than this (KERN_WEBHOOK_IGNORED_RETENTION). Zero disables it.
 	WebhookIgnoredRetention time.Duration
+	// WebhookProcessedPayloadTTL trims full JSON payloads on processed
+	// webhook_deliveries rows after this age (KERN_WEBHOOK_PROCESSED_PAYLOAD_TTL).
+	WebhookProcessedPayloadTTL time.Duration
 	// AuditRetention drops audit_events rows older than this
 	// (KERN_AUDIT_RETENTION). Zero disables pruning.
 	AuditRetention time.Duration
@@ -64,6 +67,9 @@ type Orchestrator struct {
 	// TestResultsRetention drops test_results rows older than this
 	// (KERN_TEST_RESULTS_RETENTION). Zero disables pruning.
 	TestResultsRetention time.Duration
+	// StepSpecRetention clears steps.spec on terminal runs older than this
+	// (KERN_STEP_SPEC_RETENTION). Zero disables trimming.
+	StepSpecRetention time.Duration
 	// OrgMaxRunsPerHour caps new runs per organization per rolling hour
 	// (KERN_ORG_MAX_RUNS_PER_HOUR). Zero disables the cap.
 	OrgMaxRunsPerHour  int
@@ -103,6 +109,7 @@ type Orchestrator struct {
 	lastScheduleCheck time.Time
 	lastCronPoll      time.Time
 	lastDueNotify     time.Time
+	lastLowFreqCheck  time.Time
 
 	leaderMu sync.Mutex
 	leader   *store.LeaderSession // held while this replica leads ticks
@@ -129,6 +136,7 @@ const (
 	schedulerMaintenanceTimeout = 60 * time.Second
 	schedulerNotifyTimeout      = 20 * time.Second
 	schedulerCronInterval       = 15 * time.Second
+	schedulerLowFreqInterval    = 10 * time.Second
 	maxStatusWorkers            = 8
 	statusHookTimeout           = 60 * time.Second
 )
@@ -544,12 +552,16 @@ func (o *Orchestrator) tickCritical(ctx context.Context) {
 			}
 		}
 	}
-	if jobs, err := o.Store.ReleaseDueDeploymentJobs(ctx); err != nil {
-		o.Log.Error("release due deployments", zap.Error(err))
-	} else if len(jobs) > 0 {
-		o.Log.Info("released deployments whose wait elapsed", zap.Int("jobs", len(jobs)))
-		for _, jobID := range jobs {
-			o.reportDeployment(ctx, jobID)
+	runLowFreq := o.lastLowFreqCheck.IsZero() || time.Since(o.lastLowFreqCheck) >= schedulerLowFreqInterval
+	if runLowFreq {
+		o.lastLowFreqCheck = time.Now()
+		if jobs, err := o.Store.ReleaseDueDeploymentJobs(ctx); err != nil {
+			o.Log.Error("release due deployments", zap.Error(err))
+		} else if len(jobs) > 0 {
+			o.Log.Info("released deployments whose wait elapsed", zap.Int("jobs", len(jobs)))
+			for _, jobID := range jobs {
+				o.reportDeployment(ctx, jobID)
+			}
 		}
 	}
 	// Reclaim jobs whose runner lost its lease before advancing anything downstream.
@@ -561,10 +573,12 @@ func (o *Orchestrator) tickCritical(ctx context.Context) {
 	}
 	// Cancel queued jobs orphaned under finished runs — they can never be
 	// claimed and only inflate the queue count.
-	if n, err := o.Store.CancelOrphanedJobs(ctx); err != nil {
-		o.Log.Error("cancel orphaned jobs", zap.Error(err))
-	} else if n > 0 {
-		o.Log.Info("cancelled jobs orphaned by finished runs", zap.Int64("jobs", n))
+	if runLowFreq {
+		if n, err := o.Store.CancelOrphanedJobs(ctx); err != nil {
+			o.Log.Error("cancel orphaned jobs", zap.Error(err))
+		} else if n > 0 {
+			o.Log.Info("cancelled jobs orphaned by finished runs", zap.Int64("jobs", n))
+		}
 	}
 	// Belt-and-braces job timeout: the runner enforces the same ceiling, so a
 	// hit here means a runner renewed its lease without enforcing it.
@@ -591,8 +605,10 @@ func (o *Orchestrator) tickCritical(ctx context.Context) {
 				zap.String("runner", ev.Name), zap.String("version", ev.TargetVersion))
 		}
 	}
-	if err := o.Store.ExpireStaleExecs(ctx); err != nil {
-		o.Log.Error("expire stale execs", zap.Error(err))
+	if runLowFreq {
+		if err := o.Store.ExpireStaleExecs(ctx); err != nil {
+			o.Log.Error("expire stale execs", zap.Error(err))
+		}
 	}
 	ids, err := o.Store.ActiveRunIDs(ctx, 1000)
 	if err != nil {
@@ -625,7 +641,7 @@ func (o *Orchestrator) hasMaintenanceWork() bool {
 	if o.Blobs != nil {
 		return true
 	}
-	return o.WebhookRetention > 0 || o.WebhookIgnoredRetention > 0 || o.AuditRetention > 0 || o.NotifyRetention > 0 || o.WorkflowVersionRetention > 0
+	return o.WebhookRetention > 0 || o.WebhookIgnoredRetention > 0 || o.WebhookProcessedPayloadTTL > 0 || o.AuditRetention > 0 || o.NotifyRetention > 0 || o.WorkflowVersionRetention > 0 || o.StepSpecRetention > 0
 }
 
 // scheduleMaintenance launches the artifact/cache/retention sweeps in a
@@ -689,9 +705,14 @@ func (o *Orchestrator) runMaintenance(ctx context.Context) {
 	// and the webhook prune, checked second, never ran while log retention
 	// was enabled (the default).
 	if time.Since(o.lastRetentionSweep) > time.Hour &&
-		(o.LogRetention > 0 || o.WebhookRetention > 0 || o.WebhookIgnoredRetention > 0 || o.AuditRetention > 0 || o.NotifyRetention > 0 || o.SourceRetention > 0 || o.CacheProjectMaxBytes > 0 || o.WorkflowVersionRetention > 0 || o.TestResultsRetention > 0) {
+		(o.LogRetention > 0 || o.WebhookRetention > 0 || o.WebhookIgnoredRetention > 0 || o.WebhookProcessedPayloadTTL > 0 || o.AuditRetention > 0 || o.NotifyRetention > 0 || o.SourceRetention > 0 || o.CacheProjectMaxBytes > 0 || o.WorkflowVersionRetention > 0 || o.TestResultsRetention > 0 || o.StepSpecRetention > 0) {
 		o.lastRetentionSweep = time.Now()
 		o.lastRetentionSweepUnix.Store(o.lastRetentionSweep.Unix())
+		if n, err := o.Store.BackfillWorkflowVersionBodies(ctx, 100); err != nil {
+			o.Log.Error("backfill workflow version bodies", zap.Error(err))
+		} else if n > 0 {
+			o.Log.Info("backfilled legacy workflow version bodies", zap.Int64("rows", n))
+		}
 		if o.Blobs != nil && o.CacheProjectMaxBytes > 0 {
 			if refs, err := o.Store.DeleteAllProjectCacheOverflow(ctx, o.CacheProjectMaxBytes); err != nil {
 				o.Log.Error("prune project cache overflow", zap.Error(err))
@@ -714,6 +735,13 @@ func (o *Orchestrator) runMaintenance(ctx context.Context) {
 				if len(refs) > 0 {
 					o.Log.Info("log retention pruned step blobs", zap.Int("blobs", len(refs)))
 				}
+			}
+		}
+		if o.WebhookProcessedPayloadTTL > 0 {
+			if n, err := o.Store.TrimProcessedWebhookPayloads(ctx, o.WebhookProcessedPayloadTTL, 500); err != nil {
+				o.Log.Error("trim processed webhook payloads", zap.Error(err))
+			} else if n > 0 {
+				o.Log.Info("trimmed processed webhook delivery payloads", zap.Int64("rows", n))
 			}
 		}
 		if o.WebhookIgnoredRetention > 0 {
@@ -752,6 +780,13 @@ func (o *Orchestrator) runMaintenance(ctx context.Context) {
 				o.Log.Error("prune workflow versions", zap.Error(err))
 			} else if n > 0 {
 				o.Log.Info("workflow version retention pruned versions", zap.Int64("rows", n))
+			}
+		}
+		if o.StepSpecRetention > 0 {
+			if n, err := o.Store.TrimOldStepSpecs(ctx, o.StepSpecRetention, 500); err != nil {
+				o.Log.Error("trim old step specs", zap.Error(err))
+			} else if n > 0 {
+				o.Log.Info("trimmed old step specs", zap.Int64("rows", n))
 			}
 		}
 		if o.TestResultsRetention > 0 {

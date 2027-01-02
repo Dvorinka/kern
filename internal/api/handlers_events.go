@@ -229,23 +229,28 @@ func (s *Server) dispatchActionableFailure(ctx context.Context, run store.Run, s
 		"bundle":       bundle,
 		"generated_at": time.Now().UTC().Format(time.RFC3339),
 	}
+	sseData, err := json.Marshal(payload)
+	if err != nil {
+		return
+	}
+	s.agentEventHub().publish(project.OrgID, agentEvent{Event: "ci.failure.actionable", Data: sseData})
+	url, secret := s.agentWebhookConfig(ctx, project, orgRaw)
+	if url == "" {
+		return
+	}
+	webhookData := sseData
 	if settingsValue(orgRaw, "agent_auto_token", "off") == "on" {
 		if token := s.mintCIFixerToken(ctx, project, run); token != "" {
 			payload["agent_token"] = token
 			payload["agent_token_expires_in_minutes"] = 60
 			payload["agent_token_profile"] = "ci-fixer"
+			if b, merr := json.Marshal(payload); merr == nil {
+				webhookData = b
+			}
 		}
 	}
-	data, err := json.Marshal(payload)
-	if err != nil {
-		return
-	}
-	s.agentEventHub().publish(project.OrgID, agentEvent{Event: "ci.failure.actionable", Data: data})
-	url, secret := s.agentWebhookConfig(ctx, project, orgRaw)
-	if url != "" {
-		if err := s.sendAgentWebhook(ctx, url, secret, data); err != nil && s.Log != nil {
-			s.Log.Warn("agent webhook delivery failed", zap.String("run", run.ID.String()), zap.Error(err))
-		}
+	if err := s.sendAgentWebhook(ctx, url, secret, webhookData); err != nil && s.Log != nil {
+		s.Log.Warn("agent webhook delivery failed", zap.String("run", run.ID.String()), zap.Error(err))
 	}
 }
 

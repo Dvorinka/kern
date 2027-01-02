@@ -53,8 +53,10 @@ Environment only:
   KERN_RUNNER_MAX_CONCURRENCY  elastic burst slot ceiling above --concurrency
                             while CPU, PSI, memory, and disk have headroom (0=off)
   KERN_RUNNER_PSI_GATE      pause claims while cgroup PSI some-avg10 > n% (Linux
-                            cgroup v2; replaces the loadavg gate, falls back to
-                            it when PSI is unreadable, 0=off)
+                            cgroup v2; CPU/memory avg10, falls back to loadavg
+                            when PSI is unreadable, 0=off)
+  KERN_RUNNER_IO_PSI_GATE   pause claims while io.pressure some-avg60 > n%
+                            (default max(PSI_GATE*2, 50) when PSI_GATE > 0; 0=off)
   KERN_RUNNER_IMAGE_MAX_AGE GC pulled job images unused this long (default 168h, 0=off)
   KERN_RUNNER_PULL_POLICY   always | if-not-present | smart (default: digest/semver cached, 15m TTL for mutable tags)
   KERN_RUNNER_HOST_NET=1    run privileged docker jobs on --network host (default: per-job bridge with host.docker.internal)
@@ -263,6 +265,7 @@ func main() {
 func runEgressProxy(args []string) int {
 	listen := ":3128"
 	var allow []string
+	allowPrivate := false
 	for i := 0; i < len(args); i++ {
 		switch {
 		case args[i] == "--listen" && i+1 < len(args):
@@ -275,9 +278,14 @@ func runEgressProxy(args []string) int {
 			allow = append(allow, strings.Split(args[i], ",")...)
 		case strings.HasPrefix(args[i], "--allow="):
 			allow = append(allow, strings.Split(strings.TrimPrefix(args[i], "--allow="), ",")...)
+		case args[i] == "--allow-private":
+			allowPrivate = true
+		case strings.HasPrefix(args[i], "--allow-private="):
+			v := strings.TrimPrefix(args[i], "--allow-private=")
+			allowPrivate = v == "1" || strings.EqualFold(v, "true")
 		}
 	}
-	if err := runner.RunEgressProxy(listen, allow); err != nil {
+	if err := runner.RunEgressProxy(listen, allow, allowPrivate); err != nil {
 		fmt.Fprintln(os.Stderr, "kern-runner egress-proxy:", err)
 		return 1
 	}
@@ -360,6 +368,13 @@ func agentConfig(o options) runner.Config {
 	}
 	if v := os.Getenv("KERN_RUNNER_PSI_GATE"); v != "" {
 		cfg.PsiGate, _ = strconv.ParseFloat(v, 64)
+	}
+	if v := strings.TrimSpace(os.Getenv("KERN_RUNNER_IO_PSI_GATE")); v != "" {
+		if v == "0" || strings.EqualFold(v, "off") || strings.EqualFold(v, "false") {
+			cfg.IOPsiGateDisabled = true
+		} else if n, err := strconv.ParseFloat(v, 64); err == nil && n > 0 {
+			cfg.IOPsiGate = n
+		}
 	}
 	if v := os.Getenv("KERN_RUNNER_MAX_CONCURRENCY"); v != "" {
 		if n, err := strconv.Atoi(v); err == nil && n > 0 {

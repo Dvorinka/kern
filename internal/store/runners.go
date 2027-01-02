@@ -122,6 +122,26 @@ func scanRunner(row pgx.Row) (Runner, error) {
 	return r, err
 }
 
+// OnlineRunnerByName returns the named runner if it is online and heartbeated
+// within freshWithin. Static join-token registration uses it to refuse
+// hijacking a live runner's credential.
+func (s *Store) OnlineRunnerByName(ctx context.Context, orgID uuid.UUID, name string, freshWithin time.Duration) (Runner, error) {
+	secs := int(freshWithin.Seconds())
+	if secs < 1 {
+		secs = 1
+	}
+	r, err := scanRunner(s.pool.QueryRow(ctx, `
+		SELECT `+runnerCols+` FROM runners
+		WHERE org_id = $1 AND name = $2
+		  AND status = 'online'
+		  AND last_heartbeat_at > now() - ($3::int * interval '1 second')`,
+		orgID, name, secs))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Runner{}, ErrNotFound
+	}
+	return r, err
+}
+
 func (s *Store) RunnerByToken(ctx context.Context, tokenHash string) (Runner, error) {
 	r, err := scanRunner(s.pool.QueryRow(ctx, `SELECT `+runnerCols+` FROM runners WHERE token_hash = $1`, tokenHash))
 	if errors.Is(err, pgx.ErrNoRows) {

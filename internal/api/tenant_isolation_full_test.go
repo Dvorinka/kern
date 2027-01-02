@@ -429,7 +429,12 @@ func seedIsolationOrg(t *testing.T, env *isoEnv, label, suffix string, withQueue
 		t.Fatalf("cache %s: %v", label, err)
 	}
 	f.secretName = "secret-" + marker
-	if err := st.UpsertSecret(ctx, org.ID, nil, nil, f.secretName, []byte("ct"), []byte("nonce")); err != nil {
+	secAAD := fmt.Sprintf("secret|%s|-|-|%s", org.ID, f.secretName)
+	secCT, secNonce, err := env.srv.Cipher.EncryptAAD("val-"+marker, secAAD)
+	if err != nil {
+		t.Fatalf("encrypt secret %s: %v", label, err)
+	}
+	if err := st.UpsertSecret(ctx, org.ID, nil, nil, f.secretName, secCT, secNonce); err != nil {
 		t.Fatalf("secret %s: %v", label, err)
 	}
 	f.varName = "var-" + marker
@@ -830,6 +835,12 @@ func TestTenantIsolationExhaustiveREST(t *testing.T) {
 		{route: "DELETE /api/v1/members/:id", path: api + "/members/" + A.user.ID.String(),
 			auth: "session", want: 404},
 		{route: "GET /api/v1/settings", path: api + "/settings", auth: "session", want: 200},
+		{route: "GET /api/v1/settings/schema", path: api + "/settings/schema", auth: "session", want: 200},
+		{route: "GET /api/v1/settings/runtime", path: api + "/settings/runtime", auth: "session", want: 200},
+		{route: "PATCH /api/v1/settings/runtime", path: api + "/settings/runtime", auth: "session", want: 200,
+			body: map[string]any{"values": map[string]string{"default_image": "ubuntu:24.04"}, "dry_run": true}},
+		{route: "DELETE /api/v1/settings/runtime/:key", path: api + "/settings/runtime/default_image", auth: "session", want: 404},
+		{route: "POST /api/v1/settings/runtime/sync", path: api + "/settings/runtime/sync", auth: "session", want: 200},
 		{route: "PUT /api/v1/settings", path: api + "/settings", auth: "session", want: 200,
 			body: map[string]any{"self_heal": "approve"}},
 		{route: "GET /api/v1/usage", path: api + "/usage", auth: "session", want: 200},
@@ -844,6 +855,8 @@ func TestTenantIsolationExhaustiveREST(t *testing.T) {
 		{route: "GET /api/v1/system/diagnostics", path: api + "/system/diagnostics", auth: "session", want: 200},
 		{route: "POST /api/v1/system/maintenance", path: api + "/system/maintenance", auth: "session", want: 200,
 			body: map[string]any{"action": "vacuum", "tables": []string{"jobs"}, "dry_run": true}},
+		{route: "POST /api/v1/system/rekey", path: api + "/system/rekey", auth: "session", want: 200,
+			body: map[string]any{"dry_run": true}},
 		{route: "GET /api/v1/events/stream", path: api + "/events/stream?once=1", auth: "session", want: 200},
 		{route: "POST /api/v1/mcp", path: api + "/mcp", auth: "session", want: 200,
 			body: map[string]any{"jsonrpc": "2.0", "id": 1, "method": "ping"}},

@@ -13,6 +13,7 @@ import { ApiError } from "./lib/client";
 import { Layout } from "./components/layout";
 import { Spinner } from "./components/ui";
 import { BrokenPage, NotFoundPage } from "./routes/not-found";
+import { StorageRedirect } from "./routes/storage-redirect";
 
 // Route-level code splitting keeps the initial JS bundle lean and fast.
 const LoginPage = lazy(() => import("./routes/login").then((m) => ({ default: m.LoginPage })));
@@ -32,10 +33,9 @@ const RunnersPage = lazy(() =>
 const SecretsPage = lazy(() =>
 	import("./routes/secrets").then((m) => ({ default: m.SecretsPage })),
 );
-const ArtifactsPage = lazy(() =>
-	import("./routes/artifacts").then((m) => ({ default: m.ArtifactsPage })),
+const StoragePage = lazy(() =>
+	import("./routes/storage").then((m) => ({ default: m.StoragePage })),
 );
-const CachePage = lazy(() => import("./routes/cache").then((m) => ({ default: m.CachePage })));
 const DeliveriesPage = lazy(() =>
 	import("./routes/deliveries").then((m) => ({ default: m.DeliveriesPage })),
 );
@@ -77,8 +77,9 @@ const router = createBrowserRouter([
 					{ path: "fleet", element: <Navigate to="/runners" replace /> },
 					{ path: "secrets", element: load(<SecretsPage />) },
 					{ path: "environments", element: load(<EnvironmentsPage />) },
-					{ path: "artifacts", element: load(<ArtifactsPage />) },
-					{ path: "cache", element: load(<CachePage />) },
+					{ path: "storage", element: load(<StoragePage />) },
+					{ path: "artifacts", element: <StorageRedirect tab="files" /> },
+					{ path: "cache", element: <StorageRedirect tab="cache" /> },
 					{ path: "deliveries", element: load(<DeliveriesPage />) },
 					{ path: "usage", element: load(<UsagePage />) },
 					{ path: "settings", element: load(<SettingsPage />) },

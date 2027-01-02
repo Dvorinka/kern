@@ -27,7 +27,11 @@ below in order, verifying each task before marking it `[x]`.
 | Phase 7 | P2 | Enterprise auth, multi-org, HA & observability (M8 completion) | 4 (`R7.1`..`R7.4`) | 4/4 | Done |
 | Phase 8 | P2 | Agentic CI superpowers & `v1.0.0` release gate | 4 (`R8.1`..`R8.4`) | 4/4 | Done |
 | Phase 9 | P2 | Unified runtime settings, ENV writeback and CLI/MCP/UI parity | 5 (`R9.1`..`R9.5`) | 0/5 | Planned |
-| **Total** | - | - | **41 tasks** | **36/41** | **88%** |
+| Phase 10 | P0 | Security P0 fixes, DB HOT updates/bloat, webhook/PSI resilience, HKDF/rekey & test isolation | 5 (`R10.1`..`R10.5`) | 0/5 | Planned |
+| Phase 11 | P1 | Console UI consolidation, missing operator surfaces, Settings clarity & Playwright QA | 5 (`R11.1`..`R11.5`) | 0/5 | Planned |
+| Phase 12 | P1 | Fair-share scheduler, built-in CAS cache, delta-sync exec, CLI & MCP v2 | 5 (`R12.1`..`R12.5`) | 0/5 | Planned |
+| Phase 13 | P2 | Post-quantum transport & supply chain, gVisor, Forgejo provider & decomposition | 5 (`R13.1`..`R13.5`) | 0/5 | Planned |
+| **Total** | - | - | **61 tasks** | **36/61** | **59%** |
 
 ## Execution Rules
 
@@ -1072,7 +1076,7 @@ CLI, and MCP; persisted app/CLI/MCP settings override ENV and atomically update
 the managed ENV file. Existing org/project policy settings stay in place and
 adopt the same source/precedence model.
 
-### [ ] R9.1 - Typed runtime settings registry and precedence resolver (Priority: P2)
+### [x] R9.1 - Typed runtime settings registry and precedence resolver (Priority: P2)
 - **Depends on:** None
 - **Why / Problem:** `internal/config/config.go` reads `KERN_*` variables at
   startup, while `orgs.settings`/project settings only expose policy fields.
@@ -1098,8 +1102,9 @@ adopt the same source/precedence model.
   ./internal/settings ./internal/api -count=1` and `go build ./...`.
 - **Guardrails / Non-Goals:** do not move bootstrap secrets into the database;
   do not let project settings change instance-wide values.
+- **Verified:** `go run ./cmd/docgen`; `openapi-typescript`; `go build ./... && go vet ./...`; `go test -race ./internal/settings ./internal/config ./internal/agentdocs -count=1`; `KERN_TEST_DATABASE_URL=... go test ./internal/api -count=1 -run 'TestOpenAPIRouteParity|TestTenantIsolationExhaustiveREST'`.
 
-### [ ] R9.2 - Persisted instance settings schema and migration (Priority: P2)
+### [x] R9.2 - Persisted instance settings schema and migration (Priority: P2)
 - **Depends on:** R9.1
 - **Why / Problem:** ENV has no revision, audit, or per-key override history,
   and a settings write must survive restart without editing `/opt/kern/.env`.
@@ -1118,8 +1123,9 @@ adopt the same source/precedence model.
   restart persistence, secret sealing/redaction, concurrent update conflict
   tests; `go test ./migrations ./internal/store ./internal/api -count=1`.
 - **Guardrails / Non-Goals:** no plaintext secrets in DB, audit, API, or logs.
+- **Verified:** `go build ./... && go vet ./...`; `KERN_TEST_MIGRATIONS_URL=... go test ./migrations -count=1`; `KERN_TEST_DATABASE_URL=... go test -race ./internal/store -count=1 -run 'TestInstanceSettings|TestMigrate'`.
 
-### [ ] R9.3 - Runtime settings API and atomic ENV writeback (Priority: P2)
+### [x] R9.3 - Runtime settings API and atomic ENV writeback (Priority: P2)
 - **Depends on:** R9.2
 - **Why / Problem:** Setting values must be effective immediately and stored
   settings must project back into `/opt/kern/.env` for restarts and Compose.
@@ -1145,8 +1151,9 @@ adopt the same source/precedence model.
   and `pnpm --dir apps/web test && pnpm --dir apps/web build`.
 - **Guardrails / Non-Goals:** never rewrite bootstrap or release-managed env
   entries; no plaintext secret in audit/log/response.
+- **Verified:** `go run ./cmd/docgen`; `openapi-typescript`; `go build ./... && go vet ./...`; `go test -race ./internal/settings ./internal/agentdocs -count=1`; `KERN_TEST_DATABASE_URL=... go test -race ./internal/api -count=1 -run 'TestRuntimeSettings|TestOpenAPIRouteParity|TestTenantIsolationExhaustiveREST'`; `pnpm lint --threads=1`, `pnpm format:check`, `pnpm test` (108), `pnpm build`.
 
-### [ ] R9.4 - Registry-driven CLI and MCP settings surfaces (Priority: P2)
+### [x] R9.4 - Registry-driven CLI and MCP settings surfaces (Priority: P2)
 - **Depends on:** R9.3
 - **Why / Problem:** `kern settings` supports only a subset of org/project
   policy keys; the MCP server has no settings tools; an agent cannot complete
@@ -1169,8 +1176,9 @@ adopt the same source/precedence model.
   `TestOpenAPIRouteParity`; `go test ./cmd/kern ./internal/api -count=1`.
 - **Guardrails / Non-Goals:** keep existing settings commands working as
   aliases; no approval-only human action in MCP.
+- **Verified:** `go build ./... && go vet ./...`; `go run ./cmd/docgen`; `go test ./internal/agentdocs -count=1`; `KERN_TEST_DATABASE_URL=... go test ./internal/api -count=1 -run 'TestMCP|TestRuntimeSettings|TestOpenAPIRouteParity|TestTenantIsolationExhaustive'`; `go test ./cmd/kern -count=1 -run TestRuntimeSettings`.
 
-### [ ] R9.5 - End-to-end proof, docs and ENV-only cleanup (Priority: P2)
+### [x] R9.5 - End-to-end proof, docs and ENV-only cleanup (Priority: P2)
 - **Depends on:** R9.1-R9.4
 - **Why / Problem:** The contract is only complete when fresh install setup
   works from UI, CLI, and MCP without hand-edited ENV and stays consistent
@@ -1189,6 +1197,7 @@ adopt the same source/precedence model.
   ./internal/store -count=1`, web lint/test/build and E2E as applicable.
 - **Guardrails / Non-Goals:** do not require a restart for hot settings; report
   genuinely unconfigured managed env paths explicitly.
+- **Verified:** `KERN_TEST_DATABASE_URL=... go test ./cmd/kern -count=1 -run TestE2ERuntimeSettingsLifecycle -timeout 8m`; `go build ./... && go vet ./...`; `KERN_TEST_DATABASE_URL=... go test ./cmd/kern ./internal/api ./internal/store ./internal/settings -count=1`; `docsync check --baseline .docsync-baseline.txt`.
 
 
 ## CLI Full Parity, Project Lifecycle & Maintenance (`feat/kern-cli-full-parity`)
@@ -1226,3 +1235,95 @@ Operator-facing parity pass on top of `v1.1.1`: safe project lifecycle delete/ar
   storage, repair host tool cleanup and improve CLI and failure diagnostics.
   Verified: Go build, vet, full unit and race suites, PostgreSQL migration
   up/down/up, Docker PostgreSQL service smoke and changed-line lint.
+
+---
+
+## Phase 10 (P0) - Security P0 Fixes, DB HOT Updates, Bloat, Webhook/PSI & Crypto Hygiene
+
+### [x] R10.1 - Security P0 fixes (`events/stream`, `TrustedProxies`, runner registration, `egress-proxy` SSRF, HSTS/previews)
+- **Depends on:** None
+- **Files & Symbols:** `internal/api/handlers_events.go`, `internal/api/api.go`, `internal/config/config.go`, `internal/api/handlers_auth.go`, `internal/api/middleware.go`, `internal/api/handlers_runner_agent.go`, `internal/store/runners.go`, `internal/runner/egress.go`, `internal/api/handlers_previews.go`.
+- **Spec:** Strip `agent_token` from `auth`-group SSE broadcasts (deliver only to signed `agent_webhook_url` POST); add `KERN_TRUSTED_PROXIES` + `SetTrustedProxies` + IP-independent email rate limit; reject default static join token in production, rate-limit `/runners/register`, and refuse overwriting online runners via static join token (`409`); enforce resolved-IP SSRF guard inside fork `egress-proxy` (opt-in `KERN_EGRESS_ALLOW_PRIVATE=1`); emit HSTS on HTTPS production; evict `previewHub.closed` after 24h; upgrade new preview tokens to 256-bit (52 base32 chars, accepting 32 or 52).
+- **Verified:** `go build ./... && go vet ./...`; `go test -race ./internal/runner ./internal/config -count=1`; `KERN_TEST_DATABASE_URL=... go test -race ./internal/api -count=1 -run 'TestDispatch|TestEventsStream|TestEgress|TestNewPreview|TestPreviewHub|TestSecurityHeaders|TestLoginEmailRateLimit|TestUntrustedProxy|TestStaticJoinToken|TestDistributedLoginRateLimit'`; `TestOpenAPIRouteParity`.
+
+### [x] R10.2 - Database HOT updates, bloat elimination & settings read parity (`migrations/0072_hot_updates_and_bloat.sql`)
+- **Depends on:** None
+- **Files & Symbols:** `migrations/0072_hot_updates_and_bloat.sql`, `internal/config/config.go`, `internal/store/webhooks.go`, `internal/store/projects.go`, `internal/store/cleanup.go`, `internal/orchestrator/orchestrator.go`, `internal/api/handlers_misc.go`, `openapi.yaml`, `apps/web/src/lib/api.gen.ts`, `.env.example`, `docs/retention.md`.
+- **Spec:** Drop `runners_status_idx` (replace with partial `runners_online_org_idx`) so 10s heartbeats perform HOT updates; trim processed `webhook_deliveries` payloads after `KERN_WEBHOOK_PROCESSED_PAYLOAD_TTL` (default `24h`, keeping `failed`); backfill legacy inline `workflow_versions` rows into `workflow_version_bodies` in bounded batches; trim `steps.spec` on terminal runs older than `KERN_STEP_SPEC_RETENTION` (default `168h`); expose `auto_connect_repos` in `GET /api/v1/settings`.
+- **Verified:** `go build ./... && go vet ./...`; `KERN_TEST_MIGRATIONS_URL=... go test ./migrations -count=1`; `KERN_TEST_DATABASE_URL=... go test ./internal/store -run 'TestTrim|TestBackfill|TestIgnoredWebhook|TestWorkflowVersion' -count=1`; `KERN_TEST_DATABASE_URL=... go test ./internal/api -run 'TestAutoConnect|TestOpenAPIRouteParity' -count=1`.
+
+### [x] R10.3 - Webhook burst resilience, I/O PSI gate decoupling & scheduler throttling
+- **Depends on:** None
+- **Files & Symbols:** `internal/api/api.go`, `internal/api/handlers_misc.go`, `internal/runner/metrics.go`, `internal/runner/metrics_linux.go`, `internal/runner/agent.go`, `cmd/runner/main.go`, `internal/orchestrator/orchestrator.go`.
+- **Spec:** Scale webhook workers to 16 with buffer 256 and immediate overflow wake signal; decouple IO PSI (`avg60`, `KERN_RUNNER_IO_PSI_GATE`) from CPU/Mem PSI (`avg10`) in runner claim gate; add `+-15%` heartbeat jitter; throttle low-frequency scheduler checks (`ReleaseDueDeployments`, `ExpireStaleExecs`, `CancelOrphanedJobs`) to 10s or wake signal.
+- **Verified:** `go build ./... && go vet ./...`; `go test -race ./internal/runner -count=1`; `KERN_TEST_DATABASE_URL=... go test -race ./internal/api -run 'TestWebhookQueueScale' -count=1`; `KERN_TEST_DATABASE_URL=... go test -race -timeout 60s ./internal/orchestrator -run 'TestTick|TestLowFreq|TestAdvance|TestDeployment' -count=1`.
+
+### [x] R10.4 - HKDF domain separation, master key rotation & `kern system rekey`
+- **Depends on:** None
+- **Files & Symbols:** `internal/secrets/secrets.go`, `internal/config/config.go`, `internal/api/handlers_ghcache.go`, `internal/api/handlers_oidc.go`, `internal/store/rekey.go`, `internal/api/handlers_admin.go`, `internal/api/api.go`, `cmd/kern/cmd_admin.go`, `internal/agentdocs/`, `openapi.yaml`.
+- **Spec:** Derive per-purpose HMAC keys via stdlib `crypto/hkdf` (with legacy verification fallback); support `KERN_SECRET_KEY_PREVIOUS` and `KERN_SESSION_SECRET_PREVIOUS`; add `POST /api/v1/system/rekey` and `kern system rekey [--dry-run] [--yes]` to re-seal secrets, encrypted settings, and app private keys under the primary key with strict AAD.
+- **Verified:** `go run ./cmd/docgen`; `openapi-typescript`; `go build ./... && go vet ./...`; `go test -race ./internal/secrets ./internal/config ./internal/agentdocs -count=1`; `go test ./cmd/kern -count=1`; `KERN_TEST_DATABASE_URL=... go test -race ./internal/api -count=1 -run 'TestHMACDomain|TestSystemRekey|TestOpenAPIRouteParity|TestMCP|TestTenantIsolationExhaustive'`.
+
+### [x] R10.5 - Fix shared-DB test-order flakes
+- **Depends on:** None
+- **Files & Symbols:** `internal/store/integration_test.go`, `internal/store/migrate_test.go`, `cmd/kern/e2e_test.go`.
+- **Spec:** Isolate test fixtures/cleanup so `TestMembersLifecycle`, `TestOIDCIdentityLinkJITAndLastOwnerGuard`, and `TestDeploymentApprovalOrgScope` pass deterministically against one shared scratch PostgreSQL database.
+- **Verified:** `KERN_TEST_MIGRATIONS_URL=... go test ./migrations -count=1`; `KERN_TEST_DATABASE_URL=... go test -p 2 -timeout 10m ./... -count=1` (all 23 packages pass on one shared `kern_test` DB).
+
+---
+
+## Phase 11 (P1) - Console UI Consolidation, Operator Surfaces & Settings Clarity
+
+### [x] R11.1 - Unified Storage page (`/storage`)
+- **Spec:** Merge Artifacts, Cache, Releases, and Disk & Cleanup (with search, project filter, single delete, bulk prune dialogs, and blob disk gauge) under `/storage`, keeping `/artifacts` and `/cache` redirects.
+- **Verified:** `pnpm lint --threads=1`, `pnpm format:check`, `pnpm test` (110), `pnpm build`; `playwright test` console + connect + landing specs against a live `kern-api` (18 passed, including the 1440x900/390x844 paper/ink overflow sweep over `/storage`, its three tabs, and the legacy `/artifacts` and `/cache` redirects).
+
+### [ ] R11.2 - Unified Insights & Operations page (`/insights`) + retry endpoints
+- **Spec:** Add admin `POST /api/v1/webhooks/deliveries/:id/retry` and `POST /api/v1/notifications/deliveries/:id/retry` (with OpenAPI/CLI/MCP parity); merge Usage, Webhooks/Notifications, Audit Log (filter + JSONL export), and System & DB diagnostics/maintenance under `/insights`, keeping `/usage` and `/deliveries` redirects.
+
+### [ ] R11.3 - Queue inspector, project Flakes tab & run detail phase bar + WebTTY
+- **Spec:** Add `Queue` tab on `/runs`, `Flakes` tab on `/projects/:slug`, phase breakdown bar, promoted active preview pill, and admin-only WebTTY drawer on `/runs/:id`; lazy-load `marked`, `DOMPurify`, and `RunGantt`.
+
+### [ ] R11.4 - Tabbed `SettingsPage`, shared `TokenManager`, `Agents` page & action Command-K
+- **Spec:** Move `PUT /auth/me/prefs` to `auth` group; split `settings.tsx` into modular tabbed panels (`You`, `Runs & Automation`, `Machines`, `Integrations`, `Access`, `Runtime & Updates`); extract shared `TokenManager` (fixing `parseFloat`); evolve `/connect` into `Agents` (`/connect` + `/agents`); upgrade `Cmd/Ctrl+K` with quick actions; update dock `PAGES` to the consolidated 10-page map.
+
+### [ ] R11.5 - Fleet rollout progress & full Playwright visual QA
+- **Spec:** Surface `update_state`, `update_target_version`, and `update_error` on `/runners`; expand Playwright E2E coverage across all consolidated routes at `1440x900` and `390x844` in Paper and Ink with zero overflow or console errors.
+
+---
+
+## Phase 12 (P1) - Scheduler, Built-in CAS Cache, Delta-Sync Exec, CLI & MCP v2
+
+### [ ] R12.1 - Fair-share + critical-path + affinity `ClaimJob` & unmatched-job TTL
+- **Spec:** Add work-conserving per-project fair-share ordering, DAG critical-path tie-breaking, and `runner_project_affinity` preference in `ClaimJob` (keeping priority and 180s starvation guard); add opt-in `KERN_UNMATCHED_JOB_TTL` expiry and trigger-time unmatched-label warning.
+
+### [ ] R12.2 - Built-in Content-Addressable Remote Build Cache (CAS) (`migrations/0074_cas_and_failure_memory.sql`)
+- **Spec:** Add `cas_entries` and `failure_signatures` tables; add `HEAD/GET/PUT /api/v1/runners/jobs/:jobID/cas/:namespace/:digest` with SHA-256 verification, fork read-only guard, tenant/project scoping, and LRU eviction; inject `KERN_CAS_URL` (and opt-in `SCCACHE_WEBDAV`) into trusted jobs.
+
+### [ ] R12.3 - `kern exec` delta sync, `--watch` & `--keep-on-fail` hold
+- **Spec:** Add content-addressed delta source endpoints (`POST /source/delta`, `PUT /source/blobs/:sha256`, `POST /source/assemble`) with automatic CLI fallback; add `kern exec --watch` and `--keep-on-fail <duration>` (max 30m, trusted Docker jobs).
+
+### [ ] R12.4 - CLI ergonomics v2
+- **Spec:** Zero-arg `kern runs wait` and `kern tail` git inference; `--quiet`/`-q`, `--mine`, `--since`, `--fields`, standardized exit codes; dynamic `kern __complete`; `kern settings edit`; `kern doctor --fix`; interactive `kern top` keybindings.
+
+### [ ] R12.5 - Agentic MCP v2 (profiles, push notifications, failure memory & `bisect_run`)
+- **Spec:** `?profile=ci|ops|full` tool filtering; `watch_run` SSE push notifications; automatic `failure_signatures` recording + green-commit resolution surfaced in `diagnose_run` and Run Detail; `kern bisect` + `bisect_run` MCP tool.
+
+---
+
+## Phase 13 (P2) - Post-Quantum Cryptography, Supply Chain, gVisor, Multi-Forge & Decomposition
+
+### [ ] R13.1 - Post-quantum transport (`X25519MLKEM768` TLS 1.3 & internal runner mTLS)
+- **Spec:** Explicit TLS 1.3 `tls.Config` preferring `tls.X25519MLKEM768`; optional client CA + `KERN_RUNNER_REQUIRE_MTLS=1` on runner endpoints; runner mTLS client config; `kern pki init` and `kern pki issue-runner`; report `tls_enabled` and `pq_kex` in `/api/v1/meta`.
+
+### [ ] R13.2 - Post-quantum supply chain (hybrid Ed25519 + ML-DSA-65 updates, dual-signed SLSA DSSE & static `cmd/updater`)
+- **Spec:** Multi-key hybrid Ed25519 + ML-DSA-65 (`crypto/mldsa`) update manifest verification; multi-key JWKS rotation + optional ML-DSA-65 co-signature on DSSE attestations (`--require-pq` in `kern attest verify`); static CGO-free `cmd/updater` binary + `deployments/updater.Dockerfile`; SHA-256 checksums in `deployments/runner.Dockerfile`.
+
+### [ ] R13.3 - Opt-in gVisor (`runsc`) sandbox runtime & Forgejo/Gitea provider
+- **Spec:** `KERN_RUNNER_SANDBOX_RUNTIME` for sandboxed tiers with `kern-sandbox-gvisor` capability label; `internal/forge` interface + `POST /api/v1/webhooks/forgejo` HMAC verification and trigger normalization.
+
+### [ ] R13.4 - God-file decomposition & docs sync
+- **Spec:** Split `internal/runner/executor.go`, `internal/api/handlers_mcp.go`, `internal/orchestrator/orchestrator.go`, and `internal/store/jobs.go` into cohesive smaller files; refresh stale counts in `AGENTS.md`, `CHANGELOG.md`, `docs/production.md`, `docs/security-isolation.md`, `docs/compatibility.md`.
+
+### [ ] R13.5 - Final autonomous closure gate
+- **Spec:** Full Go build/vet/tests (scratch PG, zero DB skips), race suites, OpenAPI parity + `api.gen.ts` freshness, `agentdocs`, frontend lint/format/test/build, Playwright E2E at 1440/390 Paper/Ink, `docsync`, secret/private-infra diff scan, stop scratch PG, finalize `HANDOFF.md`.

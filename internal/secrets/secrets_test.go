@@ -116,6 +116,63 @@ func TestCipherAAD(t *testing.T) {
 	if got, err := c.DecryptAAD(ct2, nonce2, "any|aad"); err != nil || got != "legacy" {
 		t.Fatalf("legacy fallback: %q %v", got, err)
 	}
+	if !c.NeedsRekey(ct2, nonce2, "any|aad") {
+		t.Fatal("legacy nil-AAD ciphertext must report NeedsRekey=true")
+	}
+	if c.NeedsRekey(ct, nonce, "org|proj|name") {
+		t.Fatal("fresh primary+AAD ciphertext must report NeedsRekey=false")
+	}
+}
+
+func TestDeriveSubkeyAndRotationFallback(t *testing.T) {
+	master := []byte("0123456789abcdef0123456789abcdef")
+	k1 := DeriveSubkey(master, "kern-ghcache-jwt-v1")
+	k2 := DeriveSubkey(master, "kern-ghcache-dl-v1")
+	if len(k1) != 32 || len(k2) != 32 {
+		t.Fatalf("subkey lengths = %d, %d; want 32", len(k1), len(k2))
+	}
+	if string(k1) == string(k2) || string(k1) == string(master) {
+		t.Fatal("derived subkeys must be distinct from each other and master")
+	}
+
+	oldKey := []byte("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+	newKey := []byte("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb")
+	oldCipher, err := New(oldKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ct, nonce, err := oldCipher.EncryptAAD("rotated-secret", "org|proj|key")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rotCipher, err := NewWithFallback(newKey, oldKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !rotCipher.NeedsRekey(ct, nonce, "org|proj|key") {
+		t.Fatal("old-key ciphertext must report NeedsRekey=true")
+	}
+	got, err := rotCipher.DecryptAAD(ct, nonce, "org|proj|key")
+	if err != nil || got != "rotated-secret" {
+		t.Fatalf("fallback decrypt = %q %v", got, err)
+	}
+	ctNew, nonceNew, err := rotCipher.EncryptAAD(got, "org|proj|key")
+	if err != nil {
+		t.Fatal(err)
+	}
+	newOnly, err := New(newKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if newOnly.NeedsRekey(ctNew, nonceNew, "org|proj|key") {
+		t.Fatal("re-encrypted ciphertext must not need rekey")
+	}
+	if plain, err := newOnly.DecryptAAD(ctNew, nonceNew, "org|proj|key"); err != nil || plain != "rotated-secret" {
+		t.Fatalf("new-only decrypt = %q %v", plain, err)
+	}
+	if _, err := NewWithFallback(newKey, []byte("short")); err == nil {
+		t.Fatal("short previous key must be rejected")
+	}
 }
 
 func BenchmarkMaskerStream(b *testing.B) {

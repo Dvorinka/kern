@@ -15,6 +15,7 @@ import (
 	"github.com/google/uuid"
 	"go.uber.org/zap"
 
+	"github.com/dvorinka/kern/internal/github"
 	"github.com/dvorinka/kern/internal/store"
 )
 
@@ -659,4 +660,40 @@ func (s *Server) systemPrune(c *gin.Context, user store.User, req maintenanceReq
 		"action": "prune", "target": target, "dry_run": req.DryRun,
 		"result": result, "blobs_deleted": deletedBlobs, "blob_errors": blobErrs,
 	})
+}
+
+type systemRekeyRequest struct {
+	DryRun bool `json:"dry_run"`
+}
+
+func (s *Server) systemRekey(c *gin.Context) {
+	user, _ := currentUser(c)
+	if s.Cipher == nil {
+		fail(c, http.StatusInternalServerError, "cipher_unavailable", "secret cipher is not initialized")
+		return
+	}
+	var req systemRekeyRequest
+	if !decodeOptionalJSON(c, &req) {
+		return
+	}
+	res, err := s.Store.RekeyOrg(c.Request.Context(), user.OrgID, s.Cipher, req.DryRun)
+	if err != nil {
+		s.internalError(c, err)
+		return
+	}
+	if !req.DryRun {
+		s.invalidateOrgSettings(user.OrgID)
+		s.invalidateMaskers()
+		s.ghAppsMu.Lock()
+		s.ghApps = make(map[uuid.UUID]*github.App)
+		s.ghAppsMu.Unlock()
+		s.auditAsMeta(c.Request.Context(), c, user, "system.rekey", "org", map[string]any{
+			"secrets_rekeyed":          res.SecretsRekeyed,
+			"org_settings_rekeyed":     res.OrgSettingsRekeyed,
+			"project_settings_rekeyed": res.ProjectSettingsRekeyed,
+			"github_apps_rekeyed":      res.GitHubAppsRekeyed,
+			"total_rekeyed":            res.TotalRekeyed,
+		})
+	}
+	c.JSON(http.StatusOK, res)
 }

@@ -105,6 +105,9 @@ type e2eServer struct {
 	kernBin    string
 	apiBin     string
 	logBuf     *safeBuffer
+	env        []string
+	envFile    string
+	cmd        *exec.Cmd
 }
 
 type safeBuffer struct {
@@ -124,64 +127,128 @@ func (s *safeBuffer) String() string {
 	return s.b.String()
 }
 
+// lockE2EDB acquires the shared kern_test advisory lock so parallel go test
+// packages (internal/store, internal/orchestrator, internal/api) cannot wipe
+// rows out from under a running kern-api E2E subprocess.
+func lockE2EDB(t *testing.T, dsn string) {
+	t.Helper()
+	ctx := context.Background()
+	st, err := store.Open(ctx, dsn)
+	if err != nil {
+		t.Fatalf("open lock store: %v", err)
+	}
+	conn, err := st.Pool().Acquire(ctx)
+	if err != nil {
+		st.Close()
+		t.Fatalf("acquire e2e db lock: %v", err)
+	}
+	const sharedTestDBLock int64 = 8424242
+	for {
+		var got bool
+		if err := conn.QueryRow(ctx, `SELECT pg_try_advisory_lock($1)`, sharedTestDBLock).Scan(&got); err != nil {
+			conn.Release()
+			st.Close()
+			t.Fatalf("try lock e2e db: %v", err)
+		}
+		if got {
+			break
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	t.Cleanup(func() {
+		_, _ = conn.Exec(context.Background(), `SELECT pg_advisory_unlock($1)`, sharedTestDBLock)
+		conn.Release()
+		st.Close()
+	})
+}
+
 func startE2EServer(t *testing.T) *e2eServer {
 	t.Helper()
 	dsn := e2eDSN(t)
+	lockE2EDB(t, dsn)
 	apiBin, kernBin := e2eBinaries(t)
 	port := freePort(t)
 	base := fmt.Sprintf("http://127.0.0.1:%d", port)
 	dir := t.TempDir()
-	logBuf := &safeBuffer{}
-	cmd := exec.Command(apiBin)
-	env := append(os.Environ(),
-		"KERN_ENV=development",
-		"KERN_HTTP_ADDR=127.0.0.1:"+fmt.Sprint(port),
-		"KERN_DATABASE_URL="+dsn,
-		"KERN_BLOB_DIR="+filepath.Join(dir, "blobs"),
-		"KERN_PUBLIC_URL="+base,
-		"KERN_RUNNER_JOIN_TOKEN=kern-e2e-join",
-		"KERN_BOOTSTRAP_EMAIL=admin@kern.local",
-		"KERN_BOOTSTRAP_PASSWORD=kern-admin-password",
-		"KERN_BOOTSTRAP_ORG=kern-e2e-"+uuidSuffix(),
-		"NO_COLOR=1",
-	)
-	cmd.Env = env
-	cmd.Stdout = logBuf
-	cmd.Stderr = logBuf
-	if err := cmd.Start(); err != nil {
-		t.Fatalf("start kern-api: %v", err)
+	envFile := filepath.Join(dir, "kern.env")
+	// Bootstrap ENV only: the managed env file starts with a comment and no
+	// settings, so every runtime value in this suite comes from the API.
+	if err := os.WriteFile(envFile, []byte("# managed by kern - runtime settings are written here\n"), 0o600); err != nil {
+		t.Fatalf("seed managed env file: %v", err)
 	}
-	t.Cleanup(func() {
-		if cmd.Process != nil {
-			_ = cmd.Process.Signal(os.Interrupt)
-			done := make(chan struct{})
-			go func() { _ = cmd.Wait(); close(done) }()
-			select {
-			case <-done:
-			case <-time.After(5 * time.Second):
-				_ = cmd.Process.Kill()
-				<-done
-			}
-		}
-	})
-	hc := &http.Client{Timeout: 20 * time.Second}
+	srv := &e2eServer{
+		t: t, base: base, dsn: dsn, http: &http.Client{Timeout: 20 * time.Second},
+		kernBin: kernBin, apiBin: apiBin, logBuf: &safeBuffer{}, envFile: envFile,
+		env: append(os.Environ(),
+			"KERN_ENV=development",
+			"KERN_HTTP_ADDR=127.0.0.1:"+fmt.Sprint(port),
+			"KERN_DATABASE_URL="+dsn,
+			"KERN_BLOB_DIR="+filepath.Join(dir, "blobs"),
+			"KERN_PUBLIC_URL="+base,
+			"KERN_RUNNER_JOIN_TOKEN=kern-e2e-join",
+			"KERN_BOOTSTRAP_EMAIL=admin@kern.local",
+			"KERN_BOOTSTRAP_PASSWORD=kern-admin-password",
+			"KERN_BOOTSTRAP_ORG=kern-e2e-"+uuidSuffix(),
+			"KERN_ENV_FILE="+envFile,
+			"NO_COLOR=1",
+		),
+	}
+	srv.start()
+	t.Cleanup(srv.stop)
+	srv.adminToken = srv.loginToken("admin@kern.local", "kern-admin-password", "e2e-admin")
+	return srv
+}
+
+// start launches kern-api with the server's environment and waits for it to
+// answer /healthz. Paired with stop so a test can restart the process and
+// prove that state survived in the database and the managed env file.
+func (s *e2eServer) start() {
+	s.t.Helper()
+	cmd := exec.Command(s.apiBin)
+	cmd.Env = s.env
+	cmd.Stdout = s.logBuf
+	cmd.Stderr = s.logBuf
+	if err := cmd.Start(); err != nil {
+		s.t.Fatalf("start kern-api: %v", err)
+	}
+	s.cmd = cmd
 	deadline := time.Now().Add(30 * time.Second)
 	for {
-		resp, err := hc.Get(base + "/healthz")
+		resp, err := s.http.Get(s.base + "/healthz")
 		if err == nil {
 			resp.Body.Close()
 			if resp.StatusCode == http.StatusOK {
-				break
+				return
 			}
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("kern-api did not become healthy; log:\n%s", logBuf.String())
+			s.t.Fatalf("kern-api did not become healthy; log:\n%s", s.logBuf.String())
 		}
 		time.Sleep(150 * time.Millisecond)
 	}
-	srv := &e2eServer{t: t, base: base, dsn: dsn, http: hc, kernBin: kernBin, apiBin: apiBin, logBuf: logBuf}
-	srv.adminToken = srv.loginToken("admin@kern.local", "kern-admin-password", "e2e-admin")
-	return srv
+}
+
+func (s *e2eServer) stop() {
+	if s.cmd == nil || s.cmd.Process == nil {
+		return
+	}
+	cmd := s.cmd
+	s.cmd = nil
+	_ = cmd.Process.Signal(os.Interrupt)
+	done := make(chan struct{})
+	go func() { _ = cmd.Wait(); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		_ = cmd.Process.Kill()
+		<-done
+	}
+}
+
+func (s *e2eServer) restart() {
+	s.t.Helper()
+	s.stop()
+	s.start()
 }
 
 func (s *e2eServer) request(method, path, token string, body any, contentType string) (int, []byte, http.Header) {
@@ -363,13 +430,22 @@ jobs:
 func (s *e2eServer) triggerAndSimulateFailure(t *testing.T, slug, workflowID, suffix string) string {
 	t.Helper()
 	runnerName := "e2e-sim-" + suffix
+	var enroll struct {
+		Token string `json:"token"`
+	}
+	status := s.mustJSON("POST", "/api/v1/enroll-tokens", s.adminToken, map[string]any{
+		"name": runnerName,
+	}, &enroll)
+	if status != http.StatusCreated || enroll.Token == "" {
+		t.Fatalf("create enroll token status=%d", status)
+	}
 	var reg struct {
 		RunnerID string `json:"runner_id"`
 		Name     string `json:"name"`
 		Token    string `json:"token"`
 	}
-	status := s.mustJSON("POST", "/api/v1/runners/register", "", map[string]any{
-		"join_token": "kern-e2e-join", "name": runnerName, "hostname": runnerName + ".local",
+	status = s.mustJSON("POST", "/api/v1/runners/register", "", map[string]any{
+		"join_token": enroll.Token, "name": runnerName, "hostname": runnerName + ".local",
 		"os": "linux", "arch": "amd64", "cpus": 4, "memory_bytes": 8 << 30, "disk_bytes": 100 << 30,
 		"labels": []string{"linux"}, "version": "0.30.0", "executor": "host", "concurrency": 2,
 	}, &reg)
@@ -779,6 +855,13 @@ type cliResult struct {
 
 func runKern(t *testing.T, kernBin, base, token string, extraEnv []string, args ...string) cliResult {
 	t.Helper()
+	return runKernCmd(t, kernBin, base, token, extraEnv, "", args...)
+}
+
+// runKernCmd is runKern with optional stdin, for commands that read a secret
+// from stdin rather than accepting it as an argument.
+func runKernCmd(t *testing.T, kernBin, base, token string, extraEnv []string, stdin string, args ...string) cliResult {
+	t.Helper()
 	home := t.TempDir()
 	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
 	defer cancel()
@@ -796,6 +879,9 @@ func runKern(t *testing.T, kernBin, base, token string, extraEnv []string, args 
 	}
 	env = append(env, extraEnv...)
 	cmd.Env = env
+	if stdin != "" {
+		cmd.Stdin = strings.NewReader(stdin)
+	}
 	var out, errBuf bytes.Buffer
 	cmd.Stdout = &out
 	cmd.Stderr = &errBuf
@@ -1316,5 +1402,161 @@ func TestE2ESafetyReadOnlyTenantAndAudit(t *testing.T) {
 	})
 	if isErr || !strings.Contains(text, "kern_") {
 		t.Fatalf("capped stdio allowed legacy REST child: isErr=%v text=%s", isErr, text)
+	}
+}
+
+// TestE2ERuntimeSettingsLifecycle proves the fresh-install contract: a control
+// plane started with bootstrap ENV only can be configured through the CLI and
+// MCP, the values are written to the managed env file, they survive a restart,
+// injected ENV drift is detected and repaired, and secrets never leak into a
+// response, the CLI output, or the audit trail.
+func TestE2ERuntimeSettingsLifecycle(t *testing.T) {
+	srv := startE2EServer(t)
+	const secret = "e2e-github-webhook-secret-value"
+
+	readEnv := func() map[string]string {
+		data, err := os.ReadFile(srv.envFile)
+		if err != nil {
+			t.Fatalf("read managed env file: %v", err)
+		}
+		out := map[string]string{}
+		for _, line := range strings.Split(string(data), "\n") {
+			line = strings.TrimSpace(line)
+			if line == "" || strings.HasPrefix(line, "#") {
+				continue
+			}
+			k, v, ok := strings.Cut(line, "=")
+			if ok {
+				out[strings.TrimSpace(k)] = strings.Trim(strings.TrimSpace(v), `"'`)
+			}
+		}
+		return out
+	}
+	runtimeJSON := func() string {
+		status, data, _ := srv.request(http.MethodGet, "/api/v1/settings/runtime", srv.adminToken, nil, "")
+		if status != http.StatusOK {
+			t.Fatalf("GET /settings/runtime = %d %s", status, data)
+		}
+		return string(data)
+	}
+
+	// CLI sets a hot string and a secret read from stdin.
+	if res := runKern(t, srv.kernBin, srv.base, srv.adminToken, nil,
+		"settings", "set", "--scope", "runtime", "default_image", "ghcr.io/e2e/ci:1"); res.code != 0 {
+		t.Fatalf("cli set default_image: code=%d out=%s err=%s", res.code, res.stdout, res.stderr)
+	}
+	res := runKernCmd(t, srv.kernBin, srv.base, srv.adminToken, nil, secret+"\n",
+		"settings", "set", "--scope", "runtime", "github_webhook_secret", "-")
+	if res.code != 0 {
+		t.Fatalf("cli set secret: code=%d out=%s err=%s", res.code, res.stdout, res.stderr)
+	}
+	if strings.Contains(res.stdout+res.stderr, secret) {
+		t.Fatalf("cli output echoed the secret: %s%s", res.stdout, res.stderr)
+	}
+	// A secret never takes a positional value.
+	if res := runKern(t, srv.kernBin, srv.base, srv.adminToken, nil,
+		"settings", "set", "--scope", "runtime", "github_webhook_secret", secret); res.code == 0 {
+		t.Fatal("cli accepted a positional secret value")
+	}
+
+	// Managed env file: values written, mode 0600, comments preserved.
+	envMap := readEnv()
+	if envMap["KERN_DEFAULT_IMAGE"] != "ghcr.io/e2e/ci:1" || envMap["KERN_GITHUB_WEBHOOK_SECRET"] != secret {
+		t.Fatalf("env writeback = %v", envMap)
+	}
+	fi, err := os.Stat(srv.envFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fi.Mode().Perm() != 0o600 {
+		t.Fatalf("managed env file mode = %v, want 0600", fi.Mode().Perm())
+	}
+	if data, _ := os.ReadFile(srv.envFile); !strings.Contains(string(data), "# managed by kern") {
+		t.Fatalf("managed env file lost its comment: %s", data)
+	}
+
+	// The API reports the secret as set without returning it.
+	body := runtimeJSON()
+	if strings.Contains(body, secret) {
+		t.Fatal("GET /settings/runtime leaked the secret value")
+	}
+	if !strings.Contains(body, `"secret_set":true`) {
+		t.Fatalf("secret_set not reported: %s", body)
+	}
+
+	// MCP sets a restart-required value and reads the surface back.
+	mcp := newMCPHTTP(t, srv.base, srv.adminToken)
+	mcp.initialize()
+	if text, isErr := mcp.callTool("kern_set_settings", map[string]any{
+		"key": "oidc_issuer", "value": "https://idp.e2e.test",
+	}); isErr {
+		t.Fatalf("mcp kern_set_settings: %s", text)
+	}
+	if text, isErr := mcp.callTool("kern_get_settings", map[string]any{}); isErr || !strings.Contains(text, "https://idp.e2e.test") {
+		t.Fatalf("mcp kern_get_settings: isErr=%v text=%s", isErr, text)
+	}
+	if envMap = readEnv(); envMap["KERN_OIDC_ISSUER"] != "https://idp.e2e.test" {
+		t.Fatalf("mcp set did not write the env file: %v", envMap)
+	}
+
+	// Restart: the values come back from the database, not from process memory.
+	srv.restart()
+	srv.adminToken = srv.loginToken("admin@kern.local", "kern-admin-password", "e2e-admin")
+	body = runtimeJSON()
+	for _, want := range []string{"ghcr.io/e2e/ci:1", "https://idp.e2e.test"} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("settings did not survive restart (%q missing): %s", want, body)
+		}
+	}
+
+	// Inject drift, detect it, and repair it.
+	if err := os.WriteFile(srv.envFile, []byte("KERN_DEFAULT_IMAGE=drifted-value\nKERN_OIDC_ISSUER=https://idp.e2e.test\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if body = runtimeJSON(); !strings.Contains(body, `"drift":true`) {
+		t.Fatalf("drift not detected: %s", body)
+	}
+	if res := runKern(t, srv.kernBin, srv.base, srv.adminToken, nil, "settings", "diff"); res.code != 0 {
+		t.Fatalf("settings diff: code=%d err=%s", res.code, res.stderr)
+	}
+	if res := runKern(t, srv.kernBin, srv.base, srv.adminToken, nil, "settings", "sync", "--yes"); res.code != 0 {
+		t.Fatalf("settings sync: code=%d out=%s err=%s", res.code, res.stdout, res.stderr)
+	}
+	envMap = readEnv()
+	if envMap["KERN_DEFAULT_IMAGE"] != "ghcr.io/e2e/ci:1" {
+		t.Fatalf("sync did not repair drift: %v", envMap)
+	}
+	if envMap["KERN_GITHUB_WEBHOOK_SECRET"] != secret {
+		t.Fatalf("sync dropped the persisted secret: %v", envMap)
+	}
+
+	// Unset removes the override and the managed env entry.
+	if res := runKern(t, srv.kernBin, srv.base, srv.adminToken, nil,
+		"settings", "unset", "--scope", "runtime", "default_image", "--yes"); res.code != 0 {
+		t.Fatalf("settings unset: code=%d out=%s err=%s", res.code, res.stdout, res.stderr)
+	}
+	if _, ok := readEnv()["KERN_DEFAULT_IMAGE"]; ok {
+		t.Fatalf("unset left the managed env entry: %v", readEnv())
+	}
+	if body = runtimeJSON(); strings.Contains(body, "ghcr.io/e2e/ci:1") {
+		t.Fatalf("unset left the override: %s", body)
+	}
+
+	// Bootstrap-only keys stay environment-only.
+	if res := runKern(t, srv.kernBin, srv.base, srv.adminToken, nil,
+		"settings", "set", "--scope", "runtime", "database_url", "postgres://nope"); res.code == 0 {
+		t.Fatal("cli accepted a bootstrap-only key")
+	}
+
+	// No step leaked the secret into the audit trail.
+	status, audit, _ := srv.request(http.MethodGet, "/api/v1/audit", srv.adminToken, nil, "")
+	if status != http.StatusOK {
+		t.Fatalf("GET /audit = %d %s", status, audit)
+	}
+	if strings.Contains(string(audit), secret) {
+		t.Fatal("audit trail leaked the secret value")
+	}
+	if !strings.Contains(string(audit), "settings.github_webhook_secret") {
+		t.Fatalf("secret write was not audited: %s", audit)
 	}
 }

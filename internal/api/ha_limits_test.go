@@ -67,6 +67,7 @@ func newHATestServer(t *testing.T, st *store.Store, bs blobs.Store, cfg *config.
 	srv := &Server{
 		Cfg: cfg, Store: st, Orch: orch, Blobs: bs, Log: log,
 		GH: &github.Resolver{}, limiter: limiter,
+		emailLimiter: newLoginLimiterWithStore(st, 24, 5*time.Minute),
 		cliAuth: newCLIAuthStore(), previews: newPreviewHub(),
 		stepLogBus: newLogBus(), jobWakeBus: newLogBus(),
 		ghApps: make(map[uuid.UUID]*github.App), ghRepoApp: map[string]uuid.UUID{},

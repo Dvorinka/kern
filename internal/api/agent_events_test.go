@@ -136,8 +136,14 @@ func TestDispatchActionableFailureEmitsSignedWebhookAndSSE(t *testing.T) {
 	if got := req.Header.Get("X-Kern-Signature"); got != wantSig {
 		t.Fatalf("signature = %q, want %q", got, wantSig)
 	}
-	if !bytes.Equal(body, ev.Data) {
-		t.Fatal("SSE payload differs from webhook payload")
+	var ssePayload map[string]any
+	if err := json.Unmarshal(ev.Data, &ssePayload); err != nil {
+		t.Fatalf("sse payload json: %v", err)
+	}
+	for _, secretKey := range []string{"agent_token", "agent_token_expires_in_minutes", "agent_token_profile"} {
+		if _, leaked := ssePayload[secretKey]; leaked {
+			t.Fatalf("SSE payload leaked %s", secretKey)
+		}
 	}
 	var payload map[string]any
 	if err := json.Unmarshal(body, &payload); err != nil {
@@ -145,6 +151,9 @@ func TestDispatchActionableFailureEmitsSignedWebhookAndSSE(t *testing.T) {
 	}
 	if payload["event"] != "ci.failure.actionable" || payload["run_id"] != run.ID.String() {
 		t.Fatalf("payload envelope = %v", payload)
+	}
+	if ssePayload["event"] != payload["event"] || ssePayload["run_id"] != payload["run_id"] {
+		t.Fatalf("SSE envelope mismatch: sse=%v webhook=%v", ssePayload, payload)
 	}
 	verdict, _ := payload["verdict"].(map[string]any)
 	if verdict["class"] != "code" || verdict["retryable"] != false {

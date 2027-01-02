@@ -131,14 +131,19 @@ func Tools() []Tool {
 			Aliases: []string{"kern_sync_project"},
 		},
 		{
-			Name: "manage_settings", Title: "Read or update automation settings", Category: "settings",
-			Description: "Read or update org-level automation policy (self_heal, public_ci, auto_update, notify_*, toolset, agent_*), or project-level policy with action=get_project/set_project. Updates need admin scope and role; secret fields are write-only and never returned.",
+			Name: "manage_settings", Title: "Read or update policy or runtime settings", Category: "settings",
+			Description: "Read or update org policy (action=get/set), project policy (get_project/set_project), or instance-wide runtime settings from the typed registry (list_runtime, set_runtime, unset_runtime, sync_env, schema). Runtime settings are admin-only: they are persisted, sealed when secret, applied live when hot, and projected into the managed env file. set_runtime is a plain write; unset_runtime and sync_env return a preview until confirm=true. Secret values are write-only and never returned.",
 			ReadOnly:    false, Idempotent: true,
 			InputSchema: schema([]string{"action"}, map[string]map[string]any{
-				"action":   enumProp("operation", "get", "set", "get_project", "set_project"),
+				"action":   enumProp("operation", "get", "set", "get_project", "set_project", "list_runtime", "set_runtime", "unset_runtime", "sync_env", "schema"),
 				"project":  strProp("project slug for project settings"),
-				"settings": map[string]any{"type": "object", "description": "setting keys and values to write (action=set or set_project); see docs/mcp.md"},
+				"settings": map[string]any{"type": "object", "description": "setting keys and values to write (action=set, set_project, set_runtime); see docs/mcp.md"},
+				"key":      strProp("runtime setting key (action=set_runtime, unset_runtime); see action=schema for keys"),
+				"value":    strProp("runtime setting value (action=set_runtime); secrets are write-only"),
+				"dry_run":  boolProp("preview the resolved change without persisting (action=set_runtime)"),
+				"confirm":  confirm,
 			}),
+			Aliases: []string{"kern_get_settings", "kern_set_settings", "kern_unset_setting", "kern_sync_settings_env"},
 		},
 		{
 			Name: "find_runs", Title: "Find runs, jobs or day counts", Category: "runs",
@@ -495,7 +500,7 @@ func Tools() []Tool {
 			Description: "Operator diagnostics and remediation: queue summary (by project/workflow/status, oldest/waiting/stuck/unmatched jobs, paused runners), admin database/table/blob-storage/retention diagnostics, cancel orphaned queued jobs (write, confirm=true), or run safe maintenance: VACUUM/ANALYZE on allowlisted tables or prune runs/artifacts/cache/step_logs/workflow_versions/webhook_deliveries/notify_deliveries/audit_events/test_results (admin, confirm=true). All results are org-scoped; physical table sizes are database infrastructure metadata.",
 			ReadOnly:    false, Destructive: true, Idempotent: false,
 			InputSchema: schema([]string{"action"}, map[string]map[string]any{
-				"action":             enumProp("operation", "diagnostics", "storage", "queue_summary", "queue_cleanup", "maintenance"),
+				"action":             enumProp("operation", "diagnostics", "storage", "queue_summary", "queue_cleanup", "maintenance", "rekey"),
 				"maintenance_action": enumProp("maintenance operation when action=maintenance", "vacuum", "analyze", "prune"),
 				"tables":             arrayProp("allowlisted table names for vacuum/analyze", strProp("table")),
 				"target":             enumProp("prune target", "runs", "artifacts", "cache", "step_logs", "workflow_versions", "webhook_deliveries", "notify_deliveries", "audit_events", "test_results"),

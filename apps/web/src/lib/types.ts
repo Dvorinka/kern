@@ -52,3 +52,5 @@ export type AuthGrant = NonNullable<Schemas["AuthMeResponse"]["grant"]>;
 export type Invite = Schemas["Invite"];
 export type InviteCreateResponse = Schemas["InviteCreateResponse"];
 export type NotificationDelivery = Schemas["NotificationDelivery"];
+export type CleanupResult = Schemas["CleanupResult"];
+export type SystemDiagnostics = Schemas["SystemDiagnosticsResponse"];
