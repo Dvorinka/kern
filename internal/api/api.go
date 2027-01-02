@@ -34,7 +34,7 @@ import (
 	"github.com/dvorinka/kern/internal/workflows"
 )
 
-const webhookWorkerCount = 4
+const webhookWorkerCount = 16
 
 type Server struct {
 	Cfg     *config.Config
@@ -83,8 +83,9 @@ type Server struct {
 	// deliveries for one repo stay FIFO while distinct repos run concurrently.
 	// Persisted rows are processed off-request (#374); the sweeper reclaims
 	// anything dropped.
-	webhookQueues  [webhookWorkerCount]chan webhookTask
-	webhookShardMu [webhookWorkerCount]sync.Mutex
+	webhookQueues    [webhookWorkerCount]chan webhookTask
+	webhookShardMu   [webhookWorkerCount]sync.Mutex
+	webhookSweepWake chan struct{}
 
 	// stepLogBus fans kern_step_log notifications out to SSE followers (#374).
 	stepLogBus *logBus
@@ -486,8 +487,9 @@ func New(cfg *config.Config, st *store.Store, orch *orchestrator.Orchestrator, b
 		}
 	}
 	for i := range webhookWorkerCount {
-		s.webhookQueues[i] = make(chan webhookTask, 32)
+		s.webhookQueues[i] = make(chan webhookTask, 256)
 	}
+	s.webhookSweepWake = make(chan struct{}, 1)
 	s.Engine = s.buildRouter()
 	s.sweepGHCacheUploads()
 	for i := range webhookWorkerCount {

@@ -217,9 +217,11 @@ func (s *Server) githubWebhook(c *gin.Context) {
 		case ch <- webhookTask{delivery: delivery, event: event, body: body, matchedOrg: matchedOrg}:
 		default:
 			s.Log.Warn("webhook queue full; sweeper will process", zap.String("delivery", delivery))
+			s.wakeWebhookSweep()
 		}
 	} else {
 		s.Log.Warn("webhook queue uninitialized; sweeper will process", zap.String("delivery", delivery))
+		s.wakeWebhookSweep()
 	}
 	s.Log.Info("github webhook received", zap.String("event", event), zap.String("delivery", delivery))
 	c.JSON(http.StatusAccepted, gin.H{"delivery": delivery, "event": event, "status": "queued"})
@@ -280,12 +282,22 @@ func (s *Server) processWebhookTask(t webhookTask) {
 		zap.String("delivery", t.delivery), zap.String("status", status), zap.String("detail", detail))
 }
 
+func (s *Server) wakeWebhookSweep() {
+	if s == nil || s.webhookSweepWake == nil {
+		return
+	}
+	select {
+	case s.webhookSweepWake <- struct{}{}:
+	default:
+	}
+}
+
 // sweepStaleWebhooks reclaims deliveries left unprocessed — a dropped queue
 // item, or a replica that died between claim and mark.
 func (s *Server) sweepStaleWebhooks() {
 	tick := time.NewTicker(60 * time.Second)
 	defer tick.Stop()
-	for range tick.C {
+	runSweep := func() {
 		if n, err := s.Store.AbandonExpiredGithubDeliveries(context.Background(), 24*time.Hour); err != nil {
 			s.Log.Warn("webhook abandon", zap.Error(err))
 		} else if n > 0 {
@@ -294,10 +306,19 @@ func (s *Server) sweepStaleWebhooks() {
 		tasks, err := s.Store.ClaimStaleGithubDeliveries(context.Background(), 32)
 		if err != nil {
 			s.Log.Warn("webhook sweep", zap.Error(err))
-			continue
+			return
 		}
 		for _, t := range tasks {
 			s.processWebhookTask(webhookTask{delivery: t.DeliveryID, event: t.Event, body: t.Payload})
+		}
+	}
+	for {
+		select {
+		case <-tick.C:
+			runSweep()
+		case <-s.webhookSweepWake:
+			time.Sleep(2 * time.Second)
+			runSweep()
 		}
 	}
 }

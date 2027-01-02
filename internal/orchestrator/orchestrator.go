@@ -109,6 +109,7 @@ type Orchestrator struct {
 	lastScheduleCheck time.Time
 	lastCronPoll      time.Time
 	lastDueNotify     time.Time
+	lastLowFreqCheck  time.Time
 
 	leaderMu sync.Mutex
 	leader   *store.LeaderSession // held while this replica leads ticks
@@ -135,6 +136,7 @@ const (
 	schedulerMaintenanceTimeout = 60 * time.Second
 	schedulerNotifyTimeout      = 20 * time.Second
 	schedulerCronInterval       = 15 * time.Second
+	schedulerLowFreqInterval    = 10 * time.Second
 	maxStatusWorkers            = 8
 	statusHookTimeout           = 60 * time.Second
 )
@@ -550,12 +552,16 @@ func (o *Orchestrator) tickCritical(ctx context.Context) {
 			}
 		}
 	}
-	if jobs, err := o.Store.ReleaseDueDeploymentJobs(ctx); err != nil {
-		o.Log.Error("release due deployments", zap.Error(err))
-	} else if len(jobs) > 0 {
-		o.Log.Info("released deployments whose wait elapsed", zap.Int("jobs", len(jobs)))
-		for _, jobID := range jobs {
-			o.reportDeployment(ctx, jobID)
+	runLowFreq := o.lastLowFreqCheck.IsZero() || time.Since(o.lastLowFreqCheck) >= schedulerLowFreqInterval
+	if runLowFreq {
+		o.lastLowFreqCheck = time.Now()
+		if jobs, err := o.Store.ReleaseDueDeploymentJobs(ctx); err != nil {
+			o.Log.Error("release due deployments", zap.Error(err))
+		} else if len(jobs) > 0 {
+			o.Log.Info("released deployments whose wait elapsed", zap.Int("jobs", len(jobs)))
+			for _, jobID := range jobs {
+				o.reportDeployment(ctx, jobID)
+			}
 		}
 	}
 	// Reclaim jobs whose runner lost its lease before advancing anything downstream.
@@ -567,10 +573,12 @@ func (o *Orchestrator) tickCritical(ctx context.Context) {
 	}
 	// Cancel queued jobs orphaned under finished runs — they can never be
 	// claimed and only inflate the queue count.
-	if n, err := o.Store.CancelOrphanedJobs(ctx); err != nil {
-		o.Log.Error("cancel orphaned jobs", zap.Error(err))
-	} else if n > 0 {
-		o.Log.Info("cancelled jobs orphaned by finished runs", zap.Int64("jobs", n))
+	if runLowFreq {
+		if n, err := o.Store.CancelOrphanedJobs(ctx); err != nil {
+			o.Log.Error("cancel orphaned jobs", zap.Error(err))
+		} else if n > 0 {
+			o.Log.Info("cancelled jobs orphaned by finished runs", zap.Int64("jobs", n))
+		}
 	}
 	// Belt-and-braces job timeout: the runner enforces the same ceiling, so a
 	// hit here means a runner renewed its lease without enforcing it.
@@ -597,8 +605,10 @@ func (o *Orchestrator) tickCritical(ctx context.Context) {
 				zap.String("runner", ev.Name), zap.String("version", ev.TargetVersion))
 		}
 	}
-	if err := o.Store.ExpireStaleExecs(ctx); err != nil {
-		o.Log.Error("expire stale execs", zap.Error(err))
+	if runLowFreq {
+		if err := o.Store.ExpireStaleExecs(ctx); err != nil {
+			o.Log.Error("expire stale execs", zap.Error(err))
+		}
 	}
 	ids, err := o.Store.ActiveRunIDs(ctx, 1000)
 	if err != nil {

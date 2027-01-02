@@ -119,19 +119,41 @@ func TestOverLoadedPSIGate(t *testing.T) {
 		t.Fatal("cpu psi 90 with host 92 percent busy must pause")
 	}
 	hostCPUUtilFn = func(*Agent) (float64, bool) { return 50, true }
-	// Memory/IO pressure still gates even under the CPU exemption.
+	// Transient IO avg10 spike with low avg60 does not pause under decoupled default ioGate (50).
 	cgroupPressuresFn = func() (cgroupPressureSample, bool) {
-		return cgroupPressureSample{CPU: 90, IO: 30}, true
+		return cgroupPressureSample{CPU: 90, IO: 70, IOAvg60: 10}, true
+	}
+	if a.overLoaded() {
+		t.Fatal("transient IO avg10 spike with low avg60 must not pause")
+	}
+	// Sustained IO avg60 over ioGate (50) still pauses even under the CPU exemption.
+	cgroupPressuresFn = func() (cgroupPressureSample, bool) {
+		return cgroupPressureSample{CPU: 90, IO: 70, IOAvg60: 60}, true
 	}
 	if !a.overLoaded() {
-		t.Fatal("IO pressure 30 over gate 25 must pause")
+		t.Fatal("sustained IO avg60 60 over default gate 50 must pause")
 	}
+	// Explicit IOPsiGateDisabled turns off IO PSI gating while keeping CPU/Mem active.
+	a.cfg.IOPsiGateDisabled = true
+	if a.overLoaded() {
+		t.Fatal("IOPsiGateDisabled should ignore high IO avg60")
+	}
+	a.cfg.IOPsiGateDisabled = false
 	cgroupPressuresFn = func() (cgroupPressureSample, bool) {
 		return cgroupPressureSample{CPU: 90}, true
 	}
 	if a.overLoaded() {
 		t.Fatal("CPU-only quota pressure should not pause with one free slot and host headroom")
 	}
+	// Custom IOPsiGate overrides the default max(PsiGate*2, 50).
+	a.cfg.IOPsiGate = 30
+	cgroupPressuresFn = func() (cgroupPressureSample, bool) {
+		return cgroupPressureSample{IO: 80, IOAvg60: 35}, true
+	}
+	if !a.overLoaded() {
+		t.Fatal("IO avg60 35 over custom gate 30 must pause")
+	}
+	a.cfg.IOPsiGate = 0
 	// PSI unreadable falls back to the loadavg gate.
 	a.active.Store(0)
 	cgroupPressuresFn = func() (cgroupPressureSample, bool) {
@@ -271,11 +293,16 @@ func TestBurstSlotAllowedAndEffectiveConcurrency(t *testing.T) {
 	}
 	psi.Memory = 2
 
-	psi.IO = 10 // PsiGate/2
+	psi.IO = 10 // transient avg10 spike without sustained avg60
+	if !a.burstSlotAllowed() {
+		t.Fatal("burst must not stop on transient IO avg10 alone")
+	}
+	psi.IOAvg60 = 25 // default ioGate(50)/2
 	if a.burstSlotAllowed() {
-		t.Fatal("burst must stop when IO PSI >= PsiGate/2")
+		t.Fatal("burst must stop when IO avg60 PSI >= ioGate/2")
 	}
 	psi.IO = 1
+	psi.IOAvg60 = 0
 
 	avail = (2 << 30) - 1
 	if a.burstSlotAllowed() {

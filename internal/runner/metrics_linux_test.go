@@ -41,8 +41,8 @@ func TestCgroupPressureAt(t *testing.T) {
 		t.Fatalf("cgroupPressureAt = %v,%v want 12.5,true", v, ok)
 	}
 	p, ok := cgroupPressuresAt(dir)
-	if !ok || p.CPU != 1 || p.Memory != 12.5 || p.IO != 3 {
-		t.Fatalf("cgroupPressuresAt = %+v,%v want cpu=1 memory=12.5 io=3", p, ok)
+	if !ok || p.CPU != 1 || p.Memory != 12.5 || p.IO != 3 || p.IOAvg60 != 2 {
+		t.Fatalf("cgroupPressuresAt = %+v,%v want cpu=1 memory=12.5 io=3 io_avg60=2", p, ok)
 	}
 	if _, ok := cgroupPressureAt(t.TempDir()); ok {
 		t.Fatal("missing pressure files reported readable")

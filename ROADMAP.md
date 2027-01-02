@@ -1247,10 +1247,11 @@ Operator-facing parity pass on top of `v1.1.1`: safe project lifecycle delete/ar
 - **Spec:** Drop `runners_status_idx` (replace with partial `runners_online_org_idx`) so 10s heartbeats perform HOT updates; trim processed `webhook_deliveries` payloads after `KERN_WEBHOOK_PROCESSED_PAYLOAD_TTL` (default `24h`, keeping `failed`); backfill legacy inline `workflow_versions` rows into `workflow_version_bodies` in bounded batches; trim `steps.spec` on terminal runs older than `KERN_STEP_SPEC_RETENTION` (default `168h`); expose `auto_connect_repos` in `GET /api/v1/settings`.
 - **Verified:** `go build ./... && go vet ./...`; `KERN_TEST_MIGRATIONS_URL=... go test ./migrations -count=1`; `KERN_TEST_DATABASE_URL=... go test ./internal/store -run 'TestTrim|TestBackfill|TestIgnoredWebhook|TestWorkflowVersion' -count=1`; `KERN_TEST_DATABASE_URL=... go test ./internal/api -run 'TestAutoConnect|TestOpenAPIRouteParity' -count=1`.
 
-### [ ] R10.3 - Webhook burst resilience, I/O PSI gate decoupling & scheduler throttling
+### [x] R10.3 - Webhook burst resilience, I/O PSI gate decoupling & scheduler throttling
 - **Depends on:** None
 - **Files & Symbols:** `internal/api/api.go`, `internal/api/handlers_misc.go`, `internal/runner/metrics.go`, `internal/runner/metrics_linux.go`, `internal/runner/agent.go`, `cmd/runner/main.go`, `internal/orchestrator/orchestrator.go`.
 - **Spec:** Scale webhook workers to 16 with buffer 256 and immediate overflow wake signal; decouple IO PSI (`avg60`, `KERN_RUNNER_IO_PSI_GATE`) from CPU/Mem PSI (`avg10`) in runner claim gate; add `+-15%` heartbeat jitter; throttle low-frequency scheduler checks (`ReleaseDueDeployments`, `ExpireStaleExecs`, `CancelOrphanedJobs`) to 10s or wake signal.
+- **Verified:** `go build ./... && go vet ./...`; `go test -race ./internal/runner -count=1`; `KERN_TEST_DATABASE_URL=... go test -race ./internal/api -run 'TestWebhookQueueScale' -count=1`; `KERN_TEST_DATABASE_URL=... go test -race -timeout 60s ./internal/orchestrator -run 'TestTick|TestLowFreq|TestAdvance|TestDeployment' -count=1`.
 
 ### [ ] R10.4 - HKDF domain separation, master key rotation & `kern system rekey`
 - **Depends on:** None
