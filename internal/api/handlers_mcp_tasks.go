@@ -17,6 +17,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/dvorinka/kern/internal/agentdocs"
+	"github.com/dvorinka/kern/internal/settings"
 	"github.com/dvorinka/kern/internal/store"
 )
 
@@ -170,6 +171,14 @@ func mcpNormalizeCall(invoked string, raw map[string]json.RawMessage) (string, s
 					mcpSetArg(args, "scopes", []string{"read"})
 				}
 			}
+		case "kern_get_settings":
+			mcpSetActionArg(args, "list_runtime")
+		case "kern_set_settings":
+			mcpSetActionArg(args, "set_runtime")
+		case "kern_unset_setting":
+			mcpSetActionArg(args, "unset_runtime")
+		case "kern_sync_settings_env":
+			mcpSetActionArg(args, "sync_env")
 		}
 	}
 	hasAction := false
@@ -316,8 +325,12 @@ func mcpPolicyFor(tool, action string) mcpPolicy {
 		}
 	case "manage_settings":
 		switch action {
-		case "set", "set_project":
+		case "set", "set_project", "set_runtime", "list_runtime":
 			return admin
+		case "unset_runtime", "sync_env":
+			p := admin
+			p.Confirm = true
+			return p
 		}
 		return read
 	case "control_run":
@@ -889,6 +902,22 @@ func (s *Server) mcpPreflight(c *gin.Context, user store.User, tool, action stri
 			return m, nil
 		}
 		return map[string]any{"result": out}, nil
+	case "manage_settings/unset_runtime":
+		key := strings.TrimSpace(mcpArgStringOr(args, "key"))
+		if key == "" {
+			return nil, fmt.Errorf("key is required")
+		}
+		spec, ok := settings.Lookup(key)
+		if !ok {
+			return nil, fmt.Errorf("unknown runtime setting %s", key)
+		}
+		if spec.BootstrapOnly {
+			return nil, fmt.Errorf("%s is bootstrap-only and must be changed in the environment", key)
+		}
+		return map[string]any{
+			"key": key, "env_var": spec.EnvVar, "secret": spec.Secret,
+			"hot_reload": spec.HotReload, "reverts_to_default": spec.Default,
+		}, nil
 	case "manage_system/rekey":
 		out, err := s.mcpCallHandler(c, s.systemRekey, "POST", "/api/v1/system/rekey", nil, nil,
 			map[string]any{"dry_run": true}, nil, nil)

@@ -1153,7 +1153,7 @@ adopt the same source/precedence model.
   entries; no plaintext secret in audit/log/response.
 - **Verified:** `go run ./cmd/docgen`; `openapi-typescript`; `go build ./... && go vet ./...`; `go test -race ./internal/settings ./internal/agentdocs -count=1`; `KERN_TEST_DATABASE_URL=... go test -race ./internal/api -count=1 -run 'TestRuntimeSettings|TestOpenAPIRouteParity|TestTenantIsolationExhaustiveREST'`; `pnpm lint --threads=1`, `pnpm format:check`, `pnpm test` (108), `pnpm build`.
 
-### [ ] R9.4 - Registry-driven CLI and MCP settings surfaces (Priority: P2)
+### [x] R9.4 - Registry-driven CLI and MCP settings surfaces (Priority: P2)
 - **Depends on:** R9.3
 - **Why / Problem:** `kern settings` supports only a subset of org/project
   policy keys; the MCP server has no settings tools; an agent cannot complete
@@ -1176,6 +1176,7 @@ adopt the same source/precedence model.
   `TestOpenAPIRouteParity`; `go test ./cmd/kern ./internal/api -count=1`.
 - **Guardrails / Non-Goals:** keep existing settings commands working as
   aliases; no approval-only human action in MCP.
+- **Verified:** `go build ./... && go vet ./...`; `go run ./cmd/docgen`; `go test ./internal/agentdocs -count=1`; `KERN_TEST_DATABASE_URL=... go test ./internal/api -count=1 -run 'TestMCP|TestRuntimeSettings|TestOpenAPIRouteParity|TestTenantIsolationExhaustive'`; `go test ./cmd/kern -count=1 -run TestRuntimeSettings`.
 
 ### [ ] R9.5 - End-to-end proof, docs and ENV-only cleanup (Priority: P2)
 - **Depends on:** R9.1-R9.4

@@ -81,6 +81,14 @@ func TestMCPGrantRestrictedSurfaceDeniesUnrelatedTools(t *testing.T) {
 		{"manage_project", map[string]any{"action": "create", "slug": "new"}},
 		{"manage_settings", map[string]any{"action": "get"}},
 		{"manage_settings", map[string]any{"action": "set", "settings": map[string]any{"self_heal": "on"}}},
+		{"manage_settings", map[string]any{"action": "list_runtime"}},
+		{"manage_settings", map[string]any{"action": "set_runtime", "key": "default_image", "value": "x"}},
+		{"manage_settings", map[string]any{"action": "unset_runtime", "key": "default_image"}},
+		{"manage_settings", map[string]any{"action": "sync_env"}},
+		{"kern_get_settings", map[string]any{}},
+		{"kern_set_settings", map[string]any{"key": "default_image", "value": "x"}},
+		{"kern_unset_setting", map[string]any{"key": "default_image"}},
+		{"kern_sync_settings_env", map[string]any{}},
 		{"find_runs", map[string]any{"view": "queued"}},
 	}
 	for _, g := range grants {

@@ -15,6 +15,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 
+	"github.com/dvorinka/kern/internal/settings"
 	"github.com/dvorinka/kern/internal/store"
 )
 
@@ -53,6 +54,9 @@ func (s *Server) mcpResources(c *gin.Context, req rpcRequest) *rpcResponse {
 	if !grantRestricted(c) {
 		res = append(res, mcpResource{URI: "kern://fleet/status", Name: "Fleet status",
 			Description: "Runners with load, labels and active jobs.",
+			MimeType:    "application/json"})
+		res = append(res, mcpResource{URI: "kern://settings/schema", Name: "Runtime settings",
+			Description: "Typed instance runtime settings with effective source, drift and reload behavior.",
 			MimeType:    "application/json"})
 	}
 	r := rpcOK(req.ID, map[string]any{"resources": res})
@@ -151,6 +155,20 @@ func (s *Server) mcpResourceRead(c *gin.Context, req rpcRequest) *rpcResponse {
 		}
 		t, err := text(runners)
 		if err != nil {
+			return failRes("encode error")
+		}
+		r := rpcOK(req.ID, mcpResourceContent(uri, "application/json", t))
+		return &r
+	case uri == "kern://settings/schema":
+		if grantRestricted(c) {
+			return failRes("settings schema is not available to restricted tokens")
+		}
+		items, _, verr := s.resolveRuntimeView(ctx)
+		if verr != nil {
+			items = s.settingsResolver().Resolve(nil, nil, false)
+		}
+		t, terr := text(map[string]any{"groups": settings.Groups(), "settings": items})
+		if terr != nil {
 			return failRes("encode error")
 		}
 		r := rpcOK(req.ID, mcpResourceContent(uri, "application/json", t))

@@ -139,3 +139,112 @@ func TestRuntimeSettingsAPIPrecedenceWritebackAndRBAC(t *testing.T) {
 		t.Fatalf("DELETE did not remove ENV entry: %v", m)
 	}
 }
+
+// TestRuntimeSettingsMCPToolsAndResource drives the same runtime surface over
+// MCP: schema read, set/list, the confirm gate on unset and sync, the legacy
+// aliases, the admin scope gate, and the kern://settings/schema resource.
+func TestRuntimeSettingsMCPToolsAndResource(t *testing.T) {
+	st, ctx, _ := openHATestStore(t)
+	user, adminTok := bootstrapHAUser(t, ctx, st, "rt-mcp", "rt-pass-123456")
+	envFile := filepath.Join(t.TempDir(), ".env")
+	if err := os.WriteFile(envFile, []byte("# managed\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cipher, err := secrets.New([]byte("0123456789abcdef0123456789abcdef"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv, router := newHATestServer(t, st, nil, nil, nil, nil)
+	srv.Cipher = cipher
+	srv.Cfg.EnvFile = envFile
+	t.Cleanup(func() {
+		_, _ = st.Pool().Exec(ctx, `DELETE FROM instance_settings WHERE key = 'default_image'`)
+	})
+
+	// schema is a read action.
+	if isErr, text := mcpToolCall(t, router, adminTok, "manage_settings", map[string]any{"action": "schema"}); isErr || !strings.Contains(text, "default_image") {
+		t.Fatalf("manage_settings schema: err=%v text=%s", isErr, text)
+	}
+
+	// set_runtime persists, applies hot, and writes the managed env file.
+	if isErr, text := mcpToolCall(t, router, adminTok, "manage_settings", map[string]any{
+		"action": "set_runtime", "key": "default_image", "value": "ghcr.io/mcp/ci:2",
+	}); isErr {
+		t.Fatalf("set_runtime: %s", text)
+	}
+	if srv.Cfg.DefaultImage != "ghcr.io/mcp/ci:2" {
+		t.Fatalf("hot apply missing: %q", srv.Cfg.DefaultImage)
+	}
+	if m, _ := settings.ReadEnvFile(envFile); m["KERN_DEFAULT_IMAGE"] != "ghcr.io/mcp/ci:2" {
+		t.Fatalf("env file = %v", m)
+	}
+
+	if isErr, text := mcpToolCall(t, router, adminTok, "manage_settings", map[string]any{"action": "list_runtime"}); isErr || !strings.Contains(text, "ghcr.io/mcp/ci:2") {
+		t.Fatalf("list_runtime: err=%v %s", isErr, text)
+	}
+
+	// Bootstrap-only keys are refused.
+	if isErr, text := mcpToolCall(t, router, adminTok, "manage_settings", map[string]any{
+		"action": "set_runtime", "key": "database_url", "value": "postgres://nope",
+	}); !isErr || !strings.Contains(text, "bootstrap") {
+		t.Fatalf("bootstrap-only set_runtime allowed: err=%v %s", isErr, text)
+	}
+
+	// unset_runtime previews without confirm, then performs it.
+	if isErr, text := mcpToolCall(t, router, adminTok, "manage_settings", map[string]any{"action": "unset_runtime", "key": "default_image"}); isErr || !strings.Contains(text, "requires_confirmation") {
+		t.Fatalf("unset preview: err=%v %s", isErr, text)
+	}
+	if srv.Cfg.DefaultImage != "ghcr.io/mcp/ci:2" {
+		t.Fatal("unset preview mutated state")
+	}
+	if isErr, text := mcpToolCall(t, router, adminTok, "manage_settings", map[string]any{"action": "unset_runtime", "key": "default_image", "confirm": true}); isErr {
+		t.Fatalf("unset confirm: %s", text)
+	}
+	if m, _ := settings.ReadEnvFile(envFile); m["KERN_DEFAULT_IMAGE"] != "" {
+		t.Fatalf("unset left env entry: %v", m)
+	}
+
+	// sync_env previews without confirm, then repairs.
+	if isErr, text := mcpToolCall(t, router, adminTok, "manage_settings", map[string]any{"action": "sync_env"}); isErr || !strings.Contains(text, "requires_confirmation") {
+		t.Fatalf("sync preview: err=%v %s", isErr, text)
+	}
+	if isErr, text := mcpToolCall(t, router, adminTok, "manage_settings", map[string]any{"action": "sync_env", "confirm": true}); isErr {
+		t.Fatalf("sync confirm: %s", text)
+	}
+
+	// Legacy aliases route to the runtime actions.
+	if isErr, text := mcpToolCall(t, router, adminTok, "kern_get_settings", map[string]any{}); isErr || !strings.Contains(text, "default_image") {
+		t.Fatalf("kern_get_settings: err=%v %s", isErr, text)
+	}
+	if isErr, text := mcpToolCall(t, router, adminTok, "kern_set_settings", map[string]any{"key": "default_image", "value": "ubuntu:26.04"}); isErr {
+		t.Fatalf("kern_set_settings: %s", text)
+	}
+	if isErr, text := mcpToolCall(t, router, adminTok, "kern_unset_setting", map[string]any{"key": "default_image", "confirm": true}); isErr {
+		t.Fatalf("kern_unset_setting: %s", text)
+	}
+	if isErr, text := mcpToolCall(t, router, adminTok, "kern_sync_settings_env", map[string]any{"confirm": true}); isErr {
+		t.Fatalf("kern_sync_settings_env: %s", text)
+	}
+
+	// A read-only token cannot reach the instance runtime surface.
+	ro, roHash, err := auth.NewToken(auth.APIPrefix)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.CreateAPIToken(ctx, user.ID, "ro-rt", auth.TokenPrefix(ro), roHash, []string{"read"}, nil, nil, nil, 0); err != nil {
+		t.Fatal(err)
+	}
+	if isErr, text := mcpToolCall(t, router, ro, "manage_settings", map[string]any{"action": "list_runtime"}); !isErr || !strings.Contains(text, "admin scope") {
+		t.Fatalf("read-only list_runtime allowed: err=%v %s", isErr, text)
+	}
+
+	// The kern://settings/schema resource serves the typed registry.
+	body, _ := json.Marshal(map[string]any{
+		"jsonrpc": "2.0", "id": 1, "method": "resources/read",
+		"params": map[string]any{"uri": "kern://settings/schema"},
+	})
+	w := haRequest(router, http.MethodPost, "/api/v1/mcp", adminTok, body)
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "default_image") || !strings.Contains(w.Body.String(), "bootstrap") {
+		t.Fatalf("resource read = %d %s", w.Code, w.Body.String())
+	}
+}

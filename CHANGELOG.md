@@ -288,6 +288,14 @@ versions follow [SemVer](https://semver.org/) — minor bumps for features, patc
   backup-bounded, symlink-refusing, and preserves unmanaged lines; the web
   Settings page gains a source-badged Runtime panel with write-only secret
   fields and reset/sync controls.
+- `kern settings` gains a registry-driven instance scope: `settings
+  schema|list|diff|sync`, `settings get|set|unset --scope runtime`, `--json`,
+  `--dry-run`, and a `--yes` gate for the writes that rewrite the managed env
+  file, with source/restart/env-sync output. The MCP `manage_settings` tool
+  mirrors it with `schema`, `list_runtime`, `set_runtime` and the confirm-gated
+  `unset_runtime`/`sync_env`; `kern_get_settings`, `kern_set_settings`,
+  `kern_unset_setting` and `kern_sync_settings_env` alias the same actions, and
+  `kern://settings/schema` serves the registry as an MCP resource.
 
 ### Removed
 

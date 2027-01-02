@@ -102,6 +102,10 @@ Settings:
   settings get [--project S] | list | keys [--project S]
   settings set <key> <value> [--project S]
   settings unset <key> [--project S]        reset key to its default
+  settings list --scope runtime             instance runtime settings (admin)
+  settings set --scope runtime <key> <val>  set one instance setting (admin)
+  settings unset --scope runtime <key> --yes
+  settings sync --yes | diff | schema       managed env file + typed registry
   org keys:     self_heal, public_ci, auto_update, auto_concurrency,
                 runner_autostart, notify_url, notify_secret (stdin/prompt),
                 notify_events, notify_format, disk_alert_pct,
@@ -274,6 +278,14 @@ Use -c/--context <name> on any command to target a context without switching.
   settings keys [--project S]
   settings set <key> <value> [--project S]
   settings unset <key> [--project S]        reset to the scope default
+
+Runtime (instance-wide) settings need --scope runtime and the admin role:
+  settings list|get|keys --scope runtime
+  settings set --scope runtime <key> <value> [--dry-run]
+  settings unset --scope runtime <key> --yes
+  settings sync [--dry-run|--yes]           reconcile the managed env file
+  settings diff                             show drifted runtime keys
+  settings schema                           print the typed registry
 
 Org keys:     self_heal (off|auto|approve), auto_concurrency (on|off),
               max_transient_retries (0-10), public_ci (on|off), auto_update (on|off),

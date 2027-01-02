@@ -580,6 +580,30 @@ func (s *Server) mcpManageSettings(c *gin.Context, user store.User, action strin
 		}
 		return s.mcpCallHandler(c, s.putProjectSettings, "PUT", "/api/v1/projects/"+slug+"/settings",
 			gin.Params{{Key: "project", Value: slug}}, nil, settings, nil, nil)
+	case "list_runtime":
+		return s.mcpCallHandler(c, s.getRuntimeSettings, "GET", "/api/v1/settings/runtime", nil, nil, nil, nil, nil)
+	case "schema":
+		return s.mcpCallHandler(c, s.getSettingsSchema, "GET", "/api/v1/settings/schema", nil, nil, nil, nil, nil)
+	case "set_runtime":
+		key := strings.TrimSpace(mcpArgStringOr(args, "key"))
+		if key == "" {
+			return nil, fmt.Errorf("key is required (call action=schema for the runtime setting keys)")
+		}
+		dryRun, _ := mcpArgBool(args, "dry_run")
+		body := map[string]any{
+			"values":  map[string]string{key: mcpArgStringOr(args, "value")},
+			"dry_run": dryRun,
+		}
+		return s.mcpCallHandler(c, s.patchRuntimeSettings, "PATCH", "/api/v1/settings/runtime", nil, nil, body, nil, nil)
+	case "unset_runtime":
+		key := strings.TrimSpace(mcpArgStringOr(args, "key"))
+		if key == "" {
+			return nil, fmt.Errorf("key is required")
+		}
+		return s.mcpCallHandler(c, s.deleteRuntimeSetting, "DELETE", "/api/v1/settings/runtime/"+url.PathEscape(key),
+			gin.Params{{Key: "key", Value: key}}, nil, nil, nil, nil)
+	case "sync_env":
+		return s.mcpCallHandler(c, s.syncRuntimeSettings, "POST", "/api/v1/settings/runtime/sync", nil, nil, nil, nil, nil)
 	}
 	return nil, fmt.Errorf("unknown manage_settings action %q", action)
 }
