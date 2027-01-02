@@ -83,15 +83,11 @@ func probeMemBytes(cfg Config) int64 {
 }
 
 func probeQuotaCPUs() (float64, bool) {
-	if runtime.GOOS != "linux" {
+	_, quotaCores, ok := cgroupCPUQuotaCountersFn()
+	if !ok || quotaCores <= 0 {
 		return 0, false
 	}
-	data, err := os.ReadFile("/sys/fs/cgroup/cpu.max")
-	if err != nil {
-		return 0, false
-	}
-	_, quotaCores, ok := parseCPUQuotaCounters(string(data), "usage_usec 0")
-	return quotaCores, ok
+	return quotaCores, true
 }
 
 func hasGPUDevice() bool {
