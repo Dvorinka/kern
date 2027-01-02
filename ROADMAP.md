@@ -1178,7 +1178,7 @@ adopt the same source/precedence model.
   aliases; no approval-only human action in MCP.
 - **Verified:** `go build ./... && go vet ./...`; `go run ./cmd/docgen`; `go test ./internal/agentdocs -count=1`; `KERN_TEST_DATABASE_URL=... go test ./internal/api -count=1 -run 'TestMCP|TestRuntimeSettings|TestOpenAPIRouteParity|TestTenantIsolationExhaustive'`; `go test ./cmd/kern -count=1 -run TestRuntimeSettings`.
 
-### [ ] R9.5 - End-to-end proof, docs and ENV-only cleanup (Priority: P2)
+### [x] R9.5 - End-to-end proof, docs and ENV-only cleanup (Priority: P2)
 - **Depends on:** R9.1-R9.4
 - **Why / Problem:** The contract is only complete when fresh install setup
   works from UI, CLI, and MCP without hand-edited ENV and stays consistent
@@ -1197,6 +1197,7 @@ adopt the same source/precedence model.
   ./internal/store -count=1`, web lint/test/build and E2E as applicable.
 - **Guardrails / Non-Goals:** do not require a restart for hot settings; report
   genuinely unconfigured managed env paths explicitly.
+- **Verified:** `KERN_TEST_DATABASE_URL=... go test ./cmd/kern -count=1 -run TestE2ERuntimeSettingsLifecycle -timeout 8m`; `go build ./... && go vet ./...`; `KERN_TEST_DATABASE_URL=... go test ./cmd/kern ./internal/api ./internal/store ./internal/settings -count=1`; `docsync check --baseline .docsync-baseline.txt`.
 
 
 ## CLI Full Parity, Project Lifecycle & Maintenance (`feat/kern-cli-full-parity`)

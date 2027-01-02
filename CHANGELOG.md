@@ -296,6 +296,14 @@ versions follow [SemVer](https://semver.org/) — minor bumps for features, patc
   `unset_runtime`/`sync_env`; `kern_get_settings`, `kern_set_settings`,
   `kern_unset_setting` and `kern_sync_settings_env` alias the same actions, and
   `kern://settings/schema` serves the registry as an MCP resource.
+- `TestE2ERuntimeSettingsLifecycle` proves the fresh-install contract end to
+  end: a `kern-api` started with bootstrap ENV only is configured over the CLI
+  and MCP, the values land in the managed env file (mode 0600, comments kept),
+  survive a restart, report drift after an external edit, repair with
+  `settings sync`, and drop with `settings unset`, while a secret is never
+  echoed to the CLI, a response, or the audit trail. `docs/deploy.md` now scopes
+  `/opt/kern/.env` to bootstrap values and points runtime settings at
+  Settings/CLI/MCP.
 
 ### Removed
 
