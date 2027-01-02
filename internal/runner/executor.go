@@ -2194,7 +2194,11 @@ func verifyGitWorkspace(ctx context.Context, ws string) error {
 	if _, err := os.Stat(filepath.Join(ws, ".git")); err != nil {
 		return fmt.Errorf(".git missing in workspace %s: %w", ws, err)
 	}
-	out, err := exec.CommandContext(ctx, "git", "-C", ws, "rev-parse", "--is-inside-work-tree").CombinedOutput()
+	// Sandboxed jobs chown the workspace to jobUID after checkout, while this
+	// check runs from the runner process (uid 0 for containerized runners):
+	// git's dubious-ownership guard would reject that otherwise. The step
+	// environment already passes safe.directory=* via GIT_CONFIG_*.
+	out, err := exec.CommandContext(ctx, "git", "-c", "safe.directory=*", "-C", ws, "rev-parse", "--is-inside-work-tree").CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("git worktree invalid at %s: %w (%s)", ws, err, tailStr(string(out), 200))
 	}

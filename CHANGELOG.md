@@ -56,6 +56,10 @@ versions follow [SemVer](https://semver.org/) — minor bumps for features, patc
 
 ### Fixed
 
+- `verifyGitWorkspace` passes `-c safe.directory=*` to git, so sandboxed
+  (`pull_request`/`fork`) jobs whose workspace is chowned to `jobUID` no
+  longer fail the native `actions/checkout` step's worktree check with
+  `detected dubious ownership`.
 - Warm-pool containers now receive the runner-owned job environment
   (`RUNNER_TEMP`, `GITHUB_*`, capability contract) through the per-step env
   file, and the warm slot is borrowed before checkout and remote-action
