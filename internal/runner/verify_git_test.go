@@ -41,3 +41,46 @@ exit 128
 		t.Fatal("test shim not installed")
 	}
 }
+
+func TestMirrorFetchArgsNeverShallowsAndHealsShallowMirror(t *testing.T) {
+	has := func(args []string, want string) bool {
+		for _, a := range args {
+			if a == want {
+				return true
+			}
+		}
+		return false
+	}
+	for _, tc := range []struct {
+		name       string
+		needTags   bool
+		shallow    bool
+		wantUnsha  bool
+		wantTags   bool
+		wantNoTags bool
+	}{
+		{"routine on full mirror", false, false, false, false, true},
+		{"tags on full mirror", true, false, false, true, false},
+		{"routine heals shallow mirror", false, true, true, false, true},
+		{"tags heals shallow mirror", true, true, true, true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			args := mirrorFetchArgs("refs/pull/1/head", tc.needTags, tc.shallow)
+			if has(args, "--depth=1") || has(args, "--depth") {
+				t.Fatalf("mirror fetch must never shallow history: %v", args)
+			}
+			if got := has(args, "--unshallow"); got != tc.wantUnsha {
+				t.Errorf("--unshallow = %v, want %v: %v", got, tc.wantUnsha, args)
+			}
+			if got := has(args, "--tags"); got != tc.wantTags {
+				t.Errorf("--tags = %v, want %v: %v", got, tc.wantTags, args)
+			}
+			if got := has(args, "--no-tags"); got != tc.wantNoTags {
+				t.Errorf("--no-tags = %v, want %v: %v", got, tc.wantNoTags, args)
+			}
+			if !has(args, "origin") || args[len(args)-1] != "refs/pull/1/head" {
+				t.Errorf("fetch must carry origin and target: %v", args)
+			}
+		})
+	}
+}

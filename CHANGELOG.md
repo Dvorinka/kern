@@ -56,6 +56,10 @@ versions follow [SemVer](https://semver.org/) — minor bumps for features, patc
 
 ### Fixed
 
+- Shared git mirrors never fetch with `--depth=1` and automatically
+  `--unshallow` when already shallow. A shallow mirror broke in-workflow
+  `git merge-base origin/master HEAD` checks (the `changes` job failed
+  silently with exit 1 even though checkout succeeded).
 - `verifyGitWorkspace` passes `-c safe.directory=*` to git, so sandboxed
   (`pull_request`/`fork`) jobs whose workspace is chowned to `jobUID` no
   longer fail the native `actions/checkout` step's worktree check with
