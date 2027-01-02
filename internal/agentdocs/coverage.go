@@ -162,6 +162,7 @@ var coverage = map[string]Coverage{
 	"PATCH /members/{id}":             both("kern members update", "manage_org"),
 	"DELETE /members/{id}":            both("kern members delete", "manage_org"),
 	"GET /settings":                   both("kern settings get", "manage_settings"),
+	"GET /settings/schema":            both("kern settings schema", "manage_settings"),
 	"PUT /settings":                   both("kern settings set", "manage_settings"),
 	"GET /audit":                      both("kern audit list", "list_audit"),
 	"GET /audit/export":               both("kern audit export", "list_audit"),

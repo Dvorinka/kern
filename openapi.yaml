@@ -2088,6 +2088,29 @@ paths:
               schema:
                 $ref: "#/components/schemas/WriteMapResponse"
         "400": { $ref: "#/components/responses/Error" }
+  /settings/schema:
+    get:
+      tags: [settings]
+      summary: Typed runtime settings schema and redacted effective values
+      responses:
+        "200":
+          description: Grouped settings metadata with effective source and redacted secrets
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [groups, settings]
+                properties:
+                  groups:
+                    type: array
+                    items:
+                      type: object
+                      additionalProperties: true
+                  settings:
+                    type: array
+                    items:
+                      type: object
+                      additionalProperties: true
 
   /audit:
     get:

@@ -12,6 +12,9 @@ import (
 // Config is the full control-plane configuration.
 type Config struct {
 	Env            string
+	// EnvFile is the optional managed ENV file path for runtime settings
+	// writeback (KERN_ENV_FILE). Empty disables writeback and reports unconfigured.
+	EnvFile        string
 	HTTPAddr       string
 	TLSCert        string
 	TLSKey         string
@@ -164,8 +167,9 @@ type GitHubConfig struct {
 // Load reads configuration and validates the required values.
 func Load() (*Config, error) {
 	cfg := &Config{
-		Env:                 env("KERN_ENV", "development"),
-		HTTPAddr:            env("KERN_HTTP_ADDR", ":8080"),
+		Env:                        env("KERN_ENV", "development"),
+		EnvFile:                    env("KERN_ENV_FILE", ""),
+		HTTPAddr:                   env("KERN_HTTP_ADDR", ":8080"),
 		TLSCert:             env("KERN_TLS_CERT", ""),
 		TLSKey:              env("KERN_TLS_KEY", ""),
 		DatabaseURL:         env("KERN_DATABASE_URL", "postgres://kern:kern@localhost:5432/kern?sslmode=disable"),

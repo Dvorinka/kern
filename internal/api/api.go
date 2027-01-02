@@ -790,6 +790,7 @@ func (s *Server) buildRouter() *gin.Engine {
 		admin.DELETE("/members/:id", s.deleteMember)
 
 		auth.GET("/settings", s.getOrgSettings)
+		auth.GET("/settings/schema", s.getSettingsSchema)
 		admin.PUT("/settings", s.putOrgSettings)
 		auth.GET("/usage", s.usage)
 		auth.GET("/notifications", s.notifications)

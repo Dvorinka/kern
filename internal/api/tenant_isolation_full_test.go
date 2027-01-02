@@ -835,6 +835,7 @@ func TestTenantIsolationExhaustiveREST(t *testing.T) {
 		{route: "DELETE /api/v1/members/:id", path: api + "/members/" + A.user.ID.String(),
 			auth: "session", want: 404},
 		{route: "GET /api/v1/settings", path: api + "/settings", auth: "session", want: 200},
+		{route: "GET /api/v1/settings/schema", path: api + "/settings/schema", auth: "session", want: 200},
 		{route: "PUT /api/v1/settings", path: api + "/settings", auth: "session", want: 200,
 			body: map[string]any{"self_heal": "approve"}},
 		{route: "GET /api/v1/usage", path: api + "/usage", auth: "session", want: 200},

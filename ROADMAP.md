@@ -1076,7 +1076,7 @@ CLI, and MCP; persisted app/CLI/MCP settings override ENV and atomically update
 the managed ENV file. Existing org/project policy settings stay in place and
 adopt the same source/precedence model.
 
-### [ ] R9.1 - Typed runtime settings registry and precedence resolver (Priority: P2)
+### [x] R9.1 - Typed runtime settings registry and precedence resolver (Priority: P2)
 - **Depends on:** None
 - **Why / Problem:** `internal/config/config.go` reads `KERN_*` variables at
   startup, while `orgs.settings`/project settings only expose policy fields.
@@ -1102,6 +1102,7 @@ adopt the same source/precedence model.
   ./internal/settings ./internal/api -count=1` and `go build ./...`.
 - **Guardrails / Non-Goals:** do not move bootstrap secrets into the database;
   do not let project settings change instance-wide values.
+- **Verified:** `go run ./cmd/docgen`; `openapi-typescript`; `go build ./... && go vet ./...`; `go test -race ./internal/settings ./internal/config ./internal/agentdocs -count=1`; `KERN_TEST_DATABASE_URL=... go test ./internal/api -count=1 -run 'TestOpenAPIRouteParity|TestTenantIsolationExhaustiveREST'`.
 
 ### [ ] R9.2 - Persisted instance settings schema and migration (Priority: P2)
 - **Depends on:** R9.1
