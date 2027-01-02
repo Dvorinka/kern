@@ -35,17 +35,21 @@ import (
 type registerRequest struct {
 	JoinToken   string   `json:"join_token"`
 	Name        string   `json:"name"`
-	Hostname    string   `json:"hostname"`
-	OS          string   `json:"os"`
-	Arch        string   `json:"arch"`
-	CPUs        int      `json:"cpus"`
-	MemoryBytes int64    `json:"memory_bytes"`
-	DiskBytes   int64    `json:"disk_bytes"`
-	Labels      []string `json:"labels"`
-	Version     string   `json:"version"`
-	Ephemeral   bool     `json:"ephemeral"`
-	Executor    string   `json:"executor"`
-	Concurrency int      `json:"concurrency"`
+	Hostname           string          `json:"hostname"`
+	OS                 string          `json:"os"`
+	Arch               string          `json:"arch"`
+	CPUs               int             `json:"cpus"`
+	MemoryBytes        int64           `json:"memory_bytes"`
+	DiskBytes          int64           `json:"disk_bytes"`
+	Labels             []string        `json:"labels"`
+	Version            string          `json:"version"`
+	Ephemeral          bool            `json:"ephemeral"`
+	Executor           string          `json:"executor"`
+	Concurrency        int             `json:"concurrency"`
+	HostGroup          string          `json:"host_group"`
+	HostCPUBudget      int             `json:"host_cpu_budget"`
+	HostMemBudgetBytes int64           `json:"host_mem_budget_bytes"`
+	Capabilities       json.RawMessage `json:"capabilities"`
 }
 
 // registerRunner accepts either the shared static join token (dev escape
@@ -112,7 +116,8 @@ func (s *Server) registerRunner(c *gin.Context) {
 		OrgID:       orgID, Name: req.Name, Hostname: req.Hostname, OS: req.OS, Arch: req.Arch,
 		CPUs: req.CPUs, MemoryBytes: req.MemoryBytes, DiskBytes: req.DiskBytes,
 		Labels: req.Labels, Version: req.Version, TokenHash: hash, Ephemeral: req.Ephemeral,
-		Executor: req.Executor,
+		Executor: req.Executor, HostGroup: req.HostGroup, HostCPUBudget: req.HostCPUBudget,
+		HostMemBudgetBytes: req.HostMemBudgetBytes, Capabilities: req.Capabilities,
 	})
 	if err != nil {
 		s.internalError(c, err)
@@ -352,11 +357,12 @@ func (s *Server) claimJob(c *gin.Context) {
 	if wait > 30 {
 		wait = 30
 	}
+	lightOnly := strings.EqualFold(strings.TrimSpace(c.Query("class")), "light")
 	claimed, timedOut, err := s.longPollClaim(c.Request.Context(), runner.OrgID,
 		time.Duration(wait)*time.Second,
 		func(ctx context.Context) (*store.ClaimedJob, error) {
 			claimStart := time.Now()
-			claimed, err := s.Store.ClaimJob(ctx, runner.ID, s.Cfg.JobLease)
+			claimed, err := s.Store.ClaimJobWithOptions(ctx, runner.ID, s.Cfg.JobLease, store.ClaimJobOptions{LightOnly: lightOnly})
 			if s.metrics != nil {
 				s.metrics.observeClaimQuery(time.Since(claimStart))
 			}
@@ -640,6 +646,7 @@ func (s *Server) respondWithClaim(c *gin.Context, claimed *store.ClaimedJob, run
 		wg.Wait()
 	}
 	cacheToken := s.cacheJobToken(claimed.Job.ID)
+	casToken := s.mintCASToken(claimed.Job, claimed.Run, runner.OrgID, time.Duration(claimed.Job.TimeoutSeconds+600)*time.Second)
 	var oidcToken string
 	if s.OIDCIssuer != nil && oidcEligible(claimed.Run.TrustLevel, claimed.Job.Permissions) {
 		oidcToken = s.oidcRequestToken(claimed.Job.ID, claimed.Job.TimeoutSeconds)
@@ -647,6 +654,9 @@ func (s *Server) respondWithClaim(c *gin.Context, claimed *store.ClaimedJob, run
 	// The claim-time credentials are secrets for masking purposes: any
 	// later echo in logs, errors, outputs or summaries must be hidden.
 	maskValues := []string{cloneToken, githubToken, cacheToken}
+	if casToken != "" {
+		maskValues = append(maskValues, casToken)
+	}
 	if oidcToken != "" {
 		maskValues = append(maskValues, oidcToken)
 	}
@@ -661,6 +671,12 @@ func (s *Server) respondWithClaim(c *gin.Context, claimed *store.ClaimedJob, run
 			// ACTIONS_RUNTIME_TOKEN so @actions/cache works without ever
 			// exposing the runner's broad token to job code.
 			"cache_token": cacheToken,
+			// Job-scoped CAS credential for built-in remote build cache (R12.2).
+			"cas_token": casToken,
+			// Resource profile for work-conserving container sizing.
+			"resource_class": claimed.Job.ResourceClass,
+			"est_cpu_milli":  claimed.Job.EstCPUMilli,
+			"est_mem_bytes":  claimed.Job.EstMemBytes,
 			// Job-scoped OIDC request credential: steps receive it as
 			// ACTIONS_ID_TOKEN_REQUEST_TOKEN when id-token: write is granted.
 			"oidc_token":  oidcToken,
@@ -1003,12 +1019,32 @@ func (s *Server) emitLogTail(ctx context.Context, job store.Job, n int, st *secr
 	_ = s.Store.AppendStepLog(ctx, job.ID, n, logKey, len(tail))
 }
 
-// compactStepLog merges any S3 part objects for a finished step log into its
-// base object. No-op on the filesystem driver.
+// logCompactSem bounds background step-log zstd compression so bursts of
+// finishing steps do not saturate CPU or disk I/O.
+var logCompactSem = make(chan struct{}, 4)
+
+// compactStepLog merges any S3 part objects for a finished step log and
+// asynchronously zstd-compresses finished filesystem logs with a bounded pool.
 func (s *Server) compactStepLog(ctx context.Context, job store.Job, n int) {
 	logKey := blobs.LogKey(job.RunID.String(), job.ID.String(), n)
 	if err := blobs.Compact(ctx, s.Blobs, logKey); err != nil && s.Log != nil {
 		s.Log.Warn("compact step log", zap.String("key", logKey), zap.Error(err))
+	}
+	if s.Blobs == nil {
+		return
+	}
+	select {
+	case logCompactSem <- struct{}{}:
+		go func() {
+			defer func() { <-logCompactSem }()
+			cctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+			defer cancel()
+			if _, err := blobs.CompactLog(cctx, s.Blobs, logKey); err != nil && s.Log != nil {
+				s.Log.Warn("zstd compact step log", zap.String("key", logKey), zap.Error(err))
+			}
+		}()
+	default:
+		// Best effort: drop under heavy burst rather than blocking finishStep.
 	}
 }
 

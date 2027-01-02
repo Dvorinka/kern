@@ -57,6 +57,13 @@ type Claim struct {
 		// cache-service endpoints; empty against pre-kc1 servers, where the
 		// runner token is the fallback.
 		CacheToken string `json:"cache_token"`
+		// CASToken is the job-scoped HKDF-signed cas1.* token for the built-in
+		// content-addressable remote build cache (R12.2).
+		CASToken string `json:"cas_token,omitempty"`
+		// ResourceClass and estimates drive work-conserving container sizing.
+		ResourceClass string `json:"resource_class,omitempty"`
+		EstCPUMilli   int    `json:"est_cpu_milli,omitempty"`
+		EstMemBytes   int64  `json:"est_mem_bytes,omitempty"`
 		// MemBoostFactor is the OOM-retry memory multiplier recorded by the
 		// control plane (1 = none); ignored for untrusted fork/pull_request.
 		MemBoostFactor float64 `json:"mem_boost_factor"`
@@ -207,6 +214,14 @@ func (c *client) do(ctx context.Context, method, path string, body any, out any)
 // putFileStream uploads large archive bodies without materialising them in
 // runner memory or imposing the small API client's total-transfer timeout.
 func (c *client) putFileStream(ctx context.Context, path string, fh *os.File) error {
+	contentType := "application/octet-stream"
+	if strings.HasSuffix(strings.ToLower(fh.Name()), ".zst") {
+		contentType = "application/zstd"
+	}
+	return c.putFileStreamWithType(ctx, path, fh, contentType)
+}
+
+func (c *client) putFileStreamWithType(ctx context.Context, path string, fh *os.File, contentType string) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPut, c.base+path, fh)
 	if err != nil {
 		return err
@@ -215,7 +230,7 @@ func (c *client) putFileStream(ctx context.Context, path string, fh *os.File) er
 		req.ContentLength = fi.Size()
 	}
 	req.Header.Set("Authorization", "Bearer "+c.token)
-	req.Header.Set("Content-Type", "application/octet-stream")
+	req.Header.Set("Content-Type", contentType)
 	resp, err := c.streamHTTP.Do(req)
 	if err != nil {
 		return err
@@ -302,8 +317,15 @@ func (c *client) reportUpdateStatus(ctx context.Context, state, ver, errmsg stri
 }
 
 func (c *client) claim(ctx context.Context, wait int) (*Claim, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost,
-		c.base+"/api/v1/runners/claim?wait="+strconv.Itoa(wait), nil)
+	return c.claimWithClass(ctx, wait, "")
+}
+
+func (c *client) claimWithClass(ctx context.Context, wait int, class string) (*Claim, error) {
+	u := c.base + "/api/v1/runners/claim?wait=" + strconv.Itoa(wait)
+	if class != "" {
+		u += "&class=" + url.QueryEscape(class)
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, u, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -507,6 +529,7 @@ func (c *client) downloadArtifact(ctx context.Context, jobID, name, path string)
 		return err
 	}
 	req.Header.Set("Authorization", "Bearer "+c.token)
+	req.Header.Set("Accept", "application/zstd, application/gzip")
 	resp, err := c.streamHTTP.Do(req)
 	if err != nil {
 		return err

@@ -888,6 +888,13 @@ func (s *Server) buildRouter() *gin.Engine {
 	ghc.PATCH("/runners/jobs/:jobID/ghcache/_apis/artifactcache/caches/:cacheID", s.ghCacheUpload)
 	ghc.POST("/runners/jobs/:jobID/ghcache/_apis/artifactcache/caches/:cacheID", s.ghCacheCommit)
 
+	// Built-in Content-Addressable Remote Build Cache (R12.2).
+	// Auth accepts the job-scoped HKDF-signed cas1.* token or leased runner token.
+	casAPI := api.Group("", s.requireCASClient())
+	casAPI.HEAD("/runners/jobs/:jobID/cas/:namespace/:digest", s.casHead)
+	casAPI.GET("/runners/jobs/:jobID/cas/:namespace/:digest", s.casGet)
+	casAPI.PUT("/runners/jobs/:jobID/cas/:namespace/:digest", s.casPut)
+
 	// Unauthenticated but HMAC-signed: archiveLocation downloads cannot carry
 	// the runner bearer token.
 	api.GET("/cache-dl/:token", s.ghCacheDownload)

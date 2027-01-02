@@ -5,6 +5,43 @@ versions follow [SemVer](https://semver.org/) — minor bumps for features, patc
 
 ## [Unreleased]
 
+### Added
+
+- Smart scheduler (`R12.1`, migration `0075_smart_scheduler_and_profiles.sql`):
+  work-conserving per-project fair-share ordering, reverse-DP DAG critical-path
+  tie-breaking, shared host-group CPU/memory budgeting (`KERN_HOST_GROUP`,
+  `KERN_HOST_CPU_BUDGET`, `KERN_HOST_MEM_BUDGET`), runner light fast-lane slots
+  (`KERN_RUNNER_LIGHT_SLOTS`) with `--cpu-shares` and 2-CPU/1536 MiB light caps,
+  solo work-conserving CPU expansion (`KERN_JOB_CPUS_MAX`), async capability
+  discovery, trigger-time unmatched-runner warnings, and opt-in
+  `KERN_UNMATCHED_JOB_TTL` expiry.
+- Built-in Content-Addressable Remote Build Cache (`R12.2`, migration
+  `0074_cas_and_failure_memory.sql`): `cas_entries` and `failure_signatures`
+  tables, `HEAD/GET/PUT /api/v1/runners/jobs/:jobID/cas/:namespace/:digest`
+  with HKDF-signed job-scoped `cas1.*` tokens, SHA-256 verification, read-only
+  `403` guards for `fork`/`pull_request`, per-project LRU eviction
+  (`KERN_CAS_PROJECT_MAX_BYTES`, `KERN_CAS_RETENTION`), and `KERN_CAS_URL` /
+  `KERN_CAS_TOKEN` injection (plus opt-in `KERN_CAS_SCCACHE=1`).
+- Transparent `.zst` step-log compaction on filesystem storage, content-addressed
+  `cas/` deduplication across artifacts/caches/CAS with `BlobRefInUse` checks,
+  zstd artifact upload/download with on-the-fly gzip transcoding for legacy
+  clients, stdout test-output parsing (Go, Vitest, Jest, Playwright, Cargo,
+  Pytest) with 2 MiB in-memory capture, and opt-in project `auto_split=on`
+  command sharding with LPT timing balance.
+
+### Changed
+
+- Default artifact retention (`KERN_ARTIFACT_RETENTION_DAYS`) drops from 90 to
+  30 days (explicit `retention-days` still overrides within 1 to 365).
+- BuildKit GC seeds `buildkitd.toml` and runs `docker buildx prune --builder kern`
+  capped by `KERN_BUILDX_KEEP` (default lowered from `20g` to `8g`); routine
+  image GC sweeps stale in-job Docker images via `KERN_RUNNER_JOB_IMAGE_MAX_AGE`
+  (default `72h`).
+- Mirror checkouts skip `--tags --force` unless the ref is a tag, the event is
+  `release`, or checkout requests `fetch-tags` / `fetch-depth: 0`.
+- `AdvanceRunnerUpdate` clears sticky `failed`/`rollback` states automatically
+  when a newer target release is offered.
+
 ### Fixed
 
 - `kern runs wait` retries transient gateway/transport errors (for example a

@@ -11,7 +11,9 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 )
 
@@ -389,6 +391,177 @@ func CollectTestResults(ws string) []TestResult {
 			if len(out) >= maxTestReportResults {
 				return out
 			}
+		}
+	}
+	return out
+}
+
+var (
+	reGoTestLine   = regexp.MustCompile(`^---\s+(PASS|FAIL|SKIP):\s+(\S+)\s+\(([0-9.]+)s\)`)
+	reGoPkgLine    = regexp.MustCompile(`^(ok|\?|FAIL)\s+(\S+)\s+([0-9.]+)s`)
+	reVitestLine   = regexp.MustCompile(`^[✓×x]\s+(\S+\.(?:test|spec)\.[a-zA-Z0-9]+)(?:\s+\(\d+\s+tests?(?:,\s*\d+\s+failed)?\))?(?:\s+([0-9.]+)\s*(ms|s))?`)
+	reJestLine     = regexp.MustCompile(`^(PASS|FAIL)\s+(\S+\.(?:test|spec)\.[a-zA-Z0-9]+)(?:\s+\(([0-9.]+)\s*(ms|s)\))?`)
+	rePlaywrightLn = regexp.MustCompile(`^\s*\[\d+/\d+\]\s+(?:\[[^\]]+\]\s+›\s+)?(.+?\.spec\.[a-zA-Z0-9]+(?::\d+:\d+)?\s+›\s+.+?)\s+\(([0-9.]+)(ms|s)\)\s*$`)
+	reCargoLine    = regexp.MustCompile(`^test\s+([A-Za-z0-9_:.-]+)\s+\.\.\.\s+(ok|FAILED|ignored)`)
+	rePytestLine   = regexp.MustCompile(`^(\S+::\S+)\s+(PASSED|FAILED|SKIPPED|ERROR)`)
+)
+
+func parseDurMS(raw, unit string) int64 {
+	v, err := strconv.ParseFloat(raw, 64)
+	if err != nil || v < 0 {
+		return 0
+	}
+	if unit == "ms" {
+		return int64(v)
+	}
+	return int64(v * 1000)
+}
+
+// ParseTestOutput extracts normalized test outcomes directly from stdout/stderr
+// of Go, Vitest, Jest, Playwright, Cargo, and Pytest runs when workflows do not
+// write structured JUnit/JSON report files.
+func ParseTestOutput(data []byte) []TestResult {
+	if len(data) == 0 {
+		return nil
+	}
+	seen := map[string]TestResult{}
+	order := []string{}
+	add := func(r TestResult) {
+		r.Name = strings.TrimSpace(r.Name)
+		if r.Name == "" || len(order) >= maxTestReportResults {
+			return
+		}
+		if _, ok := seen[r.Name]; !ok {
+			order = append(order, r.Name)
+		}
+		seen[r.Name] = r
+	}
+	sc := bufio.NewScanner(bytes.NewReader(data))
+	sc.Buffer(make([]byte, 0, 64<<10), 1<<20)
+	for sc.Scan() {
+		line := strings.TrimSpace(stripANSICodes(sc.Text()))
+		if line == "" {
+			continue
+		}
+		if m := reGoTestLine.FindStringSubmatch(line); m != nil {
+			status := "pass"
+			switch m[1] {
+			case "FAIL":
+				status = "fail"
+			case "SKIP":
+				status = "skip"
+			}
+			add(TestResult{Name: m[2], Status: status, DurationMS: parseDurMS(m[3], "s")})
+			continue
+		}
+		if m := reGoPkgLine.FindStringSubmatch(line); m != nil && m[1] != "?" {
+			status := "pass"
+			if m[1] == "FAIL" {
+				status = "fail"
+			}
+			add(TestResult{Name: m[2], Status: status, DurationMS: parseDurMS(m[3], "s")})
+			continue
+		}
+		if m := reVitestLine.FindStringSubmatch(line); m != nil {
+			status := "pass"
+			if strings.HasPrefix(line, "×") || strings.HasPrefix(line, "x ") {
+				status = "fail"
+			}
+			var dur int64
+			if m[2] != "" {
+				dur = parseDurMS(m[2], m[3])
+			}
+			add(TestResult{Name: m[1], Status: status, DurationMS: dur})
+			continue
+		}
+		if m := reJestLine.FindStringSubmatch(line); m != nil {
+			status := "pass"
+			if m[1] == "FAIL" {
+				status = "fail"
+			}
+			var dur int64
+			if m[3] != "" {
+				dur = parseDurMS(m[3], m[4])
+			}
+			add(TestResult{Name: m[2], Status: status, DurationMS: dur})
+			continue
+		}
+		if m := rePlaywrightLn.FindStringSubmatch(line); m != nil {
+			add(TestResult{Name: m[1], Status: "pass", DurationMS: parseDurMS(m[2], m[3])})
+			continue
+		}
+		if m := reCargoLine.FindStringSubmatch(line); m != nil {
+			status := "pass"
+			switch m[2] {
+			case "FAILED":
+				status = "fail"
+			case "ignored":
+				status = "skip"
+			}
+			add(TestResult{Name: m[1], Status: status})
+			continue
+		}
+		if m := rePytestLine.FindStringSubmatch(line); m != nil {
+			status := "pass"
+			switch m[2] {
+			case "FAILED", "ERROR":
+				status = "fail"
+			case "SKIPPED":
+				status = "skip"
+			}
+			add(TestResult{Name: m[1], Status: status})
+		}
+	}
+	out := make([]TestResult, 0, len(order))
+	for _, k := range order {
+		out = append(out, seen[k])
+	}
+	return out
+}
+
+func stripANSICodes(s string) string {
+	if !strings.ContainsRune(s, '\x1b') {
+		return s
+	}
+	var b strings.Builder
+	b.Grow(len(s))
+	inEsc := false
+	for i := 0; i < len(s); i++ {
+		if !inEsc && s[i] == '\x1b' {
+			inEsc = true
+			continue
+		}
+		if inEsc {
+			if (s[i] >= 'A' && s[i] <= 'Z') || (s[i] >= 'a' && s[i] <= 'z') {
+				inEsc = false
+			}
+			continue
+		}
+		b.WriteByte(s[i])
+	}
+	return b.String()
+}
+
+// mergeTestResults combines structured file reports (primary) with
+// stdout-parsed results (fallback). Primary entries win on duplicate names.
+func mergeTestResults(primary, fallback []TestResult) []TestResult {
+	if len(fallback) == 0 {
+		return primary
+	}
+	seen := make(map[string]bool, len(primary))
+	out := make([]TestResult, 0, len(primary)+len(fallback))
+	for _, r := range primary {
+		seen[r.Name] = true
+		out = append(out, r)
+	}
+	for _, r := range fallback {
+		if seen[r.Name] {
+			continue
+		}
+		seen[r.Name] = true
+		out = append(out, r)
+		if len(out) >= maxTestReportResults {
+			break
 		}
 	}
 	return out

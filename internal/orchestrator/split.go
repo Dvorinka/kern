@@ -3,12 +3,16 @@ package orchestrator
 import (
 	"context"
 	"fmt"
+	"hash/fnv"
+	"math"
+	"sort"
 	"strconv"
 	"strings"
 
 	"github.com/google/uuid"
 
 	"github.com/dvorinka/kern/internal/store"
+	"github.com/dvorinka/kern/internal/workflows"
 )
 
 const (
@@ -21,9 +25,25 @@ const (
 // requested > 0 is an explicit count. requested <= 0 sizes from available CPUs.
 // siblings is the matrix width; the product stays within maxSplitJobs.
 func splitWidth(requested, available, siblings int) int {
+	return splitWidthForEstimate(requested, available, siblings, 0)
+}
+
+// splitWidthForEstimate caps auto-split width by estimated duration (roughly
+// 1 shard per 60s of work) when estSeconds > 0 so short jobs do not pay
+// redundant checkout overhead.
+func splitWidthForEstimate(requested, available, siblings int, estSeconds float64) int {
 	n := requested
 	if requested <= 0 {
 		n = available
+		if estSeconds > 0 {
+			durCap := int(math.Ceil(estSeconds / 60.0))
+			if durCap < 1 {
+				durCap = 1
+			}
+			if durCap < n {
+				n = durCap
+			}
+		}
 		if n < 1 {
 			n = 1
 		}
@@ -45,6 +65,115 @@ func splitWidth(requested, available, siblings int) int {
 		n = 1
 	}
 	return n
+}
+
+// PartitionByTiming assigns items to shards using Longest-Processing-Time-first
+// greedy packing when timings are present, falling back to stable FNV hash
+// buckets when no weights exist.
+func PartitionByTiming(items []string, timings map[string]float64, shards int) [][]string {
+	if shards < 1 {
+		shards = 1
+	}
+	out := make([][]string, shards)
+	if len(items) == 0 {
+		return out
+	}
+	hasWeights := false
+	for _, it := range items {
+		if timings[it] > 0 {
+			hasWeights = true
+			break
+		}
+	}
+	if !hasWeights {
+		sorted := append([]string(nil), items...)
+		sort.Strings(sorted)
+		for _, it := range sorted {
+			h := fnv.New32a()
+			_, _ = h.Write([]byte(it))
+			idx := int(h.Sum32() % uint32(shards))
+			out[idx] = append(out[idx], it)
+		}
+		return out
+	}
+	type weighted struct {
+		item string
+		dur  float64
+	}
+	list := make([]weighted, 0, len(items))
+	for _, it := range items {
+		list = append(list, weighted{item: it, dur: timings[it]})
+	}
+	sort.Slice(list, func(i, j int) bool {
+		if list[i].dur != list[j].dur {
+			return list[i].dur > list[j].dur
+		}
+		return list[i].item < list[j].item
+	})
+	loads := make([]float64, shards)
+	for _, w := range list {
+		light := 0
+		for i := 1; i < shards; i++ {
+			if loads[i] < loads[light] {
+				light = i
+			}
+		}
+		out[light] = append(out[light], w.item)
+		loads[light] += w.dur
+	}
+	for i := range out {
+		sort.Strings(out[i])
+	}
+	return out
+}
+
+// isAutoSplittableSeed reports whether a job without an explicit strategy.split
+// is eligible for opt-in auto_split=on (no docker/services, single simple
+// vitest/playwright/go test command).
+func isAutoSplittableSeed(s store.JobSeed) bool {
+	if s.SplitN != 0 || s.SplitAuto || s.NeedsDocker || len(s.Services) > 0 {
+		return false
+	}
+	count := 0
+	for _, st := range s.Steps {
+		var runStr string
+		switch sp := st.Spec.(type) {
+		case workflows.StepPlan:
+			runStr = sp.Run
+		case *workflows.StepPlan:
+			if sp != nil {
+				runStr = sp.Run
+			}
+		case map[string]any:
+			runStr, _ = sp["run"].(string)
+		default:
+			continue
+		}
+		trim := strings.TrimSpace(runStr)
+		if trim == "" || strings.ContainsAny(trim, "\n\r;") {
+			continue
+		}
+		lower := strings.ToLower(trim)
+		if strings.Contains(lower, "kern_shard") || strings.Contains(lower, "--shard") {
+			continue
+		}
+		blocked := false
+		for _, op := range []string{"&&", "||", "|", "`", "$(", ">", "<"} {
+			if strings.Contains(trim, op) {
+				blocked = true
+				break
+			}
+		}
+		if blocked {
+			continue
+		}
+		if strings.Contains(lower, "vitest run") ||
+			strings.Contains(lower, "playwright test") ||
+			(strings.HasPrefix(lower, "go test ") && strings.Contains(trim, "./...")) {
+			count++
+		}
+	}
+	return count == 1
 }
 
 // expandSplits turns each opted-in seed into N jobs that share JobKey.
@@ -115,6 +244,24 @@ func (o *Orchestrator) expandRunSplits(ctx context.Context, projectID uuid.UUID,
 		}
 		seeds = patched
 	}
+	autoSplitOpt := false
+	if raw, err := o.Store.ProjectSettings(ctx, projectID); err == nil {
+		if strings.Contains(string(raw), `"auto_split":"on"`) || strings.Contains(string(raw), `"auto_split": "on"`) {
+			autoSplitOpt = true
+		}
+	}
+	if autoSplitOpt {
+		patched := make([]store.JobSeed, len(seeds))
+		copy(patched, seeds)
+		for i := range patched {
+			if patched[i].CriticalPathSeconds >= 120 && isAutoSplittableSeed(patched[i]) {
+				patched[i].SplitAuto = true
+				patched[i].Env = copyEnv(patched[i].Env)
+				patched[i].Env["KERN_AUTO_SPLIT"] = "1"
+			}
+		}
+		seeds = patched
+	}
 	auto := false
 	for _, s := range seeds {
 		if s.SplitAuto {
@@ -147,8 +294,15 @@ func (o *Orchestrator) expandRunSplits(ctx context.Context, projectID uuid.UUID,
 				cache[key] = n
 				available = n
 			}
+			if s.Env["KERN_AUTO_SPLIT"] == "1" && available > 4 {
+				available = 4
+			}
 		}
-		return splitWidth(requested, available, siblings), nil
+		var est float64
+		if s.CriticalPathSeconds > 0 {
+			est = s.CriticalPathSeconds
+		}
+		return splitWidthForEstimate(requested, available, siblings, est), nil
 	})
 }
 

@@ -209,9 +209,7 @@ func (s *Server) deleteCache(c *gin.Context) {
 		s.internalError(c, err)
 		return
 	}
-	if err := s.blobStore(c.Request.Context()).Delete(blobRef); err != nil {
-		s.Log.Error("delete cache blob", zap.String("ref", blobRef), zap.Error(err))
-	}
+	s.deleteBlobIfUnused(c.Request.Context(), blobRef)
 	s.Store.Audit(c.Request.Context(), user.OrgID, &user.ID, "cache.delete", id.String())
 	c.Status(http.StatusNoContent)
 }
@@ -230,9 +228,7 @@ func (s *Server) evictCacheOverflow(ctx context.Context, projectID uuid.UUID) {
 		return
 	}
 	for _, ref := range refs {
-		if err := s.blobStore(ctx).Delete(ref); err != nil {
-			s.Log.Error("delete overflow cache blob", zap.String("ref", ref), zap.Error(err))
-		}
+		s.deleteBlobIfUnused(ctx, ref)
 	}
 	if len(refs) > 0 {
 		s.Log.Info("cache overflow evicted entries", zap.String("project", projectID.String()), zap.Int("entries", len(refs)))
@@ -269,16 +265,14 @@ func (s *Server) cacheSave(c *gin.Context) {
 	// Unique ref per save attempt: a deterministic key-derived path let a fork
 	// save overwrite a trusted branch's live blob in place, and a losing
 	// concurrent save then deleted the winner's blob on ErrExists (#369).
-	blobRef := fmt.Sprintf("cache/%s/%s/%s-%s.tar.gz", run.ProjectID,
-		cacheScope(run), url.PathEscape(key), uuid.NewString())
-	size, _, err := s.blobStore(c.Request.Context()).Put(blobRef, io.LimitReader(c.Request.Body, 4<<30))
+	blobRef, size, _, deduped, err := blobs.PutContentAddressed(c.Request.Context(), s.Blobs, "cache", io.LimitReader(c.Request.Body, 4<<30))
 	if err != nil {
 		s.internalError(c, err)
 		return
 	}
 	dropBlob := func() {
-		if derr := s.blobStore(c.Request.Context()).Delete(blobRef); derr != nil {
-			s.Log.Error("delete cache blob", zap.String("ref", blobRef), zap.Error(derr))
+		if !deduped {
+			s.deleteBlobIfUnused(c.Request.Context(), blobRef)
 		}
 	}
 	if max > 0 && size > max {

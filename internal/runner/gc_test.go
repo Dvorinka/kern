@@ -475,15 +475,64 @@ func TestSweepToolcacheIncomplete(t *testing.T) {
 	}
 }
 
-// #333: BuildKit keep-storage renders a default and honors the config cap.
+// #333: BuildKit keep-storage renders an 8 GiB default and honors the config cap.
 func TestBuildxKeep(t *testing.T) {
 	a := &Agent{}
-	if got := a.buildxKeep(); got != fmt.Sprint(20<<30) {
-		t.Fatalf("default keep = %q", got)
+	if got := a.buildxKeep(); got != fmt.Sprint(8<<30) {
+		t.Fatalf("default keep = %q, want %d", got, 8<<30)
 	}
 	a.cfg.BuildxKeepBytes = 5 << 30
 	if got := a.buildxKeep(); got != fmt.Sprint(5<<30) {
 		t.Fatalf("keep = %q", got)
+	}
+}
+
+func TestBuildkitdTOMLAndPruneCmd(t *testing.T) {
+	toml := renderBuildkitdTOML(8 << 30)
+	for _, want := range []string{"gc = true", "gckeepstorage = 8192", "keepBytes = 8589934592", "all = true"} {
+		if !strings.Contains(toml, want) {
+			t.Fatalf("buildkitd.toml missing %q:\n%s", want, toml)
+		}
+	}
+	root := t.TempDir()
+	cmd := buildxPruneCmd(context.Background(), root, "8589934592")
+	joined := strings.Join(cmd.Args, " ")
+	if !strings.Contains(joined, "buildx prune --builder kern -af --keep-storage 8589934592") {
+		t.Fatalf("unexpected buildx prune args: %s", joined)
+	}
+	wantEnv := "BUILDX_CONFIG=" + filepath.Join(cacheDir(root), "buildx")
+	found := false
+	for _, kv := range cmd.Env {
+		if kv == wantEnv {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatalf("buildx prune missing env %q", wantEnv)
+	}
+}
+
+func TestSelectStaleJobImages(t *testing.T) {
+	now := time.Now()
+	old := now.Add(-100 * time.Hour)
+	fresh := now.Add(-2 * time.Hour)
+	rows := []dockerImageRow{
+		{ID: "sha256:stale-app", Ref: "app-build:old", CreatedAt: old},
+		{ID: "sha256:stale-none", Ref: "<none>:<none>", CreatedAt: old},
+		{ID: "sha256:fresh-app", Ref: "app-build:new", CreatedAt: fresh},
+		{ID: "sha256:ledger", Ref: "ubuntu:24.04", CreatedAt: old},
+		{ID: "sha256:prepull", Ref: "golang:1.27", CreatedAt: old},
+		{ID: "sha256:active", Ref: "postgres:16", CreatedAt: old},
+		{ID: "sha256:buildkit", Ref: "moby/buildkit:buildx-stable-1", CreatedAt: old},
+		{ID: "sha256:runner", Ref: "ghcr.io/dvorinka/kern-runner:v1.5.0", CreatedAt: old},
+		{ID: "sha256:egress", Ref: "kern-egress:local", CreatedAt: old},
+	}
+	inUse := map[string]bool{"postgres:16": true}
+	protected := map[string]bool{"ubuntu:24.04": true, "golang:1.27": true}
+	got := selectStaleJobImages(rows, inUse, protected, now.Add(-72*time.Hour))
+	if len(got) != 2 || got[0] != "app-build:old" || got[1] != "sha256:stale-none" {
+		t.Fatalf("selectStaleJobImages = %v, want [app-build:old sha256:stale-none]", got)
 	}
 }
 

@@ -154,6 +154,9 @@ func run() int {
 	orch.WorkflowVersionRetention = cfg.WorkflowVersionRetention
 	orch.TestResultsRetention = cfg.TestResultsRetention
 	orch.StepSpecRetention = cfg.StepSpecRetention
+	orch.CASRetention = cfg.CASRetention
+	orch.CASProjectMaxBytes = cfg.CASProjectMaxBytes
+	orch.UnmatchedJobTTL = cfg.UnmatchedJobTTL
 	orch.OrgMaxRunsPerHour = cfg.OrgMaxRunsPerHour
 	orch.Blobs = blobStore
 	srv := api.New(cfg, st, orch, blobStore, cipher, log)

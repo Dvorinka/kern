@@ -70,6 +70,13 @@ type Orchestrator struct {
 	// StepSpecRetention clears steps.spec on terminal runs older than this
 	// (KERN_STEP_SPEC_RETENTION). Zero disables trimming.
 	StepSpecRetention time.Duration
+	// CASRetention and CASProjectMaxBytes govern built-in remote build cache
+	// expiry and per-project budgets (R12.2).
+	CASRetention       time.Duration
+	CASProjectMaxBytes int64
+	// UnmatchedJobTTL optionally fails queued jobs that match zero eligible
+	// online runners after this duration (0 disables).
+	UnmatchedJobTTL time.Duration
 	// OrgMaxRunsPerHour caps new runs per organization per rolling hour
 	// (KERN_ORG_MAX_RUNS_PER_HOUR). Zero disables the cap.
 	OrgMaxRunsPerHour  int
@@ -480,6 +487,7 @@ func (o *Orchestrator) StartRun(ctx context.Context, p store.CreateRunParams) (s
 		}
 		seeds = append(seeds, seed)
 	}
+	o.applyRunSmartProfiles(ctx, p.ProjectID, p.WorkflowID, p.TrustLevel, seeds)
 	seeds, err = o.expandRunSplits(ctx, p.ProjectID, seeds, p.SplitN, p.SplitAuto)
 	if err != nil {
 		return store.Run{}, err
@@ -665,6 +673,21 @@ func (o *Orchestrator) scheduleMaintenance(ctx context.Context) {
 	}()
 }
 
+// deleteBlobIfUnused drops legacy blob keys directly and checks database
+// references before removing deduplicated cas/ keys.
+func (o *Orchestrator) deleteBlobIfUnused(ctx context.Context, ref string) {
+	if o.Blobs == nil || ref == "" {
+		return
+	}
+	if blobs.IsCASKey(ref) {
+		inUse, err := o.Store.BlobRefInUse(ctx, ref)
+		if err != nil || inUse {
+			return
+		}
+	}
+	_ = blobs.WithContext(ctx, o.Blobs).Delete(ref)
+}
+
 // runMaintenance executes artifact/cache expiry sweeps, blob disk pressure
 // relief, and the hourly retention prunes.
 func (o *Orchestrator) runMaintenance(ctx context.Context) {
@@ -673,7 +696,7 @@ func (o *Orchestrator) runMaintenance(ctx context.Context) {
 			o.Log.Error("sweep expired artifacts", zap.Error(err))
 		} else {
 			for _, ref := range refs {
-				_ = blobs.WithContext(ctx, o.Blobs).Delete(ref)
+				o.deleteBlobIfUnused(ctx, ref)
 			}
 		}
 		if o.CacheMaxAge > 0 {
@@ -681,13 +704,34 @@ func (o *Orchestrator) runMaintenance(ctx context.Context) {
 				o.Log.Error("sweep stale cache", zap.Error(err))
 			} else {
 				for _, ref := range refs {
-					_ = blobs.WithContext(ctx, o.Blobs).Delete(ref)
+					o.deleteBlobIfUnused(ctx, ref)
+				}
+			}
+		}
+		if o.CASRetention > 0 {
+			if refs, err := o.Store.PruneExpiredCAS(ctx); err != nil {
+				o.Log.Error("sweep expired cas", zap.Error(err))
+			} else {
+				for _, ref := range refs {
+					o.deleteBlobIfUnused(ctx, ref)
 				}
 			}
 		}
 		if o.BlobMinFreePercent > 0 && time.Since(o.lastDiskCheck) > time.Minute {
 			o.lastDiskCheck = time.Now()
 			o.relieveDiskPressure(ctx)
+		}
+	}
+	if o.UnmatchedJobTTL > 0 {
+		if runIDs, err := o.Store.ExpireUnmatchedJobs(ctx, o.UnmatchedJobTTL); err != nil {
+			o.Log.Error("expire unmatched jobs", zap.Error(err))
+		} else {
+			for _, runID := range runIDs {
+				o.AdvanceRun(ctx, runID)
+			}
+			if len(runIDs) > 0 {
+				o.Log.Info("expired unmatched queued jobs", zap.Int("runs", len(runIDs)))
+			}
 		}
 	}
 	// Login failure buckets are short-lived; prune old rows hourly regardless
@@ -718,7 +762,7 @@ func (o *Orchestrator) runMaintenance(ctx context.Context) {
 				o.Log.Error("prune project cache overflow", zap.Error(err))
 			} else {
 				for _, ref := range refs {
-					_ = blobs.WithContext(ctx, o.Blobs).Delete(ref)
+					o.deleteBlobIfUnused(ctx, ref)
 				}
 				if len(refs) > 0 {
 					o.Log.Info("cache overflow sweep evicted entries", zap.Int("entries", len(refs)))
@@ -1621,7 +1665,7 @@ func (o *Orchestrator) relieveDiskPressure(ctx context.Context) {
 		return
 	}
 	for _, ref := range refs {
-		_ = blobs.WithContext(ctx, o.Blobs).Delete(ref)
+		o.deleteBlobIfUnused(ctx, ref)
 	}
 	if len(refs) > 0 {
 		o.Log.Warn("blob disk below free-space floor; evicted least-recently-used cache",

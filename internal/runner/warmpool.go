@@ -73,8 +73,9 @@ func (p *warmPool) runDocker(ctx context.Context, args ...string) ([]byte, error
 }
 
 // warmClaimEligible is the policy gate: only privileged trusted/protected
-// jobs whose container shape the pre-created privileged mounts match may
-// borrow. fork and pull_request runs are always refused.
+// jobs without service sidecars may borrow. Custom CPU/memory hints, resource
+// classes, and OOM boosts are applied via `docker update` on borrow.
+// fork and pull_request runs are always refused.
 func warmClaimEligible(claim *Claim) bool {
 	if claim == nil {
 		return false
@@ -83,11 +84,6 @@ func warmClaimEligible(claim *Claim) bool {
 		return false
 	}
 	if len(claim.Job.Services) > 0 {
-		return false
-	}
-	if strings.TrimSpace(claim.Job.Env["KERN_JOB_MEMORY"]) != "" ||
-		strings.TrimSpace(claim.Job.Env["KERN_JOB_CPUS"]) != "" ||
-		claim.Job.MemBoostFactor > 1 {
 		return false
 	}
 	return true

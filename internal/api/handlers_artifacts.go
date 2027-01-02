@@ -1,8 +1,9 @@
 package api
 
 import (
+	"compress/gzip"
+	"context"
 	"errors"
-	"fmt"
 	"io"
 	"net/http"
 	"regexp"
@@ -11,8 +12,10 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
+	"github.com/klauspost/compress/zstd"
 	"go.uber.org/zap"
 
+	"github.com/dvorinka/kern/internal/blobs"
 	"github.com/dvorinka/kern/internal/store"
 )
 
@@ -29,15 +32,18 @@ func (s *Server) uploadArtifact(c *gin.Context) {
 		fail(c, http.StatusBadRequest, "invalid_name", "artifact name may contain letters, digits, '.', '_' and '-'")
 		return
 	}
-	// retention_days overrides the 90-day default expiry (clamped 1..365).
-	retention := 0
+	// retention_days overrides the instance default expiry (clamped 1..365).
+	retention := 30
+	if s.Cfg != nil && s.Cfg.ArtifactRetentionDays > 0 {
+		retention = s.Cfg.ArtifactRetentionDays
+	}
 	if raw := c.Query("retention_days"); raw != "" {
 		if n, err := strconv.Atoi(raw); err == nil {
 			retention = min(max(n, 1), 365)
 		}
 	}
-	key := fmt.Sprintf("artifacts/%s/%s.tar.gz", job.RunID.String(), name)
-	size, sha, err := s.blobStore(c.Request.Context()).Put(key, io.LimitReader(c.Request.Body, 4<<30))
+	// Content-addressed storage deduplicates identical artifacts across runs.
+	key, size, sha, deduped, err := blobs.PutContentAddressed(c.Request.Context(), s.Blobs, "artifacts", io.LimitReader(c.Request.Body, 4<<30))
 	if err != nil {
 		s.internalError(c, err)
 		return
@@ -49,20 +55,27 @@ func (s *Server) uploadArtifact(c *gin.Context) {
 	a, err := s.Store.CreateArtifactIfQuotas(c.Request.Context(), job.RunID, job.ID,
 		name, key, size, sha, s.artifactQuotaBytes(c, job.RunID), orgQuota, retention)
 	if errors.Is(err, store.ErrOrgBlobQuota) {
-		_ = s.blobStore(c.Request.Context()).Delete(key)
+		if !deduped {
+			s.deleteBlobIfUnused(c.Request.Context(), key)
+		}
 		fail(c, http.StatusRequestEntityTooLarge, "org_blob_quota_exceeded", "organization blob quota exceeded")
 		return
 	}
 	if errors.Is(err, store.ErrArtifactQuota) {
-		_ = s.blobStore(c.Request.Context()).Delete(key)
+		if !deduped {
+			s.deleteBlobIfUnused(c.Request.Context(), key)
+		}
 		fail(c, http.StatusRequestEntityTooLarge, "quota_exceeded", "artifact quota exceeded")
 		return
 	}
 	if err != nil {
+		if !deduped {
+			s.deleteBlobIfUnused(c.Request.Context(), key)
+		}
 		s.internalError(c, err)
 		return
 	}
-	c.JSON(http.StatusCreated, gin.H{"artifact": gin.H{"id": a.ID, "name": a.Name, "size": a.SizeBytes}})
+	c.JSON(http.StatusCreated, gin.H{"artifact": gin.H{"id": a.ID, "name": a.Name, "size": a.SizeBytes, "deduped": deduped}})
 }
 
 // artifactQuotaBytes resolves the project's artifact_quota_mb setting to
@@ -82,6 +95,78 @@ func (s *Server) artifactQuotaBytes(c *gin.Context, runID uuid.UUID) int64 {
 		return 0
 	}
 	return mb << 20
+}
+
+// deleteBlobIfUnused deletes key immediately for legacy non-CAS keys, or
+// checks database references first for content-addressed cas/ keys.
+func (s *Server) deleteBlobIfUnused(ctx context.Context, key string) {
+	if s.Blobs == nil || key == "" {
+		return
+	}
+	if blobs.IsCASKey(key) {
+		inUse, err := s.Store.BlobRefInUse(ctx, key)
+		if err != nil || inUse {
+			return
+		}
+	}
+	if err := s.blobStore(ctx).Delete(key); err != nil && s.Log != nil {
+		s.Log.Error("delete blob", zap.String("ref", key), zap.Error(err))
+	}
+}
+
+// serveArtifactStream sends stored zstd or gzip artifacts cleanly. Clients
+// advertising Accept: application/zstd receive zstd directly; legacy clients
+// receive zstd transcoded to gzip on the fly.
+func serveArtifactStream(c *gin.Context, rc io.ReadCloser, size int64, name string, attachment bool) {
+	defer rc.Close()
+	head, replay, err := blobs.PeekReader(rc, len(blobs.ZstdMagic))
+	if err != nil {
+		fail(c, http.StatusInternalServerError, "read_error", "failed to read artifact stream")
+		return
+	}
+	isZstd := blobs.IsZstdHeader(head)
+	acceptsZstd := strings.Contains(strings.ToLower(c.GetHeader("Accept")), "application/zstd")
+	safeName := strings.ReplaceAll(name, `"`, "")
+	if isZstd && acceptsZstd {
+		if attachment {
+			c.Header("Content-Disposition", `attachment; filename="`+safeName+`.tar.zst"`)
+		}
+		c.DataFromReader(http.StatusOK, size, "application/zstd", replay, nil)
+		return
+	}
+	if isZstd && !acceptsZstd {
+		zr, err := zstd.NewReader(replay, zstd.WithDecoderConcurrency(1))
+		if err != nil {
+			fail(c, http.StatusInternalServerError, "decompress_error", "failed to decode zstd artifact")
+			return
+		}
+		defer zr.Close()
+		pr, pw := io.Pipe()
+		go func() {
+			gw, gerr := gzip.NewWriterLevel(pw, gzip.BestSpeed)
+			if gerr != nil {
+				_ = pw.CloseWithError(gerr)
+				return
+			}
+			_, cerr := io.Copy(gw, zr)
+			gclose := gw.Close()
+			if cerr != nil {
+				_ = pw.CloseWithError(cerr)
+				return
+			}
+			_ = pw.CloseWithError(gclose)
+		}()
+		defer pr.Close()
+		if attachment {
+			c.Header("Content-Disposition", `attachment; filename="`+safeName+`.tar.gz"`)
+		}
+		c.DataFromReader(http.StatusOK, -1, "application/gzip", pr, nil)
+		return
+	}
+	if attachment {
+		c.Header("Content-Disposition", `attachment; filename="`+safeName+`.tar.gz"`)
+	}
+	c.DataFromReader(http.StatusOK, size, "application/gzip", replay, nil)
 }
 
 // downloadArtifact streams an artifact back to a runner for actions/download-artifact.
@@ -104,8 +189,7 @@ func (s *Server) downloadArtifact(c *gin.Context) {
 		fail(c, http.StatusNotFound, "not_found", "artifact content missing")
 		return
 	}
-	defer rc.Close()
-	c.DataFromReader(http.StatusOK, size, "application/gzip", rc, nil)
+	serveArtifactStream(c, rc, size, a.Name, false)
 }
 
 // jobArtifacts lists artifact names in this run (runner-side download-all).
@@ -224,9 +308,7 @@ func (s *Server) deleteArtifact(c *gin.Context) {
 		s.internalError(c, err)
 		return
 	}
-	if err := s.blobStore(c.Request.Context()).Delete(ref); err != nil {
-		s.Log.Error("delete artifact blob", zap.String("ref", ref), zap.Error(err))
-	}
+	s.deleteBlobIfUnused(c.Request.Context(), ref)
 	s.Store.Audit(c.Request.Context(), user.OrgID, &user.ID, "artifact.delete", id.String())
 	c.Status(http.StatusNoContent)
 }
@@ -251,9 +333,7 @@ func (s *Server) getArtifact(c *gin.Context) {
 		fail(c, http.StatusNotFound, "not_found", "artifact content missing")
 		return
 	}
-	defer rc.Close()
-	c.Header("Content-Disposition", `attachment; filename="`+strings.ReplaceAll(a.Name, `"`, "")+`.tar.gz"`)
-	c.DataFromReader(http.StatusOK, size, "application/gzip", rc, nil)
+	serveArtifactStream(c, rc, size, a.Name, true)
 }
 
 // getArtifactProvenance returns the in-toto/SLSA-style metadata attestation

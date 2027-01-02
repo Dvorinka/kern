@@ -236,6 +236,14 @@ type executor struct {
 	// trashFn asynchronously deletes a renamed job work root so finishJob
 	// never waits on removing large node_modules/target trees.
 	trashFn func(string)
+	// soloRunnerActive reports whether this job is currently the only active
+	// job on the runner, enabling work-conserving JobCPUsMax expansion.
+	soloRunnerActive func() bool
+	// overloadActive reports whether runner pressure gates are tripped.
+	overloadActive func() bool
+	// testOutBuf retains up to 2 MiB of step output in memory for automatic
+	// test timing/outcome parsing when no structured report file is written.
+	testOutBuf cappedBuffer
 	// phases records per-phase wall-clock timings (R4.5): image pull,
 	// checkout, services, cache restore, step exec. Always non-nil so host
 	// executors report phases too; merged into jobs.metrics at finish.
@@ -1033,6 +1041,7 @@ func (e *executor) startContainer(ctx context.Context) error {
 	args = append(args,
 		"--memory", e.jobMemoryLimit(),
 		"--cpus", e.jobCPUsLimit(),
+		"--cpu-shares", strconv.Itoa(e.jobCPUShares()),
 		"-v", filepath.Join(workRoot, "workspace")+":"+e.wsContainer(),
 		"-v", cmdHome+":"+containerCmdDir,
 		"-v", scriptDir+":"+containerScriptDir+":ro",
@@ -1187,6 +1196,17 @@ func (e *executor) tryStartWarm(ctx context.Context) bool {
 			e.warm.destroy(wc)
 			return false
 		}
+	}
+	// Resize pre-warmed containers in place for resource classes, workflow
+	// hints, or OOM boosts so warm-pool reuse stays high for trusted jobs.
+	mem := e.jobMemoryLimit()
+	cpus := e.jobCPUsLimit()
+	shares := strconv.Itoa(e.jobCPUShares())
+	if err := e.docker(ctx, "update", "--cpus", cpus, "--cpu-shares", shares, "--memory", mem, "--memory-swap", mem, wc.name); err != nil {
+		e.log.Warn("warm container resource update failed; using fresh container",
+			zap.String("container", wc.name), zap.Error(err))
+		e.warm.destroy(wc)
+		return false
 	}
 	oldContainer, oldWS := e.container, e.warmWS
 	e.container = wc.name
@@ -1419,6 +1439,17 @@ func (e *executor) jobEnv() map[string]string {
 	if e.claim.Job.FlakyQuarantine && quarantineEnvAllowed(e.claim.Run.TrustLevel) {
 		env["KERN_QUARANTINED_TESTS"] = strings.Join(e.claim.Job.QuarantinedTests, ",")
 	}
+	// Built-in Content-Addressable Remote Build Cache (R12.2): trusted jobs
+	// receive read/write job-scoped tokens; non-egress-restricted PR jobs may
+	// receive read-only tokens (PUT is rejected server-side with 403).
+	if tok := e.claim.Job.CASToken; tok != "" && !e.egressRestricted() && e.c != nil {
+		casURL := strings.TrimRight(e.c.base, "/") + "/api/v1/runners/jobs/" + e.jobID + "/cas"
+		env["KERN_CAS_URL"] = casURL
+		env["KERN_CAS_TOKEN"] = tok
+		if os.Getenv("KERN_CAS_SCCACHE") == "1" && e.privileged() {
+			env["SCCACHE_WEBDAV_ENDPOINT"] = casURL
+		}
+	}
 	return env
 }
 
@@ -1432,13 +1463,52 @@ func quarantineEnvAllowed(level string) bool {
 	}
 }
 
-// ingestTestReports best-effort posts recognized workspace test reports for
-// the active job; failures never change the job conclusion.
+// cappedBuffer keeps the first maxTestOutputBytes of step output in memory
+// without extra disk I/O for stdout-based test result ingestion.
+const maxTestOutputBytes = 2 << 20
+
+type cappedBuffer struct {
+	mu  sync.Mutex
+	buf []byte
+}
+
+func (b *cappedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if rem := maxTestOutputBytes - len(b.buf); rem > 0 {
+		if len(p) > rem {
+			b.buf = append(b.buf, p[:rem]...)
+		} else {
+			b.buf = append(b.buf, p...)
+		}
+	}
+	return len(p), nil
+}
+
+func (b *cappedBuffer) Bytes() []byte {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if len(b.buf) == 0 {
+		return nil
+	}
+	out := make([]byte, len(b.buf))
+	copy(out, b.buf)
+	return out
+}
+
+// ingestTestReports best-effort posts recognized workspace test reports (and
+// fallback stdout-parsed outcomes) for the active job; failures never change
+// the job conclusion.
 func (e *executor) ingestTestReports(ctx context.Context) error {
 	if e.c == nil || e.claim == nil || e.claim.Job.ID == "" {
 		return nil
 	}
-	tests := CollectTestResults(e.wsPath())
+	fileTests := CollectTestResults(e.wsPath())
+	var outTests []TestResult
+	if raw := e.testOutBuf.Bytes(); len(raw) > 0 {
+		outTests = ParseTestOutput(raw)
+	}
+	tests := mergeTestResults(fileTests, outTests)
 	if len(tests) == 0 {
 		return nil
 	}
@@ -1511,6 +1581,11 @@ func (e *executor) jobMemoryLimit() string {
 	limit := valueOr(e.cfg.JobMemory, "1g")
 	if v := e.claim.Job.Env["KERN_JOB_MEMORY"]; e.privileged() && v != "" {
 		limit = v
+	} else if e.claim.Job.ResourceClass == "light" {
+		const lightMax = 1536 << 20 // 1536 MiB cap for light fast-lane jobs
+		if cur := parseHumanBytes(limit); cur <= 0 || cur > lightMax {
+			limit = "1536m"
+		}
 	}
 	factor := e.memBoostFactor()
 	if factor <= 1 {
@@ -1632,11 +1707,39 @@ func parseOOMKillCount(out string) int64 {
 	return n
 }
 
+// jobCPUShares returns Linux cgroup v2 relative CPU weight by resource class.
+// Light fast-lane jobs run immediately when cores are free without starving
+// heavy builds under contention.
+func (e *executor) jobCPUShares() int {
+	switch e.claim.Job.ResourceClass {
+	case "heavy":
+		return 2048
+	case "light":
+		return 256
+	default:
+		return 1024
+	}
+}
+
 func (e *executor) jobCPUsLimit() string {
 	if v := e.claim.Job.Env["KERN_JOB_CPUS"]; e.privileged() && v != "" {
 		return v
 	}
-	return valueOr(e.cfg.JobCPUs, "1")
+	base := valueOr(e.cfg.JobCPUs, "1")
+	if e.claim.Job.ResourceClass == "light" {
+		if n, err := strconv.ParseFloat(base, 64); err == nil && n > 2 {
+			return "2"
+		}
+		return base
+	}
+	if maxCPUs := strings.TrimSpace(e.cfg.JobCPUsMax); maxCPUs != "" && e.privileged() {
+		solo := e.soloRunnerActive == nil || e.soloRunnerActive()
+		cool := e.overloadActive == nil || !e.overloadActive()
+		if solo && cool {
+			return maxCPUs
+		}
+	}
+	return base
 }
 
 // jobDiskBudget is the job's work-root ceiling: a KERN_JOB_DISK value in
@@ -2102,20 +2205,45 @@ func (e *executor) checkoutViaMirror(ctx context.Context, run ClaimRun, ws strin
 		}
 	}
 
+	// Fetch only the target commit without hundreds of tags on routine pushes
+	// and PRs; release/tag jobs and explicit fetch-depth:0/fetch-tags:true
+	// steps retain full tag visibility.
+	needTags := jobNeedsTags(e.claim, run)
 	fetch := append([]string{"-C", mirror}, gitAuthArgs(run.CloneToken)...)
-	// --tags --force mirrors git clone's tag visibility so release tools
-	// (GoReleaser, git describe) see current and re-tagged refs in worktrees.
-	fetch = append(fetch, "fetch", "--filter=blob:none", "--prune", "--tags", "--force", "origin", target)
+	if needTags {
+		fetch = append(fetch, "fetch", "--filter=blob:none", "--prune", "--tags", "--force", "origin", target)
+	} else {
+		fetch = append(fetch, "fetch", "--filter=blob:none", "--no-tags", "--depth=1", "origin", target)
+	}
 	if out, err := exec.CommandContext(ctx, "git", fetch...).CombinedOutput(); err != nil {
-		// Hosts without partial-clone support reject --filter; retry full.
-		full := make([]string, 0, len(fetch))
-		for _, a := range fetch {
-			if a != "--filter=blob:none" {
-				full = append(full, a)
+		var fallbackErr error
+		var fallbackOut []byte
+		// Retry 1 (non-tag): drop --depth=1 if the remote rejects shallow SHA fetches.
+		if !needTags {
+			noDepth := make([]string, 0, len(fetch))
+			for _, a := range fetch {
+				if a != "--depth=1" {
+					noDepth = append(noDepth, a)
+				}
 			}
+			fallbackOut, fallbackErr = exec.CommandContext(ctx, "git", noDepth...).CombinedOutput()
+			if fallbackErr == nil {
+				out = nil
+			}
+		} else {
+			fallbackErr = err
 		}
-		if out2, err2 := exec.CommandContext(ctx, "git", full...).CombinedOutput(); err2 != nil {
-			return fmt.Errorf("mirror fetch %s: %w (%s)", target, err2, tailStr(string(out)+string(out2), 400))
+		if fallbackErr != nil {
+			// Retry 2: hosts without partial-clone support reject --filter; retry full.
+			full := make([]string, 0, len(fetch))
+			for _, a := range fetch {
+				if a != "--filter=blob:none" && a != "--depth=1" {
+					full = append(full, a)
+				}
+			}
+			if out2, err2 := exec.CommandContext(ctx, "git", full...).CombinedOutput(); err2 != nil {
+				return fmt.Errorf("mirror fetch %s: %w (%s)", target, err2, tailStr(string(out)+string(fallbackOut)+string(out2), 400))
+			}
 		}
 	}
 	// FETCH_HEAD is not a ref - pin it so the worktree can name it.
@@ -2779,6 +2907,82 @@ func (e *executor) prepareJobBuildxConfig() {
 // vanish under a long-lived runner (an older cache sweep evicted it), and a
 // once-only check then failed every docker build until restart. The common
 // path is one stat.
+// jobNeedsTags reports whether a job requires full git tag visibility during
+// mirror checkout (tag refs, release events, or explicit checkout options).
+func jobNeedsTags(claim *Claim, run ClaimRun) bool {
+	if strings.HasPrefix(run.Ref, "refs/tags/") || run.Event == "release" {
+		return true
+	}
+	if claim == nil {
+		return false
+	}
+	if strings.HasPrefix(claim.Run.Ref, "refs/tags/") || claim.Run.Event == "release" {
+		return true
+	}
+	for _, st := range claim.Steps {
+		if !strings.Contains(strings.ToLower(st.Uses), "actions/checkout") {
+			continue
+		}
+		if withBool(st, "fetch-tags", false) {
+			return true
+		}
+		if depth := strings.TrimSpace(withString(st, "fetch-depth", "")); depth == "0" {
+			return true
+		}
+		if d, ok := st.With["fetch-depth"].(float64); ok && d == 0 {
+			return true
+		}
+		if d, ok := st.With["fetch-depth"].(int); ok && d == 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// renderBuildkitdTOML emits bounded BuildKit GC configuration so the shared
+// docker-container builder cannot balloon uncontrollably across runners.
+func renderBuildkitdTOML(keepBytes int64) string {
+	if keepBytes <= 0 {
+		keepBytes = 8 << 30
+	}
+	keepMB := keepBytes / (1 << 20)
+	if keepMB < 512 {
+		keepMB = 512
+	}
+	reserved := keepBytes / 4
+	if reserved > 2<<30 {
+		reserved = 2 << 30
+	}
+	return fmt.Sprintf(`[worker.oci]
+  gc = true
+  gckeepstorage = %d
+
+  [[worker.oci.gcpolicy]]
+    keepBytes = %d
+    keepDuration = 172800
+    filters = ["type==source.local", "type==exec.cachemount", "type==source.git.checkout"]
+
+  [[worker.oci.gcpolicy]]
+    all = true
+    keepBytes = %d
+    keepDuration = 604800
+`, keepMB, reserved, keepBytes)
+}
+
+func writeBuildkitdConfig(buildxCfg string, keepBytes int64) (string, error) {
+	if err := os.MkdirAll(buildxCfg, 0o777); err != nil {
+		return "", err
+	}
+	body := renderBuildkitdTOML(keepBytes)
+	tomlPath := filepath.Join(buildxCfg, "buildkitd.toml")
+	if err := os.WriteFile(tomlPath, []byte(body), 0o644); err != nil {
+		return "", err
+	}
+	sum := sha256.Sum256([]byte(body))
+	_ = os.WriteFile(tomlPath+".sha256", []byte(hex.EncodeToString(sum[:])+"\n"), 0o644)
+	return tomlPath, nil
+}
+
 func (e *executor) ensureBuildxBuilder(ctx context.Context) {
 	buildxMu.Lock()
 	defer buildxMu.Unlock()
@@ -2793,7 +2997,8 @@ func (e *executor) ensureBuildxBuilder(ctx context.Context) {
 			buildxMissing = true
 			return
 		}
-		if err := os.MkdirAll(buildxCfg, 0o777); err != nil {
+		tomlPath, err := writeBuildkitdConfig(buildxCfg, e.cfg.BuildxKeepBytes)
+		if err != nil {
 			e.log.Warn("buildx config dir failed", zap.String("path", buildxCfg), zap.Error(err))
 			return
 		}
@@ -2811,7 +3016,8 @@ func (e *executor) ensureBuildxBuilder(ctx context.Context) {
 		// container that blocks recreating the shared instance.
 		_ = exec.CommandContext(ctx, "docker", "rm", "-f", "buildx_buildkit_kern0").Run()
 		if err := run("buildx", "create",
-			"--name", "kern", "--driver", "docker-container"); err != nil {
+			"--name", "kern", "--driver", "docker-container",
+			"--config", tomlPath); err != nil {
 			e.log.Warn("shared buildx builder creation failed", zap.Error(err))
 		}
 	}()

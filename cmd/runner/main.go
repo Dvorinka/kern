@@ -386,6 +386,11 @@ func agentConfig(o options) runner.Config {
 	} else {
 		cfg.ImageMaxAge = 7 * 24 * time.Hour
 	}
+	if v := os.Getenv("KERN_RUNNER_JOB_IMAGE_MAX_AGE"); v != "" {
+		cfg.JobImageMaxAge, _ = time.ParseDuration(v)
+	} else {
+		cfg.JobImageMaxAge = 72 * time.Hour
+	}
 	if v := os.Getenv("KERN_RUNNER_PREPULL"); v != "" {
 		for _, p := range strings.Split(v, ",") {
 			if p = strings.TrimSpace(p); p != "" {
@@ -442,6 +447,21 @@ func agentConfig(o options) runner.Config {
 	if v := os.Getenv("KERN_BUILDX_KEEP"); v != "" {
 		cfg.BuildxKeepBytes = parseHumanBytes(v)
 	}
+	cfg.HostGroup = strings.TrimSpace(os.Getenv("KERN_HOST_GROUP"))
+	if v := os.Getenv("KERN_HOST_CPU_BUDGET"); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n > 0 {
+			cfg.HostCPUBudget = n
+		}
+	}
+	if v := os.Getenv("KERN_HOST_MEM_BUDGET"); v != "" {
+		cfg.HostMemBudgetBytes = parseHumanBytes(v)
+	}
+	if v := os.Getenv("KERN_RUNNER_LIGHT_SLOTS"); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n > 0 {
+			cfg.LightSlots = n
+		}
+	}
+	cfg.JobCPUsMax = strings.TrimSpace(os.Getenv("KERN_JOB_CPUS_MAX"))
 	if v := os.Getenv("KERN_STEP_SILENCE_TIMEOUT"); v != "" {
 		cfg.StepSilenceSeconds, _ = strconv.Atoi(v)
 	} else {

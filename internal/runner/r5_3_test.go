@@ -128,11 +128,17 @@ func TestJobMemoryLimitBoostHonorsTrustAndHostCap(t *testing.T) {
 		}
 	}
 
-	// A boosted job must not borrow a default-memory warm container.
+	// A boosted trusted job is warm-pool eligible because tryStartWarm
+	// resizes the borrowed container via `docker update`. Untrusted jobs
+	// remain refused.
 	wc := &Claim{}
 	wc.Run.TrustLevel = "trusted"
 	wc.Job.MemBoostFactor = 1.5
+	if !warmClaimEligible(wc) {
+		t.Fatal("boosted trusted job should be warm-pool eligible with docker update")
+	}
+	wc.Run.TrustLevel = "fork"
 	if warmClaimEligible(wc) {
-		t.Fatal("boosted job must not borrow a warm container")
+		t.Fatal("boosted fork job must never borrow a warm container")
 	}
 }

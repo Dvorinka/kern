@@ -50,3 +50,27 @@ Keep `KERN_RUNNER_UPDATE=1` in the runner env for the signed self-update
 channel, and re-apply these values when rebuilding runners (`<User>:<Host>`
 `kern-ops` rolling replacements preserve the existing container env; do not
 replace them with an old recipe).
+
+## Smart host-group budgeting, fast lanes, and disk caps
+
+Co-located runners sharing one physical host can coordinate through a single
+scheduler budget instead of static worst-case throttling:
+
+- **Shared host-group budget:** Set the same `KERN_HOST_GROUP=<group>` plus
+  `KERN_HOST_CPU_BUDGET=16` and `KERN_HOST_MEM_BUDGET=48g` on co-located
+  runners. The scheduler sums estimated CPU and memory of active jobs across
+  the group before claiming heavy/medium work.
+- **Light fast-lane slots:** Set `KERN_RUNNER_LIGHT_SLOTS=2` so historically
+  light jobs (`resource_class=light`: short runtime, low CPU/RAM peak) claim
+  ahead of saturated heavy queues with `--cpu-shares 256`, capped at 2 CPUs
+  and 1536 MiB RAM.
+- **Work-conserving solo sizing:** Set `KERN_JOB_CPUS_MAX=8` to let a lone
+  trusted heavy/medium job expand to 8 CPUs when no sibling job is active and
+  no overload gate is engaged.
+- **Warm container pool:** Set `KERN_RUNNER_WARM_POOL=1` to pre-create idle
+  default-image containers for trusted jobs (resized with `docker update`
+  when needed).
+- **BuildKit and stale job-image GC:** Runners seed a BuildKit TOML config
+  and run `docker buildx prune --builder kern` capped by `KERN_BUILDX_KEEP`
+  (default `8g`). `KERN_RUNNER_JOB_IMAGE_MAX_AGE` (default `72h`) sweeps unused
+  in-job Docker images during routine image GC.

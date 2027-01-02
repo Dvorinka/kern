@@ -230,6 +230,9 @@ var runnerProtocolExcluded = map[string]string{
 	"PATCH /runners/jobs/{jobID}/ghcache/_apis/artifactcache/caches/{cacheID}": "runner/agent protocol: GitHub cache-service v1 upload",
 	"POST /runners/jobs/{jobID}/ghcache/_apis/artifactcache/caches/{cacheID}":  "runner/agent protocol: GitHub cache-service v1 commit",
 	"GET /cache-dl/{token}":                                                    "runner/agent protocol: HMAC-signed cache archive download",
+	"HEAD /runners/jobs/{jobID}/cas/{namespace}/{digest}":                      "runner/agent protocol: built-in CAS existence probe",
+	"GET /runners/jobs/{jobID}/cas/{namespace}/{digest}":                       "runner/agent protocol: built-in CAS download",
+	"PUT /runners/jobs/{jobID}/cas/{namespace}/{digest}":                       "runner/agent protocol: built-in CAS upload",
 }
 
 func init() {

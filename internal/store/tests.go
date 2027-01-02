@@ -58,6 +58,33 @@ type Flake struct {
 	LastSeen     time.Time `json:"last_seen"`
 }
 
+// TestDurationMedians returns 30-day median duration in milliseconds per test
+// name for one project, powering timing-balanced auto-split shards.
+func (s *Store) TestDurationMedians(ctx context.Context, projectID uuid.UUID) (map[string]float64, error) {
+	rows, err := s.pool.Query(ctx, `
+		SELECT test_name,
+		       COALESCE(percentile_cont(0.5) WITHIN GROUP (ORDER BY duration_ms::double precision), 0)
+		FROM test_results
+		WHERE project_id = $1
+		  AND duration_ms > 0
+		  AND created_at > now() - interval '30 days'
+		GROUP BY test_name`, projectID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]float64{}
+	for rows.Next() {
+		var name string
+		var med float64
+		if err := rows.Scan(&name, &med); err != nil {
+			return nil, err
+		}
+		out[name] = med
+	}
+	return out, rows.Err()
+}
+
 // InsertTestResults replaces a job's stored test results with the supplied
 // batch, deriving project/workflow/run/sha/job_key from the job row so callers
 // cannot cross tenant boundaries by spoofing ids. Returns the inserted count.

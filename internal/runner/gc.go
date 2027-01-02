@@ -70,12 +70,14 @@ func loadImageLedger(workRoot string) map[string]int64 {
 }
 
 // imageGCLoop sweeps on an interval and once at startup, skipping periods when
-// any job is active. ImageMaxAge <= 0 disables collection entirely.
+// any job is active. ImageMaxAge <= 0 disables ledger collection;
+// JobImageMaxAge <= 0 disables stale in-job-built image collection.
 func (a *Agent) imageGCLoop(ctx context.Context) {
-	if a.cfg.ImageMaxAge <= 0 {
+	if a.cfg.ImageMaxAge <= 0 && a.cfg.JobImageMaxAge <= 0 {
 		return
 	}
 	a.sweepImages(ctx)
+	a.sweepStaleJobImages(ctx)
 	t := time.NewTicker(time.Hour)
 	defer t.Stop()
 	for {
@@ -84,12 +86,138 @@ func (a *Agent) imageGCLoop(ctx context.Context) {
 			return
 		case <-t.C:
 			a.sweepImages(ctx)
+			a.sweepStaleJobImages(ctx)
 		}
 	}
 }
 
 func (a *Agent) sweepImages(ctx context.Context) {
+	if a.cfg.ImageMaxAge <= 0 {
+		return
+	}
 	a.sweepImagesOlder(ctx, a.cfg.ImageMaxAge)
+}
+
+// dockerImageRow describes one local image returned by `docker images`.
+type dockerImageRow struct {
+	ID        string
+	Ref       string
+	CreatedAt time.Time
+}
+
+// selectStaleJobImages returns image refs/IDs eligible for idle cleanup:
+// older than maxAge, not referenced by any container, not in the runner image
+// ledger, not prepulled/warm-pooled, and not KERN/BuildKit infrastructure.
+func selectStaleJobImages(rows []dockerImageRow, inUse map[string]bool, protected map[string]bool, cutoff time.Time) []string {
+	var drop []string
+	seen := map[string]bool{}
+	for _, row := range rows {
+		if row.ID == "" || row.CreatedAt.IsZero() || !row.CreatedAt.Before(cutoff) {
+			continue
+		}
+		ref := strings.TrimSpace(row.Ref)
+		if inUse[row.ID] || (ref != "" && inUse[ref]) {
+			continue
+		}
+		if protected[row.ID] || (ref != "" && protected[ref]) {
+			continue
+		}
+		if isProtectedInfraImage(ref) {
+			continue
+		}
+		target := ref
+		if target == "" || strings.Contains(target, "<none>") {
+			target = row.ID
+		}
+		if seen[target] {
+			continue
+		}
+		seen[target] = true
+		drop = append(drop, target)
+	}
+	return drop
+}
+
+func isProtectedInfraImage(ref string) bool {
+	lower := strings.ToLower(ref)
+	return strings.Contains(lower, "moby/buildkit") ||
+		strings.Contains(lower, "kern-runner") ||
+		strings.Contains(lower, "kern-egress")
+}
+
+// parseDockerCreatedAt parses timestamps emitted by `docker images --format {{.CreatedAt}}`.
+func parseDockerCreatedAt(raw string) time.Time {
+	raw = strings.TrimSpace(raw)
+	for _, layout := range []string{
+		"2006-01-02 15:04:05 -0700 MST",
+		"2006-01-02 15:04:05 -0700 -07",
+		"2006-01-02 15:04:05 +0000 UTC",
+		time.RFC3339,
+	} {
+		if t, err := time.Parse(layout, raw); err == nil {
+			return t
+		}
+	}
+	return time.Time{}
+}
+
+// sweepStaleJobImages prunes in-job-built images not tracked in image-usage.json
+// once they exceed JobImageMaxAge while the runner is idle.
+func (a *Agent) sweepStaleJobImages(ctx context.Context) {
+	if a.cfg.JobImageMaxAge <= 0 || !a.dockerOK() || a.active.Load() > 0 {
+		return
+	}
+	lctx, lcancel := context.WithTimeout(ctx, 30*time.Second)
+	psOut, _ := exec.CommandContext(lctx, "docker", "ps", "-a", "--format", "{{.Image}}").Output()
+	imgOut, err := exec.CommandContext(lctx, "docker", "images", "--no-trunc", "--format", "{{.ID}}\t{{.Repository}}:{{.Tag}}\t{{.CreatedAt}}").Output()
+	lcancel()
+	if err != nil {
+		return
+	}
+	inUse := map[string]bool{}
+	for _, line := range strings.Split(strings.TrimSpace(string(psOut)), "\n") {
+		if line = strings.TrimSpace(line); line != "" {
+			inUse[line] = true
+		}
+	}
+	protected := map[string]bool{}
+	imageLedgerMu.Lock()
+	for img := range loadImageLedger(a.cfg.WorkRoot) {
+		protected[img] = true
+	}
+	imageLedgerMu.Unlock()
+	for _, img := range a.cfg.Prepull {
+		protected[img] = true
+	}
+	if a.cfg.WarmPoolImage != "" {
+		protected[a.cfg.WarmPoolImage] = true
+	}
+	var rows []dockerImageRow
+	for _, line := range strings.Split(strings.TrimSpace(string(imgOut)), "\n") {
+		parts := strings.SplitN(line, "\t", 3)
+		if len(parts) != 3 {
+			continue
+		}
+		rows = append(rows, dockerImageRow{
+			ID:        strings.TrimSpace(parts[0]),
+			Ref:       strings.TrimSpace(parts[1]),
+			CreatedAt: parseDockerCreatedAt(parts[2]),
+		})
+	}
+	drop := selectStaleJobImages(rows, inUse, protected, time.Now().Add(-a.cfg.JobImageMaxAge))
+	for _, target := range drop {
+		if a.active.Load() > 0 {
+			return
+		}
+		rctx, rcancel := context.WithTimeout(ctx, 60*time.Second)
+		out, err := exec.CommandContext(rctx, "docker", "rmi", target).CombinedOutput()
+		rcancel()
+		if err != nil {
+			a.log.Debug("job image gc skipped", zap.String("image", target), zap.String("docker", tailStr(string(out), 200)))
+			continue
+		}
+		a.log.Info("job image gc: removed", zap.String("image", target))
+	}
 }
 
 // sweepImagesOlder removes ledger-tracked images unused for longer than
@@ -174,9 +302,11 @@ func (a *Agent) diskGCLoop(ctx context.Context) {
 	a.sweepStaleWorkspaceContainers(ctx)
 	a.sweepWorkspaceLinks()
 	a.pruneDangling(ctx)
+	a.sweepBuildx(ctx)
 	a.maybePruneDisk(ctx)
 	t := time.NewTicker(diskSweepInterval)
 	defer t.Stop()
+	buildxTicks := 0
 	for {
 		select {
 		case <-ctx.Done():
@@ -191,6 +321,11 @@ func (a *Agent) diskGCLoop(ctx context.Context) {
 			a.sweepStaleWorkspaceContainers(ctx)
 			a.sweepWorkspaceLinks()
 			a.pruneDangling(ctx)
+			buildxTicks++
+			if buildxTicks >= 4 { // hourly alongside 15m disk sweep
+				buildxTicks = 0
+				a.sweepBuildx(ctx)
+			}
 			a.maybePruneDisk(ctx)
 		case <-a.pruneCh:
 			// Reactive reclaim: the claim gate just latched disk pressure —
@@ -823,9 +958,9 @@ func (a *Agent) maybePruneDisk(ctx context.Context) {
 		a.log.Warn("disk pressure: pruning docker",
 			zap.Int64("free_bytes", free), zap.Int64("total_bytes", total),
 			zap.Float64("min_free_pct", pct), zap.Bool("critical", critical))
-		// BuildKit prunes to a keep-storage budget instead of wiping: the
-		// unbounded -af was the cold-cache penalty every pressured build paid
-		// (#330). Most-recent cache survives up to the budget.
+		// Prune both the shared docker-container "kern" buildx builder (via
+		// BUILDX_CONFIG) and the default daemon builder to the keep budget.
+		a.sweepBuildx(ctx)
 		prune := [][]string{
 			{"builder", "prune", "-af", "--keep-storage", a.buildxKeep()},
 			{"container", "prune", "-f"}, // stopped containers only
@@ -910,14 +1045,48 @@ func (a *Agent) maybePruneDisk(ctx context.Context) {
 	}
 }
 
-// buildxKeep renders the BuildKit keep-storage bound for docker prune —
-// Config.BuildxKeepBytes as a docker size string, default 20 GB.
-func (a *Agent) buildxKeep() string {
-	n := a.cfg.BuildxKeepBytes
-	if n <= 0 {
-		n = 20 << 30
+// buildxKeepBytes returns the BuildKit keep-storage bound in bytes, default 8 GiB.
+func (a *Agent) buildxKeepBytes() int64 {
+	if a.cfg.BuildxKeepBytes > 0 {
+		return a.cfg.BuildxKeepBytes
 	}
-	return fmt.Sprintf("%d", n)
+	return 8 << 30
+}
+
+// buildxKeep renders the BuildKit keep-storage bound for docker prune.
+func (a *Agent) buildxKeep() string {
+	return fmt.Sprintf("%d", a.buildxKeepBytes())
+}
+
+// buildxPruneCmd constructs the command to prune the shared "kern" buildx
+// docker-container builder with the right BUILDX_CONFIG.
+func buildxPruneCmd(ctx context.Context, workRoot, keep string) *exec.Cmd {
+	cmd := exec.CommandContext(ctx, "docker", "buildx", "prune", "--builder", "kern", "-af", "--keep-storage", keep)
+	cmd.Env = append(os.Environ(), "BUILDX_CONFIG="+filepath.Join(cacheDir(workRoot), "buildx"))
+	return cmd
+}
+
+// sweepBuildx keeps the shared "kern" docker-container BuildKit builder within
+// its keep-storage cap. Calling only `docker builder prune` misses the
+// docker-container builder completely and allows its state volume to grow
+// unchecked until disk exhaustion.
+func (a *Agent) sweepBuildx(ctx context.Context) {
+	if !a.dockerOK() || a.cfg.WorkRoot == "" {
+		return
+	}
+	if !pathExists(filepath.Join(cacheDir(a.cfg.WorkRoot), "buildx", "instances", "kern")) {
+		return
+	}
+	pctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	defer cancel()
+	out, err := buildxPruneCmd(pctx, a.cfg.WorkRoot, a.buildxKeep()).CombinedOutput()
+	if err != nil {
+		a.log.Warn("buildx prune failed", zap.String("docker", tailStr(string(out), 200)))
+		return
+	}
+	if s := strings.TrimSpace(string(out)); s != "" && !strings.Contains(s, "Total:\t0B") && !strings.Contains(s, "Total: 0B") {
+		a.log.Info("buildx prune", zap.String("out", tailStr(s, 200)))
+	}
 }
 
 // diskUnderPressure reports whether free space is below pct percent of total.

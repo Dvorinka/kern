@@ -29,7 +29,13 @@ func (s *Store) QueueReasons(ctx context.Context, orgID uuid.UUID) (map[uuid.UUI
 		           AND rn.status = 'online' AND NOT rn.draining
 		           AND j.runs_on <@ (rn.labels || ARRAY['self-hosted', 'kern', rn.name])
 		           AND (rn.executor <> 'host' OR r.trust_level NOT IN ('fork', 'pull_request'))
-		           AND rn.claims_paused <> ''), '') AS paused_reasons
+		           AND rn.claims_paused <> ''), '') AS paused_reasons,
+		       (SELECT count(*) FROM runners rn
+		         WHERE rn.org_id = p.org_id
+		           AND rn.status = 'online' AND NOT rn.draining
+		           AND j.runs_on <@ (rn.labels || ARRAY['self-hosted', 'kern', rn.name])
+		           AND rn.executor = 'host'
+		           AND r.trust_level IN ('fork', 'pull_request')) AS host_blocked_matches
 		FROM jobs j
 		JOIN workflow_runs r ON r.id = j.run_id
 		JOIN projects p ON p.id = r.project_id
@@ -49,9 +55,9 @@ func (s *Store) QueueReasons(ctx context.Context, orgID uuid.UUID) (map[uuid.UUI
 	}
 	for pausedRows.Next() {
 		var id uuid.UUID
-		var pausedMatches int
+		var pausedMatches, hostBlocked int
 		var pausedReasons string
-		if err := pausedRows.Scan(&id, &pausedMatches, &pausedReasons); err != nil {
+		if err := pausedRows.Scan(&id, &pausedMatches, &pausedReasons, &hostBlocked); err != nil {
 			pausedRows.Close()
 			return nil, err
 		}
@@ -61,6 +67,8 @@ func (s *Store) QueueReasons(ctx context.Context, orgID uuid.UUID) (map[uuid.UUI
 			} else {
 				reasons[id] = "matching runner(s) paused by claim gate (disk/memory/overload)"
 			}
+		} else if hostBlocked > 0 {
+			reasons[id] = "matching runners use host executor which cannot run untrusted pull_request/fork jobs (enable pr_trust or add a docker runner)"
 		} else {
 			reasons[id] = "no online runner matches runs-on labels"
 		}

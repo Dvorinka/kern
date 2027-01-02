@@ -69,7 +69,10 @@ type Config struct {
 	MaxJobAttempts  int
 	LogRetention    time.Duration
 	SourceRetention time.Duration
-	CacheMaxAge     time.Duration
+	// ArtifactRetentionDays is the default artifact expiry in days when uploads
+	// omit retention_days (KERN_ARTIFACT_RETENTION_DAYS, default 30, 1..365).
+	ArtifactRetentionDays int
+	CacheMaxAge           time.Duration
 	// CacheProjectMaxBytes caps the total actions/cache storage per project
 	// (KERN_CACHE_PROJECT_MAX_BYTES). When a save pushes the project over the
 	// cap, least-recently-used entries are evicted until it fits — GitHub's
@@ -79,6 +82,14 @@ type Config struct {
 	// enforced at save time; oversized uploads are refused. The 10 GiB default
 	// avoids rejecting legitimate large rust-cache saves (#290). 0 disables the cap.
 	CacheMaxBytes int64
+	// CASProjectMaxBytes caps built-in CAS remote build cache per project
+	// (KERN_CAS_PROJECT_MAX_BYTES, default 10 GiB, 0 disables).
+	CASProjectMaxBytes int64
+	// CASRetention is the TTL for CAS entries (KERN_CAS_RETENTION, default 168h).
+	CASRetention time.Duration
+	// UnmatchedJobTTL optionally fails queued jobs that match zero eligible
+	// online runners after this duration (KERN_UNMATCHED_JOB_TTL, default 0=off).
+	UnmatchedJobTTL time.Duration
 	// BlobMinFreePercent is the free-space floor for the blob filesystem
 	// (KERN_BLOB_MIN_FREE_PERCENT). Below it the janitor evicts
 	// least-recently-used cache entries across all projects until the floor
@@ -212,9 +223,13 @@ func Load() (*Config, error) {
 		MaxJobAttempts:           integer("KERN_MAX_JOB_ATTEMPTS", 3),
 		LogRetention:             duration("KERN_LOG_RETENTION", 30*24*time.Hour),
 		SourceRetention:          duration("KERN_SOURCE_RETENTION", 30*24*time.Hour),
+		ArtifactRetentionDays:    min(max(integer("KERN_ARTIFACT_RETENTION_DAYS", 30), 1), 365),
 		CacheMaxAge:              duration("KERN_CACHE_MAX_AGE", 7*24*time.Hour),
 		CacheProjectMaxBytes:     int64Env("KERN_CACHE_PROJECT_MAX_BYTES", 10<<30),
 		CacheMaxBytes:            int64Env("KERN_CACHE_MAX_BYTES", 10<<30),
+		CASProjectMaxBytes:       int64Env("KERN_CAS_PROJECT_MAX_BYTES", 10<<30),
+		CASRetention:             duration("KERN_CAS_RETENTION", 7*24*time.Hour),
+		UnmatchedJobTTL:          duration("KERN_UNMATCHED_JOB_TTL", 0),
 		BlobMinFreePercent:       integer("KERN_BLOB_MIN_FREE_PERCENT", 15),
 		SourceMaxBytes:           int64Env("KERN_SOURCE_MAX_BYTES", 100_000_000),
 		WebhookRetention:           duration("KERN_WEBHOOK_RETENTION", 30*24*time.Hour),
