@@ -79,7 +79,7 @@ func (s *Store) RegisterRunner(ctx context.Context, p RegisterRunnerParams) (Run
 		                     labels, version, status, ephemeral, token_hash, last_heartbeat_at,
 		                     executor, concurrency, host_group, host_cpu_budget, host_mem_budget_bytes, capabilities)
 		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 'online', $11, $12, now(),
-		        COALESCE(NULLIF($13, ''), 'docker'), GREATEST($14, 1), $15, GREATEST($16, 0), GREATEST($17, 0), $18)
+		        COALESCE(NULLIF($13, ''), 'docker'), GREATEST($14, 1), $15, GREATEST($16, 0), GREATEST($17::bigint, 0::bigint), $18)
 		ON CONFLICT (org_id, name) DO UPDATE SET
 			hostname = EXCLUDED.hostname, os = EXCLUDED.os, arch = EXCLUDED.arch,
 			cpus = EXCLUDED.cpus, memory_bytes = EXCLUDED.memory_bytes,
@@ -109,7 +109,7 @@ func (s *Store) InsertRunner(ctx context.Context, p RegisterRunnerParams) (Runne
 		-- status='online') and must not absorb yield either. The first
 		-- heartbeat flips it online (#372).
 		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 'offline', $11, $12, now(),
-		        COALESCE(NULLIF($13, ''), 'docker'), GREATEST($14, 1), $15, GREATEST($16, 0), GREATEST($17, 0), $18)
+		        COALESCE(NULLIF($13, ''), 'docker'), GREATEST($14, 1), $15, GREATEST($16, 0), GREATEST($17::bigint, 0::bigint), $18)
 		RETURNING `+runnerCols,
 		p.OrgID, p.Name, p.Hostname, p.OS, p.Arch, p.CPUs, p.MemoryBytes, p.DiskBytes,
 		labels, p.Version, p.Ephemeral, p.TokenHash, p.Executor, p.Concurrency,
