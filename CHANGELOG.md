@@ -53,6 +53,23 @@ versions follow [SemVer](https://semver.org/) — minor bumps for features, patc
   wake-on-demand runners and still reports outdated versions.
 - Diagnostics reuse organization counts. Migration 0071 indexes workflow
   body references for orphan cleanup.
+- The authenticated `GET /api/v1/events/stream` SSE bus no longer carries any
+  credential in its broadcast payloads; SSE tokens are minted by a dedicated
+  webhook-only endpoint and never echoed to other subscribers.
+- Admin API tokens are honoured behind a configurable proxy list
+  (`KERN_TRUSTED_PROXIES`) with a resolved-IP email rate limiter, so login and
+  invite throttling no longer keys off a spoofable `X-Forwarded-For`.
+- Runner enrollment hardens `KERN_RUNNER_JOIN_TOKEN` with a per-IP register
+  rate limit and a `409` on online token collision; preview tokens are minted
+  at 256 bits (52 base32 chars) and evicted from memory 24h after close.
+- Production deployments send HSTS on HTTPS responses, and the fork egress
+  proxy refuses private/link-local targets unless `KERN_EGRESS_ALLOW_PRIVATE=1`
+  explicitly re-enables them.
+- Secret and session signing keys support zero-downtime rotation: HKDF-SHA256
+  domain separation (`kern-ghcache-jwt-v1`, `kern-ghcache-dl-v1`,
+  `kern-oidc-req-v1`), `KERN_SECRET_KEY_PREVIOUS`/`KERN_SESSION_SECRET_PREVIOUS`
+  fallback for reads, and a transactional `POST /api/v1/system/rekey` that
+  re-seals one org at a time with a `dry_run` preview.
 
 ### Added
 
@@ -213,6 +230,19 @@ versions follow [SemVer](https://semver.org/) — minor bumps for features, patc
   `respondWithClaim`, triggered coalesced scheduler ticks on run starts,
   approvals, reruns, and concurrency-group completions, and fanned out
   webhook processing across 4 repository-sharded FIFO workers.
+- Webhook processing scales to 16 workers with a coalesced overflow wake, and
+  the runner IO claim gate is decoupled from the CPU/memory gate: `io.pressure
+  some-avg60` is compared against `KERN_RUNNER_IO_PSI_GATE` (default
+  `max(PSI_GATE*2, 50)`) instead of reusing the avg10 threshold, so a busy disk
+  no longer stalls claims on a quiet CPU. Runner heartbeats jitter `+-15%`
+  (`8.5s..11.5s`) to spread fleet load, and the scheduler throttles
+  deployment release, orphan cancellation, and stale exec expiry to 10s.
+- Migration `0072` drops the oversized `runners_status_idx`, adds
+  `runners_online_org_idx`, `webhook_deliveries_processed_trim_idx`, and
+  `workflow_versions_legacy_inline_idx`, and enables HOT updates on the runner
+  heartbeat path. The scheduler sweeps processed webhook payloads
+  (`KERN_WEBHOOK_PROCESSED_PAYLOAD_TTL`, default 24h) and clears terminal step
+  specs (`KERN_STEP_SPEC_RETENTION`, default 168h) to bound table growth.
 
 ### Added
 
@@ -243,6 +273,21 @@ versions follow [SemVer](https://semver.org/) — minor bumps for features, patc
 - Added `internal/store` queue-reason and run-compare queries, admin/secret
   redaction and log-masking authorization tests, `docs/dependencies.md`, and an
   exact skipped-test inventory in `docs/testing.md`.
+- Typed runtime settings registry (`internal/settings`): every `KERN_*`
+  control-plane variable is declared with type, scope, secret flag, hot-reload
+  flag, and bootstrap-only marker, exposed at `GET /api/v1/settings/schema` and
+  in generated agent docs. A TTL resolver applies `override > env > default`,
+  redacts secrets, and flags drift against `KERN_ENV_FILE`.
+- Instance settings persist to `instance_settings` (migration `0073`) with
+  optimistic revisions, startup load/apply before the blob store and
+  orchestrator are built, and `GET/PATCH /api/v1/settings/runtime`,
+  `DELETE /api/v1/settings/runtime/{key}`, and
+  `POST /api/v1/settings/runtime/sync` (owner/admin, `write`/`admin` scope,
+  CSRF/origin check, audit, restart-required metadata, `dry_run` preview).
+  Atomic managed ENV writeback is per-file locked, `0600`, fsync+rename,
+  backup-bounded, symlink-refusing, and preserves unmanaged lines; the web
+  Settings page gains a source-badged Runtime panel with write-only secret
+  fields and reset/sync controls.
 
 ### Removed
 

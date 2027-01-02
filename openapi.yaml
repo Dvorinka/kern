@@ -2111,6 +2111,73 @@ paths:
                     items:
                       type: object
                       additionalProperties: true
+  /settings/runtime:
+    get:
+      tags: [settings]
+      summary: Resolved runtime settings with ENV sync status (admin)
+      responses:
+        "200":
+          description: Runtime settings, groups, and env_sync status
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+    patch:
+      tags: [settings]
+      summary: Validate and persist runtime setting overrides with atomic ENV writeback (admin)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [values]
+              properties:
+                values:
+                  type: object
+                  additionalProperties: { type: string }
+                expected_revisions:
+                  type: object
+                  additionalProperties: { type: integer }
+                dry_run: { type: boolean, default: false }
+      responses:
+        "200":
+          description: Updated settings or dry-run preview with env_sync status
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        "400": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+  /settings/runtime/{key}:
+    delete:
+      tags: [settings]
+      summary: Unset a runtime setting override and remove its managed ENV entry (admin)
+      parameters:
+        - { name: key, in: path, required: true, schema: { type: string } }
+      responses:
+        "200":
+          description: Unset result with env_sync status
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        "404": { $ref: "#/components/responses/Error" }
+  /settings/runtime/sync:
+    post:
+      tags: [settings]
+      summary: Reconcile persisted runtime overrides into the managed ENV file (admin)
+      responses:
+        "200":
+          description: ENV sync result
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
 
   /audit:
     get:

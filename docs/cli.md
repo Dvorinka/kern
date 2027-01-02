@@ -142,9 +142,13 @@ Every non-excluded API operation maps to at least one CLI command or MCP tool. T
 | `kern sessions revoke-others` | `POST /auth/sessions/revoke-others` |
 | `kern settings get` | `GET /settings` |
 | `kern settings get --project` | `GET /projects/{project}/settings` |
+| `kern settings list --scope runtime` | `GET /settings/runtime` |
 | `kern settings schema` | `GET /settings/schema` |
 | `kern settings set` | `PUT /settings` |
 | `kern settings set --project` | `PUT /projects/{project}/settings` |
+| `kern settings set --scope runtime` | `PATCH /settings/runtime` |
+| `kern settings sync` | `POST /settings/runtime/sync` |
+| `kern settings unset --scope runtime` | `DELETE /settings/runtime/{key}` |
 | `kern ssh` | `DELETE /exec/{id}`, `GET /exec/{id}`, `POST /exec/{id}/resize`, `POST /exec/{id}/stdin`, `POST /jobs/{id}/exec` |
 | `kern status` | `GET /meta`, `GET /overview` |
 | `kern steps summary` | `GET /steps/{stepID}/summary` |

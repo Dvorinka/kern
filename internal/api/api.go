@@ -791,6 +791,10 @@ func (s *Server) buildRouter() *gin.Engine {
 
 		auth.GET("/settings", s.getOrgSettings)
 		auth.GET("/settings/schema", s.getSettingsSchema)
+		admin.GET("/settings/runtime", s.getRuntimeSettings)
+		admin.PATCH("/settings/runtime", s.patchRuntimeSettings)
+		admin.DELETE("/settings/runtime/:key", s.deleteRuntimeSetting)
+		admin.POST("/settings/runtime/sync", s.syncRuntimeSettings)
 		admin.PUT("/settings", s.putOrgSettings)
 		auth.GET("/usage", s.usage)
 		auth.GET("/notifications", s.notifications)

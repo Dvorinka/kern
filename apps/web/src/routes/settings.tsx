@@ -5,6 +5,7 @@ import { Link, useLocation, useNavigate, useOutletContext } from "react-router-d
 import { ConfirmButton, CopyLine } from "../components/fan/dialog";
 import { CommitInput, Setting, Switch } from "../components/fan/setting";
 import { Branch, Tree } from "../components/fan/tree";
+import { RuntimeSettingsPanel } from "../components/settings/runtime-panel";
 import type { DensityChoice, RefreshChoice, ShellContext, ThemeChoice } from "../components/layout";
 import { Button, Input, KV, Spinner } from "../components/ui";
 import { ADMIN_ONLY_TITLE, WRITE_ONLY_TITLE } from "../lib/access";
@@ -192,6 +193,13 @@ export function SettingsPage() {
 
 				<Branch title="This installation" icon={<SlidersHorizontal />}>
 					<UpdateFold />
+					<Fold
+						id="s-runtime"
+						title="Runtime configuration"
+						hint="Persisted overrides for images, retention, OIDC, GitHub, storage, and ENV sync"
+					>
+						<RuntimeSettingsPanel />
+					</Fold>
 					{onOff(
 						"auto_update",
 						"Install signed updates automatically",

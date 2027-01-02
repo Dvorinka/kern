@@ -1125,7 +1125,7 @@ adopt the same source/precedence model.
 - **Guardrails / Non-Goals:** no plaintext secrets in DB, audit, API, or logs.
 - **Verified:** `go build ./... && go vet ./...`; `KERN_TEST_MIGRATIONS_URL=... go test ./migrations -count=1`; `KERN_TEST_DATABASE_URL=... go test -race ./internal/store -count=1 -run 'TestInstanceSettings|TestMigrate'`.
 
-### [ ] R9.3 - Runtime settings API and atomic ENV writeback (Priority: P2)
+### [x] R9.3 - Runtime settings API and atomic ENV writeback (Priority: P2)
 - **Depends on:** R9.2
 - **Why / Problem:** Setting values must be effective immediately and stored
   settings must project back into `/opt/kern/.env` for restarts and Compose.
@@ -1151,6 +1151,7 @@ adopt the same source/precedence model.
   and `pnpm --dir apps/web test && pnpm --dir apps/web build`.
 - **Guardrails / Non-Goals:** never rewrite bootstrap or release-managed env
   entries; no plaintext secret in audit/log/response.
+- **Verified:** `go run ./cmd/docgen`; `openapi-typescript`; `go build ./... && go vet ./...`; `go test -race ./internal/settings ./internal/agentdocs -count=1`; `KERN_TEST_DATABASE_URL=... go test -race ./internal/api -count=1 -run 'TestRuntimeSettings|TestOpenAPIRouteParity|TestTenantIsolationExhaustiveREST'`; `pnpm lint --threads=1`, `pnpm format:check`, `pnpm test` (108), `pnpm build`.
 
 ### [ ] R9.4 - Registry-driven CLI and MCP settings surfaces (Priority: P2)
 - **Depends on:** R9.3

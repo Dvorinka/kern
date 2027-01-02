@@ -14,8 +14,9 @@
   - `R10.5`: Fixed shared-DB test isolation: cleaned `oidc_flows`, `auth_identities`, `sessions`, `api_tokens`, `org_members`, `orgs`, `users` in `internal/store/integration_test.go` `testStore`, replaced hardcoded `71` with dynamic `latestMigrationVersion` in `internal/store/migrate_test.go`, acquired shared `testDBLock` (`8424242`) and switched simulated runner registration to one-time enroll tokens in `cmd/kern/e2e_test.go`. Full `go test -p 2 -timeout 10m ./... -count=1` green on one shared `kern_test` DB (all 23 packages). Commit `2f8fcda`.
   - `R9.1`: Added typed `internal/settings/registry.go` covering every `KERN_*` control-plane env var (bootstrap-only boundary enforced), `internal/settings/resolver.go` (TTL cache, `override > env > default`, secret redaction, drift flag), `KERN_ENV_FILE` in `config.go`, `GET /api/v1/settings/schema` (`handlers_settings_runtime.go`, `api.go`, `openapi.yaml`, `api.gen.ts`, `agentdocs`, `docgen`, `tenant_isolation_full_test.go`), and table-driven tests in `registry_test.go`. Commit `cc76bfb`.
   - `R9.2`: Added `migrations/0073_instance_settings.sql`, `internal/store/settings_runtime.go` (CRUD, optimistic `expectedRevision` `ErrConflict`, `RekeyInstanceSettings`), startup load & apply in `cmd/api/main.go` before building blob store/orchestrator/server, and `settings_runtime_test.go`.
-- Current state: Starting Phase 9, Task `R9.3` (Atomic ENV file writeback, runtime settings API, and UI `RuntimePanel`).
-- Next action: Create `internal/settings/envfile.go`, implement `GET/PATCH /settings/runtime`, `DELETE /settings/runtime/:key`, `POST /settings/runtime/sync` in `handlers_settings_runtime.go`, wire `apps/web/src/components/settings/runtime-panel.tsx` into `settings.tsx`, update OpenAPI/`api.gen.ts`/`agentdocs`/`docgen`, and verify Go + web.
+  - `R9.3`: Added `internal/settings/envfile.go` (atomic managed ENV writeback: per-file lock, temp `0600`, fsync+rename, bounded backups, symlink refusal, comment/order preservation, drift detection), `GET/PATCH /api/v1/settings/runtime`, `DELETE /api/v1/settings/runtime/{key}`, `POST /api/v1/settings/runtime/sync`, `apps/web/src/components/settings/runtime-panel.tsx` wired into `settings.tsx`, OpenAPI/`api.gen.ts`/`agentdocs`/`docgen`, and `settings_runtime_test.go` (precedence, writeback, drift/sync, unset, RBAC 403/401, bootstrap rejection, dry-run, revision 409, audit redaction).
+- Current state: Phase 9. `R9.1`, `R9.2`, `R9.3` complete. Next: `R9.4`.
+- Next action: `R9.4` - registry-driven `kern settings list|get|set|unset|sync|diff|schema`, MCP `kern_get_settings`/`kern_set_settings`/`kern_unset_setting`/`kern_sync_settings_env` + `kern://settings/schema` resource, coverage map and generated docs.
 - Measured evidence:
   - Baseline `origin/master`: `c8ae281`
 - Inferred or unverified claims:
@@ -23,6 +24,7 @@
 - Open risks:
   - Public repository: audit every diff before commit for private infra strings or secrets.
   - Go 1.27.5 `crypto/mldsa` compatibility under local FIPS setting will be verified in `R13.2`.
+  - Local toolchain: the harness `pnpm` shim and the corepack `12.24.0` cache entry are broken (`bin/pnpm.mjs` missing). Run web gates with the globally installed pnpm module: `node "$(npm root -g)/pnpm/bin/pnpm.mjs" <script>` from `apps/web` (the repo pins `pnpm@12.24.0` in `package.json`).
 - Exact verification commands:
   - `GOTMPDIR=$PWD/.cache/go-tmp go build ./... && go vet ./...`
   - `KERN_TEST_MIGRATIONS_URL="postgres://kern:kern@127.0.0.1:55433/kern_test?sslmode=disable" go test ./migrations -count=1`
