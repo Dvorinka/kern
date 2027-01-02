@@ -120,28 +120,36 @@ type runDetail struct {
 }
 
 type runnerRow struct {
-	ID              string            `json:"id"`
-	Name            string            `json:"name"`
-	Hostname        string            `json:"hostname"`
-	OS              string            `json:"os"`
-	Arch            string            `json:"arch"`
-	CPUs            int               `json:"cpus"`
-	MemoryBytes     int64             `json:"memory_bytes"`
-	DiskBytes       int64             `json:"disk_bytes"`
-	Labels          []string          `json:"labels"`
-	Executor        string            `json:"executor"`
-	Version         string            `json:"version"`
-	Status          string            `json:"status"`
-	Draining        bool              `json:"draining"`
-	WakeOnDemand    bool              `json:"wake_on_demand"`
-	LastHeartbeatAt *time.Time        `json:"last_heartbeat_at"`
-	CPUPercent      *float64          `json:"cpu_percent"`
-	MemUsedBytes    *int64            `json:"mem_used_bytes"`
-	DiskFreeBytes   *int64            `json:"disk_free_bytes"`
-	MetricsAt       *time.Time        `json:"metrics_at"`
-	ActiveJobs      int               `json:"active_jobs"`
-	ClaimsPaused    string            `json:"claims_paused"`
-	Env             map[string]string `json:"env"`
+	ID                  string            `json:"id"`
+	Name                string            `json:"name"`
+	Hostname            string            `json:"hostname"`
+	OS                  string            `json:"os"`
+	Arch                string            `json:"arch"`
+	CPUs                int               `json:"cpus"`
+	MemoryBytes         int64             `json:"memory_bytes"`
+	DiskBytes           int64             `json:"disk_bytes"`
+	Labels              []string          `json:"labels"`
+	Executor            string            `json:"executor"`
+	Version             string            `json:"version"`
+	Status              string            `json:"status"`
+	Draining            bool              `json:"draining"`
+	DrainReason         string            `json:"drain_reason"`
+	AutoUpdate          bool              `json:"auto_update"`
+	WakeOnDemand        bool              `json:"wake_on_demand"`
+	Concurrency         int               `json:"concurrency"`
+	LastHeartbeatAt     *time.Time        `json:"last_heartbeat_at"`
+	CPUPercent          *float64          `json:"cpu_percent"`
+	MemUsedBytes        *int64            `json:"mem_used_bytes"`
+	DiskFreeBytes       *int64            `json:"disk_free_bytes"`
+	MetricsAt           *time.Time        `json:"metrics_at"`
+	ActiveJobs          int               `json:"active_jobs"`
+	ClaimsPaused        string            `json:"claims_paused"`
+	Env                 map[string]string `json:"env"`
+	UpdateState         string            `json:"update_state"`
+	UpdateTargetVersion string            `json:"update_target_version"`
+	UpdateStartedAt     *time.Time        `json:"update_started_at"`
+	UpdateError         string            `json:"update_error"`
+	Capabilities        json.RawMessage   `json:"capabilities"`
 	// MissingTools is the host executor's drift report against the org
 	// toolset — nil means the runner does not report drift.
 	MissingTools []string `json:"missing_tools"`

@@ -292,6 +292,9 @@ type Runner struct {
 	Version     string    `json:"version"`
 	Status      string    `json:"status"`
 	Draining    bool      `json:"draining"`
+	// DrainReason explains why the runner is draining: "manual" (operator) or
+	// "update" (rolling self-update); "" when not draining.
+	DrainReason string `json:"drain_reason"`
 	// AutoUpdate is the server-side self-update opt-in — settable via API/CLI
 	// independent of the runner's local KERN_RUNNER_UPDATE env flag.
 	AutoUpdate bool `json:"auto_update"`

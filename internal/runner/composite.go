@@ -104,7 +104,15 @@ func (e *executor) secondaryCheckout(ctx context.Context, step StepSpec) (string
 	repository := withString(step, "repository", "")
 	path := withString(step, "path", "")
 	if repository == "" && path == "" {
-		// The workspace was checked out during prepare; an explicit step keeps that state.
+		// The workspace was checked out during prepare; an explicit step keeps
+		// that state, but must fail loudly if the workspace lost its git repo
+		// instead of reporting a 0s success the next git step trips over.
+		ws := filepath.Join(e.workRoot(), "workspace")
+		if err := verifyGitWorkspace(ctx, ws); err != nil {
+			e.logStep(step, "KERN: actions/checkout found no usable git worktree in the job workspace: "+err.Error()+
+				" — runner workspace setup failed; retry the job and check `kern doctor`/runner logs if it repeats")
+			return "failure", 1
+		}
 		return "success", 0
 	}
 	run := e.claim.Run

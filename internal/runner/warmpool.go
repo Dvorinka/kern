@@ -45,6 +45,7 @@ type warmPool struct {
 	wg      sync.WaitGroup
 	wake    chan struct{}
 	seq     atomic.Uint64
+	lastErr string
 }
 
 func newWarmPool(cfg Config, log *zap.Logger) *warmPool {
@@ -119,6 +120,13 @@ func (p *warmPool) loop(ctx context.Context) {
 	delay := 5 * time.Second
 	for {
 		err := p.fill(ctx)
+		p.mu.Lock()
+		if err != nil {
+			p.lastErr = err.Error()
+		} else {
+			p.lastErr = ""
+		}
+		p.mu.Unlock()
 		if err != nil && ctx.Err() == nil && p.log != nil {
 			p.log.Warn("warm pool refill failed", zap.Error(err))
 		}

@@ -273,9 +273,10 @@ type Agent struct {
 	dockerOKV    bool
 	// warmPool is non-nil when KERN_RUNNER_WARM_POOL > 0; started and closed
 	// by Run on docker-executor agents.
-	warmPool *warmPool
-	capsOnce sync.Once
-	capsPtr  atomic.Pointer[Capabilities]
+	warmPool     *warmPool
+	capsOnce     sync.Once
+	capsPtr      atomic.Pointer[Capabilities]
+	selfCheckPtr atomic.Pointer[selfCheckReport]
 	// cpuUtilMu guards the last host/cgroup CPU counters and cached sample
 	// used by the PSI gate exemption and burst concurrency admission.
 	cpuUtilMu        sync.Mutex
@@ -399,6 +400,9 @@ func (a *Agent) executor() string {
 func (a *Agent) capabilities() Capabilities {
 	a.capsOnce.Do(func() {
 		caps := probeCapabilities(a.cfg, a.dockerOK())
+		if rep := a.selfCheckPtr.Load(); rep != nil {
+			applySelfCheck(&caps, *rep)
+		}
 		a.capsPtr.Store(&caps)
 	})
 	if p := a.capsPtr.Load(); p != nil {
@@ -675,6 +679,11 @@ func (a *Agent) Run(ctx context.Context) error {
 	// Probe capabilities asynchronously on startup so heartbeats stay
 	// sub-millisecond and never block on tool version subprocesses.
 	go a.capabilities()
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		a.selfCheckLoop(ctx)
+	}()
 
 	// Seed the first CPU delta baseline so the initial PSI check already has a
 	// previous sample window once jobs begin.

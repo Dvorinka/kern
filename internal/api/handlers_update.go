@@ -486,7 +486,9 @@ func (s *Server) offerRunnerUpdate(ctx context.Context, runner store.Runner, opt
 	if !info.ManifestOK || info.RunnerImage == "" || info.Latest == "" {
 		return "", "", nil, false
 	}
-	allowStart := optedIn && !runner.Draining
+	// An operator-drained runner still converges: the update flow preserves
+	// its manual drain reason and leaves it drained after the swap.
+	allowStart := optedIn
 	res, err := s.Store.AdvanceRunnerUpdate(ctx, runner.ID, info.Latest, allowStart, store.RunnerUpdateTimeout)
 	if err != nil {
 		s.Log.Warn("advance runner update", zap.String("runner", runner.Name), zap.Error(err))

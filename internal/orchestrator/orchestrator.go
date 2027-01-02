@@ -117,6 +117,7 @@ type Orchestrator struct {
 	lastCronPoll      time.Time
 	lastDueNotify     time.Time
 	lastLowFreqCheck  time.Time
+	lastStallWarn     time.Time
 
 	leaderMu sync.Mutex
 	leader   *store.LeaderSession // held while this replica leads ticks
@@ -586,6 +587,22 @@ func (o *Orchestrator) tickCritical(ctx context.Context) {
 			o.Log.Error("cancel orphaned jobs", zap.Error(err))
 		} else if n > 0 {
 			o.Log.Info("cancelled jobs orphaned by finished runs", zap.Int64("jobs", n))
+		}
+		if o.lastStallWarn.IsZero() || time.Since(o.lastStallWarn) >= time.Minute {
+			o.lastStallWarn = time.Now()
+			if stalls, err := o.Store.QueueStallDiagnostics(ctx); err != nil {
+				o.Log.Warn("queue stall diagnostics failed", zap.Error(err))
+			} else {
+				for _, st := range stalls {
+					o.Log.Warn("queued jobs have no eligible runner",
+						zap.String("org_id", st.OrgID.String()),
+						zap.Int("queued", st.Queued),
+						zap.Int("draining", st.Draining),
+						zap.String("draining_runners", st.DrainingNames),
+						zap.Int("claims_paused", st.Paused),
+						zap.Int("offline", st.Offline))
+				}
+			}
 		}
 	}
 	// Belt-and-braces job timeout: the runner enforces the same ceiling, so a

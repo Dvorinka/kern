@@ -88,9 +88,10 @@ func applySmartProfiles(seeds []store.JobSeed, medians map[string]map[string]flo
 // non-draining eligible runner right now and returns an actionable warning.
 func seedUnmatchedWarning(seed store.JobSeed, trustLevel string, runners []store.Runner) string {
 	hostBlocked := false
+	var draining []string
 	untrusted := trustLevel == "fork" || trustLevel == "pull_request"
 	for _, r := range runners {
-		if r.Status != "online" || r.Draining {
+		if r.Status != "online" {
 			continue
 		}
 		eff := append(append([]string(nil), r.Labels...), r.Name)
@@ -101,10 +102,22 @@ func seedUnmatchedWarning(seed store.JobSeed, trustLevel string, runners []store
 			hostBlocked = true
 			continue
 		}
+		if r.Draining {
+			label := r.Name
+			if r.DrainReason != "" {
+				label += "(" + r.DrainReason + ")"
+			}
+			draining = append(draining, label)
+			continue
+		}
 		return ""
 	}
 	if hostBlocked {
 		return "unmatched_runner: matching runners use host executor which cannot run untrusted pull_request/fork jobs (enable pr_trust or add a docker runner)"
+	}
+	if len(draining) > 0 {
+		return "unmatched_runner: matching runner(s) draining [" + strings.Join(draining, ", ") +
+			"] — undrain with `kern runners undrain <name>` (or `--label`/`--all`)"
 	}
 	return "unmatched_runner: no online eligible runner matches runs-on [" + strings.Join(seed.RunsOn, ", ") + "]"
 }

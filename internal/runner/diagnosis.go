@@ -243,6 +243,11 @@ func diagnose(step StepSpec, exitCode int, logTail, stepErr, jobMemory, trustLev
 	case strings.Contains(lower, "no space left on device"):
 		return fail("disk_full", "The job container ran out of disk space",
 			"free disk on the runner host or raise the work-root quota")
+	case strings.Contains(lower, "not a git repository") ||
+		strings.Contains(lower, "actions/checkout found no usable git worktree"):
+		return fail("workspace_missing_git",
+			"The job workspace has no usable .git worktree",
+			"retry the job; if it repeats, check the runner logs for warm-pool/checkout setup errors and run `kern doctor` — this is a runner workspace provisioning failure, not a workflow bug")
 	case strings.Contains(lower, "resource not accessible by integration"):
 		// The per-run GITHUB_TOKEN hit an endpoint its installation lacks:
 		// most often `gh workflow run` needing actions:write (#322). The

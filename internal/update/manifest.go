@@ -105,9 +105,10 @@ func Comparable(v string) bool {
 
 // RunnerShouldOffer is the per-runner gate. The lease then keeps the
 // fleet to one replace at a time. A non-comparable current version
-// (the "dev" stamp) never offers.
+// (the "dev" stamp) never offers. Draining does not block an offer: a
+// drained runner must still converge to the fleet version.
 func RunnerShouldOffer(optedIn bool, active int, draining bool, current, target string) bool {
-	return optedIn && active == 0 && !draining && Newer(current, target)
+	return optedIn && active == 0 && Newer(current, target)
 }
 
 // Newer reports whether latest is a higher dotted triple than current.

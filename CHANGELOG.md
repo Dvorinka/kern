@@ -7,6 +7,18 @@ versions follow [SemVer](https://semver.org/) — minor bumps for features, patc
 
 ### Added
 
+- Runner drain reason (`drain_reason`, migration
+  `0076_runner_drain_reason.sql`) distinguishing an operator drain from a
+  rolling-update drain; `kern runners list`, `kern queue summary` and the
+  Fleet UI now show drain state/reason and pending update target/error.
+  `kern runners drain` warns and refuses (`--force` to override) to drain the
+  last online eligible runner(s); `kern runners undrain` is documented in
+  help and supports bulk selectors.
+- Runner self-check reports broken git mirrors, stale job workspaces,
+  unwritable cache, and broken warm-pool slots through heartbeat capabilities;
+  `kern doctor` surfaces these plus drain capacity and failed/stuck updates.
+  The scheduler logs a rate-limited warning when queued jobs have no eligible
+  runner, and queue reasons distinguish draining runners from missing labels.
 - Smart scheduler (`R12.1`, migration `0075_smart_scheduler_and_profiles.sql`):
   work-conserving per-project fair-share ordering, reverse-DP DAG critical-path
   tie-breaking, shared host-group CPU/memory budgeting (`KERN_HOST_GROUP`,
@@ -50,6 +62,16 @@ versions follow [SemVer](https://semver.org/) — minor bumps for features, patc
   prefetch so the workspace and actions mounts contain the prepared job
   files. This fixes trusted jobs failing in composite actions with unset
   `RUNNER_TEMP` or seeing an empty workspace on warm containers.
+- Warm-pool jobs now borrow their standby container before checkout, so the
+  git worktree lands in the workspace that container mounts; checkout clears
+  the workspace in place (preserving the warm mount inode) and verifies a
+  usable `.git` worktree before steps run, retrying from a clean workspace
+  once and failing loudly with an actionable error otherwise. `actions/checkout`
+  no longer reports a 0s success against an empty workspace.
+- Operator-drained runners now still converge during rolling self-updates
+  (their manual drain reason is preserved across the swap and healthy
+  heartbeat), and enabling `self-update` clears sticky `failed`/`rollback`
+  update state so operators can retry without recreating the container.
 - `RegisterRunner`, `InsertRunner`, and `Heartbeat` now cast
   `host_mem_budget_bytes` as `bigint` in `GREATEST(...)` so runners reporting
   `KERN_HOST_MEM_BUDGET` >= 2 GiB no longer fail registration with a Postgres

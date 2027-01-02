@@ -133,6 +133,74 @@ func TestRunnerRolloutDrainsActiveJobsBeforeSwap(t *testing.T) {
 	}
 }
 
+func TestRunnerRolloutUpdatesOperatorDrainedRunnerAndPreservesDrain(t *testing.T) {
+	s, ctx := testStore(t)
+	labels := []string{"self-hosted", "linux", "ubuntu-latest"}
+	r := rolloutRunner(t, ctx, s, "roll-drained-update", "v0.30.0", "linux", "amd64", labels)
+	if err := s.SetRunnerDraining(ctx, r.OrgID, r.ID, true); err != nil {
+		t.Fatalf("drain: %v", err)
+	}
+	got, _ := s.Runner(ctx, r.ID)
+	if !got.Draining || got.DrainReason != "manual" {
+		t.Fatalf("operator drain not recorded: %+v", got)
+	}
+	res, err := s.AdvanceRunnerUpdate(ctx, r.ID, "v0.40.0", true, RunnerUpdateTimeout)
+	if err != nil {
+		t.Fatalf("advance drained runner: %v", err)
+	}
+	if !res.Offer || res.State != "swapping" {
+		t.Fatalf("drained idle runner should still swap: %+v", res)
+	}
+	got, _ = s.Runner(ctx, r.ID)
+	if !got.Draining || got.DrainReason != "manual" || got.UpdateState != "swapping" || got.UpdateTargetVersion != "v0.40.0" {
+		t.Fatalf("drain reason not preserved during update: %+v", got)
+	}
+	if err := s.ReportRunnerUpdate(ctx, r.ID, "applied", "v0.40.0", ""); err != nil {
+		t.Fatalf("report applied: %v", err)
+	}
+	if err := s.Heartbeat(ctx, r.ID, HostMetrics{Version: "v0.40.0"}); err != nil {
+		t.Fatalf("heartbeat target version: %v", err)
+	}
+	got, _ = s.Runner(ctx, r.ID)
+	if !got.Draining || got.DrainReason != "manual" || got.Status != "draining" {
+		t.Fatalf("operator drain not preserved after update converged: %+v", got)
+	}
+	if got.UpdateState != "" || got.UpdateTargetVersion != "" {
+		t.Fatalf("update state not cleared after convergence: %+v", got)
+	}
+	if err := s.SetRunnerDraining(ctx, r.OrgID, r.ID, false); err != nil {
+		t.Fatalf("undrain: %v", err)
+	}
+	got, _ = s.Runner(ctx, r.ID)
+	if got.Draining || got.DrainReason != "" || got.Status != "online" {
+		t.Fatalf("undrain did not clear drain state: %+v", got)
+	}
+}
+
+func TestSetRunnerAutoUpdateClearsStickyFailureForRetry(t *testing.T) {
+	s, ctx := testStore(t)
+	r := rolloutRunner(t, ctx, s, "roll-retry", "v0.30.0", "linux", "amd64",
+		[]string{"self-hosted", "linux", "ubuntu-latest"})
+	if err := s.ReportRunnerUpdate(ctx, r.ID, "failed", "v0.40.0", "pull failed"); err != nil {
+		t.Fatalf("report failed: %v", err)
+	}
+	got, _ := s.Runner(ctx, r.ID)
+	if got.UpdateState != "failed" || got.UpdateError == "" {
+		t.Fatalf("failure not recorded: %+v", got)
+	}
+	if err := s.SetRunnerAutoUpdate(ctx, r.OrgID, r.ID, true); err != nil {
+		t.Fatalf("re-enable auto-update: %v", err)
+	}
+	got, _ = s.Runner(ctx, r.ID)
+	if got.UpdateState != "" || got.UpdateTargetVersion != "" || got.UpdateError != "" || !got.AutoUpdate {
+		t.Fatalf("retry did not clear sticky failure: %+v", got)
+	}
+	res, err := s.AdvanceRunnerUpdate(ctx, r.ID, "v0.40.0", true, RunnerUpdateTimeout)
+	if err != nil || !res.Offer {
+		t.Fatalf("retry did not offer update: res=%+v err=%v", res, err)
+	}
+}
+
 func TestRunnerRolloutTimeoutRollback(t *testing.T) {
 	s, ctx := testStore(t)
 	labels := []string{"self-hosted", "linux", "ubuntu-latest"}

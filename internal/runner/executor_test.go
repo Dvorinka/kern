@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -167,6 +168,27 @@ func TestEnvBuilderRenderWhitespaceAndPrecedence(t *testing.T) {
 	}
 	if _, ok := extra["SHARED"]; ok {
 		t.Errorf("stale extra would override the newer file value: %v", extra)
+	}
+}
+
+func TestSecondaryCheckoutFailsLoudlyWithoutGitWorkspace(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("{}"))
+	}))
+	defer srv.Close()
+	cfg := Config{WorkRoot: t.TempDir(), Executor: "host"}
+	claim := &Claim{}
+	claim.Job.ID = "missing-git"
+	claim.Job.Image = "ubuntu:24.04"
+	claim.Run.TrustLevel = "trusted"
+	e, err := newJobExecutor(cfg, newClient(srv.URL, "tok"), claim, nil, nil, zap.NewNop())
+	if err != nil {
+		t.Fatal(err)
+	}
+	concl, code := e.secondaryCheckout(context.Background(), StepSpec{Number: 1, Uses: "actions/checkout@v4"})
+	if concl != "failure" || code == 0 {
+		t.Fatalf("secondaryCheckout = %q/%d, want failure when workspace has no .git", concl, code)
 	}
 }
 

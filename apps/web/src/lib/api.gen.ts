@@ -7933,6 +7933,7 @@ export interface components {
                     name?: string;
                     status?: string;
                     draining?: boolean;
+                    drain_reason?: string;
                     claims_paused?: string;
                     concurrency?: number;
                 }[];
@@ -8331,6 +8332,7 @@ export interface components {
             version: string;
             status: string;
             draining: boolean;
+            drain_reason: string;
             auto_update: boolean;
             wake_on_demand: boolean;
             claims_paused: string;
