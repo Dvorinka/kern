@@ -370,7 +370,7 @@ func mcpPolicyFor(tool, action string) mcpPolicy {
 			return p
 		case "diagnostics", "storage":
 			return admin
-		case "maintenance":
+		case "maintenance", "rekey":
 			p := admin
 			p.Confirm = true
 			return p
@@ -882,6 +882,16 @@ func (s *Server) mcpPreflight(c *gin.Context, user store.User, tool, action stri
 			}
 		}
 		out, err := s.mcpCallHandler(c, s.systemMaintenance, "POST", "/api/v1/system/maintenance", nil, nil, body, nil, nil)
+		if err != nil {
+			return nil, err
+		}
+		if m, ok := out.(map[string]any); ok {
+			return m, nil
+		}
+		return map[string]any{"result": out}, nil
+	case "manage_system/rekey":
+		out, err := s.mcpCallHandler(c, s.systemRekey, "POST", "/api/v1/system/rekey", nil, nil,
+			map[string]any{"dry_run": true}, nil, nil)
 		if err != nil {
 			return nil, err
 		}

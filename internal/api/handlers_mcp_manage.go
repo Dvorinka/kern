@@ -649,6 +649,9 @@ func (s *Server) mcpManageSystem(c *gin.Context, user store.User, action string,
 			}
 		}
 		return s.mcpCallHandler(c, s.systemMaintenance, "POST", "/api/v1/system/maintenance", nil, nil, body, nil, nil)
+	case "rekey":
+		return s.mcpCallHandler(c, s.systemRekey, "POST", "/api/v1/system/rekey", nil, nil,
+			map[string]any{"dry_run": false}, nil, nil)
 	}
 	return nil, fmt.Errorf("unknown manage_system action %q", action)
 }

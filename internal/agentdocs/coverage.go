@@ -147,6 +147,7 @@ var coverage = map[string]Coverage{
 	"GET /releases":                  both("kern releases list", "find_projects"),
 	"GET /system/diagnostics":        both("kern system diagnostics", "manage_system"),
 	"POST /system/maintenance":       both("kern system maintenance", "manage_system"),
+	"POST /system/rekey":             both("kern system rekey", "manage_system"),
 
 	// Webhooks, deployments, environments, settings, audit, members
 	"GET /webhooks/deliveries":        both("kern deliveries webhooks", "list_webhooks"),

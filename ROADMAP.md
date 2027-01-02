@@ -1253,10 +1253,11 @@ Operator-facing parity pass on top of `v1.1.1`: safe project lifecycle delete/ar
 - **Spec:** Scale webhook workers to 16 with buffer 256 and immediate overflow wake signal; decouple IO PSI (`avg60`, `KERN_RUNNER_IO_PSI_GATE`) from CPU/Mem PSI (`avg10`) in runner claim gate; add `+-15%` heartbeat jitter; throttle low-frequency scheduler checks (`ReleaseDueDeployments`, `ExpireStaleExecs`, `CancelOrphanedJobs`) to 10s or wake signal.
 - **Verified:** `go build ./... && go vet ./...`; `go test -race ./internal/runner -count=1`; `KERN_TEST_DATABASE_URL=... go test -race ./internal/api -run 'TestWebhookQueueScale' -count=1`; `KERN_TEST_DATABASE_URL=... go test -race -timeout 60s ./internal/orchestrator -run 'TestTick|TestLowFreq|TestAdvance|TestDeployment' -count=1`.
 
-### [ ] R10.4 - HKDF domain separation, master key rotation & `kern system rekey`
+### [x] R10.4 - HKDF domain separation, master key rotation & `kern system rekey`
 - **Depends on:** None
 - **Files & Symbols:** `internal/secrets/secrets.go`, `internal/config/config.go`, `internal/api/handlers_ghcache.go`, `internal/api/handlers_oidc.go`, `internal/store/rekey.go`, `internal/api/handlers_admin.go`, `internal/api/api.go`, `cmd/kern/cmd_admin.go`, `internal/agentdocs/`, `openapi.yaml`.
 - **Spec:** Derive per-purpose HMAC keys via stdlib `crypto/hkdf` (with legacy verification fallback); support `KERN_SECRET_KEY_PREVIOUS` and `KERN_SESSION_SECRET_PREVIOUS`; add `POST /api/v1/system/rekey` and `kern system rekey [--dry-run] [--yes]` to re-seal secrets, encrypted settings, and app private keys under the primary key with strict AAD.
+- **Verified:** `go run ./cmd/docgen`; `openapi-typescript`; `go build ./... && go vet ./...`; `go test -race ./internal/secrets ./internal/config ./internal/agentdocs -count=1`; `go test ./cmd/kern -count=1`; `KERN_TEST_DATABASE_URL=... go test -race ./internal/api -count=1 -run 'TestHMACDomain|TestSystemRekey|TestOpenAPIRouteParity|TestMCP|TestTenantIsolationExhaustive'`.
 
 ### [ ] R10.5 - Fix shared-DB test-order flakes
 - **Depends on:** None

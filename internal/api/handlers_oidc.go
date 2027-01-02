@@ -2,8 +2,6 @@ package api
 
 import (
 	"context"
-	"crypto/hmac"
-	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -142,10 +140,9 @@ func oidcRequestTokenTTL(timeoutSeconds int) time.Duration {
 // steps receive as ACTIONS_ID_TOKEN_REQUEST_TOKEN.
 func (s *Server) oidcRequestToken(jobID uuid.UUID, timeoutSeconds int) string {
 	exp := time.Now().Add(oidcRequestTokenTTL(timeoutSeconds)).Unix()
-	mac := hmac.New(sha256.New, []byte(s.Cfg.SessionSecret))
-	_, _ = fmt.Fprintf(mac, "oidc|v1|%s|%d", jobID, exp)
+	sig := s.hmacSign(hmacDomainOIDCReq, []byte(fmt.Sprintf("oidc|v1|%s|%d", jobID, exp)))
 	return fmt.Sprintf("%s.%s.%d.%s", oidcRequestPfx, jobID, exp,
-		base64.RawURLEncoding.EncodeToString(mac.Sum(nil)))
+		base64.RawURLEncoding.EncodeToString(sig))
 }
 
 func (s *Server) parseOIDCRequestToken(token string) (uuid.UUID, bool) {
@@ -161,10 +158,8 @@ func (s *Server) parseOIDCRequestToken(token string) (uuid.UUID, bool) {
 	if err != nil || time.Now().Unix() > exp {
 		return uuid.Nil, false
 	}
-	mac := hmac.New(sha256.New, []byte(s.Cfg.SessionSecret))
-	_, _ = fmt.Fprintf(mac, "oidc|v1|%s|%s", parts[1], parts[2])
 	want, err := base64.RawURLEncoding.DecodeString(parts[3])
-	if err != nil || !hmac.Equal(mac.Sum(nil), want) {
+	if err != nil || !s.hmacVerify(hmacDomainOIDCReq, []byte(fmt.Sprintf("oidc|v1|%s|%s", parts[1], parts[2])), want) {
 		return uuid.Nil, false
 	}
 	return jobID, true

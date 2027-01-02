@@ -1109,6 +1109,47 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/system/rekey": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Re-encrypt org secrets, encrypted settings, and GitHub App credentials under the primary key (admin) */
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: {
+                content: {
+                    "application/json": components["schemas"]["SystemRekeyRequest"];
+                };
+            };
+            responses: {
+                /** @description Rekey inspection or update counts */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["SystemRekeyResponse"];
+                    };
+                };
+                400: components["responses"]["Error"];
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/overview": {
         parameters: {
             query?: never;
@@ -7665,6 +7706,22 @@ export interface components {
         };
         SystemMaintenanceResponse: {
             [key: string]: unknown;
+        };
+        SystemRekeyRequest: {
+            /** @default false */
+            dry_run: boolean;
+        };
+        SystemRekeyResponse: {
+            dry_run: boolean;
+            secrets_checked: number;
+            secrets_rekeyed: number;
+            org_settings_checked: number;
+            org_settings_rekeyed: number;
+            project_settings_checked: number;
+            project_settings_rekeyed: number;
+            github_apps_checked: number;
+            github_apps_rekeyed: number;
+            total_rekeyed: number;
         };
         ProjectCreate: {
             slug: string;

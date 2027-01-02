@@ -34,8 +34,39 @@ import (
 	"github.com/google/uuid"
 	"go.uber.org/zap"
 
+	"github.com/dvorinka/kern/internal/secrets"
 	"github.com/dvorinka/kern/internal/store"
 )
+
+const (
+	hmacDomainGHCacheJWT = "kern-ghcache-jwt-v1"
+	hmacDomainGHCacheDL  = "kern-ghcache-dl-v1"
+	hmacDomainOIDCReq    = "kern-oidc-req-v1"
+)
+
+func (s *Server) hmacSign(domain string, msg []byte) []byte {
+	key := secrets.DeriveSubkey([]byte(s.Cfg.SessionSecret), domain)
+	mac := hmac.New(sha256.New, key)
+	mac.Write(msg)
+	return mac.Sum(nil)
+}
+
+func (s *Server) hmacVerify(domain string, msg, want []byte) bool {
+	primary := []byte(s.Cfg.SessionSecret)
+	check := func(key []byte) bool {
+		mac := hmac.New(sha256.New, key)
+		mac.Write(msg)
+		return hmac.Equal(mac.Sum(nil), want)
+	}
+	if check(secrets.DeriveSubkey(primary, domain)) || check(primary) {
+		return true
+	}
+	if s.Cfg.SessionSecretPrevious != "" {
+		prev := []byte(s.Cfg.SessionSecretPrevious)
+		return check(secrets.DeriveSubkey(prev, domain)) || check(prev)
+	}
+	return false
+}
 
 // cacheJobToken mints the job-scoped credential handed to steps as
 // ACTIONS_RUNTIME_TOKEN: an HS256 JWT bound to the job. It must be a JWT —
@@ -59,9 +90,8 @@ func (s *Server) cacheJobToken(jobID uuid.UUID) string {
 	})
 	msg := base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"HS256","typ":"JWT"}`)) +
 		"." + base64.RawURLEncoding.EncodeToString(claims)
-	mac := hmac.New(sha256.New, []byte(s.Cfg.SessionSecret))
-	mac.Write([]byte("ghcache-jwt|" + msg))
-	return msg + "." + base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
+	sig := s.hmacSign(hmacDomainGHCacheJWT, []byte("ghcache-jwt|"+msg))
+	return msg + "." + base64.RawURLEncoding.EncodeToString(sig)
 }
 
 // parseCacheJobToken validates a job token and returns its job ID. The
@@ -76,10 +106,8 @@ func (s *Server) parseCacheJobToken(token string) (uuid.UUID, bool) {
 	if len(parts) != 3 {
 		return uuid.Nil, false
 	}
-	mac := hmac.New(sha256.New, []byte(s.Cfg.SessionSecret))
-	mac.Write([]byte("ghcache-jwt|" + parts[0] + "." + parts[1]))
 	want, err := base64.RawURLEncoding.DecodeString(parts[2])
-	if err != nil || !hmac.Equal(mac.Sum(nil), want) {
+	if err != nil || !s.hmacVerify(hmacDomainGHCacheJWT, []byte("ghcache-jwt|"+parts[0]+"."+parts[1]), want) {
 		return uuid.Nil, false
 	}
 	payload, err := base64.RawURLEncoding.DecodeString(parts[1])
@@ -115,10 +143,8 @@ func (s *Server) parseKc1Token(parts []string) (uuid.UUID, bool) {
 	if err != nil || time.Now().Unix() > exp {
 		return uuid.Nil, false
 	}
-	mac := hmac.New(sha256.New, []byte(s.Cfg.SessionSecret))
-	_, _ = fmt.Fprintf(mac, "ghcache|%s|%d", jobID, exp)
 	want, err := base64.RawURLEncoding.DecodeString(parts[3])
-	if err != nil || !hmac.Equal(mac.Sum(nil), want) {
+	if err != nil || !s.hmacVerify(hmacDomainGHCacheJWT, []byte(fmt.Sprintf("ghcache|%s|%d", jobID, exp)), want) {
 		return uuid.Nil, false
 	}
 	return jobID, true
@@ -146,9 +172,7 @@ func requestBaseURL(c *gin.Context, fallback string) string {
 func (s *Server) signCacheRef(blobRef string) string {
 	exp := time.Now().Add(15 * time.Minute).Unix()
 	payload := fmt.Sprintf("v1|%d|%s", exp, blobRef)
-	mac := hmac.New(sha256.New, []byte(s.Cfg.SessionSecret))
-	mac.Write([]byte(payload))
-	sig := base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
+	sig := base64.RawURLEncoding.EncodeToString(s.hmacSign(hmacDomainGHCacheDL, []byte(payload)))
 	ref := base64.RawURLEncoding.EncodeToString([]byte(blobRef))
 	return fmt.Sprintf("%d.%s.%s", exp, ref, sig)
 }
@@ -166,10 +190,8 @@ func (s *Server) verifyCacheRef(token string) (string, bool) {
 	if err != nil {
 		return "", false
 	}
-	mac := hmac.New(sha256.New, []byte(s.Cfg.SessionSecret))
-	_, _ = fmt.Fprintf(mac, "v1|%s|%s", parts[0], string(ref))
 	want, err := base64.RawURLEncoding.DecodeString(parts[2])
-	if err != nil || !hmac.Equal(mac.Sum(nil), want) {
+	if err != nil || !s.hmacVerify(hmacDomainGHCacheDL, []byte(fmt.Sprintf("v1|%s|%s", parts[0], string(ref))), want) {
 		return "", false
 	}
 	return string(ref), true

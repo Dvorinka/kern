@@ -17,8 +17,10 @@ type Config struct {
 	TLSKey         string
 	DatabaseURL    string
 	BlobDir        string
-	SessionSecret  string
-	SecretKey      []byte
+	SessionSecret         string
+	SessionSecretPrevious string
+	SecretKey             []byte
+	SecretKeyPrevious     []byte
 	BootstrapEmail string
 	BootstrapPass  string
 	BootstrapOrg   string
@@ -168,8 +170,10 @@ func Load() (*Config, error) {
 		TLSKey:              env("KERN_TLS_KEY", ""),
 		DatabaseURL:         env("KERN_DATABASE_URL", "postgres://kern:kern@localhost:5432/kern?sslmode=disable"),
 		BlobDir:             env("KERN_BLOB_DIR", "/var/lib/kern/blobs"),
-		SessionSecret:       env("KERN_SESSION_SECRET", ""),
-		SecretKey:           []byte(env("KERN_SECRET_KEY", "")),
+		SessionSecret:              env("KERN_SESSION_SECRET", ""),
+		SessionSecretPrevious:      env("KERN_SESSION_SECRET_PREVIOUS", ""),
+		SecretKey:                  []byte(env("KERN_SECRET_KEY", "")),
+		SecretKeyPrevious:          []byte(env("KERN_SECRET_KEY_PREVIOUS", "")),
 		BootstrapEmail:      env("KERN_BOOTSTRAP_EMAIL", ""),
 		BootstrapPass:       env("KERN_BOOTSTRAP_PASSWORD", ""),
 		BootstrapOrg:        env("KERN_BOOTSTRAP_ORG", "kern"),
@@ -284,6 +288,9 @@ func Load() (*Config, error) {
 		} else {
 			return nil, fmt.Errorf("KERN_SECRET_KEY must be exactly 32 bytes (AES-256)")
 		}
+	}
+	if len(cfg.SecretKeyPrevious) > 0 && len(cfg.SecretKeyPrevious) != 32 {
+		return nil, fmt.Errorf("KERN_SECRET_KEY_PREVIOUS must be empty or exactly 32 bytes (AES-256)")
 	}
 	if (cfg.TLSCert == "") != (cfg.TLSKey == "") {
 		return nil, fmt.Errorf("KERN_TLS_CERT and KERN_TLS_KEY must be set together")

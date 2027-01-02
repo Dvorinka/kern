@@ -511,6 +511,23 @@ paths:
               schema:
                 $ref: "#/components/schemas/SystemMaintenanceResponse"
         "400": { $ref: "#/components/responses/Error" }
+  /system/rekey:
+    post:
+      tags: [instance]
+      summary: Re-encrypt org secrets, encrypted settings, and GitHub App credentials under the primary key (admin)
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SystemRekeyRequest"
+      responses:
+        "200":
+          description: Rekey inspection or update counts
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SystemRekeyResponse"
+        "400": { $ref: "#/components/responses/Error" }
   /overview:
     get:
       tags: [meta]
@@ -3165,6 +3182,34 @@ components:
     SystemMaintenanceResponse:
       type: object
       additionalProperties: true
+    SystemRekeyRequest:
+      type: object
+      properties:
+        dry_run: { type: boolean, default: false }
+    SystemRekeyResponse:
+      type: object
+      required:
+        - dry_run
+        - secrets_checked
+        - secrets_rekeyed
+        - org_settings_checked
+        - org_settings_rekeyed
+        - project_settings_checked
+        - project_settings_rekeyed
+        - github_apps_checked
+        - github_apps_rekeyed
+        - total_rekeyed
+      properties:
+        dry_run: { type: boolean }
+        secrets_checked: { type: integer }
+        secrets_rekeyed: { type: integer }
+        org_settings_checked: { type: integer }
+        org_settings_rekeyed: { type: integer }
+        project_settings_checked: { type: integer }
+        project_settings_rekeyed: { type: integer }
+        github_apps_checked: { type: integer }
+        github_apps_rekeyed: { type: integer }
+        total_rekeyed: { type: integer }
     ProjectCreate:
       type: object
       required: [slug, name]

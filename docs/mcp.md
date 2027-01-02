@@ -1780,7 +1780,8 @@ Input schema:
         "storage",
         "queue_summary",
         "queue_cleanup",
-        "maintenance"
+        "maintenance",
+        "rekey"
       ],
       "type": "string"
     },

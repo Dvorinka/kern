@@ -149,6 +149,7 @@ Every non-excluded API operation maps to at least one CLI command or MCP tool. T
 | `kern steps summary` | `GET /steps/{stepID}/summary` |
 | `kern system diagnostics` | `GET /system/diagnostics` |
 | `kern system maintenance` | `POST /system/maintenance` |
+| `kern system rekey` | `POST /system/rekey` |
 | `kern tests flakes` | `GET /projects/{project}/flakes` |
 | `kern token create` | `POST /auth/tokens` |
 | `kern token delete` | `DELETE /auth/tokens/{id}` |

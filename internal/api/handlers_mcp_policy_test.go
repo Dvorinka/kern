@@ -52,6 +52,7 @@ func TestMCPConfirmPolicyCoversRiskyWrites(t *testing.T) {
 		{"manage_artifacts", "cache_prune"},
 		{"manage_system", "queue_cleanup"},
 		{"manage_system", "maintenance"},
+		{"manage_system", "rekey"},
 		{"manage_runners", "drain"},
 		{"manage_runners", "delete"},
 		{"manage_preview", "revoke"},
@@ -113,7 +114,7 @@ func TestMCPConfirmPolicyCoversRiskyWrites(t *testing.T) {
 	for _, tc := range []struct{ tool, action string }{
 		{"manage_org", "list_members"}, {"list_audit", "list"}, {"exec_job", "run"},
 		{"manage_runners", "drain"}, {"manage_settings", "set"}, {"manage_deployments", "env_set"},
-		{"manage_system", "diagnostics"}, {"manage_system", "maintenance"},
+		{"manage_system", "diagnostics"}, {"manage_system", "maintenance"}, {"manage_system", "rekey"},
 		{"manage_project", "delete"},
 	} {
 		p := mcpPolicyFor(tc.tool, tc.action)

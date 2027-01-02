@@ -100,7 +100,7 @@ func run() int {
 		log.Error("blob store", zap.String("dir", cfg.BlobDir), zap.Error(err))
 		return 1
 	}
-	cipher, err := secrets.New(cfg.SecretKey)
+	cipher, err := secrets.NewWithFallback(cfg.SecretKey, cfg.SecretKeyPrevious)
 	if err != nil {
 		log.Error("secret cipher", zap.Error(err))
 		return 1

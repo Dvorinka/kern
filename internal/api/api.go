@@ -770,6 +770,7 @@ func (s *Server) buildRouter() *gin.Engine {
 
 		admin.GET("/system/diagnostics", s.systemDiagnostics)
 		admin.POST("/system/maintenance", s.systemMaintenance)
+		admin.POST("/system/rekey", s.systemRekey)
 
 		auth.GET("/webhooks/deliveries", s.listWebhookDeliveries)
 		auth.GET("/webhooks/deliveries/:id", s.getWebhookDelivery)

@@ -931,8 +931,34 @@ func (c *cli) cmdSystem(ctx context.Context, args []string) error {
 			}
 			fmt.Printf("%sprune %v: result=%v blobs_deleted=%v\n", prefix, out["target"], res, out["blobs_deleted"])
 		})
+	case "rekey":
+		opts, _ := parseFlagsEx(args[1:], []string{"yes", "dry-run"})
+		dryRun := opts["dry-run"] == "true"
+		if !dryRun {
+			if err := requireDestructiveYes(opts, "re-encrypting org secrets and credentials under the primary master key"); err != nil {
+				return err
+			}
+		}
+		var out map[string]any
+		if err := c.api().post(ctx, "/system/rekey", map[string]any{"dry_run": dryRun}, &out); err != nil {
+			return err
+		}
+		c.orJSON(out, func() {
+			prefix := ""
+			if dryRun {
+				prefix = "dry-run: "
+			}
+			fmt.Printf("%srekey: total=%d secrets=%d/%d org_settings=%d/%d project_settings=%d/%d github_apps=%d/%d\n",
+				prefix,
+				toInt64(out["total_rekeyed"]),
+				toInt64(out["secrets_rekeyed"]), toInt64(out["secrets_checked"]),
+				toInt64(out["org_settings_rekeyed"]), toInt64(out["org_settings_checked"]),
+				toInt64(out["project_settings_rekeyed"]), toInt64(out["project_settings_checked"]),
+				toInt64(out["github_apps_rekeyed"]), toInt64(out["github_apps_checked"]),
+			)
+		})
 	default:
-		return fmt.Errorf("unknown system subcommand %q - try diagnostics|storage|maintenance", sub)
+		return fmt.Errorf("unknown system subcommand %q - try diagnostics|storage|maintenance|rekey", sub)
 	}
 	return nil
 }
