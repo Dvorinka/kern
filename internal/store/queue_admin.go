@@ -87,6 +87,7 @@ type QueueRunnerState struct {
 	Name         string    `json:"name"`
 	Status       string    `json:"status"`
 	Draining     bool      `json:"draining"`
+	DrainReason  string    `json:"drain_reason,omitempty"`
 	ClaimsPaused string    `json:"claims_paused,omitempty"`
 	Concurrency  int       `json:"concurrency"`
 }
@@ -386,7 +387,7 @@ func (s *Store) QueueSummary(ctx context.Context, orgID uuid.UUID, projectID *uu
 		return QueueSummary{}, fmt.Errorf("queue runners: %w", err)
 	}
 	pausedRows, err := s.pool.Query(ctx, `
-		SELECT id, name, status, draining, claims_paused, concurrency
+		SELECT id, name, status, draining, drain_reason, claims_paused, concurrency
 		FROM runners
 		WHERE org_id = $1 AND (claims_paused <> '' OR draining OR status <> 'online')
 		ORDER BY claims_paused DESC, name`, orgID)
@@ -395,7 +396,7 @@ func (s *Store) QueueSummary(ctx context.Context, orgID uuid.UUID, projectID *uu
 	}
 	for pausedRows.Next() {
 		var r QueueRunnerState
-		if err := pausedRows.Scan(&r.ID, &r.Name, &r.Status, &r.Draining,
+		if err := pausedRows.Scan(&r.ID, &r.Name, &r.Status, &r.Draining, &r.DrainReason,
 			&r.ClaimsPaused, &r.Concurrency); err != nil {
 			pausedRows.Close()
 			return QueueSummary{}, err
@@ -460,7 +461,7 @@ func (s *Store) QueueSummary(ctx context.Context, orgID uuid.UUID, projectID *uu
 		} else if hostBlocked > 0 {
 			q.QueueReason = "matching runners use host executor which cannot run untrusted pull_request/fork jobs (enable pr_trust or add a docker runner)"
 		} else {
-			q.QueueReason = "no online runner matches runs-on labels"
+			q.QueueReason = "no online eligible runner matches runs-on labels (check draining/offline runners with `kern runners list`)"
 		}
 		q.StuckReason = reason
 		summary.Unmatched = append(summary.Unmatched, q)

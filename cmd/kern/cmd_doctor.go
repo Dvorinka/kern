@@ -250,25 +250,84 @@ func (c *cli) doctorFleet(ctx context.Context, add func(string, string, string))
 	}
 	// Fleet version skew: a runner behind the fleet's newest comparable
 	// version runs stale claim/lease/toolset code — non-comparable
-	// versions ("dev") neither set the bar nor warn.
+	// versions ("dev") neither set the bar nor warn. Draining runners count
+	// too: a drained runner must converge instead of hiding fleet drift.
 	fleetNewest := fleetNewestVersion(runners.Runners)
+	onlineAccepting := 0
+	drainingCount := 0
 	for _, r := range runners.Runners {
-		if r.Draining {
-			continue // intentional
+		if r.Status == "online" && !r.Draining {
+			onlineAccepting++
 		}
+		if r.Draining {
+			drainingCount++
+		}
+	}
+	if onlineAccepting == 0 && len(runners.Runners) > 0 {
+		if o := ov.Overview; o.JobsQueued > 0 {
+			add("capacity", "fail", fmt.Sprintf(
+				"0 online runners accepting jobs while %d job(s) are queued (%d draining) — undrain with `kern runners undrain <name>` or `kern runners undrain --all`",
+				o.JobsQueued, drainingCount))
+		} else {
+			add("capacity", "warn", fmt.Sprintf("0 online runners accepting jobs (%d draining) — new runs will queue until a runner is undrained", drainingCount))
+		}
+	}
+	for _, r := range runners.Runners {
 		if fleetNewest != "" && r.Version != "" && update.Newer(r.Version, fleetNewest) {
-			add("runner "+r.Name, "warn", fmt.Sprintf("version %s behind fleet %s", r.Version, fleetNewest))
+			detail := fmt.Sprintf("version %s behind fleet %s", r.Version, fleetNewest)
+			if r.Draining {
+				detail += " (draining)"
+			}
+			if r.UpdateTargetVersion != "" && r.UpdateTargetVersion != r.Version {
+				detail += "; update target " + r.UpdateTargetVersion
+				if r.UpdateState != "" {
+					detail += " (" + r.UpdateState + ")"
+				}
+			}
+			if r.UpdateError != "" {
+				detail += "; last error: " + r.UpdateError
+			}
+			add("runner "+r.Name, "warn", detail)
+		}
+		if r.UpdateState == "rollback" || r.UpdateState == "failed" {
+			detail := fmt.Sprintf("self-update %s to %s failed: %s — fix the cause and run `kern runners self-update %s on`",
+				r.UpdateState, r.UpdateTargetVersion, r.UpdateError, r.Name)
+			add("runner "+r.Name, "warn", detail)
+		}
+		if r.UpdateState == "swapping" || r.UpdateState == "verifying" {
+			if r.UpdateStartedAt != nil && time.Since(*r.UpdateStartedAt) > 5*time.Minute {
+				add("runner "+r.Name, "warn", fmt.Sprintf(
+					"self-update to %s stuck in %s since %s — check the runner container logs or recreate it",
+					r.UpdateTargetVersion, r.UpdateState, rel(r.UpdateStartedAt)))
+			}
+		}
+		if r.Draining {
+			reason := r.DrainReason
+			if reason == "" {
+				reason = "manual"
+			}
+			detail := fmt.Sprintf("draining (%s) — no new jobs; undrain with `kern runners undrain %s`", reason, r.Name)
+			if r.UpdateState != "" {
+				detail += fmt.Sprintf("; self-update %s -> %s", r.UpdateState, r.UpdateTargetVersion)
+			}
+			add("runner "+r.Name, "warn", detail)
+		}
+		if caps := runnerSelfCheck(r); len(caps) > 0 {
+			add("runner "+r.Name, "warn", "self-check: "+strings.Join(caps, "; "))
 		}
 		if r.Status == "offline" && r.WakeOnDemand {
 			add("runner "+r.Name, "ok", "idle-off (wake-on-demand)")
 			continue
 		}
-		if r.Status != "online" {
+		if r.Status != "online" && !r.Draining {
 			d := fmt.Sprintf("runner %s is %s", r.Name, r.Status)
 			if r.LastHeartbeatAt != nil {
 				d += " (last heartbeat " + rel(r.LastHeartbeatAt) + ")"
 			}
 			add("runner "+r.Name, "warn", d)
+			continue
+		}
+		if r.Status != "online" {
 			continue
 		}
 		if missing := missingCapabilityLabels(r); len(missing) > 0 {
@@ -360,12 +419,12 @@ func missingCapabilityLabels(r runnerRow) []string {
 }
 
 // fleetNewestVersion returns the newest comparable runner version in the
-// fleet — "" when none parse. Draining runners neither set the bar nor
-// count, matching the per-runner warn below.
+// fleet — "" when none parse. Draining runners count too: a drained runner
+// behind the fleet must still be reported so it converges.
 func fleetNewestVersion(rs []runnerRow) string {
 	newest := ""
 	for _, r := range rs {
-		if r.Draining || r.Version == "" || !update.Comparable(r.Version) {
+		if r.Version == "" || !update.Comparable(r.Version) {
 			continue
 		}
 		if newest == "" || update.Newer(newest, r.Version) {
@@ -373,6 +432,21 @@ func fleetNewestVersion(rs []runnerRow) string {
 		}
 	}
 	return newest
+}
+
+// runnerSelfCheck extracts runner-side self-check findings from the
+// capabilities JSON reported on heartbeat.
+func runnerSelfCheck(r runnerRow) []string {
+	if len(r.Capabilities) == 0 {
+		return nil
+	}
+	var caps struct {
+		SelfCheck []string `json:"self_check"`
+	}
+	if err := json.Unmarshal(r.Capabilities, &caps); err != nil {
+		return nil
+	}
+	return caps.SelfCheck
 }
 
 const (

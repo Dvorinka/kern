@@ -120,10 +120,15 @@ Settings:
                 agent_webhook_secret (stdin/prompt)
 
 Runners:
-  runners list
+  runners list                        online/offline, drain reason, version, update target
   runners map|control-geo [--auto | --lat LAT --lng LNG --city C --country C]
   runners geo <id|name> [--auto | --lat LAT --lng LNG --city C --country C]
-  runners drain|undrain|self-update|wake|delete <id|name|--all|--label L|--outdated|--offline>
+  runners drain|undrain <id|name|--all|--label L|--outdated|--offline> [--dry-run] [--yes] [--force]
+                        drain stops new claims; refuses to drain the last eligible runner without --force
+  runners self-update|wake <id|name|--all|--outdated|--offline> on|off [--dry-run]
+  runners rollout <id|name|--all|--label L|--outdated> [--wait MIN] [--dry-run]
+                        sequential drain -> update -> undrain (one runner at a time)
+  runners delete <id|name|--all|--label L|--offline> [--dry-run] [--yes]
   runners install [--name N] [--labels a,b] [--ttl MIN]
                         enroll this host and install the systemd user unit
   runners enroll [--name N] [--ttl MIN]   mint a one-time join token
@@ -322,12 +327,18 @@ Project keys: self_heal (inherit|off|auto|approve), auto_concurrency (inherit|on
 	case "runners":
 		return `kern runners — self-hosted runner fleet
 
-  runners list                        online/offline, load, disk, version
+  runners list                        online/offline, drain reason, version, update target
   runners map                         fleet map pins and live job arcs
   runners geo <runner> [--auto | --lat L --lng L --city C --country C]
   runners control-geo [--auto | --lat L --lng L --city C --country C]
-  runners drain <runner> --yes [--dry-run]     stop claiming new jobs
-  runners delete <runner> --yes [--dry-run]    delete a runner
+  runners drain <runner|--all|--label L|--outdated> --yes [--dry-run] [--force]
+                        stop claiming new jobs; warns/refuses when the last eligible runner would drain
+  runners undrain <runner|--all|--label L|--outdated> [--dry-run]
+                        resume claiming new jobs (also clears drain reason)
+  runners self-update <runner|--all|--outdated> on|off [--dry-run]
+  runners rollout <runner|--all|--label L|--outdated> [--wait MIN] [--dry-run]
+                        sequential drain -> update -> undrain
+  runners delete <runner|--all|--label L|--offline> --yes [--dry-run]    delete a runner
 `
 	case "secrets", "vars":
 		return `kern ` + name + ` — project configuration

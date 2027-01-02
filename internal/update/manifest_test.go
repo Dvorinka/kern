@@ -97,7 +97,7 @@ func TestNewer(t *testing.T) {
 	}
 	if RunnerShouldOffer(true, 1, false, "v0.3.0", "v0.4.0") ||
 		RunnerShouldOffer(false, 0, false, "v0.3.0", "v0.4.0") ||
-		RunnerShouldOffer(true, 0, true, "v0.3.0", "v0.4.0") ||
+		!RunnerShouldOffer(true, 0, true, "v0.3.0", "v0.4.0") ||
 		RunnerShouldOffer(true, 0, false, "dev", "v0.4.0") {
 		t.Fatal("offer must stay closed")
 	}

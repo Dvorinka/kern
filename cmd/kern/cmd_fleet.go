@@ -47,7 +47,7 @@ func (c *cli) resolveRunner(ctx context.Context, arg string) (runnerRow, error) 
 // combine; with none and no positionals it errors rather than acting on an
 // implicit fleet-wide set.
 func (c *cli) selectRunners(ctx context.Context, args []string) ([]runnerRow, map[string]string, error) {
-	opts, pos := parseFlagsEx(args, []string{"all", "outdated", "offline", "dry-run", "yes"}, "label")
+	opts, pos := parseFlagsEx(args, []string{"all", "outdated", "offline", "dry-run", "yes", "force"}, "label")
 	var out struct {
 		Runners []runnerRow `json:"runners"`
 	}
@@ -123,7 +123,7 @@ func (c *cli) selectRunners(ctx context.Context, args []string) ([]runnerRow, ma
 
 func (c *cli) cmdRunners(ctx context.Context, args []string) error {
 	if len(args) == 0 {
-		return fmt.Errorf("usage: kern runners list|drain|undrain|self-update|wake|rollout|install|delete|enroll|env|jit")
+		return fmt.Errorf("usage: kern runners list|map|geo|control-geo|drain|undrain|self-update|wake|rollout|install|delete|enroll|env|jit")
 	}
 	if err := c.requireAuth(); err != nil {
 		return err
@@ -200,19 +200,46 @@ func (c *cli) cmdRunners(ctx context.Context, args []string) error {
 				state := r.Status
 				if r.Draining {
 					state = "draining"
+					if r.DrainReason != "" {
+						state += "(" + r.DrainReason + ")"
+					}
 				}
 				version := r.Version
 				if version == "" {
 					version = "-"
 				}
-				rows = append(rows, []string{shortID(r.ID), r.Name, styleStatus(state), version,
+				update := "-"
+				if r.UpdateState != "" || r.UpdateTargetVersion != "" {
+					update = r.UpdateState
+					if r.UpdateTargetVersion != "" {
+						update = strings.TrimSpace(update + " ->" + r.UpdateTargetVersion)
+					}
+					if r.UpdateError != "" {
+						update += " (" + r.UpdateError + ")"
+					}
+				}
+				rows = append(rows, []string{shortID(r.ID), r.Name, styleStatus(state), version, update,
 					fmt.Sprintf("%d", r.ActiveJobs), cpu, mem, disk, rel(r.LastHeartbeatAt)})
 			}
-			table([]string{"ID", "NAME", "STATE", "VERSION", "JOBS", "CPU", "MEM", "DISK", "BEAT"}, rows)
+			table([]string{"ID", "NAME", "STATE", "VERSION", "UPDATE", "JOBS", "CPU", "MEM", "DISK", "BEAT"}, rows)
 			if drift := versionDrift(out.Runners); drift != "" {
 				fmt.Println(drift)
 			}
 			for _, r := range out.Runners {
+				if r.Draining {
+					reason := r.DrainReason
+					if reason == "" {
+						reason = "manual"
+					}
+					fmt.Printf("%s draining (%s) — take jobs again with `kern runners undrain %s`\n", r.Name, reason, r.Name)
+				}
+				if r.UpdateState == "rollback" || r.UpdateState == "failed" {
+					fmt.Printf("%s update %s to %s failed: %s — fix and run `kern runners self-update %s on`\n",
+						r.Name, r.UpdateState, r.UpdateTargetVersion, r.UpdateError, r.Name)
+				}
+				if issues := runnerSelfCheck(r); len(issues) > 0 {
+					fmt.Printf("%s self-check: %s\n", r.Name, strings.Join(issues, "; "))
+				}
 				if len(r.MissingTools) > 0 {
 					fmt.Printf("%s toolset drift: missing %s\n", r.Name, strings.Join(r.MissingTools, ", "))
 				}
@@ -226,6 +253,15 @@ func (c *cli) cmdRunners(ctx context.Context, args []string) error {
 		names := make([]string, 0, len(runners))
 		for _, r := range runners {
 			names = append(names, r.Name)
+		}
+		if sub == "drain" {
+			if derr := c.checkDrainCapacity(ctx, runners, opts); derr != nil {
+				if opts["dry-run"] == "true" {
+					fmt.Fprintln(os.Stderr, "kern: warning: "+derr.Error())
+				} else {
+					return derr
+				}
+			}
 		}
 		if sub != "undrain" {
 			preview := map[string]any{"action": "runner." + sub, "runners": names, "count": len(runners)}
@@ -335,6 +371,47 @@ func (c *cli) cmdRunners(ctx context.Context, args []string) error {
 	default:
 		return fmt.Errorf("unknown runners subcommand %q", sub)
 	}
+	return nil
+}
+
+// checkDrainCapacity refuses to drain the last online, non-draining runners
+// unless --force is passed, and warns when queued work would lose capacity.
+func (c *cli) checkDrainCapacity(ctx context.Context, selected []runnerRow, opts map[string]string) error {
+	var out struct {
+		Runners []runnerRow `json:"runners"`
+	}
+	if err := c.api().get(ctx, "/runners", nil, &out); err != nil {
+		return nil // never block drain on a diagnostic read
+	}
+	selectedIDs := map[string]bool{}
+	for _, r := range selected {
+		selectedIDs[r.ID] = true
+	}
+	remaining := 0
+	for _, r := range out.Runners {
+		if r.Draining || r.Status != "online" || selectedIDs[r.ID] {
+			continue
+		}
+		remaining++
+	}
+	queued := 0
+	if sum, err := c.fetchQueueSummary(ctx, ""); err == nil {
+		queued = sum.Totals.QueuedJobs
+	}
+	if remaining > 0 {
+		if queued > 0 && remaining < len(selected) {
+			fmt.Fprintf(os.Stderr, "kern: warning: %d queued job(s); %d online runner(s) will still accept jobs after this drain\n", queued, remaining)
+		}
+		return nil
+	}
+	msg := fmt.Sprintf("draining %d runner(s) leaves 0 online non-draining runners", len(selected))
+	if queued > 0 {
+		msg += fmt.Sprintf(" with %d queued job(s) waiting", queued)
+	}
+	if opts["force"] != "true" {
+		return fmt.Errorf("%s — refusing to drain the last eligible runner(s); undrain one with `kern runners undrain <name>` or re-run with --force", msg)
+	}
+	fmt.Fprintln(os.Stderr, "kern: warning: "+msg)
 	return nil
 }
 
@@ -488,7 +565,14 @@ func (c *cli) runnerRollout(ctx context.Context, args []string) error {
 			return uerr
 		}
 		if verr != nil {
-			fmt.Printf("%s: update not observed within %s — undrained\n", r.Name, wait)
+			now, _ := fresh(r.ID)
+			detail := ""
+			if now.UpdateError != "" {
+				detail = ": " + now.UpdateError
+			} else if now.UpdateState != "" {
+				detail = " (update state " + now.UpdateState + ")"
+			}
+			fmt.Printf("%s: update not observed within %s%s — undrained\n", r.Name, wait, detail)
 			continue
 		}
 		now, _ := fresh(r.ID)

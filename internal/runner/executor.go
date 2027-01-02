@@ -226,6 +226,7 @@ type executor struct {
 	warm         *warmPool
 	warmWorkRoot string
 	warmWS       string
+	warmChecked  bool // warm reservation attempted once per job before prepare phases
 	// baseWorkRoot is the standard per-job dir created before prepare; when a
 	// warm slot is borrowed cleanup removes it alongside the warm slot root.
 	baseWorkRoot string
@@ -621,36 +622,13 @@ func (e *executor) prepare(ctx context.Context) error {
 		return e.prepareHost(ctx)
 	}
 
-	// Publish the host-side workspace path before checkout rewrites the
-	// worktree admin gitdir to its container path. Otherwise a sibling job
-	// on the same multi-slot runner can run `git worktree prune` in the
-	// window before the container starts and delete this live worktree.
-	// Borrow the single-use warm container before checkout/prefetch: prepare
-	// phases write into e.workRoot(), so the warm slot must already be the
-	// active work root or the container mounts an empty workspace.
-	if !e.cfg.Local && e.cfg.Concurrency <= 1 {
-		e.preJobContainers = containerIDs(ctx)
-	}
-	if e.privileged() {
-		e.ensureBuildxBuilder(ctx)
-	}
-	e.tryStartWarm(ctx)
-	e.ensureJobWorkspaceLink()
+	// Borrow the single-use warm container before checkout and remote-action
+	// prefetch: prepare phases write into e.workRoot(), so the warm slot must
+	// already be the active work root or the container mounts empty mounts.
+	e.reserveWarmForWorkspace(ctx)
 	g, gctx := errgroup.WithContext(ctx)
 	g.Go(func() error {
-		e.phases.start("checkout")
-		err := e.checkout(gctx)
-		e.phases.stop("checkout")
-		if err != nil {
-			return fmt.Errorf("checkout: %w", err)
-		}
-		e.ensureGradleMirror()
-		// Only unprivileged jobs run as jobUID; privileged jobs run as root
-		// and already own the cloned workspace when the runner is root.
-		if !e.privileged() {
-			chownTree(filepath.Join(e.workRoot(), "workspace"), jobUID)
-		}
-		return nil
+		return e.prepareDockerWorkspace(gctx)
 	})
 	g.Go(func() error {
 		e.phases.start("image_pull")
@@ -720,6 +698,53 @@ func (e *executor) prepare(ctx context.Context) error {
 		e.phases.stop("services")
 	}
 	e.runQueuedBackgroundPulls()
+	return nil
+}
+
+// reserveWarmForWorkspace snapshots pre-job containers, creates the shared
+// buildx builder, and borrows a warm slot (when eligible) before any prepare
+// phase writes to e.workRoot(). It is idempotent: prepare calls it before the
+// concurrent prepare phases, and prepareDockerWorkspace calls it again so
+// direct callers (and tests) get the same ordering.
+func (e *executor) reserveWarmForWorkspace(ctx context.Context) {
+	if e.warmChecked {
+		e.ensureJobWorkspaceLink()
+		return
+	}
+	e.warmChecked = true
+	if !e.cfg.Local && e.cfg.Concurrency <= 1 {
+		e.preJobContainers = containerIDs(ctx)
+	}
+	if e.privileged() {
+		e.ensureBuildxBuilder(ctx)
+	}
+	e.tryStartWarm(ctx)
+	// Publish the host-side workspace path before checkout rewrites the
+	// worktree admin gitdir to its container path. Otherwise a sibling job
+	// on the same multi-slot runner can run `git worktree prune` in the
+	// window before the container starts and delete this live worktree.
+	e.ensureJobWorkspaceLink()
+}
+
+// prepareDockerWorkspace reserves the container (warm slot first) and checks
+// out the repository into the workspace that container will mount. Ordering
+// matters: borrowing a warm container resets its slot work root empty, so a
+// checkout that ran before the borrow would sit in the unused base job dir
+// while the job sees an empty workspace (the v1.6.x warm-pool regression).
+func (e *executor) prepareDockerWorkspace(ctx context.Context) error {
+	e.reserveWarmForWorkspace(ctx)
+	e.phases.start("checkout")
+	err := e.checkout(ctx)
+	e.phases.stop("checkout")
+	if err != nil {
+		return fmt.Errorf("checkout: %w", err)
+	}
+	e.ensureGradleMirror()
+	// Only unprivileged jobs run as jobUID; privileged jobs run as root
+	// and already own the cloned workspace when the runner is root.
+	if !e.privileged() {
+		chownTree(filepath.Join(e.workRoot(), "workspace"), jobUID)
+	}
 	return nil
 }
 
@@ -962,7 +987,7 @@ func (e *executor) containerNetworkArgs() ([]string, bool) {
 // startContainer launches the idle job container in a single `docker run -d`.
 func (e *executor) startContainer(ctx context.Context) error {
 	if e.warmWorkRoot != "" {
-		return nil // borrowed in prepare() before checkout
+		return nil // reserved before checkout so prepare wrote to its mounts
 	}
 	e.mu.Lock()
 	cached := e.cachedImageMeta
@@ -1161,7 +1186,17 @@ func (e *executor) ensureJobWorkspaceLink() {
 	if e.host || e.cfg.Local || !dirExists("/github") {
 		return
 	}
-	ensureWorkspaceLink(filepath.Join("/github", "workspaces"), sanitizeID(e.claim.Job.ID), e.workRoot())
+	dir := filepath.Join("/github", "workspaces")
+	jobKey := sanitizeID(e.claim.Job.ID)
+	ensureWorkspaceLink(dir, jobKey, e.workRoot())
+	// A warm slot's container workspace is /github/workspaces/<slot-tag>;
+	// its worktree admin gitdir records that path, so host-side git
+	// commands (worktree prune) need the slot link too.
+	if ws := e.wsContainer(); ws != "" {
+		if slot := filepath.Base(ws); slot != "" && slot != jobKey {
+			ensureWorkspaceLink(dir, slot, e.workRoot())
+		}
+	}
 }
 
 func ensureWorkspaceLink(linksDir, jobID, workRoot string) {
@@ -2044,11 +2079,8 @@ func (e *executor) checkout(ctx context.Context) error {
 	ws := filepath.Join(e.workRoot(), "workspace")
 	// A re-claimed job reuses the job-id work root; a dead attempt's residue
 	// makes git clone refuse the non-empty dir. Workspace is ephemeral — wipe.
-	if err := os.RemoveAll(ws); err != nil {
-		return fmt.Errorf("clear stale workspace: %w", err)
-	}
-	if err := os.MkdirAll(ws, 0o777); err != nil {
-		return fmt.Errorf("recreate workspace: %w", err)
+	if err := resetWorkspaceDir(ws); err != nil {
+		return err
 	}
 	run := e.claim.Run
 	if run.BundleRef != "" {
@@ -2058,6 +2090,56 @@ func (e *executor) checkout(ctx context.Context) error {
 		}
 		return untarGz(bundle, ws)
 	}
+	if err := e.materializeWorkspace(ctx, run, ws); err != nil {
+		return err
+	}
+	if run.RepoURL == "" && run.LocalPath == "" {
+		return nil
+	}
+	if err := verifyGitWorkspace(ctx, ws); err != nil {
+		e.log.Warn("workspace checkout verification failed; retrying from clean workspace",
+			zap.String("workspace", ws), zap.String("repo", run.RepoURL), zap.Error(err))
+		if rerr := resetWorkspaceDir(ws); rerr != nil {
+			return fmt.Errorf("workspace setup failed: %w (after: %v)", rerr, err)
+		}
+		if merr := e.materializeWorkspace(ctx, run, ws); merr != nil {
+			return fmt.Errorf("workspace setup failed after retry: %w (first attempt: %v)", merr, err)
+		}
+		if verr := verifyGitWorkspace(ctx, ws); verr != nil {
+			return fmt.Errorf("workspace setup failed: %w — checkout completed but the job workspace has no usable git worktree (workspace %s, cache %s); check runner logs/mirror integrity and retry the job", verr, ws, e.cachePath())
+		}
+	}
+	e.persistGitPushAuth(ctx, ws)
+	return nil
+}
+
+// resetWorkspaceDir clears a workspace in place rather than unlinking the
+// directory: a borrowed warm container already bind-mounts this directory
+// inode, so removing and recreating it would leave the container viewing an
+// empty detached mount.
+func resetWorkspaceDir(ws string) error {
+	if err := os.MkdirAll(ws, 0o777); err != nil {
+		return fmt.Errorf("recreate workspace: %w", err)
+	}
+	entries, err := os.ReadDir(ws)
+	if err != nil {
+		return fmt.Errorf("clear stale workspace: %w", err)
+	}
+	for _, e := range entries {
+		if err := os.RemoveAll(filepath.Join(ws, e.Name())); err != nil {
+			return fmt.Errorf("clear stale workspace: %w", err)
+		}
+	}
+	if err := os.Chmod(ws, 0o777); err != nil {
+		return fmt.Errorf("chmod workspace: %w", err)
+	}
+	return nil
+}
+
+// materializeWorkspace runs the checkout itself (mirror first when available,
+// direct clone fallback). Verification and push-auth persistence live in
+// checkout so a failed attempt is retried from a clean workspace.
+func (e *executor) materializeWorkspace(ctx context.Context, run ClaimRun, ws string) error {
 	if run.LocalPath != "" {
 		// Local runs copy the host tree; the source repo stays untouched.
 		if out, err := exec.CommandContext(ctx, "git", "clone", "--quiet", "--", run.LocalPath, ws).CombinedOutput(); err != nil {
@@ -2073,11 +2155,13 @@ func (e *executor) checkout(ctx context.Context) error {
 	// shared _repos mirror would be invisible inside the container.
 	if (e.host || e.privileged()) && os.Getenv("KERN_GIT_MIRRORS") != "0" {
 		if err := e.checkoutViaMirror(ctx, run, ws); err == nil {
-			e.persistGitPushAuth(ctx, ws)
 			return nil
 		} else {
 			e.log.Warn("mirror checkout failed; falling back to direct clone",
 				zap.String("repo", run.RepoURL), zap.Error(err))
+			if rerr := resetWorkspaceDir(ws); rerr != nil {
+				return rerr
+			}
 		}
 	}
 	args := cloneArgs(run, ws)
@@ -2100,7 +2184,23 @@ func (e *executor) checkout(ctx context.Context) error {
 		// A refless clone lands on HEAD; align it with the run branch best effort.
 		_ = exec.CommandContext(ctx, "git", "-C", ws, "checkout", "--force", branch).Run()
 	}
-	e.persistGitPushAuth(ctx, ws)
+	return nil
+}
+
+// verifyGitWorkspace proves a job workspace really is a usable git worktree
+// before steps run. A checkout step must never report success against an
+// empty or mis-mounted directory.
+func verifyGitWorkspace(ctx context.Context, ws string) error {
+	if _, err := os.Stat(filepath.Join(ws, ".git")); err != nil {
+		return fmt.Errorf(".git missing in workspace %s: %w", ws, err)
+	}
+	out, err := exec.CommandContext(ctx, "git", "-C", ws, "rev-parse", "--is-inside-work-tree").CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("git worktree invalid at %s: %w (%s)", ws, err, tailStr(string(out), 200))
+	}
+	if strings.TrimSpace(string(out)) != "true" {
+		return fmt.Errorf("workspace %s is not a git worktree (rev-parse returned %q)", ws, strings.TrimSpace(string(out)))
+	}
 	return nil
 }
 
@@ -2198,8 +2298,7 @@ func (e *executor) checkoutViaMirror(ctx context.Context, run ClaimRun, ws strin
 			if err := finishWorktree(run.SHA); err == nil {
 				return nil
 			}
-			_ = os.RemoveAll(ws)
-			_ = os.MkdirAll(ws, 0o777)
+			_ = resetWorkspaceDir(ws)
 		}
 	}
 
@@ -2594,7 +2693,13 @@ func (e *executor) stopRuntime() {
 		e.stopServices(ctx)
 	}
 	if !e.cfg.Local && !e.host && e.privileged() && dirExists("/github") {
-		_ = os.Remove(filepath.Join("/github", "workspaces", sanitizeID(e.claim.Job.ID)))
+		links := filepath.Join("/github", "workspaces")
+		_ = os.Remove(filepath.Join(links, sanitizeID(e.claim.Job.ID)))
+		if ws := e.wsContainer(); ws != "" {
+			if slot := filepath.Base(ws); slot != "" {
+				_ = os.Remove(filepath.Join(links, slot))
+			}
+		}
 	}
 }
 

@@ -109,10 +109,10 @@ func TestFleetNewestVersion(t *testing.T) {
 		{Version: "v0.11.0"},
 		{Version: "dev"},                    // non-comparable: never sets the bar
 		{Version: ""},                       // unreported
-		{Version: "v9.9.9", Draining: true}, // draining excluded
+		{Version: "v9.9.9", Draining: true}, // draining still counts: must converge
 	}
-	if got := fleetNewestVersion(rows); got != "v0.16.0" {
-		t.Fatalf("fleetNewestVersion = %q, want v0.16.0", got)
+	if got := fleetNewestVersion(rows); got != "v9.9.9" {
+		t.Fatalf("fleetNewestVersion = %q, want v9.9.9", got)
 	}
 	if got := fleetNewestVersion([]runnerRow{{Version: "dev"}, {Version: ""}}); got != "" {
 		t.Fatalf("fleetNewestVersion with no comparable = %q, want empty", got)

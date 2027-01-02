@@ -3239,6 +3239,7 @@ components:
                   name: { type: string }
                   status: { type: string }
                   draining: { type: boolean }
+                  drain_reason: { type: string }
                   claims_paused: { type: string }
                   concurrency: { type: integer }
         unmatched_queued_jobs: { type: integer }
@@ -3569,7 +3570,7 @@ components:
         environment: { type: string }
     Runner:
       type: object
-      required: [id, org_id, name, hostname, os, arch, cpus, memory_bytes, disk_bytes, labels, version, status, draining, auto_update, wake_on_demand, claims_paused, concurrency, ephemeral, last_heartbeat_at, cpu_percent, mem_used_bytes, disk_free_bytes, metrics_at, geo_lat, geo_lng, geo_city, geo_country, geo_source, geo_ip, geo_updated_at, executor, missing_tools, icon, env, disk_alerted, created_at, active_jobs, active_job_list, egress_24h_bytes, update_state, update_target_version, update_started_at, update_error]
+      required: [id, org_id, name, hostname, os, arch, cpus, memory_bytes, disk_bytes, labels, version, status, draining, drain_reason, auto_update, wake_on_demand, claims_paused, concurrency, ephemeral, last_heartbeat_at, cpu_percent, mem_used_bytes, disk_free_bytes, metrics_at, geo_lat, geo_lng, geo_city, geo_country, geo_source, geo_ip, geo_updated_at, executor, missing_tools, icon, env, disk_alerted, created_at, active_jobs, active_job_list, egress_24h_bytes, update_state, update_target_version, update_started_at, update_error]
       properties:
         id: { type: string, format: uuid }
         org_id: { type: string, format: uuid }
@@ -3584,6 +3585,7 @@ components:
         version: { type: string }
         status: { type: string }
         draining: { type: boolean }
+        drain_reason: { type: string }
         auto_update: { type: boolean }
         wake_on_demand: { type: boolean }
         claims_paused: { type: string }

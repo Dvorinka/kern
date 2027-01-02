@@ -84,7 +84,8 @@ func (s *Store) RegisterRunner(ctx context.Context, p RegisterRunnerParams) (Run
 			hostname = EXCLUDED.hostname, os = EXCLUDED.os, arch = EXCLUDED.arch,
 			cpus = EXCLUDED.cpus, memory_bytes = EXCLUDED.memory_bytes,
 			disk_bytes = EXCLUDED.disk_bytes, labels = EXCLUDED.labels,
-			version = EXCLUDED.version, status = 'online',
+			version = EXCLUDED.version,
+			status = CASE WHEN runners.draining THEN 'draining' ELSE 'online' END,
 			ephemeral = EXCLUDED.ephemeral,
 			token_hash = EXCLUDED.token_hash, last_heartbeat_at = now(),
 			executor = EXCLUDED.executor, concurrency = EXCLUDED.concurrency,
@@ -123,7 +124,7 @@ const runnerCols = `id, org_id, name, hostname, os, arch, cpus, memory_bytes, di
 	geo_country, geo_source, geo_ip, geo_updated_at, executor, created_at, icon, auto_update,
 	wake_on_demand, env, disk_alerted, claims_paused, missing_tools, concurrency,
 	update_state, update_target_version, update_started_at, update_error,
-	host_group, host_cpu_budget, host_mem_budget_bytes, capabilities`
+	host_group, host_cpu_budget, host_mem_budget_bytes, capabilities, drain_reason`
 
 func scanRunner(row pgx.Row) (Runner, error) {
 	var r Runner
@@ -135,7 +136,7 @@ func scanRunner(row pgx.Row) (Runner, error) {
 		&r.Icon, &r.AutoUpdate, &r.WakeOnDemand, &r.Env, &r.DiskAlerted, &r.ClaimsPaused,
 		&r.MissingTools, &r.Concurrency, &r.UpdateState, &r.UpdateTargetVersion,
 		&r.UpdateStartedAt, &r.UpdateError,
-		&r.HostGroup, &r.HostCPUBudget, &r.HostMemBudgetBytes, &r.Capabilities)
+		&r.HostGroup, &r.HostCPUBudget, &r.HostMemBudgetBytes, &r.Capabilities, &r.DrainReason)
 	return r, err
 }
 
@@ -281,9 +282,18 @@ func (s *Store) SetRunnerWakeOnDemand(ctx context.Context, orgID, id uuid.UUID, 
 	return nil
 }
 
-// SetRunnerAutoUpdate flips the server-side self-update opt-in.
+// SetRunnerAutoUpdate flips the server-side self-update opt-in. Enabling it
+// also clears a sticky rollback/failed update state so an operator can retry
+// a failed update (`kern runners self-update <runner> on`) without recreating
+// the runner container.
 func (s *Store) SetRunnerAutoUpdate(ctx context.Context, orgID, id uuid.UUID, on bool) error {
-	tag, err := s.pool.Exec(ctx, `UPDATE runners SET auto_update = $3 WHERE org_id = $1 AND id = $2`, orgID, id, on)
+	tag, err := s.pool.Exec(ctx, `
+		UPDATE runners SET auto_update = $3,
+			update_state = CASE WHEN $3 AND update_state IN ('rollback', 'failed') THEN '' ELSE update_state END,
+			update_target_version = CASE WHEN $3 AND update_state IN ('rollback', 'failed') THEN '' ELSE update_target_version END,
+			update_started_at = CASE WHEN $3 AND update_state IN ('rollback', 'failed') THEN NULL ELSE update_started_at END,
+			update_error = CASE WHEN $3 AND update_state IN ('rollback', 'failed') THEN '' ELSE update_error END
+		WHERE org_id = $1 AND id = $2`, orgID, id, on)
 	if err != nil {
 		return err
 	}
@@ -300,11 +310,24 @@ func (s *Store) SetRunnerDiskAlerted(ctx context.Context, id uuid.UUID, alerted 
 	return err
 }
 
+// SetRunnerDraining toggles an operator drain. Draining records reason
+// "manual" so a rolling self-update preserves the operator's state across the
+// container swap; undraining clears it.
 func (s *Store) SetRunnerDraining(ctx context.Context, orgID, id uuid.UUID, draining bool) error {
+	return s.SetRunnerDrainingReason(ctx, orgID, id, draining, "manual")
+}
+
+func (s *Store) SetRunnerDrainingReason(ctx context.Context, orgID, id uuid.UUID, draining bool, reason string) error {
+	reason = strings.TrimSpace(reason)
+	if !draining {
+		reason = ""
+	} else if reason == "" {
+		reason = "manual"
+	}
 	tag, err := s.pool.Exec(ctx, `
-		UPDATE runners SET draining = $3,
-			status = CASE WHEN $3 THEN 'draining' ELSE 'online' END
-		WHERE org_id = $1 AND id = $2`, orgID, id, draining)
+		UPDATE runners SET draining = $3, drain_reason = $4,
+			status = CASE WHEN $3 THEN 'draining' WHEN status = 'draining' THEN 'online' ELSE status END
+		WHERE org_id = $1 AND id = $2`, orgID, id, draining, reason)
 	if err != nil {
 		return err
 	}
@@ -572,8 +595,10 @@ func expireRunnerUpdatePoolTx(ctx context.Context, tx pgx.Tx, orgID uuid.UUID,
 		UPDATE runners
 		SET update_state = 'rollback',
 		    update_error = 'update timed out waiting for healthy heartbeat',
-		    draining = false,
-		    status = CASE WHEN status = 'draining' THEN 'online' ELSE status END
+		    draining = CASE WHEN drain_reason = 'manual' THEN true ELSE false END,
+		    status = CASE WHEN drain_reason = 'manual' THEN 'draining'
+		                  WHEN status = 'draining' THEN 'online' ELSE status END,
+		    drain_reason = CASE WHEN drain_reason = 'manual' THEN 'manual' ELSE '' END
 		WHERE org_id = $1 AND os = $2 AND arch = $3
 		  AND ('self-hosted' = ANY(labels)) = $4
 		  AND update_state = 'swapping'
@@ -606,8 +631,10 @@ func (s *Store) ExpireRunnerUpdateTimeouts(ctx context.Context, timeout time.Dur
 		UPDATE runners
 		SET update_state = 'rollback',
 		    update_error = 'update timed out waiting for healthy heartbeat',
-		    draining = false,
-		    status = CASE WHEN status = 'draining' THEN 'online' ELSE status END
+		    draining = CASE WHEN drain_reason = 'manual' THEN true ELSE false END,
+		    status = CASE WHEN drain_reason = 'manual' THEN 'draining'
+		                  WHEN status = 'draining' THEN 'online' ELSE status END,
+		    drain_reason = CASE WHEN drain_reason = 'manual' THEN 'manual' ELSE '' END
 		WHERE update_state = 'swapping'
 		  AND update_started_at IS NOT NULL
 		  AND update_started_at < now() - make_interval(secs => $1)
@@ -632,8 +659,10 @@ func clearRunnerUpdateTx(ctx context.Context, tx pgx.Tx, runnerID uuid.UUID) err
 	_, err := tx.Exec(ctx, `
 		UPDATE runners SET update_state = '', update_target_version = '',
 			update_started_at = NULL, update_error = '',
-			draining = false,
-			status = CASE WHEN status = 'draining' THEN 'online' ELSE status END
+			draining = CASE WHEN drain_reason = 'manual' THEN true ELSE false END,
+			status = CASE WHEN drain_reason = 'manual' THEN 'draining'
+			              WHEN status = 'draining' THEN 'online' ELSE status END,
+			drain_reason = CASE WHEN drain_reason = 'manual' THEN 'manual' ELSE '' END
 		WHERE id = $1`, runnerID)
 	return err
 }
@@ -714,17 +743,19 @@ func (s *Store) AdvanceRunnerUpdate(ctx context.Context, runnerID uuid.UUID,
 				update_target_version = COALESCE(NULLIF(update_target_version, ''), $3),
 				update_started_at = CASE WHEN $4 THEN now() ELSE update_started_at END,
 				update_error = '',
-				draining = true, status = 'draining'
+				draining = true, status = 'draining',
+				drain_reason = CASE WHEN drain_reason = 'manual' THEN 'manual' ELSE 'update' END
 			WHERE id = $1`, runnerID, state, targetVersion, started)
 		return err
 	}
 
 	switch r.UpdateState {
 	case "":
-		// A paused runner is still online and safe to roll: entering draining
-		// waits for any in-flight jobs before swapping, and a disk-latched
-		// runner specifically needs the new binary to recover its reclaim path.
-		if !allowStart || r.Draining || targetVersion == "" || !update.Newer(r.Version, targetVersion) {
+		// A paused or operator-drained runner is still safe to roll: entering
+		// draining waits for any in-flight jobs before swapping, and a
+		// drained runner must be able to converge instead of staying stuck on
+		// the old binary forever (its manual drain reason is preserved).
+		if !allowStart || targetVersion == "" || !update.Newer(r.Version, targetVersion) {
 			break
 		}
 		var poolBusy bool
@@ -776,7 +807,7 @@ func (s *Store) AdvanceRunnerUpdate(ctx context.Context, runnerID uuid.UUID,
 	case "rollback", "failed":
 		// Clear sticky failure/rollback automatically once a newer release
 		// supersedes the failed target version so runners never wedge forever.
-		if allowStart && !r.Draining && targetVersion != "" && r.UpdateTargetVersion != "" &&
+		if allowStart && targetVersion != "" && r.UpdateTargetVersion != "" &&
 			update.Newer(r.UpdateTargetVersion, targetVersion) && update.Newer(r.Version, targetVersion) {
 			if err := clearRunnerUpdateTx(ctx, tx, runnerID); err != nil {
 				return result, err
@@ -803,8 +834,10 @@ func (s *Store) ReportRunnerUpdate(ctx context.Context, runnerID uuid.UUID, stat
 				update_target_version = CASE WHEN $3 <> '' THEN $3 ELSE update_target_version END,
 				update_started_at = COALESCE(update_started_at, now()),
 				update_error = $2,
-				draining = false,
-				status = CASE WHEN status = 'draining' THEN 'online' ELSE status END
+				draining = CASE WHEN drain_reason = 'manual' THEN true ELSE false END,
+				status = CASE WHEN drain_reason = 'manual' THEN 'draining'
+				              WHEN status = 'draining' THEN 'online' ELSE status END,
+				drain_reason = CASE WHEN drain_reason = 'manual' THEN 'manual' ELSE '' END
 			WHERE id = $1`, runnerID, errMsg, version)
 		return err
 	case "applied":

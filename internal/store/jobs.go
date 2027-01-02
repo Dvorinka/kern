@@ -710,7 +710,8 @@ func (s *Store) Heartbeat(ctx context.Context, runnerID uuid.UUID, m HostMetrics
 	err := s.pool.QueryRow(ctx, `
 		WITH prev AS (
 			SELECT id, org_id, claims_paused, version AS old_version,
-			       update_state AS old_update_state, update_target_version
+			       update_state AS old_update_state, update_target_version,
+			       drain_reason AS old_drain_reason
 			FROM runners WHERE id = $1
 		), incoming AS (
 			SELECT prev.*,
@@ -723,9 +724,14 @@ func (s *Store) Heartbeat(ctx context.Context, runnerID uuid.UUID, m HostMetrics
 		), updated AS (
 			UPDATE runners r SET last_heartbeat_at = now(),
 				version = incoming.new_version,
-				draining = CASE WHEN incoming.matched THEN false ELSE r.draining END,
-				status = CASE WHEN incoming.matched THEN 'online'
+				draining = CASE WHEN incoming.matched THEN incoming.old_drain_reason = 'manual'
+				                ELSE r.draining END,
+				status = CASE WHEN incoming.matched THEN
+				                  CASE WHEN incoming.old_drain_reason = 'manual' THEN 'draining' ELSE 'online' END
 				              WHEN r.draining THEN 'draining' ELSE 'online' END,
+				drain_reason = CASE WHEN incoming.matched THEN
+				                        CASE WHEN incoming.old_drain_reason = 'manual' THEN 'manual' ELSE '' END
+				                    ELSE r.drain_reason END,
 				update_state = CASE WHEN incoming.matched THEN '' ELSE r.update_state END,
 				update_target_version = CASE WHEN incoming.matched THEN '' ELSE r.update_target_version END,
 				update_started_at = CASE WHEN incoming.matched THEN NULL ELSE r.update_started_at END,

@@ -26,6 +26,13 @@ type Capabilities struct {
 	AndroidSDK    bool              `json:"android_sdk"`
 	WarmPool      bool              `json:"warm_pool"`
 	Tools         map[string]string `json:"tools,omitempty"`
+	// SelfCheck carries runner-side health findings (broken warm pool slots,
+	// stale workspaces, corrupt git mirrors, unwritable cache); nil/empty when
+	// healthy.
+	SelfCheck       []string `json:"self_check,omitempty"`
+	StaleWorkspaces int      `json:"stale_workspaces,omitempty"`
+	BrokenMirrors   int      `json:"broken_mirrors,omitempty"`
+	WarmPoolIdle    int      `json:"warm_pool_idle,omitempty"`
 }
 
 // probeCapabilities detects host capabilities with short bounded timeouts so

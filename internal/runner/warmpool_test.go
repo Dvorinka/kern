@@ -4,7 +4,9 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -221,6 +223,198 @@ func TestWarmPoolShutdownCleansUp(t *testing.T) {
 	claim.Job.Image = cfg.WarmPoolImage
 	if got := p.borrow(ctx, claim); got != nil {
 		t.Fatalf("closed pool served a container: %+v", got)
+	}
+}
+
+func initWarmTestOrigin(t *testing.T) (origin, sha string) {
+	t.Helper()
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not in PATH")
+	}
+	root := t.TempDir()
+	origin = filepath.Join(root, "origin.git")
+	src := filepath.Join(root, "src")
+	run := func(dir string, args ...string) string {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Dir = dir
+		cmd.Env = append(os.Environ(),
+			"GIT_AUTHOR_NAME=test", "GIT_AUTHOR_EMAIL=test@example.com",
+			"GIT_COMMITTER_NAME=test", "GIT_COMMITTER_EMAIL=test@example.com",
+		)
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v: %v (%s)", args, err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	if err := os.MkdirAll(src, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	run(root, "init", "--bare", "--quiet", origin)
+	run(src, "init", "--quiet")
+	run(src, "remote", "add", "origin", origin)
+	if err := os.WriteFile(filepath.Join(src, "hello.txt"), []byte("hello\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	run(src, "add", "hello.txt")
+	run(src, "commit", "-q", "-m", "first")
+	sha = run(src, "rev-parse", "HEAD")
+	run(src, "push", "-q", "origin", "HEAD:refs/heads/master")
+	return origin, sha
+}
+
+func installWarmTestDocker(t *testing.T) {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("fake docker script requires a POSIX shell")
+	}
+	bin := t.TempDir()
+	script := "#!/bin/sh\nexit 0\n"
+	if err := os.WriteFile(filepath.Join(bin, "docker"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+}
+
+func newWarmTestExecutor(t *testing.T, cfg Config, p *warmPool, id, origin, sha string) *executor {
+	t.Helper()
+	claim := &Claim{}
+	claim.Job.ID = id
+	claim.Job.Image = cfg.WarmPoolImage
+	claim.Job.ResourceClass = "light"
+	claim.Run.TrustLevel = "trusted"
+	claim.Run.RepoURL = origin
+	claim.Run.Ref = "refs/heads/master"
+	claim.Run.SHA = sha
+	e, err := newJobExecutor(cfg, &client{}, claim, nil, nil, zap.NewNop())
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.warm = p
+	e.cachedImageMeta = &imageMetadata{HasBash: true}
+	return e
+}
+
+func assertWorkspaceGit(t *testing.T, e *executor, wantSHA string) {
+	t.Helper()
+	ws := filepath.Join(e.workRoot(), "workspace")
+	if _, err := os.Stat(filepath.Join(ws, ".git")); err != nil {
+		t.Fatalf("workspace %s has no .git: %v", ws, err)
+	}
+	out, err := exec.Command("git", "-C", ws, "rev-parse", "HEAD").CombinedOutput()
+	if err != nil {
+		t.Fatalf("git rev-parse in %s: %v (%s)", ws, err, out)
+	}
+	if got := strings.TrimSpace(string(out)); got != wantSHA {
+		t.Fatalf("workspace HEAD = %q, want %q", got, wantSHA)
+	}
+	if data, err := os.ReadFile(filepath.Join(ws, "hello.txt")); err != nil || string(data) != "hello\n" {
+		t.Fatalf("workspace file = %q err=%v", data, err)
+	}
+}
+
+// A warm-pool job must borrow its slot before checkout so the repository
+// lands in the workspace the warm container actually mounts.
+func TestWarmPoolCheckoutTargetsBorrowedWorkspace(t *testing.T) {
+	installWarmTestDocker(t)
+	t.Setenv("KERN_GIT_MIRRORS", "0")
+	origin, sha := initWarmTestOrigin(t)
+	cfg := Config{
+		WorkRoot:      t.TempDir(),
+		WarmPool:      1,
+		WarmPoolImage: "ubuntu:24.04",
+		JobMemory:     "1g",
+		JobCPUs:       "1",
+	}
+	p := newWarmPool(cfg, zap.NewNop())
+	rec := &warmDockerRecorder{}
+	p.docker = rec.run
+	ctx := context.Background()
+	if err := p.fill(ctx); err != nil {
+		t.Fatalf("fill: %v", err)
+	}
+	slotWS := filepath.Join(p.idle[0].workRoot, "workspace")
+	beforeInfo, err := os.Stat(slotWS)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := newWarmTestExecutor(t, cfg, p, "job-warm", origin, sha)
+	if err := e.prepareDockerWorkspace(ctx); err != nil {
+		t.Fatalf("prepareDockerWorkspace: %v", err)
+	}
+	if e.warmWorkRoot == "" {
+		t.Fatal("trusted job did not borrow a warm container before checkout")
+	}
+	afterInfo, err := os.Stat(slotWS)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !os.SameFile(beforeInfo, afterInfo) {
+		t.Fatal("checkout replaced the warm-mounted workspace directory inode")
+	}
+	assertWorkspaceGit(t, e, sha)
+	if _, err := os.Stat(filepath.Join(e.baseWorkRoot, "workspace", ".git")); !os.IsNotExist(err) {
+		t.Fatalf("checkout leaked into unused base work root: err=%v", err)
+	}
+	if len(rec.callsWith("start")) != 1 {
+		t.Fatalf("warm container was not started exactly once: %v", rec.calls)
+	}
+}
+
+// Two concurrent light jobs on the same runner (one warm slot, one fresh)
+// must each get a valid git worktree at their own workspace path.
+func TestTwoConcurrentLightJobsGetValidWorkspaces(t *testing.T) {
+	installWarmTestDocker(t)
+	t.Setenv("KERN_GIT_MIRRORS", "0")
+	origin, sha := initWarmTestOrigin(t)
+	cfg := Config{
+		WorkRoot:      t.TempDir(),
+		WarmPool:      1,
+		WarmPoolImage: "ubuntu:24.04",
+		JobMemory:     "1g",
+		JobCPUs:       "1",
+	}
+	p := newWarmPool(cfg, zap.NewNop())
+	rec := &warmDockerRecorder{}
+	p.docker = rec.run
+	ctx := context.Background()
+	if err := p.fill(ctx); err != nil {
+		t.Fatalf("fill: %v", err)
+	}
+	e1 := newWarmTestExecutor(t, cfg, p, "light-job-a", origin, sha)
+	e2 := newWarmTestExecutor(t, cfg, p, "light-job-b", origin, sha)
+	var wg sync.WaitGroup
+	errs := make([]error, 2)
+	execs := []*executor{e1, e2}
+	for i, e := range execs {
+		wg.Add(1)
+		go func(i int, e *executor) {
+			defer wg.Done()
+			errs[i] = e.prepareDockerWorkspace(ctx)
+		}(i, e)
+	}
+	wg.Wait()
+	for i, err := range errs {
+		if err != nil {
+			t.Fatalf("light job %d prepare failed: %v", i, err)
+		}
+	}
+	warmCount := 0
+	for _, e := range execs {
+		if e.warmWorkRoot != "" {
+			warmCount++
+		}
+		assertWorkspaceGit(t, e, sha)
+	}
+	if warmCount != 1 {
+		t.Fatalf("warm jobs = %d, want exactly 1 borrowed and 1 fresh", warmCount)
+	}
+	if e1.workRoot() == e2.workRoot() {
+		t.Fatalf("concurrent jobs shared work root %s", e1.workRoot())
+	}
+	if e1.wsContainer() == e2.wsContainer() {
+		t.Fatalf("concurrent jobs shared container workspace %s", e1.wsContainer())
 	}
 }
 

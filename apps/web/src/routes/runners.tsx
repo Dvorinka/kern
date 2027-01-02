@@ -47,13 +47,14 @@ function machineState(r: Runner, now: number): { tone: "" | "bad" | "warn"; text
 	if (r.status === "offline")
 		return { tone: "bad", text: `Offline, last seen ${relTime(r.last_heartbeat_at)}` };
 	if (isDraining(r)) {
-		if (jobs === 0) return { tone: "warn", text: "Takes no jobs" };
+		const reason = r.drain_reason ? ` (${r.drain_reason})` : "";
+		if (jobs === 0) return { tone: "warn", text: `Takes no jobs${reason}` };
 		const oldest = [...(r.active_job_list ?? [])].sort((a, b) =>
 			(a.started_at ?? a.queued_at).localeCompare(b.started_at ?? b.queued_at),
 		)[0];
 		return {
 			tone: "warn",
-			text: `Stops after ${plural(jobs, "job")}${oldest ? `, oldest ${activeElapsed(oldest, now)}` : ""}`,
+			text: `Stops after ${plural(jobs, "job")}${oldest ? `, oldest ${activeElapsed(oldest, now)}` : ""}${reason}`,
 		};
 	}
 	if (r.claims_paused) return { tone: "warn", text: `Paused: ${r.claims_paused}` };
@@ -106,6 +107,7 @@ export function RunnersPage() {
 	const [picking, setPicking] = useState(false);
 	const [sel, setSel] = useState<Set<string>>(new Set());
 	const [bulkDeleteOpen, setBulkDeleteOpen] = useState(false);
+	const [drainAllArmed, setDrainAllArmed] = useState(false);
 	const [now, setNow] = useState(() => Date.now());
 
 	const { data, isLoading, error } = useQuery({
@@ -121,6 +123,19 @@ export function RunnersPage() {
 
 	const allRunners = useMemo(() => data?.runners ?? [], [data]);
 	const latestVersion = useMemo(() => newestRunnerVersion(allRunners), [allRunners]);
+	const onlineAccepting = useMemo(
+		() => allRunners.filter((r) => r.status === "online" && !r.draining),
+		[allRunners],
+	);
+	const remainingAccepting = useMemo(
+		() => onlineAccepting.filter((r) => !sel.has(r.id)).length,
+		[onlineAccepting, sel],
+	);
+	const selectedAccepting = useMemo(
+		() => onlineAccepting.filter((r) => sel.has(r.id)).length,
+		[onlineAccepting, sel],
+	);
+	const drainsWholePool = selectedAccepting > 0 && remainingAccepting === 0;
 
 	useEffect(() => {
 		if (paused) return;
@@ -148,6 +163,7 @@ export function RunnersPage() {
 			setSel(new Set());
 			setPicking(false);
 			setBulkDeleteOpen(false);
+			setDrainAllArmed(false);
 			qc.invalidateQueries({ queryKey: ["runners"] });
 		},
 	});
@@ -411,6 +427,13 @@ export function RunnersPage() {
 					<p>
 						<b>{sel.size === 0 ? "Pick the machines to change" : `${sel.size} selected`}</b>
 					</p>
+					{drainsWholePool && (
+						<p className="warn-text">
+							{drainAllArmed
+								? `This leaves 0 online runners accepting jobs. Click again to confirm.`
+								: `Draining the selected machines leaves 0 online runners accepting jobs. New runs will queue until one is undrained.`}
+						</p>
+					)}
 					<div className="acts">
 						{(
 							[
@@ -423,9 +446,17 @@ export function RunnersPage() {
 							<Button
 								key={op}
 								disabled={bulk.isPending || sel.size === 0}
-								onClick={() => bulk.mutate({ ids: [...sel], op })}
+								onClick={() => {
+									if (op === "drain" && drainsWholePool && !drainAllArmed) {
+										setDrainAllArmed(true);
+										return;
+									}
+									bulk.mutate({ ids: [...sel], op });
+								}}
 							>
-								{label}
+								{op === "drain" && drainsWholePool && drainAllArmed
+									? "Drain the whole pool anyway"
+									: label}
 							</Button>
 						))}
 						<Button
@@ -624,6 +655,10 @@ function Machine({
 			: null;
 	const disk = runnerDiskPct(r);
 	const env = Object.keys(r.env ?? {});
+	const updateLine =
+		r.update_state || r.update_target_version
+			? `${r.update_state || "update"}${r.update_target_version ? ` -> ${r.update_target_version}` : ""}${r.update_error ? ` (${r.update_error})` : ""}`
+			: "";
 	const facts: [string, string][] = [
 		["Host", r.hostname && r.hostname !== r.name ? r.hostname : ""],
 		["Place", r.geo_city ?? ""],
@@ -634,6 +669,8 @@ function Machine({
 			"Version",
 			`${r.version || "dev"}${newest && r.version && r.version !== newest ? `, behind ${newest}` : ""}`,
 		],
+		["Draining", r.draining ? r.drain_reason || "manual" : ""],
+		["Self-update", updateLine],
 		["Variables", env.join(", ")],
 		["Last seen", off ? "" : relTime(r.last_heartbeat_at)],
 	];

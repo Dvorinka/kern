@@ -532,6 +532,7 @@ type queueRunnerStateView struct {
 	Name         string `json:"name"`
 	Status       string `json:"status"`
 	Draining     bool   `json:"draining"`
+	DrainReason  string `json:"drain_reason"`
 	ClaimsPaused string `json:"claims_paused"`
 	Concurrency  int    `json:"concurrency"`
 }
@@ -643,6 +644,9 @@ func printQueueSummary(v queueSummaryView) {
 			state := r.Status
 			if r.Draining {
 				state = "draining"
+				if r.DrainReason != "" {
+					state += "(" + r.DrainReason + ")"
+				}
 			}
 			rows = append(rows, []string{r.Name, state, r.ClaimsPaused, fmt.Sprintf("%d", r.Concurrency)})
 		}
@@ -717,6 +721,9 @@ func (c *cli) cmdQueue(ctx context.Context, args []string) error {
 				state := r.Status
 				if r.Draining {
 					state = "draining"
+					if r.DrainReason != "" {
+						state += "(" + r.DrainReason + ")"
+					}
 				}
 				rows = append(rows, []string{r.Name, state, r.ClaimsPaused, fmt.Sprintf("%d", r.Concurrency)})
 			}

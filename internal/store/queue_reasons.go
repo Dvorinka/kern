@@ -35,7 +35,18 @@ func (s *Store) QueueReasons(ctx context.Context, orgID uuid.UUID) (map[uuid.UUI
 		           AND rn.status = 'online' AND NOT rn.draining
 		           AND j.runs_on <@ (rn.labels || ARRAY['self-hosted', 'kern', rn.name])
 		           AND rn.executor = 'host'
-		           AND r.trust_level IN ('fork', 'pull_request')) AS host_blocked_matches
+		           AND r.trust_level IN ('fork', 'pull_request')) AS host_blocked_matches,
+		       (SELECT count(*) FROM runners rn
+		         WHERE rn.org_id = p.org_id
+		           AND rn.status = 'online' AND rn.draining
+		           AND j.runs_on <@ (rn.labels || ARRAY['self-hosted', 'kern', rn.name])
+		           AND (rn.executor <> 'host' OR r.trust_level NOT IN ('fork', 'pull_request'))) AS draining_matches,
+		       COALESCE((SELECT string_agg(rn.name || CASE WHEN rn.drain_reason <> '' THEN '(' || rn.drain_reason || ')' ELSE '' END, ', ' ORDER BY rn.name)
+		         FROM runners rn
+		         WHERE rn.org_id = p.org_id
+		           AND rn.status = 'online' AND rn.draining
+		           AND j.runs_on <@ (rn.labels || ARRAY['self-hosted', 'kern', rn.name])
+		           AND (rn.executor <> 'host' OR r.trust_level NOT IN ('fork', 'pull_request'))), '') AS draining_names
 		FROM jobs j
 		JOIN workflow_runs r ON r.id = j.run_id
 		JOIN projects p ON p.id = r.project_id
@@ -55,21 +66,28 @@ func (s *Store) QueueReasons(ctx context.Context, orgID uuid.UUID) (map[uuid.UUI
 	}
 	for pausedRows.Next() {
 		var id uuid.UUID
-		var pausedMatches, hostBlocked int
-		var pausedReasons string
-		if err := pausedRows.Scan(&id, &pausedMatches, &pausedReasons, &hostBlocked); err != nil {
+		var pausedMatches, hostBlocked, drainingMatches int
+		var pausedReasons, drainingNames string
+		if err := pausedRows.Scan(&id, &pausedMatches, &pausedReasons, &hostBlocked, &drainingMatches, &drainingNames); err != nil {
 			pausedRows.Close()
 			return nil, err
 		}
-		if pausedMatches > 0 {
+		switch {
+		case pausedMatches > 0:
 			if pausedReasons != "" {
 				reasons[id] = "matching runner(s) paused: " + pausedReasons
 			} else {
 				reasons[id] = "matching runner(s) paused by claim gate (disk/memory/overload)"
 			}
-		} else if hostBlocked > 0 {
+		case hostBlocked > 0:
 			reasons[id] = "matching runners use host executor which cannot run untrusted pull_request/fork jobs (enable pr_trust or add a docker runner)"
-		} else {
+		case drainingMatches > 0:
+			if drainingNames != "" {
+				reasons[id] = "matching runner(s) draining: " + drainingNames + " — undrain with `kern runners undrain <name>`"
+			} else {
+				reasons[id] = "matching runner(s) draining — undrain with `kern runners undrain <name>`"
+			}
+		default:
 			reasons[id] = "no online runner matches runs-on labels"
 		}
 	}
@@ -173,6 +191,57 @@ func (s *Store) QueueReasons(ctx context.Context, orgID uuid.UUID) (map[uuid.UUI
 		return nil, err
 	}
 	return reasons, nil
+}
+
+// QueueStall summarizes queued work in one org with no online, non-draining,
+// unpaused matching runner — the scheduler's stall warning input.
+type QueueStall struct {
+	OrgID         uuid.UUID `json:"org_id"`
+	Queued        int       `json:"queued"`
+	Draining      int       `json:"draining"`
+	DrainingNames string    `json:"draining_names,omitempty"`
+	Paused        int       `json:"paused"`
+	Offline       int       `json:"offline"`
+}
+
+// QueueStallDiagnostics reports every org whose queued jobs currently have no
+// eligible runner, so the scheduler can warn instead of letting work sit
+// silently.
+func (s *Store) QueueStallDiagnostics(ctx context.Context) ([]QueueStall, error) {
+	rows, err := s.pool.Query(ctx, `
+		SELECT p.org_id, count(*),
+		       (SELECT count(*) FROM runners rn WHERE rn.org_id = p.org_id AND rn.status = 'online' AND rn.draining),
+		       COALESCE((SELECT string_agg(rn.name || CASE WHEN rn.drain_reason <> '' THEN '(' || rn.drain_reason || ')' ELSE '' END, ', ' ORDER BY rn.name)
+		         FROM runners rn WHERE rn.org_id = p.org_id AND rn.status = 'online' AND rn.draining), ''),
+		       (SELECT count(*) FROM runners rn WHERE rn.org_id = p.org_id AND rn.status = 'online' AND NOT rn.draining AND rn.claims_paused <> ''),
+		       (SELECT count(*) FROM runners rn WHERE rn.org_id = p.org_id AND rn.status = 'offline')
+		FROM jobs j
+		JOIN workflow_runs r ON r.id = j.run_id
+		JOIN projects p ON p.id = r.project_id
+		WHERE j.status = 'queued'
+		  AND r.status IN ('queued', 'in_progress')
+		  AND NOT EXISTS (
+			SELECT 1 FROM runners rn
+			WHERE rn.org_id = p.org_id
+			  AND rn.status = 'online' AND NOT rn.draining
+			  AND j.runs_on <@ (rn.labels || ARRAY['self-hosted', 'kern', rn.name])
+			  AND (rn.executor <> 'host' OR r.trust_level NOT IN ('fork', 'pull_request'))
+			  AND rn.claims_paused = ''
+		  )
+		GROUP BY p.org_id`)
+	if err != nil {
+		return nil, fmt.Errorf("queue stall diagnostics: %w", err)
+	}
+	defer rows.Close()
+	out := []QueueStall{}
+	for rows.Next() {
+		var q QueueStall
+		if err := rows.Scan(&q.OrgID, &q.Queued, &q.Draining, &q.DrainingNames, &q.Paused, &q.Offline); err != nil {
+			return nil, err
+		}
+		out = append(out, q)
+	}
+	return out, rows.Err()
 }
 
 func isPositiveInt(s string) bool {
