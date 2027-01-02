@@ -268,15 +268,19 @@ The API container cannot replace itself. Apply is a second process.
    (immediately releasing the pool lock for the next runner). If the new
    container crashes or fails its startup health probe within 30s the runner
    restores `<name>-prev`; if the control plane sees no healthy heartbeat
-   within 90s of `swapping` it marks the runner `rollback` and releases the
-   pool. The compose runner leaves `KERN_RUNNER_UPDATE` unset; the sidecar
+   within 5 minutes of `swapping` it marks the runner `rollback` and releases
+   the pool. The compose runner leaves `KERN_RUNNER_UPDATE` unset; the sidecar
    rebuilds it.
    Bare-binary runners (`kern-runner` launched directly, e.g. the Windows
    scheduled-task deployment) take the same opt-in: instead of a container
    digest the heartbeat carries the release's `kern-runner-<os>-<arch>`
    archive URL and its sha256, the runner downloads, verifies, stages the
    new binary beside the old one, and relaunches. Windows Git Bash is the
-   supported shell there — plans that assume `/usr/local/bin` will not.
+   supported shell there — plans that assume `/usr/local/bin` will not. The
+   binary's directory must be writable by the runner user (the update stages
+   `<binary>.new` beside the executable before the rename); otherwise
+   self-update fails with `permission denied` and the operator must install
+   the release binary manually.
    Org settings `min_runner_version` (empty = off) and
    `quarantine_dev_runners` (`off` default) exclude non-compliant or `dev`
    runners from `ClaimJob` whenever at least one compliant online peer covers

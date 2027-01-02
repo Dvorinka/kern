@@ -94,13 +94,16 @@ labels and the failing step's log tail.
   `self-hosted` OS/arch pool through `pending` -> `draining` (new claims
   paused, waits for in-flight jobs) -> `swapping` -> `verifying` -> `''` on
   the first healthy heartbeat carrying `update_target_version`. A runner stuck
-  in `swapping` longer than 90s is flagged `rollback` (with `update_error`) and
+  in `swapping` longer than 5 minutes is flagged `rollback` (with `update_error`) and
   the pool lock is released; `failed` comes from the runner's update-status
   report. Check `runners` rows for `update_state`/`update_error`, and the
   runner container logs for `new container failed startup probe` (the agent
-  restores `<name>-prev` on a crash or failed health probe). To retry after a
-  terminal `rollback`/`failed`, restart the runner on the target release (a
-  matching-version heartbeat clears the state automatically).
+  restores `<name>-prev` on a crash or failed health probe). A replacement
+  container may re-register while the old runner is draining or in an update
+  state even if the timeout already marked it `rollback`. To retry after a
+  terminal `rollback`/`failed`, run `kern runners self-update <runner> on`
+  (or restart the runner on the target release; a matching-version heartbeat
+  clears the state automatically).
 - Quarantine policy: `min_runner_version` / `quarantine_dev_runners` exclude
   old/dev runners only while a compliant online peer covers the matching
   labels; if a job waits with a compliant peer offline, check

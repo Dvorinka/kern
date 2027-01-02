@@ -543,8 +543,10 @@ func (s *Store) RunnerActiveJobs(ctx context.Context, runnerID uuid.UUID) ([]Job
 
 // RunnerUpdateTimeout bounds how long a runner may sit in swapping without a
 // healthy heartbeat reporting the target version before the rollout marks it
-// rollback and releases the label-pool lock (R5.1).
-const RunnerUpdateTimeout = 90 * time.Second
+// rollback and releases the label-pool lock (R5.1). It covers pulling the new
+// runner image on slower links (the runner-side update window is 10m), so a
+// normal swap does not race a premature rollback.
+const RunnerUpdateTimeout = 5 * time.Minute
 
 // RunnerUpdateEvent describes a rollout transition that needs operator
 // visibility (timeout rollback) so the caller can write an audit event.
