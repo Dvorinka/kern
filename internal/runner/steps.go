@@ -718,11 +718,45 @@ func (e *executor) writeStepEnv(step StepSpec) string {
 	e.enc.jobEnv = e.resolvedJobEnv(e.baseContext())
 	path := e.stepEnvPath(step)
 	content, extra := e.enc.render(step)
+	if e.warmWorkRoot != "" {
+		// Warm-pool containers are created before the job exists, so the
+		// runner contract that fresh containers get via `docker run -e`
+		// must enter through the env file. Later layers still win.
+		prefix, warmExtra := warmContractEnv(e.jobEnv())
+		content = prefix + content
+		for k, v := range warmExtra {
+			extra[k] = v
+		}
+	}
 	e.stepEnvExtra = extra
 	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
 		return ""
 	}
 	return path
+}
+
+// warmContractEnv renders the runner-owned job environment as env-file lines
+// for warm-pool steps, plus any multiline values that must ride `-e` instead.
+func warmContractEnv(env map[string]string) (string, map[string]string) {
+	keys := make([]string, 0, len(env))
+	for k := range env {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	var b strings.Builder
+	extra := map[string]string{}
+	for _, k := range keys {
+		if k == "" || strings.ContainsAny(k, " =\n") {
+			continue
+		}
+		v := strings.TrimRight(env[k], "\n")
+		if strings.Contains(v, "\n") {
+			extra[k] = v
+			continue
+		}
+		fmt.Fprintf(&b, "%s=%s\n", k, v)
+	}
+	return b.String(), extra
 }
 
 func (e *executor) stepEnvPath(step StepSpec) string {

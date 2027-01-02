@@ -44,6 +44,12 @@ versions follow [SemVer](https://semver.org/) — minor bumps for features, patc
 
 ### Fixed
 
+- Warm-pool containers now receive the runner-owned job environment
+  (`RUNNER_TEMP`, `GITHUB_*`, capability contract) through the per-step env
+  file, and the warm slot is borrowed before checkout and remote-action
+  prefetch so the workspace and actions mounts contain the prepared job
+  files. This fixes trusted jobs failing in composite actions with unset
+  `RUNNER_TEMP` or seeing an empty workspace on warm containers.
 - `RegisterRunner`, `InsertRunner`, and `Heartbeat` now cast
   `host_mem_budget_bytes` as `bigint` in `GREATEST(...)` so runners reporting
   `KERN_HOST_MEM_BUDGET` >= 2 GiB no longer fail registration with a Postgres

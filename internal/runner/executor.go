@@ -625,6 +625,16 @@ func (e *executor) prepare(ctx context.Context) error {
 	// worktree admin gitdir to its container path. Otherwise a sibling job
 	// on the same multi-slot runner can run `git worktree prune` in the
 	// window before the container starts and delete this live worktree.
+	// Borrow the single-use warm container before checkout/prefetch: prepare
+	// phases write into e.workRoot(), so the warm slot must already be the
+	// active work root or the container mounts an empty workspace.
+	if !e.cfg.Local && e.cfg.Concurrency <= 1 {
+		e.preJobContainers = containerIDs(ctx)
+	}
+	if e.privileged() {
+		e.ensureBuildxBuilder(ctx)
+	}
+	e.tryStartWarm(ctx)
 	e.ensureJobWorkspaceLink()
 	g, gctx := errgroup.WithContext(ctx)
 	g.Go(func() error {
@@ -655,12 +665,6 @@ func (e *executor) prepare(ctx context.Context) error {
 		e.mu.Unlock()
 		return nil
 	})
-	if e.privileged() {
-		g.Go(func() error {
-			e.ensureBuildxBuilder(gctx)
-			return nil
-		})
-	}
 	// Baseline toolset: node rides the provisioned runtime so `node`/`npm`
 	// work in plain run steps. Best-effort - failures degrade to on-demand
 	// provisioning inside JS actions.
@@ -957,14 +961,8 @@ func (e *executor) containerNetworkArgs() ([]string, bool) {
 
 // startContainer launches the idle job container in a single `docker run -d`.
 func (e *executor) startContainer(ctx context.Context) error {
-	if !e.cfg.Local && e.cfg.Concurrency <= 1 {
-		e.preJobContainers = containerIDs(ctx)
-	}
-	if e.privileged() {
-		e.ensureBuildxBuilder(ctx)
-	}
-	if e.tryStartWarm(ctx) {
-		return nil
+	if e.warmWorkRoot != "" {
+		return nil // borrowed in prepare() before checkout
 	}
 	e.mu.Lock()
 	cached := e.cachedImageMeta
