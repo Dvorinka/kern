@@ -1274,8 +1274,9 @@ Operator-facing parity pass on top of `v1.1.1`: safe project lifecycle delete/ar
 
 ## Phase 11 (P1) - Console UI Consolidation, Operator Surfaces & Settings Clarity
 
-### [ ] R11.1 - Unified Storage page (`/storage`)
+### [x] R11.1 - Unified Storage page (`/storage`)
 - **Spec:** Merge Artifacts, Cache, Releases, and Disk & Cleanup (with search, project filter, single delete, bulk prune dialogs, and blob disk gauge) under `/storage`, keeping `/artifacts` and `/cache` redirects.
+- **Verified:** `pnpm lint --threads=1`, `pnpm format:check`, `pnpm test` (110), `pnpm build`; `playwright test` console + connect + landing specs against a live `kern-api` (18 passed, including the 1440x900/390x844 paper/ink overflow sweep over `/storage`, its three tabs, and the legacy `/artifacts` and `/cache` redirects).
 
 ### [ ] R11.2 - Unified Insights & Operations page (`/insights`) + retry endpoints
 - **Spec:** Add admin `POST /api/v1/webhooks/deliveries/:id/retry` and `POST /api/v1/notifications/deliveries/:id/retry` (with OpenAPI/CLI/MCP parity); merge Usage, Webhooks/Notifications, Audit Log (filter + JSONL export), and System & DB diagnostics/maintenance under `/insights`, keeping `/usage` and `/deliveries` redirects.

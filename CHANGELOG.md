@@ -243,6 +243,11 @@ versions follow [SemVer](https://semver.org/) — minor bumps for features, patc
   heartbeat path. The scheduler sweeps processed webhook payloads
   (`KERN_WEBHOOK_PROCESSED_PAYLOAD_TTL`, default 24h) and clears terminal step
   specs (`KERN_STEP_SPEC_RETENTION`, default 168h) to bound table growth.
+- Artifacts, cache, releases, and disk cleanup merged into one `/storage` page
+  with tabs, a shared search and project filter, a blob-store gauge, a storage
+  breakdown, and preview-then-delete bulk prune dialogs for artifacts and cache.
+  `/artifacts` and `/cache` redirect to the matching tab, carrying their
+  filters, and the dock, command palette, and audit links point at the new page.
 
 ### Added
 

@@ -1113,8 +1113,10 @@ function auditHref(action: string, target: string): string | null {
 	if (action.startsWith("run.")) return `/runs/${target}`;
 	if (action.startsWith("environment.") || action.startsWith("deployment.")) return "/environments";
 	if (action.startsWith("secret.")) return "/secrets";
-	if (action.startsWith("cache.")) return "/cache";
-	if (action.startsWith("artifact.")) return "/artifacts";
+	if (action.startsWith("cache.")) return "/storage?tab=cache";
+	if (action.startsWith("artifact.")) return "/storage?tab=files";
+	if (action.startsWith("release.")) return "/storage?tab=releases";
+	if (action.startsWith("settings.")) return "/settings#s-runtime";
 	if (action.startsWith("runner.")) return "/runners";
 	if (action.startsWith("member.")) return "/settings#s-members";
 	if (action.startsWith("token.")) return "/settings#s-tokens";
